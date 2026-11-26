@@ -2249,6 +2249,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             self._next_track_deck(1, auto_advance=True)
         elif deck_num == 2:
+            queue = getattr(self, "_sintonias_queue", [])
+            while queue:
+                path = queue.pop(0)
+                if os.path.isfile(path):
+                    self._play_sintonias(queued_path=path)
+                    return
             self._set_deck_status(2, "Detenido")
         elif deck_num == 3:
             self._set_deck_status(3, "Detenido")
@@ -2436,9 +2442,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 interrupt=True
             )
 
-    def _play_sintonias(self):
+    def _play_sintonias(self, checked=False, queued_path=None):
         item = self.deck_sintonias_list.currentItem()
-        if item is not None:
+        if queued_path is not None:
+            self.current_sintonias_file = queued_path
+        elif item is not None:
             self.current_sintonias_file = item.data(Qt.UserRole)
         if not self.current_sintonias_file or not os.path.exists(self.current_sintonias_file):
             accessibility.speak_player("No hay audio cargado en el reproductor de Sintonías", interrupt=True)
@@ -2550,20 +2558,38 @@ class RadioAutomationMainWindow(QMainWindow):
             items = [widget.currentItem()]
         return [item.data(Qt.UserRole) for item in items]
 
+    def _queue_for_focus(self):
+        widget = QApplication.focusWidget()
+        if widget is self.deck_auxiliar_list:
+            accessibility.speak_player("El reproductor Auxiliar no tiene cola", interrupt=True)
+            return None, ""
+        if widget is self.deck_sintonias_list:
+            if not hasattr(self, "_sintonias_queue"):
+                self._sintonias_queue = []
+            return self._sintonias_queue, "Sintonías"
+        if widget in (self.list_tracks, self.deck_principal_list):
+            if not hasattr(self, "_priority_queue"):
+                self._priority_queue = []
+            return self._priority_queue, "Principal"
+        return None, ""
+
     def _queue_marked(self):
-        paths = self._marked_paths()
-        if not paths:
+        queue, name = self._queue_for_focus()
+        if queue is None:
             return
-        if not hasattr(self, "_priority_queue"):
-            self._priority_queue = []
-        self._priority_queue.extend(paths)
-        accessibility.speak_player(f"{len(paths)} pistas añadidas a la cola. Total {len(self._priority_queue)}", interrupt=True)
+        paths = self._marked_paths()
+        if paths:
+            queue.extend(paths)
+            accessibility.speak_player(f"{len(paths)} pistas añadidas a la cola de {name}. Total {len(queue)}", interrupt=True)
 
     def _unqueue_marked(self):
+        queue, name = self._queue_for_focus()
+        if queue is None:
+            return
         paths = set(self._marked_paths())
-        queue = getattr(self, "_priority_queue", [])
-        self._priority_queue = [path for path in queue if path not in paths]
-        accessibility.speak_player(f"{len(queue) - len(self._priority_queue)} pistas retiradas de la cola", interrupt=True)
+        old_count = len(queue)
+        queue[:] = [path for path in queue if path not in paths]
+        accessibility.speak_player(f"{old_count - len(queue)} pistas retiradas de la cola de {name}", interrupt=True)
 
     def _menu_remove_item(self):
         row = self.list_tracks.currentRow()
