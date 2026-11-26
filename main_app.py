@@ -2249,13 +2249,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             self._next_track_deck(1, auto_advance=True)
         elif deck_num == 2:
-            queue = getattr(self, "_sintonias_queue", [])
-            while queue:
-                path = queue.pop(0)
-                if os.path.isfile(path):
-                    self._play_sintonias(queued_path=path)
-                    return
             self._set_deck_status(2, "Detenido")
+            if getattr(self, "_priority_queue", []) and not self.audio_engine.player_principal.is_playing:
+                self._next_track_deck(1, auto_advance=True)
         elif deck_num == 3:
             self._set_deck_status(3, "Detenido")
 
@@ -2409,7 +2405,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _next_track_deck(self, deck_num, auto_advance: bool = False):
         count = self.list_tracks.count()
-        if count == 0:
+        if count == 0 and not getattr(self, "_priority_queue", []):
             return
         curr_row = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
         queue = getattr(self, "_priority_queue", [])
@@ -2563,14 +2559,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if widget is self.deck_auxiliar_list:
             accessibility.speak_player("El reproductor Auxiliar no tiene cola", interrupt=True)
             return None, ""
-        if widget is self.deck_sintonias_list:
-            if not hasattr(self, "_sintonias_queue"):
-                self._sintonias_queue = []
-            return self._sintonias_queue, "Sintonías"
-        if widget in (self.list_tracks, self.deck_principal_list):
+        if widget in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list):
             if not hasattr(self, "_priority_queue"):
                 self._priority_queue = []
-            return self._priority_queue, "Principal"
+            return self._priority_queue, "Principal y Sintonías"
         return None, ""
 
     def _queue_marked(self):
