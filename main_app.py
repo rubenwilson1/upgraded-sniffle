@@ -1368,14 +1368,23 @@ class RadioScheduler(QDialog):
             "Insertar / Reproducir Locución Horaria",
             "Iniciar Reproducción en Lista Principal",
             "Vaciar Lista Principal",
-            "Eliminar Pista Seleccionada"
+            "Eliminar Pista Seleccionada",
+            "Emitir secuencia DTMF",
+            "Iniciar retransmisión",
+            "Detener retransmisión",
+            "Insertar pista aleatoria",
+            "Insertar rotación (.rot)"
         ])
 
         txt_file = QLineEdit()
         btn_browse = QPushButton("Examinar...")
 
         def _browse():
-            f, _ = QFileDialog.getOpenFileName(diag, "Audio para Evento", "", "Audio (*.mp3 *.wav *.ogg *.rot)")
+            action = combo_action.currentText()
+            if action == "Insertar pista aleatoria":
+                f = QFileDialog.getExistingDirectory(diag, "Carpeta musical")
+            else:
+                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Rotaciones (*.rot)" if action == "Insertar rotación (.rot)" else "Audio (*.mp3 *.wav *.ogg *.flac *.rot)")
             if f:
                 txt_file.setText(f)
         btn_browse.clicked.connect(_browse)
@@ -1387,10 +1396,36 @@ class RadioScheduler(QDialog):
         d_layout.addRow("Hora de ejecución:", te)
         d_layout.addRow("Nombre del evento:", txt_name)
         d_layout.addRow("Acción a realizar:", combo_action)
-        d_layout.addRow("Archivo de audio (opcional):", h_f)
+        d_layout.addRow("Parámetro de la acción:", h_f)
+        def refresh_action(*args):
+            action = combo_action.currentText()
+            labels = {"Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación"}
+            browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)")
+            txt_file.setEnabled(browse or action in labels)
+            btn_browse.setEnabled(browse)
+            txt_file.setAccessibleName(labels.get(action, "Archivo de audio"))
+            txt_file.setPlaceholderText(labels.get(action, ""))
+        combo_action.currentTextChanged.connect(refresh_action)
+        refresh_action()
 
         btn_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, diag)
-        btn_box.accepted.connect(diag.accept)
+        def validate_event():
+            action = combo_action.currentText()
+            p = txt_file.text().strip()
+            valid = True
+            if action == "Emitir secuencia DTMF":
+                valid = 0 < len(p) <= 128 and all(c in "0123456789ABCD*#" for c in p.upper())
+            elif action == "Iniciar retransmisión":
+                valid = p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0
+            elif action == "Insertar pista aleatoria":
+                valid = os.path.isdir(p)
+            elif action == "Insertar rotación (.rot)":
+                valid = os.path.isfile(p) and p.lower().endswith(".rot")
+            if valid:
+                diag.accept()
+            else:
+                QMessageBox.warning(diag, "Parámetro inválido", "Revise el parámetro de la acción seleccionada.")
+        btn_box.accepted.connect(validate_event)
         btn_box.rejected.connect(diag.reject)
         d_layout.addRow(btn_box)
 
@@ -3283,6 +3318,58 @@ class RadioAutomationMainWindow(QMainWindow):
         action = ev.get("action", "")
         param = ev.get("param", "")
         accessibility.speak_player(f"Ejecutando evento: {ev.get('name', '')}", interrupt=True)
+
+        if action in ("Emitir secuencia DTMF", "Iniciar retransmisión", "Detener retransmisión", "Insertar pista aleatoria", "Insertar rotación (.rot)"):
+            try:
+                if action == "Emitir secuencia DTMF":
+                    gen = DTMFGenerator()
+                    sequence = param.strip().upper()
+                    if not sequence or len(sequence) > 128 or any(c not in gen.key_mapping for c in sequence):
+                        raise ValueError("Secuencia DTMF inválida")
+                    parts = []
+                    for c in sequence:
+                        if parts:
+                            parts.append(np.zeros(int(gen.sample_rate * .1), dtype=np.float32))
+                        parts.append(gen.generate_tone(c))
+                    folder = os.path.join(BASE_DIR, "tonos_dtmf")
+                    os.makedirs(folder, exist_ok=True)
+                    path = os.path.join(folder, "evento_" + uuid.uuid5(uuid.NAMESPACE_OID, sequence).hex + ".wav")
+                    with wave.open(path, "wb") as wav:
+                        wav.setnchannels(1)
+                        wav.setsampwidth(2)
+                        wav.setframerate(gen.sample_rate)
+                        wav.writeframes((np.clip(np.concatenate(parts), -1, 1)*32767).astype("<i2").tobytes())
+                    self._silence_timer.stop()
+                    self._intro_timer.stop()
+                    self.audio_engine.stop_principal()
+                    self._execute_scheduled_event({"action": "Reproducir Archivo de Audio...", "param": path, "name": "DTMF " + sequence})
+                    return
+                elif action == "Iniciar retransmisión":
+                    if not param.lower().startswith(("http://", "https://")) or not self.relay.start_stream(param, -2):
+                        raise ValueError("No se pudo iniciar la retransmisión")
+                    self._relay_url = param
+                elif action == "Detener retransmisión":
+                    self.relay.stop_stream()
+                    self.relay_live = False
+                    if self.list_tracks.count() and not self.audio_engine.player_principal.is_playing:
+                        self._play_deck(1)
+                else:
+                    if action == "Insertar pista aleatoria":
+                        if not os.path.isdir(param):
+                            raise ValueError("Carpeta no disponible")
+                        entry = RANDOM_PREFIX + param
+                    else:
+                        if not os.path.isfile(param) or not param.lower().endswith(".rot"):
+                            raise ValueError("Rotación no disponible")
+                        entry = param
+                    row = self._playing_row + 1 if self._playing_row >= 0 else self.list_tracks.count()
+                    self.list_tracks.add_track_path(entry, insert_row=row)
+                    self._refresh_playlist_schedule()
+            except Exception as exc:
+                accessibility.speak_player(f"Error en evento: {exc}", interrupt=True)
+            if self._pending_scheduled_events:
+                self._execute_scheduled_event(self._pending_scheduled_events.popleft())
+            return
 
         if "Reproducir Archivo" in action and param:
             resolved_path, is_random, err_msg = self._resolve_playable_path(param)
