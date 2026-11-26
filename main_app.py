@@ -117,6 +117,7 @@ class AudioDevicesConfig:
             setattr(self, name + '_enabled', False)
         self.output_routes = {name: {f'{kind}_{i}': True for kind in ('mic', 'line') for i in range(1, 4)} for name in ('principal', 'master2', 'monitor', 'monitor2')}
         self.output_processed = {name: True for name in self.output_routes}
+        self.output_effects = {name: {"delay": True, "reverb": True} for name in self.output_routes}
 
 
         self.principal_volume = 100
@@ -563,12 +564,13 @@ class BroadcastMasterBus:
         self._lock = threading.Lock()
         self._sources = {}
         self._dry = {}
+        self._variants = {key: {} for key in ("none", "delay", "reverb")}
         self._outputs = {}
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._mix_loop, daemon=True)
         self._thread.start()
 
-    def submit_audio(self, source_id, audio_chunk, source_sr=44100, dry=None):
+    def submit_audio(self, source_id, audio_chunk, source_sr=44100, dry=None, variants=None):
         if audio_chunk is None or not len(audio_chunk):
             return
         def convert(x):
@@ -577,7 +579,10 @@ class BroadcastMasterBus:
         wet = convert(audio_chunk)
         flat = convert(dry) if dry is not None else wet
         with self._lock:
-            for store, chunk in ((self._sources, wet), (self._dry, flat)):
+            entries = [(self._sources, wet), (self._dry, flat)]
+            if variants is not None:
+                entries.extend((self._variants[key], convert(value)) for key, value in variants.items())
+            for store, chunk in entries:
                 buf = store.setdefault(source_id, deque())
                 buf.append(chunk)
                 while sum(len(c) for c in buf) > self.sample_rate // 2 and len(buf) > 1:
@@ -587,6 +592,8 @@ class BroadcastMasterBus:
         with self._lock:
             self._sources.pop(source_id, None)
             self._dry.pop(source_id, None)
+            for store in self._variants.values():
+                store.pop(source_id, None)
 
     def _pop_frames(self, buf):
         out = np.zeros((self.block_size, 2), dtype=np.float32)
@@ -647,6 +654,7 @@ class BroadcastMasterBus:
             with self._lock:
                 wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items()}
                 dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items()}
+                variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items()} for key, store in self._variants.items()}
             def mix_sources(blocks, routes=None, preview=False):
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
                 for sid, block in blocks.items():
@@ -657,7 +665,9 @@ class BroadcastMasterBus:
                 return np.clip(mix, -1, 1)
             mix = mix_sources(wet)
             for name in audio_config.output_routes:
-                blocks = wet if audio_config.output_processed[name] else dry
+                effects = audio_config.output_effects[name]
+                key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
+                blocks = (wet if key == "both" else {**wet, **variants[key]}) if audio_config.output_processed[name] else dry
                 self._output(name, mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor")))
             if self.recorder and self.recorder.is_recording:
                 try:
@@ -692,6 +702,7 @@ class RealtimeHardwarePassThrough:
         self.source_id = f"{kind}_{index}"
         self._agc_gain_db = 0.0
         self._agc_rms = 0.0
+        self._solo_reverb = StereoReverbEffect(44100)
         self.is_active = False
         self._in_stream = None
         self._out_stream = None
@@ -750,15 +761,29 @@ class RealtimeHardwarePassThrough:
                 flat = ensure_stereo_float32(raw_block) * vol
                 audio = self._auto_preamp(ensure_stereo_float32(raw_block)) * vol
 
-                if self.dsp_processor and self.use_dsp:
+                variants = {"none": audio, "delay": audio, "reverb": audio}
+                if self.dsp_processor and self.use_dsp and self.dsp_processor.enabled:
                     try:
-                        self.dsp_processor.sample_rate = self._in_sr
-                        audio = self.dsp_processor.process(audio)
-                    except Exception:
-                        pass
+                        p = self.dsp_processor
+                        p.sample_rate = self._in_sr
+                        p.noise_gate.sample_rate = self._in_sr
+                        p.stereo_delay.sample_rate = self._in_sr
+                        base = p.noise_gate.process(audio) if p.noise_gate.enabled else audio
+                        delayed = p.stereo_delay.process(base) if p.stereo_delay.enabled else base
+                        if p.stereo_reverb.enabled:
+                            for key, value in _serialize_effect_params(p.stereo_reverb).items():
+                                setattr(self._solo_reverb, key, value)
+                            reverbed = self._solo_reverb.process(base)
+                            audio = p.stereo_reverb.process(delayed)
+                        else:
+                            reverbed = base
+                            audio = delayed
+                        variants = {"none": base, "delay": delayed, "reverb": reverbed}
+                    except Exception as exc:
+                        print(f"Efectos de canal: {exc}")
 
                 if self.engine and self.engine.master_bus:
-                    self.engine.master_bus.submit_audio(self.source_id, audio, self._in_sr, dry=flat)
+                    self.engine.master_bus.submit_audio(self.source_id, audio, self._in_sr, dry=flat, variants=variants)
 
                 monitor_audio = resample_stereo(audio, self._in_sr, self._out_sr) if self._in_sr != self._out_sr else audio
 
@@ -1047,6 +1072,7 @@ class ConfigManager:
                 "monitor2_device_id": audio_config.monitor2_device_id,
                 "output_routes": audio_config.output_routes,
                 "output_processed": audio_config.output_processed,
+                "output_effects": audio_config.output_effects,
                 **{name + "_enabled": getattr(audio_config, name + "_enabled") for name in ("principal", "monitor", "master2", "monitor2")},
                 "principal_volume": audio_config.principal_volume,
                 "sintonias_volume": audio_config.sintonias_volume,
@@ -1171,6 +1197,7 @@ class ConfigManager:
             setattr(audio_config, name + "_enabled", bool(audio.get(name + "_enabled", False)))
             audio_config.output_routes[name].update(audio.get("output_routes", {}).get(name, {}))
             audio_config.output_processed[name] = bool(audio.get("output_processed", {}).get(name, True))
+            audio_config.output_effects[name].update(audio.get("output_effects", {}).get(name, {}))
         audio_config.principal_volume = int(audio.get("principal_volume", 100))
         audio_config.sintonias_volume = int(audio.get("sintonias_volume", 100))
         audio_config.auxiliar_volume = int(audio.get("auxiliar_volume", 100))
@@ -1439,6 +1466,7 @@ class AudioSettingsDialog(QDialog):
         route_layout = QVBoxLayout(routing)
         self.route_checks = {}
         self.process_checks = {}
+        self.effect_checks = {}
         for name, label in (("principal", "Master 1"), ("master2", "Master 2"), ("monitor", "Monitor 1"), ("monitor2", "Monitor 2")):
             group = QGroupBox(label)
             form = QFormLayout(group)
@@ -1454,6 +1482,12 @@ class AudioSettingsDialog(QDialog):
             check.setChecked(audio_config.output_processed[name])
             self.process_checks[name] = check
             form.addRow(check)
+            self.effect_checks[name] = {}
+            for effect, title in (("delay", "Delay"), ("reverb", "Reverb")):
+                fx = QCheckBox(f"Incluir {title} en {label}")
+                fx.setChecked(audio_config.output_effects[name][effect])
+                self.effect_checks[name][effect] = fx
+                form.addRow(fx)
             route_layout.addWidget(group)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1877,6 +1911,7 @@ class AudioSettingsDialog(QDialog):
         for name, checks in self.route_checks.items():
             audio_config.output_routes[name] = {sid: check.isChecked() for sid, check in checks.items()}
             audio_config.output_processed[name] = self.process_checks[name].isChecked()
+            audio_config.output_effects[name] = {effect: check.isChecked() for effect, check in self.effect_checks[name].items()}
         audio_config.master2_device_id = self.combo_master2_device_id.currentData()
         audio_config.monitor2_device_id = self.combo_monitor2_device_id.currentData()
         audio_config.principal_volume = self.slider_vol_principal.value()
