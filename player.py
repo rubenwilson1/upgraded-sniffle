@@ -116,6 +116,7 @@ def pick_random_audio_from_folder(folder_path: str):
 
 class DeckSignalBridge(QObject):
     track_finished = Signal(int)
+    transition_ready = Signal(int)
 
 
 class AudioPlayerDeck:
@@ -132,6 +133,7 @@ class AudioPlayerDeck:
         self._stream = None
         self._play_token = 0
         self.signal_bridge = signal_bridge
+        self.position_seconds = 0.0
 
     def stop(self):
         self.stop_requested.set()
@@ -153,7 +155,8 @@ class AudioPlayerDeck:
         engine=None,
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
-        config=None
+        config=None,
+        fade_in=0.0, fade_out=0.0, overlap=0.0
     ):
         self.stop()
         if engine and engine.master_bus and send_to_broadcast:
@@ -161,6 +164,7 @@ class AudioPlayerDeck:
         self.stop_requested.clear()
         self.is_playing = True
         self.current_track = file_path
+        self.position_seconds = 0.0
         with self._stream_lock:
             my_token = self._play_token
 
@@ -206,6 +210,8 @@ class AudioPlayerDeck:
                 pos = 0
                 block_size = 1024
                 duck_factor = 1.0
+                transition_sent = False
+                overlap = min(float(overlap), len(data) / samplerate / 2)
 
                 while pos < len(data) and my_token == self._play_token and not self.stop_requested.is_set():
                     if engine and engine.is_ducking_needed() and send_to_broadcast:
@@ -218,6 +224,13 @@ class AudioPlayerDeck:
                     vol = (volume_pct / 100.0)
                     chunk = data[pos:pos + block_size] * (duck_factor * vol)
 
+                    indices = np.arange(pos, pos + len(chunk), dtype=np.float32)
+                    envelope = np.ones(len(chunk), dtype=np.float32)
+                    if fade_in > 0:
+                        envelope = np.minimum(envelope, indices / (fade_in * samplerate))
+                    if fade_out > 0:
+                        envelope = np.minimum(envelope, (len(data) - 1 - indices) / (fade_out * samplerate))
+                    chunk *= np.clip(envelope, 0, 1)[:, None]
                     flat = chunk.copy()
                     if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False):
                         try:
@@ -242,7 +255,11 @@ class AudioPlayerDeck:
                         if send_to_broadcast and engine and engine.master_bus:
                             engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
 
-                    pos += block_size
+                    pos += len(chunk)
+                    self.position_seconds = pos / samplerate
+                    if overlap > 0 and not transition_sent and len(data) - pos <= overlap * samplerate and self.signal_bridge is not None:
+                        transition_sent = True
+                        self.signal_bridge.transition_ready.emit(self.deck_num)
 
                 if not self.stop_requested.is_set():
                     completed_normally = True
