@@ -757,11 +757,11 @@ class BroadcastMasterBus:
                         continue
                     if routes is None or routes.get(sid, True):
                         mix += block
-                return np.clip(mix, -1, 1)
+                return mix
             mix = mix_sources(wet)
             if self.vst_enabled:
                 mix = self.vst_chain.process(mix)
-                mix = np.clip(mix, -1, 1)
+            mix = np.clip(mix, -1, 1)
             for name in audio_config.output_routes:
                 effects = audio_config.output_effects[name]
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
@@ -770,7 +770,7 @@ class BroadcastMasterBus:
                     output = mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor"))
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = np.clip(self.vst_outputs[name].process(output), -1, 1)
-                    self._output(name, output)
+                    self._output(name, np.clip(output, -1, 1))
                 except Exception as exc:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
@@ -1118,6 +1118,10 @@ class MultiDeckAudioEngine:
             with self._vst_config_lock:
                 if self.master_bus._stop_event.is_set():
                     return
+                for label, chain in [("Emisión", self.master_bus.vst_chain), *self.master_bus.vst_outputs.items()]:
+                    chain.input_db = float(settings.get("input_db", 0))
+                    chain.output_db = float(settings.get("output_db", 0))
+                    chain.failure_callback = lambda plugin, label=label: accessibility.speak_player(f"VST {label}: {plugin} ha fallado, audio sin procesar", interrupt=True)
                 errors = self.master_bus.vst_chain.configure(entries if settings.get("enabled") else [], BASE_DIR)
                 for name, chain in self.master_bus.vst_outputs.items():
                     selected = settings.get("enabled") and audio_config.output_effects[name].get("vst", False) and audio_config.output_device(name) != -2
@@ -2352,6 +2356,21 @@ class AudioSettingsDialog(QDialog):
         self.vst_enabled = QCheckBox("Activar VST experimental en emisión y grabación")
         self.vst_enabled.setChecked(self.engine.vst_settings.get("enabled", False))
         form.addRow(self.vst_enabled)
+        self.vst_input_gain = QSpinBox()
+        self.vst_output_gain = QSpinBox()
+        for control, key, label in [(self.vst_input_gain, "input_db", "Ganancia de entrada VST"), (self.vst_output_gain, "output_db", "Ganancia de salida VST")]:
+            control.setRange(-24, 18)
+            control.setSuffix(" dB")
+            control.setValue(int(self.engine.vst_settings.get(key, 0)))
+            control.setAccessibleName(label)
+            form.addRow(label, control)
+        status_button = QPushButton("Consultar estado real de VST")
+        def vst_status():
+            bus = self.engine.master_bus
+            chains = [("Emisión", bus.vst_chain), *bus.vst_outputs.items()]
+            QMessageBox.information(self, "Estado VST", "\n".join(label + ": " + ("Activo" if bus.vst_enabled and chain.has_active() else "Sin procesamiento VST") for label, chain in chains))
+        status_button.clicked.connect(vst_status)
+        form.addRow(status_button)
         self.vst32 = QCheckBox("Solicitar compatibilidad de 32 bits")
         self.vst64 = QCheckBox("Solicitar compatibilidad de 64 bits")
         self.vst32.setChecked(self.engine.vst_settings.get("bridge32", True))
@@ -2556,7 +2575,7 @@ class AudioSettingsDialog(QDialog):
 
         audio_engine.event_warning = {"enabled": self.event_warning_enabled.isChecked(), "lead": self.event_warning_lead.value(), "interval": self.event_warning_interval.value()}
         audio_engine.ad_warnings = {"enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": self.ads_pre.value(), "interval": self.ads_interval.value()}
-        audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked()}
+        audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value()}
         audio_engine.configure_vst()
         audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "speech": self.warning_speech.isChecked(), "beep": self.warning_beep.isChecked()}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
