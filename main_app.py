@@ -8,6 +8,7 @@ import threading
 import traceback
 import wave
 import uuid
+import random
 import urllib.request
 import webbrowser
 import hashlib
@@ -953,6 +954,10 @@ class MultiDeckAudioEngine:
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, 4)}
 
         self.scheduler_paused = False
+        self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0}
+        self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
+        self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
+        self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6)
         self.time_announcement_folder = ""
         self.time_announcement_enabled = True
         self.scheduled_events = [
@@ -998,8 +1003,15 @@ class MultiDeckAudioEngine:
         setattr(audio_config, f"line{line_num}_active", is_on)
         return is_on
 
+    def stop_principal(self):
+        for deck in self.principal_decks:
+            deck.stop()
+            self.master_bus.clear_source(deck.source_id)
+        self.player_intro.stop()
+        self.master_bus.clear_source(self.player_intro.source_id)
+
     def shutdown(self):
-        self.player_principal.stop()
+        self.stop_principal()
         self.player_sintonias.stop()
         self.player_auxiliar.stop()
         self.player_hora.stop()
@@ -1153,6 +1165,8 @@ class ConfigManager:
                 "split_enabled": audio_engine.recorder.split_enabled,
                 "split_interval_minutes": audio_engine.recorder.split_interval_minutes,
             },
+            "fades": audio_engine.fade_settings,
+            "autointros": audio_engine.intro_settings,
             "time_announcement": {
                 "folder": audio_engine.time_announcement_folder,
                 "enabled": audio_engine.time_announcement_enabled,
@@ -1269,6 +1283,8 @@ class ConfigManager:
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
+        audio_engine.fade_settings.update(data.get("fades", {}))
+        audio_engine.intro_settings.update(data.get("autointros", {}))
         ta = data.get("time_announcement", {})
         audio_engine.time_announcement_folder = ta.get("folder", "")
         audio_engine.time_announcement_enabled = bool(ta.get("enabled", True))
@@ -1818,6 +1834,36 @@ class AudioSettingsDialog(QDialog):
         l_time_ann.addRow(QLabel("Carpeta de Locuciones (hXXmYY.mp3):"), hb_time_dir)
         l_time_ann.addRow(self.chk_time_ann_enabled)
         self.tabs.addTab(tab_time_ann, "Locuciones Horarias")
+        for title, settings, specs in (("Fundidos", self.engine.fade_settings, (("in", "Fundido de entrada (segundos)", 0, 30), ("out", "Fundido de salida (segundos)", 0, 30), ("overlap", "Solapamiento (segundos)", 0, 30))), ("AutoIntros", self.engine.intro_settings, (("volume", "Volumen (%)", 0, 100), ("chance", "Probabilidad (%)", 0, 100), ("delay", "Retraso (segundos)", 0, 30)))):
+            tab = QWidget()
+            form = QFormLayout(tab)
+            fields = {}
+            enabled = QCheckBox("Activar " + title)
+            enabled.setChecked(settings["enabled"])
+            fields["enabled"] = enabled
+            form.addRow(enabled)
+            if title == "AutoIntros":
+                for key, label in (("music", "Carpeta musical"), ("folder", "Carpeta de AutoIntros")):
+                    edit = QLineEdit(settings[key])
+                    edit.setAccessibleName(label)
+                    browse = QPushButton("Examinar " + label)
+                    def choose(checked=False, field=edit):
+                        folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta", field.text())
+                        if folder:
+                            field.setText(folder)
+                    browse.clicked.connect(choose)
+                    form.addRow(label, edit)
+                    form.addRow(browse)
+                    fields[key] = edit
+            for key, label, low, high in specs:
+                spin = QDoubleSpinBox() if key in ("in", "out", "overlap", "delay") else QSpinBox()
+                spin.setRange(low, high)
+                spin.setValue(settings[key])
+                spin.setAccessibleName(label)
+                fields[key] = spin
+                form.addRow(label, spin)
+            setattr(self, "fade_fields" if title == "Fundidos" else "intro_fields", fields)
+            self.tabs.addTab(tab, title)
 
         dialog_layout.addWidget(self.tabs)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
@@ -1981,6 +2027,9 @@ class AudioSettingsDialog(QDialog):
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
+        for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
+            for key, widget in fields.items():
+                settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.value()
         audio_engine.time_announcement_folder = self.txt_time_ann_dir.text().strip()
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
 
@@ -2135,6 +2184,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self.resize(1180, 800)
         self.audio_engine = MultiDeckAudioEngine()
         self.audio_engine.signal_bridge.track_finished.connect(self._on_deck_track_finished)
+        self.audio_engine.signal_bridge.transition_ready.connect(self._transition_ready)
+        self._crossfading = False
+        self._intro_timer = QTimer(self)
+        self._intro_timer.setSingleShot(True)
+        self._intro_timer.timeout.connect(self._start_intro)
         self.scheduler_window = None
         self._last_clock_minute = None
         self._duration_cache = {}
@@ -2519,8 +2573,48 @@ class RadioAutomationMainWindow(QMainWindow):
             else:
                 accessibility.speak_player("Error al iniciar grabación local", interrupt=True)
 
+    def _transition_ready(self, deck_num):
+        e = self.audio_engine
+        if deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not e.fade_settings["enabled"] or self.list_tracks.count() < 2:
+            return
+        row = (self._playing_row + 1) % self.list_tracks.count()
+        queue = getattr(self, "_priority_queue", [])
+        raw = queue[0] if queue else self.list_tracks.get_item_path(self.list_tracks.item(row))
+        if not raw or raw.startswith("["):
+            return
+        self._crossfading = True
+        try:
+            self._next_track_deck(1, auto_advance=True)
+        finally:
+            self._crossfading = False
+
+    def _start_intro(self):
+        e = self.audio_engine
+        if e.player_principal.is_playing and not self.relay_live:
+            e.player_intro.play_track(self._intro_path, -2, int(e.intro_settings["volume"]), engine=e, use_dsp=audio_config.emision_use_dsp, config=audio_config)
+
+    def _schedule_intro(self, track):
+        self._intro_timer.stop()
+        e = self.audio_engine
+        e.player_intro.stop()
+        cfg = e.intro_settings
+        if not cfg["enabled"] or not cfg["music"] or not os.path.isdir(cfg["folder"]) or random.random() * 100 >= cfg["chance"]:
+            return
+        try:
+            root = os.path.normcase(os.path.abspath(cfg["music"]))
+            if os.path.commonpath([root, os.path.normcase(os.path.abspath(track))]) != root:
+                return
+            intro = pick_random_audio_from_folder(cfg["folder"])
+            if intro:
+                self._intro_path = intro
+                self._intro_timer.start(int(cfg["delay"] * 1000))
+        except (ValueError, OSError):
+            pass
+
     def _on_deck_track_finished(self, deck_num):
-        if deck_num == 1:
+        if deck_num in (1, 5):
+            if deck_num != self.audio_engine.player_principal.deck_num:
+                return
             if self._pending_scheduled_events:
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)
@@ -2586,7 +2680,7 @@ class RadioAutomationMainWindow(QMainWindow):
         play_time_str = now.strftime("%H:%M:%S")
 
         if raw_entry.startswith("[SILENCIO: ") and raw_entry.endswith("]"):
-            self.audio_engine.player_principal.stop()
+            self.audio_engine.stop_principal()
             duration = int(raw_entry[11:-1])
             self._playing_row = curr_row
             self._playing_start_dt = now
@@ -2652,6 +2746,12 @@ class RadioAutomationMainWindow(QMainWindow):
             interrupt=True
         )
 
+        e = self.audio_engine
+        fades = e.fade_settings
+        if self._crossfading:
+            e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
+        else:
+            e.stop_principal()
         self.audio_engine.player_principal.play_track(
             track_text,
             -2,
@@ -2660,7 +2760,11 @@ class RadioAutomationMainWindow(QMainWindow):
             use_dsp=audio_config.emision_use_dsp,
             send_to_broadcast=True,
             config=audio_config,
+            fade_in=fades["in"] if fades["enabled"] else 0,
+            fade_out=fades["out"] if fades["enabled"] else 0,
+            overlap=fades["overlap"] if fades["enabled"] else 0,
         )
+        self._schedule_intro(track_text)
         self._refresh_playlist_schedule()
 
     def _handle_auto_track_failure(self, count: int, auto_advance: bool):
@@ -2685,10 +2789,11 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("No se pudieron reproducir las pistas de la Lista Principal", interrupt=True)
 
     def _stop_deck(self, deck_num):
+        self._intro_timer.stop()
         self._silence_timer.stop()
         self._consecutive_auto_failures = 0
         self._pending_scheduled_events.clear()
-        self.audio_engine.player_principal.stop()
+        self.audio_engine.stop_principal()
         self._playing_row = -1
         self._playing_start_dt = None
         self._playing_duration_sec = 0.0
@@ -2742,7 +2847,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
 
         if self.audio_engine.player_principal.is_playing:
-            self.audio_engine.player_principal.stop()
+            self.audio_engine.stop_principal()
             self._playing_row = -1
             self._playing_start_dt = None
             self._playing_duration_sec = 0.0
@@ -3164,7 +3269,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if state == "live" and not self.relay.stop_event.is_set():
             self.relay_live = True
             self._silence_timer.stop()
-            self.audio_engine.player_principal.stop()
+            self.audio_engine.stop_principal()
             self.audio_engine.player_sintonias.stop()
             self._set_deck_status(1, "Retransmisión", "En emisión")
             accessibility.speak_player("Retransmisión recuperada", interrupt=True)
