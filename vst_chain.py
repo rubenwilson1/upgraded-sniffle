@@ -8,6 +8,9 @@ class VSTChain:
         self._lock = threading.Lock()
         self._bridges = ()
         self.errors = []
+        self.input_db = 0.0
+        self.output_db = 0.0
+        self.failure_callback = None
 
     def configure(self, entries, base, rate=44100):
         new = []
@@ -28,7 +31,7 @@ class VSTChain:
                 bridge.process_block(np.zeros((1024, 2), dtype=np.float32))
                 if bridge.failed:
                     raise RuntimeError("El anfitrión no respondió")
-                bridge.timeout = 0.015
+                bridge.timeout = 0.040
                 new.append(bridge)
             except Exception as exc:
                 if bridge is not None:
@@ -48,10 +51,18 @@ class VSTChain:
     def process(self, audio):
         with self._lock:
             bridges = self._bridges
+        if not any(not b.failed for b in bridges):
+            return audio
+        original = audio
+        audio = audio * (10 ** (self.input_db / 20))
         for bridge in bridges:
             if not bridge.failed:
                 audio = bridge.process_block(audio)
-        return audio
+                if bridge.failed and self.failure_callback:
+                    self.failure_callback(os.path.basename(bridge.plugin))
+        if not any(not b.failed for b in bridges):
+            return original
+        return audio * (10 ** (self.output_db / 20))
 
     def close(self):
         with self._lock:
