@@ -111,6 +111,8 @@ class AudioDevicesConfig:
     def __init__(self):
         self.principal_device_id = -1
         self.monitor_device_id = -1
+        self.master2_device_id = -2
+        self.monitor2_device_id = -2
         self.principal_volume = 100
         self.sintonias_volume = 100
         self.auxiliar_volume = 100
@@ -467,17 +469,18 @@ class DTMFGeneratorDialog(QDialog):
         sequence, audio = self._audio()
         if audio is None:
             return
-        device = getattr(audio_config, "monitor_device_id", -1)
-        if device < 0 or device == audio_config.principal_device_id:
+        devices = set((audio_config.monitor_device_id, audio_config.monitor2_device_id)) - {-2, -1, audio_config.principal_device_id, audio_config.master2_device_id}
+        if not devices:
             QMessageBox.warning(self, "Preescucha", "Configure una salida de monitor distinta de la salida de emisión.")
             return
-        def play():
+        def play(device):
             try:
                 with sd.OutputStream(device=device, samplerate=self.dtmf.sample_rate, channels=1, dtype="float32") as stream:
                     stream.write(audio[:, np.newaxis])
             except Exception as exc:
                 print(f"Error de preescucha DTMF: {exc}")
-        threading.Thread(target=play, daemon=True).start()
+        for device in devices:
+            threading.Thread(target=play, args=(device,), daemon=True).start()
 
     def _insert(self):
         sequence, audio = self._audio()
@@ -542,6 +545,9 @@ class BroadcastMasterBus:
         self.block_size = int(block_size)
         self._lock = threading.Lock()
         self._sources = {}
+        self._mirror = None
+        self._mirror_device = -2
+        self._mirror_queue = queue.Queue(maxsize=8)
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._mix_loop, daemon=True)
         self._thread.start()
@@ -582,6 +588,8 @@ class BroadcastMasterBus:
         return out
 
     def _has_active_outputs(self) -> bool:
+        if audio_config.master2_device_id != -2:
+            return True
         if self.recorder and self.recorder.is_recording:
             return True
         for enc in getattr(encoder_manager, 'encoders', []):
@@ -602,6 +610,7 @@ class BroadcastMasterBus:
             if now - next_tick > 0.25:
                 next_tick = now + interval
 
+            self._configure_mirror()
             need_output = self._has_active_outputs()
 
             with self._lock:
@@ -621,6 +630,7 @@ class BroadcastMasterBus:
 
             mix = np.ascontiguousarray(np.clip(mix, -1.0, 1.0), dtype=np.float32)
 
+            self._mirror_audio(mix)
             if self.recorder and self.recorder.is_recording:
                 try:
                     self.recorder.write_audio(mix)
@@ -632,10 +642,49 @@ class BroadcastMasterBus:
             except Exception as e:
                 print(f"Error enviando audio a encoders: {e}")
 
+    def _configure_mirror(self):
+        device = audio_config.master2_device_id
+        if device == self._mirror_device:
+            return
+        self._mirror_device = device
+        if self._mirror is not None:
+            self._mirror.close()
+            self._mirror = None
+        while not self._mirror_queue.empty():
+            try:
+                self._mirror_queue.get_nowait()
+            except queue.Empty:
+                break
+        if device == -2 or device == audio_config.principal_device_id:
+            return
+        try:
+            def callback(outdata, frames, time_info, status):
+                outdata.fill(0)
+                try:
+                    chunk = self._mirror_queue.get_nowait()
+                    n = min(frames, len(chunk))
+                    outdata[:n] = chunk[:n]
+                except queue.Empty:
+                    pass
+            self._mirror = sd.OutputStream(device=None if device < 0 else device, samplerate=self.sample_rate, channels=2, blocksize=self.block_size, dtype="float32", callback=callback)
+            self._mirror.start()
+        except Exception as exc:
+            print(f"Master 2: {exc}")
+            self._mirror = None
+
+    def _mirror_audio(self, mix):
+        if self._mirror is not None:
+            try:
+                self._mirror_queue.put_nowait(mix.copy())
+            except queue.Full:
+                pass
+
     def stop(self):
         self._stop_event.set()
         if self._thread.is_alive():
             self._thread.join(timeout=1.0)
+        if self._mirror is not None:
+            self._mirror.close()
 
 
 # -------------------------------------------------------------
@@ -850,6 +899,7 @@ class MultiDeckAudioEngine:
         self.player_principal = AudioPlayerDeck("Principal", deck_num=1, signal_bridge=self.signal_bridge)
         self.player_sintonias = AudioPlayerDeck("Sintonías", deck_num=2, signal_bridge=self.signal_bridge)
         self.player_auxiliar = AudioPlayerDeck("Auxiliar", deck_num=3, signal_bridge=self.signal_bridge)
+        self.player_hora = AudioPlayerDeck("Hora", deck_num=4)
 
         self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, 4)}
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, 4)}
@@ -904,6 +954,7 @@ class MultiDeckAudioEngine:
         self.player_principal.stop()
         self.player_sintonias.stop()
         self.player_auxiliar.stop()
+        self.player_hora.stop()
         for m in self.mic_streams.values():
             m.stop()
         for l in self.line_streams.values():
@@ -969,6 +1020,8 @@ class ConfigManager:
             "audio": {
                 "principal_device_id": audio_config.principal_device_id,
                 "monitor_device_id": audio_config.monitor_device_id,
+                "master2_device_id": audio_config.master2_device_id,
+                "monitor2_device_id": audio_config.monitor2_device_id,
                 "principal_volume": audio_config.principal_volume,
                 "sintonias_volume": audio_config.sintonias_volume,
                 "auxiliar_volume": audio_config.auxiliar_volume,
@@ -1080,6 +1133,8 @@ class ConfigManager:
         audio = data.get("audio", {})
         audio_config.principal_device_id = audio.get("principal_device_id", -1)
         audio_config.monitor_device_id = audio.get("monitor_device_id", -1)
+        audio_config.master2_device_id = audio.get("master2_device_id", -2)
+        audio_config.monitor2_device_id = audio.get("monitor2_device_id", -2)
         audio_config.principal_volume = int(audio.get("principal_volume", 100))
         audio_config.sintonias_volume = int(audio.get("sintonias_volume", 100))
         audio_config.auxiliar_volume = int(audio.get("auxiliar_volume", 100))
@@ -1317,6 +1372,15 @@ class AudioSettingsDialog(QDialog):
         l_out.addRow(QLabel("<b>Dispositivos de Audio:</b>"))
         l_out.addRow("Dispositivo Principal:", self.combo_principal)
         l_out.addRow("Dispositivo Monitor:", self.combo_monitor)
+        for attr, label in (("master2_device_id", "Master 2"), ("monitor2_device_id", "Monitor 2")):
+            combo = QComboBox()
+            combo.setAccessibleName(label)
+            combo.addItem("Desactivado", -2)
+            for dev_id, dev_name in out_devs:
+                combo.addItem(dev_name, dev_id)
+            combo.setCurrentIndex(max(0, combo.findData(getattr(audio_config, attr))))
+            setattr(self, "combo_" + attr, combo)
+            l_out.addRow(label + ":", combo)
         l_out.addRow(QLabel("<hr><b>Niveles de Reproductores:</b>"))
         l_out.addRow("Volumen Emisión Principal (%):", self.slider_vol_principal)
         l_out.addRow("Volumen Sintonías (%):", self.slider_vol_sintonias)
@@ -1707,6 +1771,8 @@ class AudioSettingsDialog(QDialog):
         audio_config.principal_device_id = new_principal_dev
         audio_config.monitor_device_id = self.combo_monitor.currentData() if self.combo_monitor.currentData() is not None else -1
 
+        audio_config.master2_device_id = self.combo_master2_device_id.currentData()
+        audio_config.monitor2_device_id = self.combo_monitor2_device_id.currentData()
         audio_config.principal_volume = self.slider_vol_principal.value()
         audio_config.sintonias_volume = self.slider_vol_sintonias.value()
         audio_config.auxiliar_volume = self.slider_vol_auxiliar.value()
@@ -1935,6 +2001,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._duration_thread = threading.Thread(target=self._duration_worker_loop, daemon=True)
         self._duration_thread.start()
 
+        self._silence_timer = QTimer(self)
+        self._silence_timer.setSingleShot(True)
+        self._silence_timer.timeout.connect(lambda: self._on_deck_track_finished(1))
         self._playing_row = -1
         self._playing_start_dt = None
         self._playing_duration_sec = 0.0
@@ -2111,6 +2180,8 @@ class RadioAutomationMainWindow(QMainWindow):
     def _get_cached_duration(self, file_path: str, sync: bool = True) -> float:
         if not file_path:
             return 0.0
+        if file_path.startswith("[SILENCIO: ") and file_path.endswith("]"):
+            return float(file_path[11:-1])
         if file_path in self._duration_cache:
             return self._duration_cache[file_path]
         if file_path.startswith("[") or file_path.startswith(RANDOM_PREFIX) or os.path.isdir(file_path) or file_path.lower().endswith(".rot"):
@@ -2239,13 +2310,12 @@ class RadioAutomationMainWindow(QMainWindow):
             self._play_deck(1)
 
     def _stop_focused_deck(self):
-        fw = QApplication.focusWidget()
-        if fw is self.deck_auxiliar_list:
-            self._stop_auxiliar()
-        elif fw is self.deck_sintonias_list:
-            self._stop_sintonias()
-        else:
-            self._stop_deck(1)
+        self.relay.stop_stream()
+        self.relay_live = False
+        self._stop_sintonias()
+        self._stop_auxiliar()
+        self.audio_engine.player_hora.stop()
+        self._stop_deck(1)
 
     def _setup_global_actions(self):
         for i in range(1, 4):
@@ -2268,6 +2338,7 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("M", self._toggle_manual_ducking),
                               ("P", self._play_focused_deck),
                               ("S", self._stop_focused_deck),
+                              ("H", self._play_hour_background),
                               ("N", lambda: self._next_track_deck(1)),
                               ("Q", self._queue_marked),
                               ("Shift+Q", self._unqueue_marked)):
@@ -2341,6 +2412,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return track_text, is_random, ""
 
     def _play_deck(self, deck_num, auto_advance: bool = False):
+        self._silence_timer.stop()
         if getattr(self, 'relay_live', False):
             return
         if not auto_advance:
@@ -2364,6 +2436,17 @@ class RadioAutomationMainWindow(QMainWindow):
 
         now = datetime.datetime.now()
         play_time_str = now.strftime("%H:%M:%S")
+
+        if raw_entry.startswith("[SILENCIO: ") and raw_entry.endswith("]"):
+            self.audio_engine.player_principal.stop()
+            duration = int(raw_entry[11:-1])
+            self._playing_row = curr_row
+            self._playing_start_dt = now
+            self._playing_duration_sec = duration
+            self._set_deck_status(1, "Silencio", "En emisión", duration, play_time_str, False)
+            self._silence_timer.start(duration * 1000)
+            self._refresh_playlist_schedule()
+            return
 
         if raw_entry == "[LOCUCIÓN HORARIA]":
             self._playing_row = curr_row
@@ -2454,6 +2537,7 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("No se pudieron reproducir las pistas de la Lista Principal", interrupt=True)
 
     def _stop_deck(self, deck_num):
+        self._silence_timer.stop()
         self._consecutive_auto_failures = 0
         self._pending_scheduled_events.clear()
         self.audio_engine.player_principal.stop()
@@ -2692,6 +2776,14 @@ class RadioAutomationMainWindow(QMainWindow):
             else:
                 accessibility.speak_player("El archivo de rotación está vacío o no contiene rutas válidas", interrupt=True)
 
+    def _play_hour_background(self):
+        now = datetime.datetime.now()
+        path = os.path.join(self.audio_engine.time_announcement_folder, f"h{now.hour:02d}m{now.minute:02d}.mp3")
+        if not os.path.isfile(path):
+            accessibility.speak_player("Locución horaria no encontrada", interrupt=True)
+            return
+        self.audio_engine.player_hora.play_track(path, audio_config.principal_device_id, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+
     def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False):
         now = datetime.datetime.now()
         filename = f"h{now.hour:02d}m{now.minute:02d}.mp3"
@@ -2910,22 +3002,20 @@ class RadioAutomationMainWindow(QMainWindow):
             if not value.lower().startswith(("http://", "https://")):
                 QMessageBox.warning(dialog, "Retransmisión", "Introduzca una URL HTTP o HTTPS.")
                 return
-            if not self.list_tracks.count():
-                QMessageBox.warning(dialog, "Retransmisión", "Añada pistas de respaldo a la Lista Principal.")
-                return
             if self.relay.start_stream(value, audio_config.principal_device_id):
                 self._relay_url = value
                 dialog.accept()
             else:
                 QMessageBox.information(dialog, "Retransmisión", "Ya existe una retransmisión activa.")
         start.clicked.connect(begin)
-        stop.clicked.connect(lambda: (self.relay.stop_stream(), dialog.accept()))
+        stop.clicked.connect(lambda: (self._stop_focused_deck(), dialog.accept()))
         close.clicked.connect(dialog.reject)
         dialog.exec()
 
     def _relay_changed(self, state):
         if state == "live" and not self.relay.stop_event.is_set():
             self.relay_live = True
+            self._silence_timer.stop()
             self.audio_engine.player_principal.stop()
             self.audio_engine.player_sintonias.stop()
             self._set_deck_status(1, "Retransmisión", "En emisión")
@@ -2934,7 +3024,7 @@ class RadioAutomationMainWindow(QMainWindow):
         elif state in ("backup", "stopped"):
             was_live = self.relay_live
             self.relay_live = False
-            if state == "backup" and (was_live or not self.audio_engine.player_principal.is_playing):
+            if state == "backup" and not self.relay.stop_event.is_set() and self.list_tracks.count() and (was_live or (not self.audio_engine.player_principal.is_playing and not self._silence_timer.isActive())):
                 accessibility.speak_player("Retransmisión no disponible, Lista Principal de respaldo", interrupt=True)
                 self._play_deck(1)
             elif state == "stopped":
@@ -2948,6 +3038,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio a la Lista Principal...", self, shortcut=QKeySequence("Ctrl+A"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_files))
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
+        menu_lista.addAction(QAction("Insertar silencio...", self, triggered=self._insert_silence))
         menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada", self, triggered=self._menu_remove_item))
         menu_lista.addAction(QAction("4. Vaciar Lista Principal", self, triggered=self._menu_clear_list))
         menu_lista.addAction(QAction("5. Insertar Pista Aleatoria (Carpeta)...", self, shortcut=QKeySequence("Ctrl+L"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_random_folder))
@@ -2987,6 +3078,28 @@ class RadioAutomationMainWindow(QMainWindow):
                 f"Pista aleatoria agregada desde {os.path.basename(os.path.normpath(folder))}",
                 interrupt=True
             )
+
+    def _insert_silence(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Insertar silencio")
+        layout = QFormLayout(dialog)
+        minutes, seconds = QSpinBox(), QSpinBox()
+        minutes.setRange(0, 1440)
+        seconds.setRange(0, 59)
+        seconds.setValue(10)
+        minutes.setAccessibleName("Minutos")
+        seconds.setAccessibleName("Segundos")
+        layout.addRow("Minutos:", minutes)
+        layout.addRow("Segundos:", seconds)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addRow(buttons)
+        if dialog.exec() == QDialog.Accepted:
+            duration = minutes.value() * 60 + seconds.value()
+            if duration > 0:
+                self.list_tracks.add_track_path(f"[SILENCIO: {duration}]", insert_row=self.list_tracks.currentRow() + 1)
+                self._refresh_playlist_schedule()
 
     def _menu_insert_time_announcement(self):
         row = self.list_tracks.currentRow()
