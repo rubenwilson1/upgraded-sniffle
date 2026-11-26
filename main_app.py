@@ -764,7 +764,10 @@ class BroadcastMasterBus:
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
                 blocks = (wet if key == "both" else {**wet, **variants[key]}) if audio_config.output_processed[name] else dry
                 try:
-                    self._output(name, mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor")))
+                    output = mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor"))
+                    if self.vst_enabled and audio_config.output_processed[name] and key == "both" and all(audio_config.output_routes[name].values()) and not name.startswith("monitor"):
+                        output = mix
+                    self._output(name, output)
                 except Exception as exc:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
@@ -1118,9 +1121,11 @@ class MultiDeckAudioEngine:
                 if self.master_bus._stop_event.is_set():
                     self.master_bus.vst_chain.close()
                     return
-                self.master_bus.vst_enabled = bool(settings.get("enabled"))
+                self.master_bus.vst_enabled = bool(settings.get("enabled")) and self.master_bus.vst_chain.has_active()
                 for path, error in errors:
                     print(f"VST {path}: {error}")
+                if settings.get("enabled"):
+                    accessibility.speak_player("VST: " + ("procesamiento activo" if self.master_bus.vst_enabled else "ningún plugin activo") + (". " + "; ".join(os.path.basename(p) + ": " + e for p,e in errors) if errors else ""), interrupt=True)
         threading.Thread(target=worker, daemon=True).start()
 
     def stop_principal(self):
@@ -2228,7 +2233,7 @@ class AudioSettingsDialog(QDialog):
         self.vst64.setChecked(self.engine.vst_settings.get("bridge64", True))
         form.addRow(self.vst32)
         form.addRow(self.vst64)
-        status = QLabel("Procesamiento experimental de emisión y grabación. Requiere los ejecutables VSTBridge junto al programa. No afecta a las salidas físicas.")
+        status = QLabel("Procesamiento experimental de emisión y grabación. Requiere los ejecutables VSTBridge junto al programa. También afecta a los masters procesados con todas las entradas y efectos incluidos.")
         status.setWordWrap(True)
         form.addRow(status)
         tabs.addTab(bridge, "Puente VST")
@@ -2699,9 +2704,6 @@ class RadioAutomationMainWindow(QMainWindow):
         self.deck_auxiliar_list.deck_title = "Auxiliar"
 
         h_ctrls3 = QHBoxLayout()
-        btn_load_aux = QPushButton("Añadir pistas al Auxiliar")
-        btn_load_aux.clicked.connect(self._load_auxiliar_files)
-        h_ctrls3.addWidget(btn_load_aux)
         btn_play_aux = QPushButton("Reproducir selección")
         btn_stop3 = QPushButton("⏹ Stop")
         for b in (btn_play_aux, btn_stop3):
@@ -2920,6 +2922,9 @@ class RadioAutomationMainWindow(QMainWindow):
             self._play_deck(1)
 
     def _stop_focused_deck(self):
+        if self.deck_auxiliar_list.hasFocus():
+            self._stop_auxiliar()
+            return
         self.relay.stop_stream()
         self.relay_live = False
         self._stop_sintonias()
@@ -3412,6 +3417,9 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player(f"{old_count - len(queue)} pistas retiradas de la cola de {name}", interrupt=True)
 
     def _menu_remove_item(self):
+        if self.deck_auxiliar_list.hasFocus():
+            self._remove_auxiliar_track()
+            return
         row = self.list_tracks.currentRow()
         if row >= 0:
             item = self.list_tracks.takeItem(row)
@@ -3889,9 +3897,16 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools.addAction(QAction("Servidores Integrados y Oyentes...", self, triggered=lambda: IntegratedServerDialog(encoder_manager, self).exec()))
 
     def _menu_add_random_folder(self):
+        auxiliary = self.deck_auxiliar_list.hasFocus()
         folder = QFileDialog.getExistingDirectory(self, "Seleccionar Carpeta para Pista Aleatoria")
         if folder:
             entry = f"{RANDOM_PREFIX}{folder}"
+            if auxiliary:
+                w = self.deck_auxiliar_list
+                entries = [(w.item(i).data(Qt.UserRole), w.item(i).text()) for i in range(w.count())]
+                entries.insert(w.currentRow()+1, (entry, format_track_display(entry)))
+                w.set_tracks(entries)
+                return
             row = self.list_tracks.currentRow()
             if row >= 0:
                 self.list_tracks.add_track_path(entry, insert_row=row + 1)
@@ -3939,6 +3954,9 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player("Locución horaria insertada en la Lista Principal", interrupt=True)
 
     def _menu_clear_list(self):
+        if self.deck_auxiliar_list.hasFocus():
+            self.deck_auxiliar_list.clear()
+            return
         self.list_tracks.clear()
         self.deck_principal_list.set_tracks([])
         self._playing_row = -1
