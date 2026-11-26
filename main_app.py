@@ -10,6 +10,10 @@ import wave
 import uuid
 import urllib.request
 import webbrowser
+import hashlib
+import tempfile
+import subprocess
+import shutil
 from collections import deque
 
 import numpy as np
@@ -1907,6 +1911,7 @@ class _DurationProbeBridge(QObject):
 # -------------------------------------------------------------
 class RadioAutomationMainWindow(QMainWindow):
     update_result = Signal(object)
+    update_downloaded = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -1940,6 +1945,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self._create_menu_bar()
         self.update_result.connect(self._show_update_result)
+        self.update_downloaded.connect(self._finish_update_download)
         QTimer.singleShot(4000, lambda: self._check_updates(False))
 
         central_widget = QWidget()
@@ -2807,24 +2813,77 @@ class RadioAutomationMainWindow(QMainWindow):
                     release = json.load(response)
                 latest = release["tag_name"].lstrip("v")
                 newer = tuple(map(int, latest.split("."))) > tuple(map(int, current.split(".")))
-                self.update_result.emit((manual, newer, latest, None))
+                self.update_result.emit((manual, newer, latest, None, release.get("assets", [])))
             except Exception as exc:
-                self.update_result.emit((manual, False, "", str(exc)))
+                self.update_result.emit((manual, False, "", str(exc), []))
         threading.Thread(target=worker, daemon=True).start()
 
     def _show_update_result(self, result):
         self._checking_updates = False
-        manual, newer, latest, error = result
+        manual, newer, latest, error, assets = result
         if error:
             if manual:
                 QMessageBox.warning(self, "Actualizaciones", error)
             return
         if newer:
-            answer = QMessageBox.question(self, "Actualización disponible", f"Versión {latest} disponible. ¿Abrir la página de descarga? Instale la actualización cuando no esté en emisión.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            answer = QMessageBox.question(self, "Actualización disponible", f"Versión {latest} disponible. ¿Descargar la actualización? No se instalará hasta que usted lo confirme.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if answer == QMessageBox.Yes:
-                webbrowser.open("https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/latest")
+                self._download_update(assets)
         elif manual:
             QMessageBox.information(self, "Actualizaciones", "No hay una versión más reciente.")
+
+    def _download_update(self, assets):
+        if getattr(self, "_downloading_update", False):
+            return
+        asset = next((x for x in assets if x.get("name") == "ServiciosRadioBroadcaster_Setup.exe"), None)
+        if not asset or not asset.get("digest", "").startswith("sha256:"):
+            QMessageBox.warning(self, "Actualizaciones", "No hay un instalador con suma SHA-256 verificable.")
+            return
+        self._downloading_update = True
+        accessibility.speak_player("Descargando actualización", interrupt=True)
+        def worker():
+            folder = None
+            try:
+                url = asset["browser_download_url"]
+                if not url.startswith("https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/"):
+                    raise ValueError("Origen de descarga inválido")
+                folder = tempfile.mkdtemp(prefix="RadioBroadcasterUpdate-")
+                path = os.path.join(folder, "ServiciosRadioBroadcaster_Setup.exe")
+                digest = hashlib.sha256()
+                with urllib.request.urlopen(url, timeout=30) as response, open(path, "wb") as out:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                        out.write(chunk)
+                if digest.hexdigest() != asset["digest"][7:].lower():
+                    raise ValueError("La suma SHA-256 no coincide")
+                self.update_downloaded.emit((path, None))
+            except Exception as exc:
+                if folder:
+                    shutil.rmtree(folder, ignore_errors=True)
+                self.update_downloaded.emit((None, str(exc)))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_update_download(self, result):
+        self._downloading_update = False
+        path, error = result
+        if error:
+            QMessageBox.warning(self, "Error de actualización", error)
+            return
+        answer = QMessageBox.question(self, "Instalador descargado", "La descarga está verificada. Instalar cerrará el programa e interrumpirá la emisión. ¿Desea instalar ahora?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+            return
+        try:
+            ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
+            if os.path.isfile(CONFIG_JSON_PATH):
+                shutil.copy2(CONFIG_JSON_PATH, CONFIG_JSON_PATH + ".preupdate.bak")
+            subprocess.Popen([path, "/DIR=" + BASE_DIR, "/NOCLOSEAPPLICATIONS"], cwd=os.path.dirname(path))
+            self.close()
+        except Exception as exc:
+            QMessageBox.warning(self, "Error de instalación", str(exc))
 
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
