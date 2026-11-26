@@ -79,6 +79,7 @@ class PersistentURLStreamManager:
                 if (not waiting and not self.ready.wait(5)) or self.stop_event.is_set():
                     raise RuntimeError("Retransmisión cancelada")
                 with (nullcontext(None) if device == -2 else sd.OutputStream(device=device if device >= 0 else None, samplerate=44100, channels=2, dtype="float32")) as output:
+                    tick = time.monotonic()
                     while not self.stop_event.is_set():
                         data = initial.pop(0) if initial else blocks.get(timeout=5)
                         audio = np.frombuffer(data, dtype="<f4").reshape(-1, 2).copy()
@@ -87,23 +88,34 @@ class PersistentURLStreamManager:
                                 self.stop_event.set()
                                 break
                             if not self.connection_detector.process_chunk(audio):
-                                self.stop_event.wait(len(audio)/44100)
+                                tick += len(audio)/44100
+                                self.stop_event.wait(max(0, tick-time.monotonic()))
                                 continue
                             waiting = False
                             self.ready.clear()
                             self.state_callback("live")
                             if not self.ready.wait(5):
                                 raise RuntimeError("Conexión cancelada")
+                            tick = time.monotonic()
                             continue
                         detector = self.detector
                         if detector and detector.process_chunk(audio) and self.tone_callback:
                             self.tone_callback()
                         if not self.local_break.is_set():
-                            self.bus.submit_audio("relay", audio, 44100)
+                            if device == -2 and hasattr(self.bus, "source_buffer_frames"):
+                                while self.bus.source_buffer_frames("relay") >= 13230 and not self.stop_event.is_set() and not self.local_break.is_set():
+                                    self.stop_event.wait(.01)
+                            if not self.stop_event.is_set() and not self.local_break.is_set():
+                                self.bus.submit_audio("relay", audio, 44100)
                         if output is not None and not self.local_break.is_set():
                             output.write(audio)
+                        elif device != -2 or self.local_break.is_set() or not hasattr(self.bus, "source_buffer_frames"):
+                            tick += len(audio) / 44100
+                            if tick < time.monotonic() - .2:
+                                tick = time.monotonic()
+                            self.stop_event.wait(max(0, tick-time.monotonic()))
                         else:
-                            self.stop_event.wait(len(audio) / 44100)
+                            tick = time.monotonic()
             except Exception:
                 pass
             finally:
