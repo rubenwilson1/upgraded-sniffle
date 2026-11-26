@@ -1905,7 +1905,7 @@ class RadioAutomationMainWindow(QMainWindow):
         group_principal.customContextMenuRequested.connect(self._show_deck_context_menu)
         l_p = QVBoxLayout(group_principal)
         self.deck_principal_list = DeckListWidget("Reproductor Principal")
-        self.deck_principal_list.activated_key.connect(lambda: self._play_deck(1))
+        self.deck_principal_list.activated_key.connect(self._play_principal_selection)
         l_p.addWidget(self.deck_principal_list)
 
         h_ctrls1 = QHBoxLayout()
@@ -1915,7 +1915,7 @@ class RadioAutomationMainWindow(QMainWindow):
         for b in (btn_play1, btn_stop1, btn_next1):
             b.setFocusPolicy(Qt.NoFocus)
 
-        btn_play1.clicked.connect(lambda: self._play_deck(1))
+        btn_play1.clicked.connect(self._play_principal_selection)
         btn_stop1.clicked.connect(lambda: self._stop_deck(1))
         btn_next1.clicked.connect(lambda: self._next_track_deck(1))
         h_ctrls1.addWidget(btn_play1)
@@ -2066,6 +2066,8 @@ class RadioAutomationMainWindow(QMainWindow):
     def _refresh_playlist_schedule(self):
         count = self.list_tracks.count()
         if count == 0:
+            self.deck_principal_list.set_tracks([])
+            self.deck_auxiliar_list.set_tracks([])
             return
 
         now = datetime.datetime.now()
@@ -2100,6 +2102,16 @@ class RadioAutomationMainWindow(QMainWindow):
             t_cursor = t_cursor + datetime.timedelta(seconds=dur_sec)
             if t_cursor < now:
                 t_cursor = now
+
+        entries = [(self.list_tracks.get_item_path(self.list_tracks.item(i)), self.list_tracks.item(i).text()) for i in range(count)]
+        self.deck_principal_list.set_tracks(entries)
+        self.deck_auxiliar_list.set_tracks(entries)
+
+    def _play_principal_selection(self):
+        row = self.deck_principal_list.currentRow()
+        if row >= 0:
+            self.list_tracks.setCurrentRow(row)
+        self._play_deck(1)
 
     def _set_deck_status(
         self,
@@ -2152,6 +2164,26 @@ class RadioAutomationMainWindow(QMainWindow):
         menu.addAction("Iniciar / Detener Grabación (R)", self._toggle_recording)
         menu.exec(self.sender().mapToGlobal(pos) if self.sender() else self.mapToGlobal(pos))
 
+    def _play_focused_deck(self):
+        fw = QApplication.focusWidget()
+        if fw is self.deck_auxiliar_list:
+            self._play_auxiliar_selection()
+        elif fw is self.deck_sintonias_list:
+            self._play_sintonias()
+        elif fw is self.deck_principal_list:
+            self._play_principal_selection()
+        else:
+            self._play_deck(1)
+
+    def _stop_focused_deck(self):
+        fw = QApplication.focusWidget()
+        if fw is self.deck_auxiliar_list:
+            self._stop_auxiliar()
+        elif fw is self.deck_sintonias_list:
+            self._stop_sintonias()
+        else:
+            self._stop_deck(1)
+
     def _setup_global_actions(self):
         for i in range(1, 4):
             sc_m = QShortcut(QKeySequence(f"Ctrl+Shift+{i}"), self)
@@ -2170,8 +2202,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._shortcuts.append(sc_f3)
 
         for key, callback in (("R", self._toggle_recording),
-                              ("P", lambda: self._play_deck(1)),
-                              ("S", lambda: self._stop_deck(1)),
+                              ("P", self._play_focused_deck),
+                              ("S", self._stop_focused_deck),
                               ("N", lambda: self._next_track_deck(1)),
                               ("Q", self._menu_add_files),
                               ("Shift+Q", self._menu_remove_item)):
@@ -2370,8 +2402,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self._play_deck(deck_num, auto_advance=auto_advance)
 
     def _load_sintonias_file(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Cargar audio en Sintonías", "", "Audio (*.mp3 *.wav *.ogg *.flac)")
-        if f:
+        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio (*.mp3 *.wav *.ogg *.flac)")
+        if files:
+            entries = [(f, format_track_display(f) + " | " + format_duration(self._get_cached_duration(f, sync=True))) for f in files]
+            self.deck_sintonias_list.set_tracks(entries)
+            f = self.deck_sintonias_list.currentItem().data(Qt.UserRole)
             self.current_sintonias_file = f
             filename = format_track_display(f)
             dur_sec = self._get_cached_duration(f, sync=True)
@@ -2383,6 +2418,9 @@ class RadioAutomationMainWindow(QMainWindow):
             )
 
     def _play_sintonias(self):
+        item = self.deck_sintonias_list.currentItem()
+        if item is not None:
+            self.current_sintonias_file = item.data(Qt.UserRole)
         if not self.current_sintonias_file or not os.path.exists(self.current_sintonias_file):
             accessibility.speak_player("No hay audio cargado en el reproductor de Sintonías", interrupt=True)
             return
@@ -2421,7 +2459,7 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player("Detenido - Reproductor Sintonías", interrupt=True)
 
     def _play_auxiliar_selection(self):
-        selected = self.list_tracks.currentItem()
+        selected = self.deck_auxiliar_list.currentItem()
         if not selected:
             accessibility.speak_player("No hay ninguna pista seleccionada en la Lista Principal para el reproductor Auxiliar", interrupt=True)
             return
@@ -2704,6 +2742,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _menu_clear_list(self):
         self.list_tracks.clear()
+        self.deck_principal_list.set_tracks([])
+        self.deck_auxiliar_list.set_tracks([])
         self._playing_row = -1
         self._playing_start_dt = None
         self._playing_duration_sec = 0.0

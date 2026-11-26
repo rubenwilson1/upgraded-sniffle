@@ -269,34 +269,42 @@ class AudioPlayerDeck:
 
 
 class DeckListWidget(QListWidget):
-    """Reproductor visual en formato de lista accesible para lectores y accessible_output2."""
-
+    """Lista navegable con identidad accesible estable y estado independiente."""
     activated_key = Signal()
 
     def __init__(self, deck_title: str, parent=None):
         super().__init__(parent)
         self.deck_title = deck_title
-        self._spoken_message = f"Detenido - {deck_title}"
-
+        self._spoken_message = ""
         self.setFocusPolicy(Qt.StrongFocus)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setWordWrap(False)
-        self.setMinimumHeight(36)
-        self.setMaximumHeight(44)
+        self.setMinimumHeight(72)
         self.setAccessibleName(deck_title)
-
-        item = QListWidgetItem(f"Detenido | {deck_title}")
-        self.addItem(item)
-        self.setCurrentRow(0)
-
         self._speak_timer = QTimer(self)
         self._speak_timer.setSingleShot(True)
         self._speak_timer.setInterval(60)
         self._speak_timer.timeout.connect(self._speak_if_focused)
 
-    def keyboardSearch(self, search: str):
+    def set_tracks(self, entries):
+        entries = list(entries)
+        old = [(self.item(i).data(Qt.UserRole), self.item(i).text()) for i in range(self.count())]
+        if old == entries:
+            return
+        row = self.currentRow()
+        if [x[0] for x in old] == [x[0] for x in entries]:
+            for i, (_, label) in enumerate(entries):
+                if self.item(i).text() != label:
+                    self.item(i).setText(label)
+            return
+        self.clear()
+        for path, label in entries:
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, path)
+            self.addItem(item)
+        if entries:
+            self.setCurrentRow(max(0, min(row, len(entries)-1)))
+
+    def keyboardSearch(self, search):
         pass
 
     def keyPressEvent(self, event):
@@ -304,64 +312,24 @@ class DeckListWidget(QListWidget):
             self.activated_key.emit()
             event.accept()
             return
-        if event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right):
-            if accessibility is not None:
-                accessibility.speak_player(self._spoken_message, interrupt=True)
-            event.accept()
-            return
         super().keyPressEvent(event)
-
-    def set_status(
-        self,
-        track_or_status: str,
-        state_label: str = "",
-        duration_sec: float = 0.0,
-        play_time_str: str = "",
-        is_random: bool = False
-    ):
-        clean_name = format_track_display(track_or_status)
-
-        if clean_name == "Detenido" or not state_label:
-            display_text = f"Detenido | {self.deck_title}"
-            spoken = f"Detenido - {self.deck_title}"
-        else:
-            dur_str = format_duration(duration_sec)
-            kind_label = "Pista aleatoria" if is_random else "Pista"
-            parts_vis = [clean_name, dur_str]
-            parts_spk = [clean_name, f"duración {dur_str}"]
-            if play_time_str:
-                parts_vis.append(f"Hora: {play_time_str}")
-                parts_spk.append(f"hora {play_time_str}")
-            parts_vis.append(kind_label)
-            parts_spk.append(kind_label)
-
-            display_text = f"{' | '.join(parts_vis)} ({state_label})"
-            spoken = f"{', '.join(parts_spk)}, {state_label} en {self.deck_title}"
-
-        self._spoken_message = spoken
-        item = self.item(0)
-        if item is None:
-            item = QListWidgetItem(display_text)
-            self.addItem(item)
-        elif item.text() != display_text:
-            item.setText(display_text)
-
-        self.setCurrentRow(0)
-        self.setAccessibleName(f"{self.deck_title}: {spoken}")
-
-        # Si el widget tiene el foco actualmente, forzar la verbalización inmediata del nuevo estado
-        if self.hasFocus():
+        if event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right,
+                           Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown):
             self._speak_timer.start()
 
+    def set_status(self, track_or_status, state_label="", duration_sec=0.0,
+                   play_time_str="", is_random=False):
+        self._spoken_message = f"{track_or_status}, {state_label}".strip(", ")
+        # No reemplazar las pistas ni el nombre accesible al cambiar de estado.
+
     def _speak_if_focused(self):
-        fw = QApplication.focusWidget()
-        if accessibility is not None and (
-            self.hasFocus() or self.viewport().hasFocus() or fw is self
-        ):
-            accessibility.speak_player(self._spoken_message, interrupt=True)
+        if accessibility is not None and (self.hasFocus() or self.viewport().hasFocus()):
+            item = self.currentItem()
+            msg = item.text().replace(" | ", ", ") if item else "Sin pistas"
+            accessibility.speak_player(f"{self.deck_title}, {msg}", interrupt=True)
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
-        if self.count() > 0:
+        if self.count() and self.currentRow() < 0:
             self.setCurrentRow(0)
         self._speak_timer.start()
