@@ -1597,23 +1597,29 @@ class AudioSettingsDialog(QDialog):
         self.chk_emision_dsp = QCheckBox("Aplicar Procesador DSP a la Emisión (todos los reproductores)")
         self.chk_emision_dsp.setChecked(getattr(audio_config, 'emision_use_dsp', True))
 
-        l_out.addRow(QLabel("<b>Dispositivos de Audio:</b>"))
-        l_out.addRow("Dispositivo Principal:", self.combo_principal)
-        l_out.addRow("Dispositivo Monitor:", self.combo_monitor)
         for attr, label in (("master2_device_id", "Master 2"), ("monitor2_device_id", "Monitor 2")):
             combo = QComboBox()
-            combo.setAccessibleName(label)
-            combo.addItem("Desactivado", -2)
+            combo.addItem("Sin dispositivo", -2)
             for dev_id, dev_name in out_devs:
                 combo.addItem(dev_name, dev_id)
             combo.setCurrentIndex(max(0, combo.findData(getattr(audio_config, attr))))
             setattr(self, "combo_" + attr, combo)
-            l_out.addRow(label + ":", combo)
-        for name, label in (("principal", "Master 1"), ("master2", "Master 2"), ("monitor", "Monitor 1"), ("monitor2", "Monitor 2")):
+        for name, label, combo in (
+            ("principal", "Master 1", self.combo_principal),
+            ("master2", "Master 2", self.combo_master2_device_id),
+            ("monitor", "Monitor 1", self.combo_monitor),
+            ("monitor2", "Monitor 2", self.combo_monitor2_device_id),
+        ):
+            group = QGroupBox(label)
+            form = QFormLayout(group)
             chk = QCheckBox("Activar " + label)
+            chk.setAccessibleName("Activar " + label)
             chk.setChecked(getattr(audio_config, name + "_enabled"))
             setattr(self, "chk_output_" + name, chk)
-            l_out.addRow(chk)
+            combo.setAccessibleName("Dispositivo de audio de " + label)
+            form.addRow(chk)
+            form.addRow("Dispositivo:", combo)
+            l_out.addRow(group)
         l_out.addRow(QLabel("<hr><b>Niveles de Reproductores:</b>"))
         l_out.addRow("Volumen Emisión Principal (%):", self.slider_vol_principal)
         l_out.addRow("Volumen Sintonías (%):", self.slider_vol_sintonias)
@@ -2103,7 +2109,7 @@ class AudioSettingsDialog(QDialog):
             setattr(self, "fade_fields" if title == "Fundidos" else "intro_fields", fields)
             self.tabs.addTab(tab, title)
 
-        self._section_tab(tab_outputs, l_out, [(0, "Dispositivos"), (l_out.rowCount()-5, "Niveles de reproductores")])
+        self._section_tab(tab_outputs, l_out, [(0, "Master 1"), (1, "Master 2"), (2, "Monitor 1"), (3, "Monitor 2"), (4, "Niveles de reproductores")])
         self._section_tab(tab_dsp, l_dsp, [(0, "Ecualización"), (5, "Compresión y AGC")])
         self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "División de archivos")])
         self.tabs.setAccessibleName("Categorías de configuración")
