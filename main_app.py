@@ -2183,8 +2183,9 @@ class AudioSettingsDialog(QDialog):
                     f.seek(60)
                     offset = struct.unpack("<I", f.read(4))[0]
                     f.seek(offset)
-                    if f.read(4) != b"PE\x00\x00":
-                        raise ValueError("Cabecera PE inválida")
+                    signature = f.read(4)
+                    if signature != bytes((80, 69, 0, 0)):
+                        raise ValueError(f"Cabecera PE inválida: desplazamiento {offset}, firma {signature.hex()}")
                     machine = struct.unpack("<H", f.read(2))[0]
                 bits = {0x14c: 32, 0x8664: 64}.get(machine)
                 if bits is None:
@@ -2692,8 +2693,15 @@ class RadioAutomationMainWindow(QMainWindow):
         self.deck_auxiliar_list.setAccessibleDescription("Lista de pistas del reproductor Auxiliar, sin cola")
         self.deck_auxiliar_list.activated_key.connect(self._play_auxiliar_selection)
         l_a.addWidget(self.deck_auxiliar_list)
+        self.deck_auxiliar_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.deck_auxiliar_list.customContextMenuRequested.connect(self._auxiliar_menu)
+        self.deck_auxiliar_list.setAccessibleName("Lista Auxiliar")
+        self.deck_auxiliar_list.deck_title = "Lista Auxiliar"
 
         h_ctrls3 = QHBoxLayout()
+        btn_load_aux = QPushButton("Añadir pistas al Auxiliar")
+        btn_load_aux.clicked.connect(self._load_auxiliar_files)
+        h_ctrls3.addWidget(btn_load_aux)
         btn_play_aux = QPushButton("Reproducir selección")
         btn_stop3 = QPushButton("⏹ Stop")
         for b in (btn_play_aux, btn_stop3):
@@ -2805,7 +2813,6 @@ class RadioAutomationMainWindow(QMainWindow):
         count = self.list_tracks.count()
         if count == 0:
             self.deck_principal_list.set_tracks([])
-            self.deck_auxiliar_list.set_tracks([])
             return
 
         now = datetime.datetime.now()
@@ -2843,7 +2850,6 @@ class RadioAutomationMainWindow(QMainWindow):
 
         entries = [(self.list_tracks.get_item_path(self.list_tracks.item(i)), self.list_tracks.item(i).text()) for i in range(count)]
         self.deck_principal_list.set_tracks(entries)
-        self.deck_auxiliar_list.set_tracks(entries)
 
     def _play_principal_selection(self):
         row = self.deck_principal_list.currentRow()
@@ -3280,6 +3286,28 @@ class RadioAutomationMainWindow(QMainWindow):
         self.audio_engine.player_sintonias.stop()
         self._set_deck_status(2, "Detenido")
         accessibility.speak_player("Detenido - Reproductor Sintonías", interrupt=True)
+
+    def _auxiliar_menu(self, pos):
+        menu = QMenu(self)
+        menu.addAction("Añadir pistas al Auxiliar", self._load_auxiliar_files)
+        menu.addAction("Quitar pista seleccionada", self._remove_auxiliar_track)
+        menu.addAction("Vaciar lista Auxiliar", self.deck_auxiliar_list.clear)
+        menu.exec(self.deck_auxiliar_list.mapToGlobal(pos))
+
+    def _remove_auxiliar_track(self):
+        row = self.deck_auxiliar_list.currentRow()
+        if row >= 0:
+            self.deck_auxiliar_list.takeItem(row)
+
+    def _load_auxiliar_files(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Añadir pistas al Auxiliar", "", "Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.wma *.opus)")
+        if not files:
+            return
+        w = self.deck_auxiliar_list
+        entries = [(w.item(i).data(Qt.UserRole), w.item(i).text()) for i in range(w.count())]
+        entries.extend((path, format_track_display(path)) for path in files)
+        w.set_tracks(entries)
+        w.setFocus()
 
     def _play_auxiliar_selection(self):
         selected = self.deck_auxiliar_list.currentItem()
@@ -3913,13 +3941,15 @@ class RadioAutomationMainWindow(QMainWindow):
     def _menu_clear_list(self):
         self.list_tracks.clear()
         self.deck_principal_list.set_tracks([])
-        self.deck_auxiliar_list.set_tracks([])
         self._playing_row = -1
         self._playing_start_dt = None
         self._playing_duration_sec = 0.0
         accessibility.speak_player("Lista Principal vaciada", interrupt=True)
 
     def _menu_add_files(self):
+        if self.deck_auxiliar_list.hasFocus():
+            self._load_auxiliar_files()
+            return
         files, _ = QFileDialog.getOpenFileNames(
             self, "Añadir Archivos de Audio a la Lista Principal", "",
             "Archivos de Audio (*.mp3 *.wav *.aac *.flac *.ogg *.rot);;Todos los archivos (*.*)"
