@@ -1,10 +1,83 @@
+import subprocess
+import threading
+import time
+import queue
+import numpy as np
+import sounddevice as sd
+
 class PersistentURLStreamManager:
-    def __init__(self):
-        self.active_streams = {}
+    def __init__(self, bus, state_callback):
+        self.bus = bus
+        self.state_callback = state_callback
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.process = None
+        self.ready = threading.Event()
 
-    def start_stream(self, stream_id: str, url: str, buffer_size: int = 5):
-        self.active_streams[stream_id] = {"url": url, "buffer": buffer_size, "running": True}
+    def start_stream(self, url, device):
+        if self.thread and self.thread.is_alive():
+            return False
+        self.stop_event.clear()
+        self.thread = threading.Thread(target=self._run, args=(url, device), daemon=True)
+        self.thread.start()
+        return True
 
-    def stop_stream(self, stream_id: str):
-        if stream_id in self.active_streams:
-            self.active_streams[stream_id]["running"] = False
+    def stop_stream(self):
+        self.stop_event.set()
+        self.ready.set()
+        if self.process:
+            try:
+                self.process.kill()
+            except OSError:
+                pass
+
+    def _run(self, url, device):
+        while not self.stop_event.is_set():
+            self.state_callback("backup")
+            proc = None
+            try:
+                proc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "error", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                self.process = proc
+                blocks = queue.Queue(maxsize=30)
+                def reader(p=proc, q=blocks):
+                    while not self.stop_event.is_set():
+                        data = p.stdout.read(35280)
+                        if len(data) != 35280:
+                            break
+                        while not self.stop_event.is_set() and p.poll() is None:
+                            try:
+                                q.put(data, timeout=.2)
+                                break
+                            except queue.Full:
+                                pass
+                threading.Thread(target=reader, daemon=True).start()
+                initial = []
+                for _ in range(20):
+                    if self.stop_event.is_set():
+                        break
+                    initial.append(blocks.get(timeout=5))
+                if self.stop_event.is_set():
+                    break
+                self.ready.clear()
+                self.state_callback("live")
+                if not self.ready.wait(5) or self.stop_event.is_set():
+                    raise RuntimeError("Retransmisión cancelada")
+                with sd.OutputStream(device=device if device >= 0 else None, samplerate=44100, channels=2, dtype="float32") as output:
+                    while not self.stop_event.is_set():
+                        data = initial.pop(0) if initial else blocks.get(timeout=5)
+                        audio = np.frombuffer(data, dtype="<f4").reshape(-1, 2).copy()
+                        self.bus.submit_audio("relay", audio, 44100)
+                        output.write(audio)
+            except Exception:
+                pass
+            finally:
+                self.bus.clear_source("relay")
+                if proc:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        pass
+                self.process = None
+            self.stop_event.wait(3)
+        self.state_callback("stopped")

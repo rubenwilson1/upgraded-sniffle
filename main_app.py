@@ -38,6 +38,7 @@ from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont
 
 # Módulos desacoplados
 from accessibility_manager import accessibility
+from stream_manager import PersistentURLStreamManager
 from stream_encoder import encoder_manager, Encoder, EncoderEditDialog
 from server import integrated_server, IntegratedServerDialog
 from local_recorder import LocalRecorder
@@ -1910,6 +1911,7 @@ class _DurationProbeBridge(QObject):
 # 15. VENTANA PRINCIPAL DE EMISIÓN
 # -------------------------------------------------------------
 class RadioAutomationMainWindow(QMainWindow):
+    relay_state = Signal(str)
     update_result = Signal(object)
     update_downloaded = Signal(object)
 
@@ -1943,6 +1945,9 @@ class RadioAutomationMainWindow(QMainWindow):
         saved_playlist = ConfigManager.load(self.audio_engine)
         integrated_server.auto_start_from_encoders(encoder_manager)
 
+        self.relay_live = False
+        self.relay = PersistentURLStreamManager(self.audio_engine.master_bus, self.relay_state.emit)
+        self.relay_state.connect(self._relay_changed)
         self._create_menu_bar()
         self.update_result.connect(self._show_update_result)
         self.update_downloaded.connect(self._finish_update_download)
@@ -2336,6 +2341,8 @@ class RadioAutomationMainWindow(QMainWindow):
         return track_text, is_random, ""
 
     def _play_deck(self, deck_num, auto_advance: bool = False):
+        if getattr(self, 'relay_live', False):
+            return
         if not auto_advance:
             self._consecutive_auto_failures = 0
 
@@ -2885,6 +2892,54 @@ class RadioAutomationMainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "Error de instalación", str(exc))
 
+    def _relay_dialog(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Retransmisión automática")
+        layout = QFormLayout(dialog)
+        url = QLineEdit(getattr(self, "_relay_url", ""))
+        url.setAccessibleName("URL de retransmisión")
+        layout.addRow("URL de retransmisión", url)
+        start = QPushButton("Iniciar retransmisión")
+        stop = QPushButton("Detener retransmisión")
+        close = QPushButton("Cerrar")
+        layout.addRow(start)
+        layout.addRow(stop)
+        layout.addRow(close)
+        def begin():
+            value = url.text().strip()
+            if not value.lower().startswith(("http://", "https://")):
+                QMessageBox.warning(dialog, "Retransmisión", "Introduzca una URL HTTP o HTTPS.")
+                return
+            if not self.list_tracks.count():
+                QMessageBox.warning(dialog, "Retransmisión", "Añada pistas de respaldo a la Lista Principal.")
+                return
+            if self.relay.start_stream(value, audio_config.principal_device_id):
+                self._relay_url = value
+                dialog.accept()
+            else:
+                QMessageBox.information(dialog, "Retransmisión", "Ya existe una retransmisión activa.")
+        start.clicked.connect(begin)
+        stop.clicked.connect(lambda: (self.relay.stop_stream(), dialog.accept()))
+        close.clicked.connect(dialog.reject)
+        dialog.exec()
+
+    def _relay_changed(self, state):
+        if state == "live" and not self.relay.stop_event.is_set():
+            self.relay_live = True
+            self.audio_engine.player_principal.stop()
+            self.audio_engine.player_sintonias.stop()
+            self._set_deck_status(1, "Retransmisión", "En emisión")
+            accessibility.speak_player("Retransmisión recuperada", interrupt=True)
+            self.relay.ready.set()
+        elif state in ("backup", "stopped"):
+            was_live = self.relay_live
+            self.relay_live = False
+            if state == "backup" and (was_live or not self.audio_engine.player_principal.is_playing):
+                accessibility.speak_player("Retransmisión no disponible, Lista Principal de respaldo", interrupt=True)
+                self._play_deck(1)
+            elif state == "stopped":
+                accessibility.speak_player("Retransmisión detenida", interrupt=True)
+
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
         menu_help = menu_bar.addMenu("&Ayuda")
@@ -2901,6 +2956,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
+        menu_tools.addAction(QAction("Retransmisión automática...", self, triggered=self._relay_dialog))
         menu_tools.addAction(QAction("Reproducir Archivo de Rotación (.rot)...", self, triggered=self._play_rot_file))
 
         act_dtmf = QAction("Generador de Tonos DTMF...", self, triggered=self._open_dtmf_generator)
@@ -2969,6 +3025,7 @@ class RadioAutomationMainWindow(QMainWindow):
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
 
     def closeEvent(self, event):
+        self.relay.stop_stream()
         self.clock_timer.stop()
         self._duration_stop.set()
         self._duration_queue.put(None)
