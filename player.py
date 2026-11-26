@@ -218,6 +218,7 @@ class AudioPlayerDeck:
                     vol = (volume_pct / 100.0)
                     chunk = data[pos:pos + block_size] * (duck_factor * vol)
 
+                    flat = chunk.copy()
                     if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False):
                         try:
                             chunk = engine.dsp.process_master(chunk, sample_rate=samplerate)
@@ -239,7 +240,7 @@ class AudioPlayerDeck:
                         if my_token != self._play_token or self.stop_requested.is_set():
                             break
                         if send_to_broadcast and engine and engine.master_bus:
-                            engine.master_bus.submit_audio(self.source_id, chunk, samplerate)
+                            engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
 
                     pos += block_size
 
