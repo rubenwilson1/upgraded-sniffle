@@ -6,6 +6,8 @@ import queue
 import datetime
 import threading
 import traceback
+import wave
+import uuid
 from collections import deque
 
 import numpy as np
@@ -418,45 +420,78 @@ class DTMFGenerator:
 class DTMFGeneratorDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Generador de Tonos DTMF - Radio Broadcaster")
-        self.resize(380, 320)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Haz clic en un tono DTMF para emitirlo:"))
-
-        grid_layout = QGridLayout()
-        keys = [
-            ['1', '2', '3', 'A'],
-            ['4', '5', '6', 'B'],
-            ['7', '8', '9', 'C'],
-            ['*', '0', '#', 'D']
-        ]
-
+        self.setWindowTitle("Generador de Tonos DTMF")
         self.dtmf = DTMFGenerator()
-        for r_idx, row in enumerate(keys):
-            for c_idx, key in enumerate(row):
-                btn = QPushButton(key)
-                btn.setFont(QFont("Arial", 14, QFont.Bold))
-                btn.clicked.connect(lambda checked=False, k=key: self._on_dtmf_clicked(k))
-                grid_layout.addWidget(btn, r_idx, c_idx)
+        layout = QVBoxLayout(self)
+        label = QLabel("Secuencia de tonos DTMF (0-9, A-D, * y #):")
+        self.sequence = QLineEdit()
+        self.sequence.setAccessibleName("Secuencia de tonos DTMF")
+        self.sequence.setMaxLength(128)
+        label.setBuddy(self.sequence)
+        layout.addWidget(label)
+        layout.addWidget(self.sequence)
+        preview = QPushButton("Preescuchar secuencia")
+        preview.clicked.connect(self._preview)
+        layout.addWidget(preview)
+        insert = QPushButton("Insertar en la Lista Principal")
+        insert.clicked.connect(self._insert)
+        layout.addWidget(insert)
+        close = QPushButton("Cerrar")
+        close.clicked.connect(self.reject)
+        layout.addWidget(close)
+        for button in (preview, insert, close):
+            button.setAutoDefault(False)
+        self.sequence.setFocus()
 
-        layout.addLayout(grid_layout)
+    def _audio(self):
+        sequence = self.sequence.text().strip().upper()
+        if not sequence or any(key not in self.dtmf.key_mapping for key in sequence):
+            QMessageBox.warning(self, "Secuencia inválida", "Escriba una secuencia válida de tonos DTMF.")
+            return None, None
+        silence = np.zeros(int(self.dtmf.sample_rate * 0.1), dtype=np.float32)
+        parts = []
+        for key in sequence:
+            if parts:
+                parts.append(silence)
+            parts.append(self.dtmf.generate_tone(key))
+        return sequence, np.concatenate(parts)
 
-        self.chk_insert = QCheckBox("Insertar también comando DTMF en la Lista Principal")
-        layout.addWidget(self.chk_insert)
+    def _preview(self):
+        sequence, audio = self._audio()
+        if audio is None:
+            return
+        device = getattr(audio_config, "monitor_device_id", -1)
+        if device < 0 or device == audio_config.principal_device_id:
+            QMessageBox.warning(self, "Preescucha", "Configure una salida de monitor distinta de la salida de emisión.")
+            return
+        def play():
+            try:
+                with sd.OutputStream(device=device, samplerate=self.dtmf.sample_rate, channels=1, dtype="float32") as stream:
+                    stream.write(audio[:, np.newaxis])
+            except Exception as exc:
+                print(f"Error de preescucha DTMF: {exc}")
+        threading.Thread(target=play, daemon=True).start()
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Close, Qt.Horizontal, self)
-        buttons.rejected.connect(self.accept)
-        layout.addWidget(buttons)
-
-    def _on_dtmf_clicked(self, key):
-        dev_id = getattr(audio_config, 'principal_device_id', -1)
-        master_bus = self.parent().audio_engine.master_bus if (self.parent() and hasattr(self.parent(), 'audio_engine')) else None
-        self.dtmf.play_tone(key, dev_id, master_bus=master_bus)
-        accessibility.speak_player(f"Tono DTMF {key} emitido", interrupt=True)
-        if self.chk_insert.isChecked() and self.parent() and hasattr(self.parent(), 'list_tracks'):
-            self.parent().list_tracks.add_track_path(f"[DTMF: {key}]")
+    def _insert(self):
+        sequence, audio = self._audio()
+        if audio is None:
+            return
+        try:
+            folder = os.path.join(BASE_DIR, "tonos_dtmf")
+            os.makedirs(folder, exist_ok=True)
+            safe = sequence.replace("*", "asterisco").replace("#", "almohadilla")
+            path = os.path.join(folder, f"DTMF_{safe[:60]}_{uuid.uuid4().hex[:8]}.wav")
+            with wave.open(path, "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(self.dtmf.sample_rate)
+                wav.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
+            self.parent().list_tracks.add_track_path(path)
             self.parent()._refresh_playlist_schedule()
+            accessibility.speak_player(f"Secuencia DTMF {sequence} insertada en la Lista Principal", interrupt=True)
+            self.accept()
+        except Exception as exc:
+            QMessageBox.warning(self, "Error al insertar", str(exc))
 
 
 # -------------------------------------------------------------
@@ -822,9 +857,7 @@ class MultiDeckAudioEngine:
         ]
 
     def is_ducking_needed(self):
-        if not getattr(audio_config, 'ducking_active', True):
-            return False
-        return any(m.is_active for m in self.mic_streams.values())
+        return getattr(self, 'manual_ducking', False)
 
     def toggle_mic(self, mic_num: int):
         stream_obj = self.mic_streams[mic_num]
@@ -1459,15 +1492,16 @@ class AudioSettingsDialog(QDialog):
         # 5. Ducking
         tab_att = QWidget()
         l_att = QFormLayout(tab_att)
-        self.chk_ducking = QCheckBox("Activar atenuación automática (Ducking) cuando un micrófono esté abierto")
+        self.chk_ducking = QCheckBox("Atenuación manual con M")
         self.chk_ducking.setChecked(getattr(audio_config, 'ducking_active', True))
         self.spin_duck_val = QSpinBox()
         self.spin_duck_val.setRange(0, 100)
         self.spin_duck_val.setValue(getattr(audio_config, 'ducking_attenuation_pct', 30))
         self.spin_duck_val.setSuffix(" %")
 
-        l_att.addRow(self.chk_ducking)
-        l_att.addRow(QLabel("Nivel de música durante habla:"), self.spin_duck_val)
+        self.chk_ducking.hide()
+        l_att.addRow(QLabel("Pulse M para activar o desactivar el atenuador."))
+        l_att.addRow(QLabel("Nivel de música con atenuador activo:"), self.spin_duck_val)
         self.tabs.addTab(tab_att, "Ducking")
 
         # 6. Encoders y Servidores Integrados
@@ -1962,7 +1996,10 @@ class RadioAutomationMainWindow(QMainWindow):
         group_auxiliar = QGroupBox("Auxiliar")
         group_auxiliar.setAccessibleName("Reproductor Auxiliar")
         l_a = QVBoxLayout(group_auxiliar)
-        self.deck_auxiliar_list = DeckListWidget("Reproductor Auxiliar")
+        self.deck_auxiliar_list = DeckListWidget("Reproductor Auxiliar", group_auxiliar)
+        self.deck_auxiliar_list.setObjectName("reproductorAuxiliar")
+        self.deck_auxiliar_list.setAccessibleName("Reproductor Auxiliar")
+        self.deck_auxiliar_list.setAccessibleDescription("Lista de pistas del reproductor Auxiliar, sin cola")
         self.deck_auxiliar_list.activated_key.connect(self._play_auxiliar_selection)
         l_a.addWidget(self.deck_auxiliar_list)
 
@@ -2211,6 +2248,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._shortcuts.append(sc_f3)
 
         for key, callback in (("R", self._toggle_recording),
+                              ("M", self._toggle_manual_ducking),
                               ("P", self._play_focused_deck),
                               ("S", self._stop_focused_deck),
                               ("N", lambda: self._next_track_deck(1)),
@@ -2220,6 +2258,10 @@ class RadioAutomationMainWindow(QMainWindow):
             sc.setContext(Qt.ApplicationShortcut)
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
             self._shortcuts.append(sc)
+
+    def _toggle_manual_ducking(self):
+        self.audio_engine.manual_ducking = not self.audio_engine.is_ducking_needed()
+        accessibility.speak_player('Atenuador activado' if self.audio_engine.manual_ducking else 'Atenuador desactivado', interrupt=True)
 
     def _toggle_mic(self, mic_num):
         is_active = self.audio_engine.toggle_mic(mic_num)
@@ -2484,7 +2526,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _play_auxiliar_selection(self):
         selected = self.deck_auxiliar_list.currentItem()
         if not selected:
-            accessibility.speak_player("No hay ninguna pista seleccionada en la Lista Principal para el reproductor Auxiliar", interrupt=True)
+            accessibility.speak_player("No hay ninguna pista seleccionada en el Reproductor Auxiliar", interrupt=True)
             return
         raw_entry = selected.data(Qt.UserRole)
         track, is_random, err_msg = self._resolve_playable_path(raw_entry)
