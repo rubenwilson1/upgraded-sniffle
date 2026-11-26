@@ -113,6 +113,10 @@ class AudioDevicesConfig:
         self.monitor_device_id = -1
         self.master2_device_id = -2
         self.monitor2_device_id = -2
+        for name in ('principal', 'monitor', 'master2', 'monitor2'):
+            setattr(self, name + '_enabled', False)
+
+
         self.principal_volume = 100
         self.sintonias_volume = 100
         self.auxiliar_volume = 100
@@ -131,6 +135,9 @@ class AudioDevicesConfig:
             setattr(self, f"line{i}_device_id", -1)
             setattr(self, f"line{i}_volume", 100)
             setattr(self, f"line{i}_use_dsp", True)
+
+    def output_device(self, name):
+        return getattr(self, name + '_device_id') if getattr(self, name + '_enabled', False) else -2
 
     def get_output_devices(self):
         devs = [(-1, "Predeterminado del sistema")]
@@ -397,6 +404,8 @@ class DTMFGenerator:
                 stereo = np.column_stack((audio, audio)).astype(np.float32)
                 if master_bus is not None:
                     master_bus.submit_audio("dtmf", stereo, self.sample_rate)
+                if device_id == -2:
+                    return
                 target_dev = device_id if (device_id is not None and device_id >= 0) else None
 
                 try:
@@ -469,7 +478,7 @@ class DTMFGeneratorDialog(QDialog):
         sequence, audio = self._audio()
         if audio is None:
             return
-        devices = set((audio_config.monitor_device_id, audio_config.monitor2_device_id)) - {-2, -1, audio_config.principal_device_id, audio_config.master2_device_id}
+        devices = set((audio_config.output_device("monitor"), audio_config.output_device("monitor2"))) - {-2, -1, audio_config.output_device("principal"), audio_config.output_device("master2")}
         if not devices:
             QMessageBox.warning(self, "Preescucha", "Configure una salida de monitor distinta de la salida de emisión.")
             return
@@ -588,7 +597,7 @@ class BroadcastMasterBus:
         return out
 
     def _has_active_outputs(self) -> bool:
-        if audio_config.master2_device_id != -2:
+        if audio_config.output_device("master2") != -2:
             return True
         if self.recorder and self.recorder.is_recording:
             return True
@@ -643,7 +652,7 @@ class BroadcastMasterBus:
                 print(f"Error enviando audio a encoders: {e}")
 
     def _configure_mirror(self):
-        device = audio_config.master2_device_id
+        device = audio_config.output_device("master2")
         if device == self._mirror_device:
             return
         self._mirror_device = device
@@ -655,7 +664,7 @@ class BroadcastMasterBus:
                 self._mirror_queue.get_nowait()
             except queue.Empty:
                 break
-        if device == -2 or device == audio_config.principal_device_id:
+        if device == -2 or device == audio_config.output_device("principal"):
             return
         try:
             def callback(outdata, frames, time_info, status):
@@ -826,7 +835,7 @@ class RealtimeHardwarePassThrough:
                     outdata[:, :2] = out_buf
 
             try:
-                self._out_stream = sd.OutputStream(
+                self._out_stream = None if out_dev_id == -2 else sd.OutputStream(
                     samplerate=out_sr,
                     device=target_out,
                     channels=ch_out,
@@ -844,7 +853,8 @@ class RealtimeHardwarePassThrough:
                     latency='low',
                     callback=in_callback
                 )
-                self._out_stream.start()
+                if self._out_stream is not None:
+                    self._out_stream.start()
                 self._in_stream.start()
             except Exception as e:
                 print(f"Error iniciando entrada {self.name}: {e}")
@@ -923,7 +933,7 @@ class MultiDeckAudioEngine:
             setattr(audio_config, f"mic{mic_num}_active", False)
             return False
         in_dev = getattr(audio_config, f"mic{mic_num}_device_id", -1)
-        out_dev = getattr(audio_config, "principal_device_id", -1)
+        out_dev = audio_config.output_device("principal")
         vol = getattr(audio_config, f"mic{mic_num}_volume", 100)
         use_dsp = getattr(audio_config, f"mic{mic_num}_use_dsp", True)
         dsp_proc = self.dsp.mic_processors.get(mic_num)
@@ -940,7 +950,7 @@ class MultiDeckAudioEngine:
             setattr(audio_config, f"line{line_num}_active", False)
             return False
         in_dev = getattr(audio_config, f"line{line_num}_device_id", -1)
-        out_dev = getattr(audio_config, "principal_device_id", -1)
+        out_dev = audio_config.output_device("principal")
         vol = getattr(audio_config, f"line{line_num}_volume", 100)
         use_dsp = getattr(audio_config, f"line{line_num}_use_dsp", True)
         dsp_proc = self.dsp.line_processors.get(line_num)
@@ -1022,6 +1032,7 @@ class ConfigManager:
                 "monitor_device_id": audio_config.monitor_device_id,
                 "master2_device_id": audio_config.master2_device_id,
                 "monitor2_device_id": audio_config.monitor2_device_id,
+                **{name + "_enabled": getattr(audio_config, name + "_enabled") for name in ("principal", "monitor", "master2", "monitor2")},
                 "principal_volume": audio_config.principal_volume,
                 "sintonias_volume": audio_config.sintonias_volume,
                 "auxiliar_volume": audio_config.auxiliar_volume,
@@ -1135,6 +1146,8 @@ class ConfigManager:
         audio_config.monitor_device_id = audio.get("monitor_device_id", -1)
         audio_config.master2_device_id = audio.get("master2_device_id", -2)
         audio_config.monitor2_device_id = audio.get("monitor2_device_id", -2)
+        for name in ("principal", "monitor", "master2", "monitor2"):
+            setattr(audio_config, name + "_enabled", bool(audio.get(name + "_enabled", False)))
         audio_config.principal_volume = int(audio.get("principal_volume", 100))
         audio_config.sintonias_volume = int(audio.get("sintonias_volume", 100))
         audio_config.auxiliar_volume = int(audio.get("auxiliar_volume", 100))
@@ -1381,6 +1394,11 @@ class AudioSettingsDialog(QDialog):
             combo.setCurrentIndex(max(0, combo.findData(getattr(audio_config, attr))))
             setattr(self, "combo_" + attr, combo)
             l_out.addRow(label + ":", combo)
+        for name, label in (("principal", "Master 1"), ("master2", "Master 2"), ("monitor", "Monitor 1"), ("monitor2", "Monitor 2")):
+            chk = QCheckBox("Activar " + label)
+            chk.setChecked(getattr(audio_config, name + "_enabled"))
+            setattr(self, "chk_output_" + name, chk)
+            l_out.addRow(chk)
         l_out.addRow(QLabel("<hr><b>Niveles de Reproductores:</b>"))
         l_out.addRow("Volumen Emisión Principal (%):", self.slider_vol_principal)
         l_out.addRow("Volumen Sintonías (%):", self.slider_vol_sintonias)
@@ -1771,6 +1789,8 @@ class AudioSettingsDialog(QDialog):
         audio_config.principal_device_id = new_principal_dev
         audio_config.monitor_device_id = self.combo_monitor.currentData() if self.combo_monitor.currentData() is not None else -1
 
+        for name in ("principal", "monitor", "master2", "monitor2"):
+            setattr(audio_config, name + "_enabled", getattr(self, "chk_output_" + name).isChecked())
         audio_config.master2_device_id = self.combo_master2_device_id.currentData()
         audio_config.monitor2_device_id = self.combo_monitor2_device_id.currentData()
         audio_config.principal_volume = self.slider_vol_principal.value()
@@ -2467,7 +2487,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._playing_duration_sec = 0.5
             self._set_deck_status(1, f"Tono DTMF {key}", "En emisión", 0.5, play_time_str, False)
             self.audio_engine.dtmf.play_tone(
-                key, audio_config.principal_device_id, master_bus=self.audio_engine.master_bus
+                key, audio_config.output_device("principal"), master_bus=self.audio_engine.master_bus
             )
             accessibility.speak_player(
                 f"Tono DTMF {key}, duración 00:01, hora {play_time_str}, Pista, En emisión en Reproductor Principal",
@@ -2506,7 +2526,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self.audio_engine.player_principal.play_track(
             track_text,
-            audio_config.principal_device_id,
+            audio_config.output_device("principal"),
             audio_config.principal_volume,
             engine=self.audio_engine,
             use_dsp=audio_config.emision_use_dsp,
@@ -2613,7 +2633,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self.audio_engine.player_sintonias.play_track(
             self.current_sintonias_file,
-            audio_config.principal_device_id,
+            audio_config.output_device("principal"),
             audio_config.sintonias_volume,
             engine=self.audio_engine,
             use_dsp=audio_config.emision_use_dsp,
@@ -2648,7 +2668,7 @@ class RadioAutomationMainWindow(QMainWindow):
             )
             self.audio_engine.player_auxiliar.play_track(
                 track,
-                audio_config.principal_device_id,
+                audio_config.output_device("principal"),
                 audio_config.auxiliar_volume,
                 engine=self.audio_engine,
                 use_dsp=audio_config.emision_use_dsp,
@@ -2769,7 +2789,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     interrupt=True
                 )
                 self.audio_engine.player_principal.play_track(
-                    track, audio_config.principal_device_id, audio_config.principal_volume,
+                    track, audio_config.output_device("principal"), audio_config.principal_volume,
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
                 )
@@ -2782,7 +2802,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not os.path.isfile(path):
             accessibility.speak_player("Locución horaria no encontrada", interrupt=True)
             return
-        self.audio_engine.player_hora.play_track(path, audio_config.principal_device_id, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+        self.audio_engine.player_hora.play_track(path, audio_config.output_device("principal"), audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
 
     def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False):
         now = datetime.datetime.now()
@@ -2804,7 +2824,7 @@ class RadioAutomationMainWindow(QMainWindow):
             dur_sec = self._get_cached_duration(filepath, sync=True)
             self._set_deck_status(1, filename, "En emisión", dur_sec, play_time_str, False)
             self.audio_engine.player_principal.play_track(
-                filepath, audio_config.principal_device_id, audio_config.principal_volume,
+                filepath, audio_config.output_device("principal"), audio_config.principal_volume,
                 engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True, config=audio_config,
             )
@@ -2872,7 +2892,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
                 self._set_deck_status(1, format_track_display(resolved_path), "Evento en emisión", dur_sec, play_time_str, is_random)
                 self.audio_engine.player_principal.play_track(
-                    resolved_path, audio_config.principal_device_id, audio_config.principal_volume,
+                    resolved_path, audio_config.output_device("principal"), audio_config.principal_volume,
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
                 )
@@ -3002,7 +3022,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if not value.lower().startswith(("http://", "https://")):
                 QMessageBox.warning(dialog, "Retransmisión", "Introduzca una URL HTTP o HTTPS.")
                 return
-            if self.relay.start_stream(value, audio_config.principal_device_id):
+            if self.relay.start_stream(value, audio_config.output_device("principal")):
                 self._relay_url = value
                 dialog.accept()
             else:
