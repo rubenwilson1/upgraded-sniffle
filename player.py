@@ -211,7 +211,7 @@ class AudioPlayerDeck:
                 block_size = 1024
                 duck_factor = 1.0
                 transition_sent = False
-                overlap = min(float(overlap), len(data) / samplerate / 2)
+                effective_overlap = min(float(overlap), len(data) / samplerate / 2)
 
                 while pos < len(data) and my_token == self._play_token and not self.stop_requested.is_set():
                     if engine and engine.is_ducking_needed() and send_to_broadcast:
@@ -257,7 +257,7 @@ class AudioPlayerDeck:
 
                     pos += len(chunk)
                     self.position_seconds = pos / samplerate
-                    if overlap > 0 and not transition_sent and len(data) - pos <= overlap * samplerate and self.signal_bridge is not None:
+                    if effective_overlap > 0 and not transition_sent and len(data) - pos <= effective_overlap * samplerate and self.signal_bridge is not None:
                         transition_sent = True
                         self.signal_bridge.transition_ready.emit(self.deck_num)
 
