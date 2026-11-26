@@ -190,7 +190,7 @@ class AudioDevicesConfig:
             setattr(self, name + '_enabled', False)
         self.output_routes = {name: {f'{kind}_{i}': True for kind in ('mic', 'line') for i in range(1, 4)} for name in ('principal', 'master2', 'monitor', 'monitor2')}
         self.output_processed = {name: True for name in self.output_routes}
-        self.output_effects = {name: {"delay": True, "reverb": True} for name in self.output_routes}
+        self.output_effects = {name: {"delay": True, "reverb": True, "vst": False} for name in self.output_routes}
 
 
         self.principal_volume = 100
@@ -645,6 +645,7 @@ class BroadcastMasterBus:
         self._outputs = {}
         self._output_retry = {}
         self.vst_chain = VSTChain()
+        self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._mix_loop, daemon=True)
@@ -765,8 +766,8 @@ class BroadcastMasterBus:
                 blocks = (wet if key == "both" else {**wet, **variants[key]}) if audio_config.output_processed[name] else dry
                 try:
                     output = mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor"))
-                    if self.vst_enabled and audio_config.output_processed[name] and key == "both" and all(audio_config.output_routes[name].values()) and not name.startswith("monitor"):
-                        output = mix
+                    if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
+                        output = np.clip(self.vst_outputs[name].process(output), -1, 1)
                     self._output(name, output)
                 except Exception as exc:
                     print(f"Error de salida {name}: {exc}")
@@ -790,6 +791,8 @@ class BroadcastMasterBus:
                 pass
         self._outputs.clear()
         self.vst_chain.close()
+        for chain in self.vst_outputs.values():
+            chain.close()
 
 
 # -------------------------------------------------------------
@@ -1118,7 +1121,12 @@ class MultiDeckAudioEngine:
                 if self.master_bus._stop_event.is_set():
                     return
                 errors = self.master_bus.vst_chain.configure(entries if settings.get("enabled") else [], BASE_DIR)
+                for name, chain in self.master_bus.vst_outputs.items():
+                    selected = settings.get("enabled") and audio_config.output_effects[name].get("vst", False) and audio_config.output_device(name) != -2
+                    errors.extend(chain.configure(entries if selected else [], BASE_DIR))
                 if self.master_bus._stop_event.is_set():
+                    for chain in self.master_bus.vst_outputs.values():
+                        chain.close()
                     self.master_bus.vst_chain.close()
                     return
                 self.master_bus.vst_enabled = bool(settings.get("enabled")) and self.master_bus.vst_chain.has_active()
@@ -1696,7 +1704,7 @@ class AudioSettingsDialog(QDialog):
             self.process_checks[name] = check
             form.addRow(check)
             self.effect_checks[name] = {}
-            for effect, title in (("delay", "Delay"), ("reverb", "Reverb")):
+            for effect, title in (("delay", "Delay"), ("reverb", "Reverb"), ("vst", "VST")):
                 fx = QCheckBox(f"Incluir {title} en {label}")
                 fx.setChecked(audio_config.output_effects[name][effect])
                 self.effect_checks[name][effect] = fx
@@ -2233,7 +2241,7 @@ class AudioSettingsDialog(QDialog):
         self.vst64.setChecked(self.engine.vst_settings.get("bridge64", True))
         form.addRow(self.vst32)
         form.addRow(self.vst64)
-        status = QLabel("Procesamiento experimental de emisión y grabación. Requiere los ejecutables VSTBridge junto al programa. También afecta a los masters procesados con todas las entradas y efectos incluidos.")
+        status = QLabel("Procesamiento experimental de emisión y grabación. Requiere los ejecutables VSTBridge junto al programa. Las salidas físicas tienen una casilla VST independiente en Enrutamiento de salidas.")
         status.setWordWrap(True)
         form.addRow(status)
         tabs.addTab(bridge, "Puente VST")
