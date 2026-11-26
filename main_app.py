@@ -2791,11 +2791,11 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_bar = self.menuBar()
         menu_lista = menu_bar.addMenu("&Lista")
 
-        menu_lista.addAction(QAction("1. Añadir Archivos de Audio a la Lista Principal...", self, shortcut=QKeySequence("Ctrl+A"), triggered=self._menu_add_files))
+        menu_lista.addAction(QAction("1. Añadir Archivos de Audio a la Lista Principal...", self, shortcut=QKeySequence("Ctrl+A"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_files))
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
         menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada", self, triggered=self._menu_remove_item))
         menu_lista.addAction(QAction("4. Vaciar Lista Principal", self, triggered=self._menu_clear_list))
-        menu_lista.addAction(QAction("5. Insertar Pista Aleatoria (Carpeta)...", self, triggered=self._menu_add_random_folder))
+        menu_lista.addAction(QAction("5. Insertar Pista Aleatoria (Carpeta)...", self, shortcut=QKeySequence("Ctrl+L"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_random_folder))
 
         menu_config = menu_bar.addMenu("&Configuración")
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
