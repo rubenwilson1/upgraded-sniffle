@@ -616,6 +616,7 @@ class BroadcastMasterBus:
         self._dry = {}
         self._variants = {key: {} for key in ("none", "delay", "reverb")}
         self._outputs = {}
+        self._output_retry = {}
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._mix_loop, daemon=True)
         self._thread.start()
@@ -672,21 +673,31 @@ class BroadcastMasterBus:
         if device == -2:
             return
         if existing is None:
+            if time.monotonic() < self._output_retry.get((name, device), 0):
+                return
             q = queue.Queue(maxsize=8)
+            pending = np.empty((0, 2), dtype=np.float32)
             def callback(outdata, frames, time_info, status):
+                nonlocal pending
                 outdata.fill(0)
-                try:
-                    chunk = q.get_nowait()
-                    n = min(frames, len(chunk))
-                    outdata[:n] = chunk[:n]
-                except queue.Empty:
-                    pass
+                pos = 0
+                while pos < frames:
+                    if not len(pending):
+                        try:
+                            pending = q.get_nowait()
+                        except queue.Empty:
+                            break
+                    n = min(frames-pos, len(pending))
+                    outdata[pos:pos+n] = pending[:n]
+                    pending = pending[n:]
+                    pos += n
             try:
                 stream = sd.OutputStream(device=None if device < 0 else device, samplerate=self.sample_rate, channels=2, blocksize=self.block_size, dtype="float32", callback=callback)
                 stream.start()
                 existing = (device, stream, q)
                 self._outputs[name] = existing
             except Exception as exc:
+                self._output_retry[(name, device)] = time.monotonic() + 5
                 print(f"Salida {name}: {exc}")
                 return
         try:
@@ -700,7 +711,9 @@ class BroadcastMasterBus:
         while not self._stop_event.is_set():
             if self._stop_event.wait(max(0, tick - time.perf_counter())):
                 break
-            tick = max(tick + interval, time.perf_counter())
+            tick += interval
+            if tick < time.perf_counter() - interval * 4:
+                tick = time.perf_counter() + interval
             with self._lock:
                 wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items()}
                 dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items()}
@@ -718,7 +731,10 @@ class BroadcastMasterBus:
                 effects = audio_config.output_effects[name]
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
                 blocks = (wet if key == "both" else {**wet, **variants[key]}) if audio_config.output_processed[name] else dry
-                self._output(name, mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor")))
+                try:
+                    self._output(name, mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor")))
+                except Exception as exc:
+                    print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
                 try:
                     self.recorder.write_audio(mix)
