@@ -954,6 +954,7 @@ class MultiDeckAudioEngine:
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, 4)}
 
         self.scheduler_paused = False
+        self.event_warning = {"enabled": False, "lead": 120, "interval": 30}
         self.ad_warnings = {"enabled": False, "count": 2, "starts": [0, 30, 15, 45], "durations": [4, 4, 4, 4], "prewarning": 60, "interval": 30}
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
         self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0}
@@ -1167,6 +1168,7 @@ class ConfigManager:
                 "split_enabled": audio_engine.recorder.split_enabled,
                 "split_interval_minutes": audio_engine.recorder.split_interval_minutes,
             },
+            "event_warning": audio_engine.event_warning,
             "ad_warnings": audio_engine.ad_warnings,
             "end_warning": audio_engine.end_warning,
             "fades": audio_engine.fade_settings,
@@ -1287,6 +1289,7 @@ class ConfigManager:
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
+        audio_engine.event_warning.update(data.get("event_warning", {}))
         audio_engine.ad_warnings.update(data.get("ad_warnings", {}))
         audio_engine.end_warning.update(data.get("end_warning", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
@@ -1858,6 +1861,18 @@ class AudioSettingsDialog(QDialog):
         access_form.addRow("Antelación:", self.warning_seconds)
         access_form.addRow(self.warning_speech)
         access_form.addRow(self.warning_beep)
+        ev_cfg = parent.audio_engine.event_warning
+        self.event_warning_enabled = QCheckBox("Activar aviso del próximo evento programado")
+        self.event_warning_enabled.setChecked(ev_cfg["enabled"])
+        self.event_warning_lead = QSpinBox()
+        self.event_warning_lead.setRange(1, 3600)
+        self.event_warning_lead.setValue(ev_cfg["lead"])
+        self.event_warning_interval = QSpinBox()
+        self.event_warning_interval.setRange(5, 600)
+        self.event_warning_interval.setValue(ev_cfg["interval"])
+        access_form.addRow(self.event_warning_enabled)
+        access_form.addRow("Antelación del próximo evento (segundos):", self.event_warning_lead)
+        access_form.addRow("Intervalo de avisos del próximo evento (segundos):", self.event_warning_interval)
         ads = parent.audio_engine.ad_warnings
         self.ads_enabled = QCheckBox("Activar avisos de pautas publicitarias")
         self.ads_enabled.setChecked(ads["enabled"])
@@ -2092,6 +2107,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
+        audio_engine.event_warning = {"enabled": self.event_warning_enabled.isChecked(), "lead": self.event_warning_lead.value(), "interval": self.event_warning_interval.value()}
         audio_engine.ad_warnings = {"enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": self.ads_pre.value(), "interval": self.ads_interval.value()}
         audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "speech": self.warning_speech.isChecked(), "beep": self.warning_beep.isChecked()}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
@@ -3196,7 +3212,44 @@ class RadioAutomationMainWindow(QMainWindow):
         if messages:
             accessibility.speak_player(". ".join(messages), interrupt=True)
 
+    def _check_next_event_warning(self):
+        e = self.audio_engine
+        cfg = e.event_warning
+        if not cfg["enabled"] or e.scheduler_paused:
+            self._event_warning_last = None
+            return
+        now = datetime.datetime.now()
+        candidates = []
+        for ev in e.scheduled_events:
+            try:
+                h, m = map(int, ev["time"].split(":"))
+                when = now.replace(hour=h, minute=m, second=0, microsecond=0)
+                if when <= now:
+                    when += datetime.timedelta(days=1)
+                candidates.append((when, ev.get("name") or ev.get("action") or "Evento"))
+            except (ValueError, KeyError, TypeError):
+                continue
+        if not candidates:
+            self._event_warning_last = None
+            return
+        when = min(x[0] for x in candidates)
+        names = ", ".join(x[1] for x in candidates if x[0] == when)
+        remaining = (when-now).total_seconds()
+        if remaining > cfg["lead"]:
+            return
+        key = (when, names)
+        last = getattr(self, "_event_warning_last", None)
+        stamp = time.monotonic()
+        if last and last[0] == key and stamp-last[1] < cfg["interval"]:
+            return
+        self._event_warning_last = (key, stamp)
+        seconds = max(1, int(remaining + 0.99))
+        minutes, seconds = divmod(seconds, 60)
+        duration = (f"{minutes} minutos y " if minutes else "") + f"{seconds} segundos"
+        accessibility.speak_player(f"Próximo evento: {names}, en {duration}", interrupt=False)
+
     def _on_clock_tick(self):
+        self._check_next_event_warning()
         self._check_end_warning()
         self._check_ad_warnings()
         now = datetime.datetime.now()
