@@ -1538,12 +1538,27 @@ class RadioScheduler(QDialog):
         dtmf_code = QLineEdit("*")
         dtmf_code.setAccessibleName("Secuencia DTMF de desconexión")
         dtmf_code.setMaxLength(16)
+        connection_enabled = QCheckBox("Esperar tono DTMF de conexión")
+        connection_code = QLineEdit("#")
+        connection_code.setAccessibleName("Secuencia DTMF de conexión")
+        connection_code.setMaxLength(16)
+        connection_wait = QSpinBox()
+        connection_wait.setRange(1, 1440)
+        connection_wait.setValue(5)
+        connection_wait.setAccessibleName("Tiempo máximo de espera en minutos")
+        d_layout.addRow(connection_enabled)
+        d_layout.addRow("Secuencia de conexión:", connection_code)
+        d_layout.addRow("Espera máxima en minutos:", connection_wait)
+        connection_enabled.toggled.connect(lambda checked: (connection_code.setEnabled(checked), connection_wait.setEnabled(checked)))
         d_layout.addRow(dtmf_enabled)
         d_layout.addRow("Secuencia DTMF:", dtmf_code)
         dtmf_enabled.toggled.connect(lambda checked: dtmf_code.setEnabled(checked and combo_action.currentText() == "Iniciar retransmisión"))
         def refresh_action(*args):
             action = combo_action.currentText()
             relay_action = action == "Iniciar retransmisión"
+            connection_enabled.setEnabled(relay_action)
+            connection_code.setEnabled(relay_action and connection_enabled.isChecked())
+            connection_wait.setEnabled(relay_action and connection_enabled.isChecked())
             dtmf_enabled.setEnabled(relay_action)
             dtmf_code.setEnabled(relay_action and dtmf_enabled.isChecked())
             labels = {"Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación"}
@@ -1564,6 +1579,9 @@ class RadioScheduler(QDialog):
                 valid = 0 < len(p) <= 128 and all(c in "0123456789ABCD*#" for c in p.upper())
             elif action == "Iniciar retransmisión":
                 valid = p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0
+                if connection_enabled.isChecked():
+                    code = connection_code.text().strip().upper()
+                    valid = valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
                 if dtmf_enabled.isChecked():
                     code = dtmf_code.text().strip().upper()
                     valid = valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
@@ -1586,6 +1604,9 @@ class RadioScheduler(QDialog):
             p = txt_file.text().strip()
             event = {"time": t, "name": n, "action": act, "param": p}
             if act == "Iniciar retransmisión":
+                event["connection_enabled"] = connection_enabled.isChecked()
+                event["connection_code"] = connection_code.text().strip().upper()
+                event["connection_wait"] = connection_wait.value()
                 event["dtmf_enabled"] = dtmf_enabled.isChecked()
                 event["dtmf_code"] = dtmf_code.text().strip().upper()
             self.audio_engine.scheduled_events.append(event)
@@ -3709,6 +3730,11 @@ class RadioAutomationMainWindow(QMainWindow):
                     if ev.get("dtmf_enabled", False) and (not code or any(c not in "0123456789ABCD*#" for c in code)):
                         raise ValueError("Secuencia DTMF inválida")
                     self.relay.detector = DTMFDetector(code) if ev.get("dtmf_enabled", False) else None
+                    connect_code = ev.get("connection_code", "#").upper()
+                    if ev.get("connection_enabled", False) and (not connect_code or any(c not in "0123456789ABCD*#" for c in connect_code)):
+                        raise ValueError("Secuencia de conexión inválida")
+                    self.relay.connection_detector = DTMFDetector(connect_code) if ev.get("connection_enabled", False) else None
+                    self.relay.connection_timeout = max(1, min(1440, int(ev.get("connection_wait", 5)))) * 60
                     if not self.relay.start_stream(param, -2):
                         raise ValueError("No se pudo iniciar la retransmisión")
                     self._relay_url = param
@@ -3939,6 +3965,8 @@ class RadioAutomationMainWindow(QMainWindow):
             if not value.lower().startswith(("http://", "https://")):
                 QMessageBox.warning(dialog, "Retransmisión", "Introduzca una URL HTTP o HTTPS.")
                 return
+            if not (self.relay.thread and self.relay.thread.is_alive()):
+                self.relay.connection_detector = None
             if self.relay.start_stream(value, -2):
                 self._relay_url = value
                 dialog.accept()
