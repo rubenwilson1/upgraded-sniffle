@@ -115,6 +115,8 @@ class AudioDevicesConfig:
         self.monitor2_device_id = -2
         for name in ('principal', 'monitor', 'master2', 'monitor2'):
             setattr(self, name + '_enabled', False)
+        self.output_routes = {name: {f'{kind}_{i}': True for kind in ('mic', 'line') for i in range(1, 4)} for name in ('principal', 'master2', 'monitor', 'monitor2')}
+        self.output_processed = {name: True for name in self.output_routes}
 
 
         self.principal_volume = 100
@@ -554,152 +556,128 @@ class RotFileManager:
 # 7. BUS MEZCLADOR MAESTRO (GRABACIÓN + STREAMING SIN COLISIONES)
 # -------------------------------------------------------------
 class BroadcastMasterBus:
-    def __init__(self, recorder: LocalRecorder, sample_rate=44100, block_size=1024):
+    def __init__(self, recorder, sample_rate=44100, block_size=1024):
         self.recorder = recorder
-        self.sample_rate = int(sample_rate)
-        self.block_size = int(block_size)
+        self.sample_rate = sample_rate
+        self.block_size = block_size
         self._lock = threading.Lock()
         self._sources = {}
-        self._mirror = None
-        self._mirror_device = -2
-        self._mirror_queue = queue.Queue(maxsize=8)
+        self._dry = {}
+        self._outputs = {}
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._mix_loop, daemon=True)
         self._thread.start()
 
-    def submit_audio(self, source_id: str, audio_chunk: np.ndarray, source_sr: int = 44100):
-        if audio_chunk is None or len(audio_chunk) == 0:
+    def submit_audio(self, source_id, audio_chunk, source_sr=44100, dry=None):
+        if audio_chunk is None or not len(audio_chunk):
             return
-        chunk = ensure_stereo_float32(audio_chunk)
-        if int(source_sr) != self.sample_rate:
-            chunk = resample_stereo(chunk, int(source_sr), self.sample_rate)
+        def convert(x):
+            x = ensure_stereo_float32(x)
+            return resample_stereo(x, source_sr, self.sample_rate) if source_sr != self.sample_rate else x
+        wet = convert(audio_chunk)
+        flat = convert(dry) if dry is not None else wet
         with self._lock:
-            buf = self._sources.get(source_id)
-            if buf is None:
-                buf = deque()
-                self._sources[source_id] = buf
-            buf.append(chunk)
-            total_frames = sum(len(c) for c in buf)
-            while total_frames > self.sample_rate // 2 and len(buf) > 1:
-                removed = buf.popleft()
-                total_frames -= len(removed)
+            for store, chunk in ((self._sources, wet), (self._dry, flat)):
+                buf = store.setdefault(source_id, deque())
+                buf.append(chunk)
+                while sum(len(c) for c in buf) > self.sample_rate // 2 and len(buf) > 1:
+                    buf.popleft()
 
-    def clear_source(self, source_id: str):
+    def clear_source(self, source_id):
         with self._lock:
             self._sources.pop(source_id, None)
+            self._dry.pop(source_id, None)
 
-    def _pop_frames(self, buf: deque, needed: int) -> np.ndarray:
-        out = np.zeros((needed, 2), dtype=np.float32)
-        filled = 0
-        while buf and filled < needed:
+    def _pop_frames(self, buf):
+        out = np.zeros((self.block_size, 2), dtype=np.float32)
+        pos = 0
+        while buf and pos < len(out):
             head = buf[0]
-            take = min(needed - filled, len(head))
-            out[filled:filled + take] = head[:take]
-            filled += take
-            if take == len(head):
+            n = min(len(head), len(out) - pos)
+            out[pos:pos+n] = head[:n]
+            pos += n
+            if n == len(head):
                 buf.popleft()
             else:
-                buf[0] = head[take:]
+                buf[0] = head[n:]
         return out
 
-    def _has_active_outputs(self) -> bool:
-        if audio_config.output_device("master2") != -2:
-            return True
-        if self.recorder and self.recorder.is_recording:
-            return True
-        for enc in getattr(encoder_manager, 'encoders', []):
-            if getattr(enc, 'is_connected', False):
-                return True
-        return False
-
-    def _mix_loop(self):
-        interval = float(self.block_size) / float(self.sample_rate)
-        next_tick = time.perf_counter()
-
-        while not self._stop_event.is_set():
-            now = time.perf_counter()
-            sleep_time = next_tick - now
-            if sleep_time > 0.001:
-                time.sleep(sleep_time)
-            next_tick += interval
-            if now - next_tick > 0.25:
-                next_tick = now + interval
-
-            self._configure_mirror()
-            need_output = self._has_active_outputs()
-
-            with self._lock:
-                if not need_output:
-                    self._sources.clear()
-                    continue
-
-                mix = np.zeros((self.block_size, 2), dtype=np.float32)
-                empty_keys = []
-                for sid, buf in self._sources.items():
-                    if buf:
-                        mix += self._pop_frames(buf, self.block_size)
-                    else:
-                        empty_keys.append(sid)
-                for k in empty_keys:
-                    del self._sources[k]
-
-            mix = np.ascontiguousarray(np.clip(mix, -1.0, 1.0), dtype=np.float32)
-
-            self._mirror_audio(mix)
-            if self.recorder and self.recorder.is_recording:
-                try:
-                    self.recorder.write_audio(mix)
-                except Exception as e:
-                    print(f"Error escribiendo en grabador: {e}")
-
+    def _output(self, name, mix):
+        device = audio_config.output_device(name)
+        existing = self._outputs.get(name)
+        if existing and existing[0] != device:
             try:
-                encoder_manager.send_audio(mix)
-            except Exception as e:
-                print(f"Error enviando audio a encoders: {e}")
-
-    def _configure_mirror(self):
-        device = audio_config.output_device("master2")
-        if device == self._mirror_device:
+                existing[1].close()
+            except Exception:
+                pass
+            self._outputs.pop(name, None)
+            existing = None
+        if device == -2:
             return
-        self._mirror_device = device
-        if self._mirror is not None:
-            self._mirror.close()
-            self._mirror = None
-        while not self._mirror_queue.empty():
-            try:
-                self._mirror_queue.get_nowait()
-            except queue.Empty:
-                break
-        if device == -2 or device == audio_config.output_device("principal"):
-            return
-        try:
+        if existing is None:
+            q = queue.Queue(maxsize=8)
             def callback(outdata, frames, time_info, status):
                 outdata.fill(0)
                 try:
-                    chunk = self._mirror_queue.get_nowait()
+                    chunk = q.get_nowait()
                     n = min(frames, len(chunk))
                     outdata[:n] = chunk[:n]
                 except queue.Empty:
                     pass
-            self._mirror = sd.OutputStream(device=None if device < 0 else device, samplerate=self.sample_rate, channels=2, blocksize=self.block_size, dtype="float32", callback=callback)
-            self._mirror.start()
-        except Exception as exc:
-            print(f"Master 2: {exc}")
-            self._mirror = None
-
-    def _mirror_audio(self, mix):
-        if self._mirror is not None:
             try:
-                self._mirror_queue.put_nowait(mix.copy())
-            except queue.Full:
-                pass
+                stream = sd.OutputStream(device=None if device < 0 else device, samplerate=self.sample_rate, channels=2, blocksize=self.block_size, dtype="float32", callback=callback)
+                stream.start()
+                existing = (device, stream, q)
+                self._outputs[name] = existing
+            except Exception as exc:
+                print(f"Salida {name}: {exc}")
+                return
+        try:
+            existing[2].put_nowait(mix)
+        except queue.Full:
+            pass
+
+    def _mix_loop(self):
+        interval = self.block_size / self.sample_rate
+        tick = time.perf_counter()
+        while not self._stop_event.is_set():
+            if self._stop_event.wait(max(0, tick - time.perf_counter())):
+                break
+            tick = max(tick + interval, time.perf_counter())
+            with self._lock:
+                wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items()}
+                dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items()}
+            def mix_sources(blocks, routes=None, preview=False):
+                mix = np.zeros((self.block_size, 2), dtype=np.float32)
+                for sid, block in blocks.items():
+                    if sid == "preview" and not preview:
+                        continue
+                    if routes is None or routes.get(sid, True):
+                        mix += block
+                return np.clip(mix, -1, 1)
+            mix = mix_sources(wet)
+            for name in audio_config.output_routes:
+                blocks = wet if audio_config.output_processed[name] else dry
+                self._output(name, mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor")))
+            if self.recorder and self.recorder.is_recording:
+                try:
+                    self.recorder.write_audio(mix)
+                except Exception as exc:
+                    print(exc)
+            try:
+                encoder_manager.send_audio(mix)
+            except Exception as exc:
+                print(exc)
 
     def stop(self):
         self._stop_event.set()
-        if self._thread.is_alive():
-            self._thread.join(timeout=1.0)
-        if self._mirror is not None:
-            self._mirror.close()
+        self._thread.join(timeout=2)
+        for _, stream, _ in self._outputs.values():
+            try:
+                stream.close()
+            except Exception:
+                pass
+        self._outputs.clear()
 
 
 # -------------------------------------------------------------
@@ -769,6 +747,7 @@ class RealtimeHardwarePassThrough:
                     raw_block = self._in_queue.popleft()
 
                 vol = self.live_volume / 100.0
+                flat = ensure_stereo_float32(raw_block) * vol
                 audio = self._auto_preamp(ensure_stereo_float32(raw_block)) * vol
 
                 if self.dsp_processor and self.use_dsp:
@@ -779,7 +758,7 @@ class RealtimeHardwarePassThrough:
                         pass
 
                 if self.engine and self.engine.master_bus:
-                    self.engine.master_bus.submit_audio(self.source_id, audio, self._in_sr)
+                    self.engine.master_bus.submit_audio(self.source_id, audio, self._in_sr, dry=flat)
 
                 monitor_audio = resample_stereo(audio, self._in_sr, self._out_sr) if self._in_sr != self._out_sr else audio
 
@@ -967,7 +946,7 @@ class MultiDeckAudioEngine:
             setattr(audio_config, f"mic{mic_num}_active", False)
             return False
         in_dev = getattr(audio_config, f"mic{mic_num}_device_id", -1)
-        out_dev = audio_config.output_device("principal")
+        out_dev = -2
         vol = getattr(audio_config, f"mic{mic_num}_volume", 100)
         use_dsp = getattr(audio_config, f"mic{mic_num}_use_dsp", True)
         dsp_proc = self.dsp.mic_processors.get(mic_num)
@@ -984,7 +963,7 @@ class MultiDeckAudioEngine:
             setattr(audio_config, f"line{line_num}_active", False)
             return False
         in_dev = getattr(audio_config, f"line{line_num}_device_id", -1)
-        out_dev = audio_config.output_device("principal")
+        out_dev = -2
         vol = getattr(audio_config, f"line{line_num}_volume", 100)
         use_dsp = getattr(audio_config, f"line{line_num}_use_dsp", True)
         dsp_proc = self.dsp.line_processors.get(line_num)
@@ -1066,6 +1045,8 @@ class ConfigManager:
                 "monitor_device_id": audio_config.monitor_device_id,
                 "master2_device_id": audio_config.master2_device_id,
                 "monitor2_device_id": audio_config.monitor2_device_id,
+                "output_routes": audio_config.output_routes,
+                "output_processed": audio_config.output_processed,
                 **{name + "_enabled": getattr(audio_config, name + "_enabled") for name in ("principal", "monitor", "master2", "monitor2")},
                 "principal_volume": audio_config.principal_volume,
                 "sintonias_volume": audio_config.sintonias_volume,
@@ -1188,6 +1169,8 @@ class ConfigManager:
         audio_config.monitor2_device_id = audio.get("monitor2_device_id", -2)
         for name in ("principal", "monitor", "master2", "monitor2"):
             setattr(audio_config, name + "_enabled", bool(audio.get(name + "_enabled", False)))
+            audio_config.output_routes[name].update(audio.get("output_routes", {}).get(name, {}))
+            audio_config.output_processed[name] = bool(audio.get("output_processed", {}).get(name, True))
         audio_config.principal_volume = int(audio.get("principal_volume", 100))
         audio_config.sintonias_volume = int(audio.get("sintonias_volume", 100))
         audio_config.auxiliar_volume = int(audio.get("auxiliar_volume", 100))
@@ -1452,6 +1435,30 @@ class AudioSettingsDialog(QDialog):
         l_out.addRow(self.chk_emision_dsp)
 
         self.tabs.addTab(tab_outputs, "Salidas")
+        routing = QWidget()
+        route_layout = QVBoxLayout(routing)
+        self.route_checks = {}
+        self.process_checks = {}
+        for name, label in (("principal", "Master 1"), ("master2", "Master 2"), ("monitor", "Monitor 1"), ("monitor2", "Monitor 2")):
+            group = QGroupBox(label)
+            form = QFormLayout(group)
+            self.route_checks[name] = {}
+            for kind, title in (("mic", "Micrófono"), ("line", "Línea de entrada")):
+                for i in range(1, 4):
+                    sid = f"{kind}_{i}"
+                    check = QCheckBox(f"Incluir {title} {i} en {label}")
+                    check.setChecked(audio_config.output_routes[name][sid])
+                    self.route_checks[name][sid] = check
+                    form.addRow(check)
+            check = QCheckBox(f"Sonido procesado en {label} (desmarcado: plano)")
+            check.setChecked(audio_config.output_processed[name])
+            self.process_checks[name] = check
+            form.addRow(check)
+            route_layout.addWidget(group)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(routing)
+        self.tabs.addTab(scroll, "Enrutamiento de salidas")
 
         # 2. DSP Master / EQ
         tab_dsp = QWidget()
@@ -1867,6 +1874,9 @@ class AudioSettingsDialog(QDialog):
 
         for name in ("principal", "monitor", "master2", "monitor2"):
             setattr(audio_config, name + "_enabled", getattr(self, "chk_output_" + name).isChecked())
+        for name, checks in self.route_checks.items():
+            audio_config.output_routes[name] = {sid: check.isChecked() for sid, check in checks.items()}
+            audio_config.output_processed[name] = self.process_checks[name].isChecked()
         audio_config.master2_device_id = self.combo_master2_device_id.currentData()
         audio_config.monitor2_device_id = self.combo_monitor2_device_id.currentData()
         audio_config.principal_volume = self.slider_vol_principal.value()
@@ -1874,7 +1884,7 @@ class AudioSettingsDialog(QDialog):
         audio_config.auxiliar_volume = self.slider_vol_auxiliar.value()
         audio_config.emision_use_dsp = self.chk_emision_dsp.isChecked()
 
-        new_principal_dev = audio_config.output_device('principal')
+        new_principal_dev = -2
         audio_engine.dsp.enabled = self.chk_dsp_master_enabled.isChecked()
         audio_engine.dsp.eq_enabled = self.chk_eq_enabled.isChecked()
         audio_engine.dsp.eq_low_gain_db = self.spin_eq_low.value()
@@ -2570,7 +2580,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._playing_duration_sec = 0.5
             self._set_deck_status(1, f"Tono DTMF {key}", "En emisión", 0.5, play_time_str, False)
             self.audio_engine.dtmf.play_tone(
-                key, audio_config.output_device("principal"), master_bus=self.audio_engine.master_bus
+                key, -2, master_bus=self.audio_engine.master_bus
             )
             accessibility.speak_player(
                 f"Tono DTMF {key}, duración 00:01, hora {play_time_str}, Pista, En emisión en Reproductor Principal",
@@ -2609,7 +2619,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self.audio_engine.player_principal.play_track(
             track_text,
-            audio_config.output_device("principal"),
+            -2,
             audio_config.principal_volume,
             engine=self.audio_engine,
             use_dsp=audio_config.emision_use_dsp,
@@ -2716,7 +2726,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self.audio_engine.player_sintonias.play_track(
             self.current_sintonias_file,
-            audio_config.output_device("principal"),
+            -2,
             audio_config.sintonias_volume,
             engine=self.audio_engine,
             use_dsp=audio_config.emision_use_dsp,
@@ -2751,7 +2761,7 @@ class RadioAutomationMainWindow(QMainWindow):
             )
             self.audio_engine.player_auxiliar.play_track(
                 track,
-                audio_config.output_device("principal"),
+                -2,
                 audio_config.auxiliar_volume,
                 engine=self.audio_engine,
                 use_dsp=audio_config.emision_use_dsp,
@@ -2872,7 +2882,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     interrupt=True
                 )
                 self.audio_engine.player_principal.play_track(
-                    track, audio_config.output_device("principal"), audio_config.principal_volume,
+                    track, -2, audio_config.principal_volume,
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
                 )
@@ -2885,7 +2895,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not os.path.isfile(path):
             accessibility.speak_player("Locución horaria no encontrada", interrupt=True)
             return
-        self.audio_engine.player_hora.play_track(path, audio_config.output_device("principal"), audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+        self.audio_engine.player_hora.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
 
     def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False):
         now = datetime.datetime.now()
@@ -2907,7 +2917,7 @@ class RadioAutomationMainWindow(QMainWindow):
             dur_sec = self._get_cached_duration(filepath, sync=True)
             self._set_deck_status(1, filename, "En emisión", dur_sec, play_time_str, False)
             self.audio_engine.player_principal.play_track(
-                filepath, audio_config.output_device("principal"), audio_config.principal_volume,
+                filepath, -2, audio_config.principal_volume,
                 engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True, config=audio_config,
             )
@@ -2975,7 +2985,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
                 self._set_deck_status(1, format_track_display(resolved_path), "Evento en emisión", dur_sec, play_time_str, is_random)
                 self.audio_engine.player_principal.play_track(
-                    resolved_path, audio_config.output_device("principal"), audio_config.principal_volume,
+                    resolved_path, -2, audio_config.principal_volume,
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
                 )
@@ -3105,7 +3115,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if not value.lower().startswith(("http://", "https://")):
                 QMessageBox.warning(dialog, "Retransmisión", "Introduzca una URL HTTP o HTTPS.")
                 return
-            if self.relay.start_stream(value, audio_config.output_device("principal")):
+            if self.relay.start_stream(value, -2):
                 self._relay_url = value
                 dialog.accept()
             else:
