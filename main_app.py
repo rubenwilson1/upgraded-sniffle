@@ -2685,18 +2685,18 @@ class RadioAutomationMainWindow(QMainWindow):
 
         # REPRODUCTOR AUXILIAR (en formato de lista)
         group_auxiliar = QGroupBox("Auxiliar")
-        group_auxiliar.setAccessibleName("Reproductor Auxiliar")
+        group_auxiliar.setAccessibleName("Auxiliar")
         l_a = QVBoxLayout(group_auxiliar)
-        self.deck_auxiliar_list = DeckListWidget("Reproductor Auxiliar", group_auxiliar)
+        self.deck_auxiliar_list = DeckListWidget("Auxiliar", group_auxiliar)
         self.deck_auxiliar_list.setObjectName("reproductorAuxiliar")
-        self.deck_auxiliar_list.setAccessibleName("Reproductor Auxiliar")
-        self.deck_auxiliar_list.setAccessibleDescription("Lista de pistas del reproductor Auxiliar, sin cola")
+        self.deck_auxiliar_list.setAccessibleName("Auxiliar")
+        self.deck_auxiliar_list.setAccessibleDescription("Auxiliar, sin cola")
         self.deck_auxiliar_list.activated_key.connect(self._play_auxiliar_selection)
         l_a.addWidget(self.deck_auxiliar_list)
         self.deck_auxiliar_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.deck_auxiliar_list.customContextMenuRequested.connect(self._auxiliar_menu)
-        self.deck_auxiliar_list.setAccessibleName("Lista Auxiliar")
-        self.deck_auxiliar_list.deck_title = "Lista Auxiliar"
+        self.deck_auxiliar_list.setAccessibleName("Auxiliar")
+        self.deck_auxiliar_list.deck_title = "Auxiliar"
 
         h_ctrls3 = QHBoxLayout()
         btn_load_aux = QPushButton("Añadir pistas al Auxiliar")
