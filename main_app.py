@@ -2183,7 +2183,7 @@ class AudioSettingsDialog(QDialog):
                     f.seek(60)
                     offset = struct.unpack("<I", f.read(4))[0]
                     f.seek(offset)
-                    if f.read(4) != b"PE\\0\\0":
+                    if f.read(4) != b"PE\x00\x00":
                         raise ValueError("Cabecera PE inválida")
                     machine = struct.unpack("<H", f.read(2))[0]
                 bits = {0x14c: 32, 0x8664: 64}.get(machine)
