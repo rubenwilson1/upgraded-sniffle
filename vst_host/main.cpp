@@ -17,6 +17,79 @@ static bool readExact(void* data, size_t size) {
     while(size) { auto n=std::fread(p,1,size,stdin); if(!n) return false; p+=n; size-=n; }
     return true;
 }
+#ifdef _WIN32
+#include <windows.h>
+struct V2;
+using VInt = intptr_t;
+using VDispatch = VInt (__cdecl *)(V2*, int32_t, int32_t, VInt, void*, float);
+using VProcess = void (__cdecl *)(V2*, float**, float**, int32_t);
+using VParamSet = void (__cdecl *)(V2*, int32_t, float);
+using VParamGet = float (__cdecl *)(V2*, int32_t);
+struct V2 {
+    int32_t magic;
+    VDispatch dispatch;
+    VProcess process;
+    VParamSet setParameter;
+    VParamGet getParameter;
+    int32_t programs, params, inputs, outputs, flags;
+    VInt reserved1, reserved2;
+    int32_t initialDelay, realQualities, offQualities;
+    float ioRatio;
+    void *object, *user;
+    int32_t uniqueID, version;
+    VProcess replacing;
+    void* doubleReplacing;
+    char future[56];
+};
+static double v2Rate=44100;
+static VInt __cdecl hostCallback(V2*, int32_t op, int32_t, VInt, void*, float) {
+    switch(op) {
+        case 1: return 2400;
+        case 16: return static_cast<VInt>(v2Rate);
+        case 17: return 8192;
+        case 23: case 24: return 1;
+        default: return 0;
+    }
+}
+static int runV2(HMODULE lib, double rate) {
+    using Entry=V2* (__cdecl *)(decltype(&hostCallback));
+    auto entry=reinterpret_cast<Entry>(GetProcAddress(lib,"VSTPluginMain"));
+    if(!entry) entry=reinterpret_cast<Entry>(GetProcAddress(lib,"main"));
+    if(!entry) return 3;
+    v2Rate=rate;
+    V2* p=entry(hostCallback);
+    if(!p || p->magic!=0x56737450 || !p->dispatch) return 4;
+    p->dispatch(p,0,0,0,nullptr,0);
+    if(p->inputs!=2 || p->outputs!=2 || (!p->replacing && !p->process)) {
+        p->dispatch(p,1,0,0,nullptr,0); return 5;
+    }
+    p->dispatch(p,10,0,0,nullptr,static_cast<float>(rate));
+    p->dispatch(p,11,0,8192,nullptr,0);
+    p->dispatch(p,12,0,1,nullptr,0);
+    p->dispatch(p,71,0,0,nullptr,0);
+    Header h{};
+    int result=0;
+    while(readExact(&h,sizeof(h))) {
+        if(std::memcmp(h.magic,"VST1",4)!=0 || h.channels!=2 || !h.frames || h.frames>8192) { result=6; break; }
+        std::vector<float> samples(h.frames*2), l(h.frames), r(h.frames), ol(h.frames), orr(h.frames);
+        if(!readExact(samples.data(),samples.size()*sizeof(float))) { result=7; break; }
+        for(uint32_t i=0;i<h.frames;++i) { l[i]=samples[2*i]; r[i]=samples[2*i+1]; }
+        float* in[]={l.data(),r.data()}; float* out[]={ol.data(),orr.data()};
+        auto process=(p->flags & 16) && p->replacing ? p->replacing : p->process;
+        if(!process) { result=5; break; }
+        process(p,in,out,static_cast<int32_t>(h.frames));
+        for(uint32_t i=0;i<h.frames;++i) { samples[2*i]=ol[i]; samples[2*i+1]=orr[i]; }
+        if(std::fwrite(&h,1,sizeof(h),stdout)!=sizeof(h) ||
+           std::fwrite(samples.data(),sizeof(float),samples.size(),stdout)!=samples.size() ||
+           std::fflush(stdout)!=0) { result=8; break; }
+    }
+    p->dispatch(p,72,0,0,nullptr,0);
+    p->dispatch(p,12,0,0,nullptr,0);
+    p->dispatch(p,1,0,0,nullptr,0);
+    return result;
+}
+#endif
+
 int main(int argc, char** argv) {
     if(argc != 3) return 2;
 #ifdef _WIN32
@@ -26,6 +99,19 @@ int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     const double rate=std::atof(argv[2]);
     if(rate<8000 || rate>192000) return 2;
+#ifdef _WIN32
+    auto path=juce::String::fromUTF8(argv[1]);
+    if(path.endsWithIgnoreCase(".dll")) {
+        auto lib=LoadLibraryW(path.toWideCharPointer());
+        if(!lib) return 9;
+        if(GetProcAddress(lib,"VSTPluginMain") || GetProcAddress(lib,"main")) {
+            int result=runV2(lib,rate);
+            FreeLibrary(lib);
+            return result;
+        }
+        FreeLibrary(lib);
+    }
+#endif
     juce::AudioPluginFormatManager formats;
     formats.addDefaultFormats();
     juce::OwnedArray<juce::PluginDescription> descriptions;
