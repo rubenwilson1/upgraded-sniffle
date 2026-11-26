@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - '.github/workflows/vst-test-portable.yml'
+      - 'main_app.py'
 jobs:
   portable:
     runs-on: windows-latest
