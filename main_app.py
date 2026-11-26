@@ -8,6 +8,8 @@ import threading
 import traceback
 import wave
 import uuid
+import urllib.request
+import webbrowser
 from collections import deque
 
 import numpy as np
@@ -1904,6 +1906,8 @@ class _DurationProbeBridge(QObject):
 # 15. VENTANA PRINCIPAL DE EMISIÓN
 # -------------------------------------------------------------
 class RadioAutomationMainWindow(QMainWindow):
+    update_result = Signal(object)
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Radio Broadcaster - Automatización de Emisión Profesional v1.1")
@@ -1935,6 +1939,8 @@ class RadioAutomationMainWindow(QMainWindow):
         integrated_server.auto_start_from_encoders(encoder_manager)
 
         self._create_menu_bar()
+        self.update_result.connect(self._show_update_result)
+        QTimer.singleShot(4000, lambda: self._check_updates(False))
 
         central_widget = QWidget()
         main_layout = QVBoxLayout(central_widget)
@@ -2787,8 +2793,43 @@ class RadioAutomationMainWindow(QMainWindow):
         elif "Lista Principal" in action:
             self._play_deck(1)
 
+    def _check_updates(self, manual=True):
+        if getattr(self, "_checking_updates", False):
+            return
+        self._checking_updates = True
+        def worker():
+            try:
+                path = os.path.join(BASE_DIR, "version.txt")
+                with open(path, encoding="utf-8") as f:
+                    current = f.read().strip()
+                req = urllib.request.Request("https://api.github.com/repos/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/latest", headers={"User-Agent": "ServiciosRadioBroadcaster", "Accept": "application/vnd.github+json"})
+                with urllib.request.urlopen(req, timeout=12) as response:
+                    release = json.load(response)
+                latest = release["tag_name"].lstrip("v")
+                newer = tuple(map(int, latest.split("."))) > tuple(map(int, current.split(".")))
+                self.update_result.emit((manual, newer, latest, None))
+            except Exception as exc:
+                self.update_result.emit((manual, False, "", str(exc)))
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_update_result(self, result):
+        self._checking_updates = False
+        manual, newer, latest, error = result
+        if error:
+            if manual:
+                QMessageBox.warning(self, "Actualizaciones", error)
+            return
+        if newer:
+            answer = QMessageBox.question(self, "Actualización disponible", f"Versión {latest} disponible. ¿Abrir la página de descarga? Instale la actualización cuando no esté en emisión.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer == QMessageBox.Yes:
+                webbrowser.open("https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/latest")
+        elif manual:
+            QMessageBox.information(self, "Actualizaciones", "No hay una versión más reciente.")
+
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
+        menu_help = menu_bar.addMenu("&Ayuda")
+        menu_help.addAction(QAction("Buscar actualizaciones...", self, triggered=lambda: self._check_updates(True)))
         menu_lista = menu_bar.addMenu("&Lista")
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio a la Lista Principal...", self, shortcut=QKeySequence("Ctrl+A"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_files))

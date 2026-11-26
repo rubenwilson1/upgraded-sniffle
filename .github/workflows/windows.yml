@@ -30,6 +30,9 @@ jobs:
           name: ServiciosRadioBroadcaster-Windows-x64
           path: dist/ServiciosRadioBroadcaster/
           if-no-files-found: error
+      - name: Registrar versión
+        shell: pwsh
+        run: Set-Content -Encoding ascii dist/ServiciosRadioBroadcaster/version.txt '1.0.${{ github.run_number }}'
       - name: Crear instalador
         shell: pwsh
         run: |
@@ -42,3 +45,13 @@ jobs:
           name: ServiciosRadioBroadcaster-Setup
           path: installer-output/*.exe
           if-no-files-found: error
+      - name: Publicar instalador
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
+        run: |
+          $version = "v1.0.${{ github.run_number }}"
+          $file = "installer-output/ServiciosRadioBroadcaster_Setup.exe"
+          gh release create $version $file --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster $version" --notes "Nueva compilación de Windows." --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Error publicando actualización' }
