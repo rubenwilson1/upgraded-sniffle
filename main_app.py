@@ -1271,16 +1271,16 @@ class AudioSettingsDialog(QDialog):
         self.slider_vol_auxiliar.setRange(0, 100)
         self.slider_vol_auxiliar.setValue(getattr(audio_config, 'auxiliar_volume', 100))
 
-        self.chk_emision_dsp = QCheckBox("Aplicar Procesador DSP a la Emisión (Principal y Sintonías)")
+        self.chk_emision_dsp = QCheckBox("Aplicar Procesador DSP a la Emisión (todos los reproductores)")
         self.chk_emision_dsp.setChecked(getattr(audio_config, 'emision_use_dsp', True))
 
         l_out.addRow(QLabel("<b>Dispositivos de Audio:</b>"))
         l_out.addRow("Dispositivo Principal:", self.combo_principal)
-        l_out.addRow("Dispositivo Monitor / Auxiliar:", self.combo_monitor)
+        l_out.addRow("Dispositivo Monitor:", self.combo_monitor)
         l_out.addRow(QLabel("<hr><b>Niveles de Reproductores:</b>"))
         l_out.addRow("Volumen Emisión Principal (%):", self.slider_vol_principal)
         l_out.addRow("Volumen Sintonías (%):", self.slider_vol_sintonias)
-        l_out.addRow("Volumen Auxiliar / Monitor (%):", self.slider_vol_auxiliar)
+        l_out.addRow("Volumen Auxiliar (%):", self.slider_vol_auxiliar)
         l_out.addRow(self.chk_emision_dsp)
 
         self.tabs.addTab(tab_outputs, "Salidas")
@@ -1958,7 +1958,7 @@ class RadioAutomationMainWindow(QMainWindow):
         l_a.addWidget(self.deck_auxiliar_list)
 
         h_ctrls3 = QHBoxLayout()
-        btn_play_aux = QPushButton("Escuchar Selección")
+        btn_play_aux = QPushButton("Reproducir selección")
         btn_stop3 = QPushButton("⏹ Stop")
         for b in (btn_play_aux, btn_stop3):
             b.setFocusPolicy(Qt.NoFocus)
@@ -2463,7 +2463,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not selected:
             accessibility.speak_player("No hay ninguna pista seleccionada en la Lista Principal para el reproductor Auxiliar", interrupt=True)
             return
-        raw_entry = self.list_tracks.get_item_path(selected)
+        raw_entry = selected.data(Qt.UserRole)
         track, is_random, err_msg = self._resolve_playable_path(raw_entry)
 
         if not err_msg and track and os.path.exists(track):
@@ -2473,18 +2473,18 @@ class RadioAutomationMainWindow(QMainWindow):
             play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
             kind_label = "Pista aleatoria" if is_random else "Pista"
 
-            self._set_deck_status(3, filename, "En escucha", dur_sec, play_time_str, is_random)
+            self._set_deck_status(3, filename, "En emisión", dur_sec, play_time_str, is_random)
             accessibility.speak_player(
-                f"{filename}, duración {dur_str}, hora {play_time_str}, {kind_label}, En escucha en Reproductor Auxiliar",
+                f"{filename}, duración {dur_str}, hora {play_time_str}, {kind_label}, En emisión en Reproductor Auxiliar",
                 interrupt=True
             )
             self.audio_engine.player_auxiliar.play_track(
                 track,
-                audio_config.monitor_device_id,
+                audio_config.principal_device_id,
                 audio_config.auxiliar_volume,
                 engine=self.audio_engine,
-                use_dsp=False,
-                send_to_broadcast=False,
+                use_dsp=audio_config.emision_use_dsp,
+                send_to_broadcast=True,
                 config=audio_config,
             )
         else:
