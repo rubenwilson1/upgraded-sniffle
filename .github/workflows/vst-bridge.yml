@@ -1,0 +1,36 @@
+name: Compilar puentes VST experimentales
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'vst_host/**'
+      - '.github/workflows/vst-bridge.yml'
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: Win32
+            bits: 32
+          - arch: x64
+            bits: 64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configurar CMake
+        run: cmake -S vst_host -B vst-build -A ${{ matrix.arch }}
+      - name: Compilar
+        run: cmake --build vst-build --config Release --parallel 2
+      - name: Localizar ejecutable
+        shell: pwsh
+        run: |
+          $file = Get-ChildItem vst-build -Recurse -Filter VSTBridge${{ matrix.bits }}.exe | Select-Object -First 1
+          if (!$file) { throw 'No se encontró el puente compilado' }
+          New-Item -ItemType Directory -Force bridge-output
+          Copy-Item $file.FullName bridge-output/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VSTBridge${{ matrix.bits }}-experimental
+          path: bridge-output/
+          if-no-files-found: error
