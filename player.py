@@ -1,3 +1,4 @@
+import time
 import os
 import random
 import threading
@@ -186,7 +187,7 @@ class AudioPlayerDeck:
 
                 channels = min(2, max(1, max_ch))
 
-                local_stream = sd.OutputStream(
+                local_stream = None if device_id == -2 else sd.OutputStream(
                     samplerate=samplerate,
                     device=target_dev,
                     channels=channels,
@@ -195,10 +196,12 @@ class AudioPlayerDeck:
                 )
                 with self._stream_lock:
                     if my_token != self._play_token or self.stop_requested.is_set():
-                        local_stream.close()
+                        if local_stream is not None:
+                            local_stream.close()
                         return
                     self._stream = local_stream
-                local_stream.start()
+                if local_stream is not None:
+                    local_stream.start()
 
                 pos = 0
                 block_size = 1024
@@ -227,7 +230,10 @@ class AudioPlayerDeck:
                         break
 
                     out_chunk = chunk[:, :1] if channels == 1 else chunk
-                    local_stream.write(np.ascontiguousarray(out_chunk, dtype=np.float32))
+                    if local_stream is not None:
+                        local_stream.write(np.ascontiguousarray(out_chunk, dtype=np.float32))
+                    else:
+                        self.stop_requested.wait(len(chunk) / samplerate)
 
                     with self._stream_lock:
                         if my_token != self._play_token or self.stop_requested.is_set():
