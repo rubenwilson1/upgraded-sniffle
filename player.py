@@ -296,10 +296,13 @@ class DeckListWidget(QListWidget):
                 if self.item(i).text() != label:
                     self.item(i).setText(label)
             return
+        marked_paths = {self.item(i).data(Qt.UserRole) for i in range(self.count()) if self.item(i).data(Qt.UserRole + 1)}
         self.clear()
         for path, label in entries:
             item = QListWidgetItem(label)
             item.setData(Qt.UserRole, path)
+            item.setData(Qt.UserRole + 1, path in marked_paths)
+            item.setCheckState(Qt.Checked if path in marked_paths else Qt.Unchecked)
             self.addItem(item)
         if entries:
             self.setCurrentRow(max(0, min(row, len(entries)-1)))
@@ -308,7 +311,16 @@ class DeckListWidget(QListWidget):
         pass
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+        if event.key() == Qt.Key_Space:
+            item = self.currentItem()
+            if item is not None:
+                marked = not bool(item.data(Qt.UserRole + 1))
+                item.setData(Qt.UserRole + 1, marked)
+                item.setCheckState(Qt.Checked if marked else Qt.Unchecked)
+                accessibility.speak_player(item.text() + (", seleccionada" if marked else ", deseleccionada"), interrupt=True)
+            event.accept()
+            return
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.activated_key.emit()
             event.accept()
             return
@@ -325,7 +337,7 @@ class DeckListWidget(QListWidget):
     def _speak_if_focused(self):
         if accessibility is not None and (self.hasFocus() or self.viewport().hasFocus()):
             item = self.currentItem()
-            msg = item.text().replace(" | ", ", ") if item else "Sin pistas"
+            msg = (item.text().replace(" | ", ", ") + (", seleccionada" if item.data(Qt.UserRole + 1) else ", no seleccionada")) if item else "Sin pistas"
             accessibility.speak_player(f"{self.deck_title}, {msg}", interrupt=True)
 
     def focusInEvent(self, event):

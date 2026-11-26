@@ -1760,7 +1760,7 @@ class RadioPlaylistWidget(QListWidget):
     def _format_spoken_item(self, item: QListWidgetItem) -> str:
         if item is None:
             return "Lista Principal vacía"
-        return item.text().replace(" | ", ", ")
+        return item.text().replace(" | ", ", ") + (", seleccionada" if item.data(Qt.UserRole + 1) else ", no seleccionada")
 
     def keyboardSearch(self, search: str):
         # Evita que teclas como P, S, N, Q, R disparen búsqueda incremental en lugar de su atajo
@@ -1777,6 +1777,15 @@ class RadioPlaylistWidget(QListWidget):
         self._schedule_speech(msg, delay_ms=60)
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Space:
+            item = self.currentItem()
+            if item is not None:
+                marked = not bool(item.data(Qt.UserRole + 1))
+                item.setData(Qt.UserRole + 1, marked)
+                item.setCheckState(Qt.Checked if marked else Qt.Unchecked)
+                accessibility.speak_player(item.text() + (", seleccionada" if marked else ", deseleccionada"), interrupt=True)
+            event.accept()
+            return
         nav_keys = (
             Qt.Key_Up, Qt.Key_Down,
             Qt.Key_PageUp, Qt.Key_PageDown,
@@ -2205,8 +2214,8 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("P", self._play_focused_deck),
                               ("S", self._stop_focused_deck),
                               ("N", lambda: self._next_track_deck(1)),
-                              ("Q", self._menu_add_files),
-                              ("Shift+Q", self._menu_remove_item)):
+                              ("Q", self._queue_marked),
+                              ("Shift+Q", self._unqueue_marked)):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.ApplicationShortcut)
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
@@ -2396,7 +2405,17 @@ class RadioAutomationMainWindow(QMainWindow):
         count = self.list_tracks.count()
         if count == 0:
             return
-        curr_row = self.list_tracks.currentRow()
+        curr_row = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
+        queue = getattr(self, "_priority_queue", [])
+        if queue:
+            path = queue.pop(0)
+            row = next((i for i in range(count) if self.list_tracks.get_item_path(self.list_tracks.item(i)) == path), -1)
+            if row < 0:
+                self.list_tracks.add_track_path(path)
+                row = self.list_tracks.count() - 1
+            self.list_tracks.setCurrentRow(row)
+            self._play_deck(deck_num, auto_advance=auto_advance)
+            return
         next_row = (curr_row + 1) % count if curr_row >= 0 else 0
         self.list_tracks.setCurrentRow(next_row)
         self._play_deck(deck_num, auto_advance=auto_advance)
@@ -2521,6 +2540,30 @@ class RadioAutomationMainWindow(QMainWindow):
             self.scheduler_window.raise_()
             self.scheduler_window.activateWindow()
             accessibility.speak_player("Planificador de eventos abierto", interrupt=True)
+
+    def _marked_paths(self):
+        widget = QApplication.focusWidget()
+        if widget not in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
+            return []
+        items = [widget.item(i) for i in range(widget.count()) if widget.item(i).data(Qt.UserRole + 1)]
+        if not items and widget.currentItem() is not None:
+            items = [widget.currentItem()]
+        return [item.data(Qt.UserRole) for item in items]
+
+    def _queue_marked(self):
+        paths = self._marked_paths()
+        if not paths:
+            return
+        if not hasattr(self, "_priority_queue"):
+            self._priority_queue = []
+        self._priority_queue.extend(paths)
+        accessibility.speak_player(f"{len(paths)} pistas añadidas a la cola. Total {len(self._priority_queue)}", interrupt=True)
+
+    def _unqueue_marked(self):
+        paths = set(self._marked_paths())
+        queue = getattr(self, "_priority_queue", [])
+        self._priority_queue = [path for path in queue if path not in paths]
+        accessibility.speak_player(f"{len(queue) - len(self._priority_queue)} pistas retiradas de la cola", interrupt=True)
 
     def _menu_remove_item(self):
         row = self.list_tracks.currentRow()
@@ -2690,7 +2733,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio a la Lista Principal...", self, shortcut=QKeySequence("Ctrl+A"), triggered=self._menu_add_files))
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
-        menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada (Shift+Q)", self, triggered=self._menu_remove_item))
+        menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada", self, triggered=self._menu_remove_item))
         menu_lista.addAction(QAction("4. Vaciar Lista Principal", self, triggered=self._menu_clear_list))
         menu_lista.addAction(QAction("5. Insertar Pista Aleatoria (Carpeta)...", self, triggered=self._menu_add_random_folder))
 
