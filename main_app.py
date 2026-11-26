@@ -156,6 +156,8 @@ class AudioDevicesConfig:
         self.monitor_device_id = -1
         self.master2_device_id = -2
         self.monitor2_device_id = -2
+        self.preview_device_id = -2
+        self.preview_enabled = False
         for name in ('principal', 'monitor', 'master2', 'monitor2'):
             setattr(self, name + '_enabled', False)
         self.output_routes = {name: {f'{kind}_{i}': True for kind in ('mic', 'line') for i in range(1, 4)} for name in ('principal', 'master2', 'monitor', 'monitor2')}
@@ -530,9 +532,13 @@ class DTMFGeneratorDialog(QDialog):
         sequence, audio = self._audio()
         if audio is None:
             return
-        devices = set((audio_config.output_device("monitor"), audio_config.output_device("monitor2"))) - {-2, -1, audio_config.output_device("principal"), audio_config.output_device("master2")}
+        device = audio_config.preview_device_id if audio_config.preview_enabled else -2
+        occupied = {audio_config.output_device(name) for name in ("principal", "master2", "monitor", "monitor2")}
+        if -1 in occupied:
+            occupied.add(sd.default.device[1])
+        devices = {device} - ({-2, -1} | occupied)
         if not devices:
-            QMessageBox.warning(self, "Preescucha", "Configure una salida de monitor distinta de la salida de emisión.")
+            QMessageBox.warning(self, "Preescucha", "Active y seleccione un dispositivo de preescucha distinto de los masters y monitores activos.")
             return
         def play(device):
             try:
@@ -1127,6 +1133,8 @@ class ConfigManager:
                 "monitor_device_id": audio_config.monitor_device_id,
                 "master2_device_id": audio_config.master2_device_id,
                 "monitor2_device_id": audio_config.monitor2_device_id,
+                "preview_device_id": audio_config.preview_device_id,
+                "preview_enabled": audio_config.preview_enabled,
                 "output_routes": audio_config.output_routes,
                 "output_processed": audio_config.output_processed,
                 "output_effects": audio_config.output_effects,
@@ -1255,6 +1263,8 @@ class ConfigManager:
         audio_config.monitor_device_id = audio.get("monitor_device_id", -1)
         audio_config.master2_device_id = audio.get("master2_device_id", -2)
         audio_config.monitor2_device_id = audio.get("monitor2_device_id", -2)
+        audio_config.preview_device_id = audio.get("preview_device_id", -2)
+        audio_config.preview_enabled = bool(audio.get("preview_enabled", False))
         for name in ("principal", "monitor", "master2", "monitor2"):
             setattr(audio_config, name + "_enabled", bool(audio.get(name + "_enabled", False)))
             audio_config.output_routes[name].update(audio.get("output_routes", {}).get(name, {}))
@@ -1565,6 +1575,21 @@ class AudioSettingsDialog(QDialog):
         l_out.addRow(self.chk_emision_dsp)
 
         self.tabs.addTab(tab_outputs, "Salidas")
+        preview_tab = QWidget()
+        preview_form = QFormLayout(preview_tab)
+        self.preview_enabled = QCheckBox("Activar dispositivo de preescucha")
+        self.preview_enabled.setChecked(audio_config.preview_enabled)
+        self.preview_device = QComboBox()
+        self.preview_device.setAccessibleName("Dispositivo independiente de preescucha")
+        self.preview_device.addItem("Sin dispositivo", -2)
+        for index, dev in enumerate(sd.query_devices()):
+            if dev["max_output_channels"] > 0:
+                self.preview_device.addItem(dev["name"], index)
+        idx = self.preview_device.findData(audio_config.preview_device_id)
+        self.preview_device.setCurrentIndex(max(0, idx))
+        preview_form.addRow(self.preview_enabled)
+        preview_form.addRow("Dispositivo de preescucha:", self.preview_device)
+        self.tabs.addTab(preview_tab, "Preescucha")
         routing = QWidget()
         route_layout = QVBoxLayout(routing)
         route_tabs = QTabWidget()
@@ -2174,6 +2199,8 @@ class AudioSettingsDialog(QDialog):
             audio_config.output_effects[name] = {effect: check.isChecked() for effect, check in self.effect_checks[name].items()}
         audio_config.master2_device_id = self.combo_master2_device_id.currentData()
         audio_config.monitor2_device_id = self.combo_monitor2_device_id.currentData()
+        audio_config.preview_device_id = self.preview_device.currentData()
+        audio_config.preview_enabled = self.preview_enabled.isChecked()
         audio_config.principal_volume = self.slider_vol_principal.value()
         audio_config.sintonias_volume = self.slider_vol_sintonias.value()
         audio_config.auxiliar_volume = self.slider_vol_auxiliar.value()
