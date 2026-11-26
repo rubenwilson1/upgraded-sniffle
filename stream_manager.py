@@ -14,11 +14,17 @@ class PersistentURLStreamManager:
         self.thread = None
         self.process = None
         self.ready = threading.Event()
+        self.detector = None
+        self.tone_callback = None
+        self.local_break = threading.Event()
 
     def start_stream(self, url, device):
         if self.thread and self.thread.is_alive():
             return False
         self.stop_event.clear()
+        self.local_break.clear()
+        if self.detector:
+            self.detector.reset()
         self.thread = threading.Thread(target=self._run, args=(url, device), daemon=True)
         self.thread.start()
         return True
@@ -67,8 +73,12 @@ class PersistentURLStreamManager:
                     while not self.stop_event.is_set():
                         data = initial.pop(0) if initial else blocks.get(timeout=5)
                         audio = np.frombuffer(data, dtype="<f4").reshape(-1, 2).copy()
-                        self.bus.submit_audio("relay", audio, 44100)
-                        if output is not None:
+                        detector = self.detector
+                        if detector and detector.process_chunk(audio) and self.tone_callback:
+                            self.tone_callback()
+                        if not self.local_break.is_set():
+                            self.bus.submit_audio("relay", audio, 44100)
+                        if output is not None and not self.local_break.is_set():
                             output.write(audio)
                         else:
                             self.stop_event.wait(len(audio) / 44100)
