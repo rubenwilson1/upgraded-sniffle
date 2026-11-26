@@ -41,6 +41,10 @@ class VSTChain:
             bridge.close()
         return errors
 
+    def has_active(self):
+        with self._lock:
+            return any(not b.failed for b in self._bridges)
+
     def process(self, audio):
         with self._lock:
             bridges = self._bridges
