@@ -134,6 +134,7 @@ class AudioPlayerDeck:
         self._play_token = 0
         self.signal_bridge = signal_bridge
         self.position_seconds = 0.0
+        self.duration_seconds = 0.0
 
     def stop(self):
         self.stop_requested.set()
@@ -165,6 +166,7 @@ class AudioPlayerDeck:
         self.is_playing = True
         self.current_track = file_path
         self.position_seconds = 0.0
+        self.duration_seconds = 0.0
         with self._stream_lock:
             my_token = self._play_token
 
@@ -207,6 +209,7 @@ class AudioPlayerDeck:
                 if local_stream is not None:
                     local_stream.start()
 
+                self.duration_seconds = len(data) / samplerate
                 pos = 0
                 block_size = 1024
                 duck_factor = 1.0
