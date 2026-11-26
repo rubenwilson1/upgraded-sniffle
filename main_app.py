@@ -42,7 +42,31 @@ class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
             self.label_forms(obj)
+        if isinstance(obj, QComboBox) and event.type() == QEvent.Type.FocusIn:
+            self.connect_combo(obj)
+            self.announce_combo(obj, obj.currentIndex())
         return False
+
+    def announce_combo(self, combo, index):
+        if index < 0 or index >= combo.count():
+            return
+        text = combo.itemText(index)
+        if text:
+            accessibility.speak_player(text, interrupt=True)
+
+    def connect_combo(self, combo):
+        if combo.property("srbAccessibleCombo"):
+            return
+        combo.setProperty("srbAccessibleCombo", True)
+        def changed(index):
+            if combo.hasFocus() and not combo.view().isVisible():
+                self.announce_combo(combo, index)
+        def highlighted(index):
+            if combo.view().isVisible():
+                self.announce_combo(combo, index)
+        combo.currentIndexChanged.connect(changed)
+        combo.highlighted.connect(highlighted)
+        combo.view().setAccessibleName((combo.accessibleName() or "Opciones") + ", lista de opciones")
 
     def label_forms(self, root):
         types = (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QSlider, QTimeEdit, QTextEdit, QPlainTextEdit, QListWidget)
@@ -70,6 +94,8 @@ class AccessibleForms(QObject):
                         control.setAccessibleName(name)
                 if controls:
                     label.widget().setBuddy(controls[0])
+        for combo in root.findChildren(QComboBox):
+            self.connect_combo(combo)
         for control in root.findChildren(QCheckBox):
             if not control.accessibleName():
                 control.setAccessibleName(control.text().replace("&", ""))
