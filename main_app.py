@@ -2634,11 +2634,11 @@ class RadioAutomationMainWindow(QMainWindow):
 
         # REPRODUCTOR PRINCIPAL (en formato de lista)
         group_principal = QGroupBox("Principal")
-        group_principal.setAccessibleName("Reproductor Principal")
+        group_principal.setAccessibleName("Principal")
         group_principal.setContextMenuPolicy(Qt.CustomContextMenu)
         group_principal.customContextMenuRequested.connect(self._show_deck_context_menu)
         l_p = QVBoxLayout(group_principal)
-        self.deck_principal_list = DeckListWidget("Reproductor Principal")
+        self.deck_principal_list = DeckListWidget("Principal")
         self.deck_principal_list.activated_key.connect(self._play_principal_selection)
         l_p.addWidget(self.deck_principal_list)
 
@@ -2660,9 +2660,9 @@ class RadioAutomationMainWindow(QMainWindow):
 
         # REPRODUCTOR SINTONÍAS (en formato de lista)
         group_sintonias = QGroupBox("Sintonías")
-        group_sintonias.setAccessibleName("Reproductor Sintonías")
+        group_sintonias.setAccessibleName("Sintonías")
         l_s = QVBoxLayout(group_sintonias)
-        self.deck_sintonias_list = DeckListWidget("Reproductor Sintonías")
+        self.deck_sintonias_list = DeckListWidget("Sintonías")
         self.deck_sintonias_list.activated_key.connect(self._play_sintonias)
         l_s.addWidget(self.deck_sintonias_list)
 
@@ -2717,11 +2717,11 @@ class RadioAutomationMainWindow(QMainWindow):
         main_layout.addLayout(decks_layout)
 
         # Lista Principal
-        group_playlist = QGroupBox("Lista Principal")
+        group_playlist = QGroupBox("Principal")
         layout_playlist = QVBoxLayout(group_playlist)
 
         self.list_tracks = RadioPlaylistWidget()
-        self.list_tracks.setAccessibleName("Lista Principal")
+        self.list_tracks.setAccessibleName("Principal")
         self.list_tracks.itemDoubleClicked.connect(lambda: self._play_deck(1))
         self.list_tracks.itemActivated.connect(lambda: self._play_deck(1))
         for item_text in saved_playlist:
