@@ -2844,7 +2844,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self.deck_auxiliar_list = DeckListWidget("Auxiliar", group_auxiliar)
         self.deck_auxiliar_list.setObjectName("reproductorAuxiliar")
         self.deck_auxiliar_list.setAccessibleName("Auxiliar")
-        self.deck_auxiliar_list.setAccessibleDescription("Auxiliar, sin cola")
+        self.deck_auxiliar_list.setAccessibleDescription("Lista independiente, sin cola")
         self.deck_auxiliar_list.activated_key.connect(self._play_auxiliar_selection)
         l_a.addWidget(self.deck_auxiliar_list)
         self.deck_auxiliar_list.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -2899,12 +2899,16 @@ class RadioAutomationMainWindow(QMainWindow):
         pl_buttons.addWidget(self.btn_time)
         layout_playlist.addLayout(pl_buttons)
 
+        # La lista interna conserva los datos; solo se muestra el Principal navegable.
+        group_playlist.hide()
+        self.list_tracks.setFocusPolicy(Qt.NoFocus)
+        self.list_tracks.setAccessibleName("Datos internos de Principal")
         main_layout.addWidget(group_playlist)
 
         # Orden explícito de tabulación: únicamente las listas de los 3 reproductores y la Lista Principal
         self.setTabOrder(self.deck_principal_list, self.deck_sintonias_list)
         self.setTabOrder(self.deck_sintonias_list, self.deck_auxiliar_list)
-        self.setTabOrder(self.deck_auxiliar_list, self.list_tracks)
+        self.setTabOrder(self.deck_auxiliar_list, self.deck_principal_list)
 
         self.setCentralWidget(central_widget)
         self._setup_global_actions()
