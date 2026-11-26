@@ -3,6 +3,10 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    paths-ignore:
+      - 'vst_host/**'
+      - 'vst_bridge.py'
+      - '.github/workflows/vst-bridge.yml'
 jobs:
   build:
     runs-on: windows-latest
