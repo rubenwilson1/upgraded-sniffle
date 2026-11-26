@@ -1,4 +1,5 @@
 import sys
+import struct
 import os
 import json
 import time
@@ -1004,6 +1005,7 @@ class MultiDeckAudioEngine:
         self.scheduler_paused = False
         self.event_warning = {"enabled": False, "lead": 120, "interval": 30}
         self.ad_warnings = {"enabled": False, "count": 2, "starts": [0, 30, 15, 45], "durations": [4, 4, 4, 4], "prewarning": 60, "interval": 30}
+        self.vst_settings = {"plugins": [], "bridge32": True, "bridge64": True}
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
         self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0}
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
@@ -1220,6 +1222,7 @@ class ConfigManager:
             },
             "event_warning": audio_engine.event_warning,
             "ad_warnings": audio_engine.ad_warnings,
+            "vst": audio_engine.vst_settings,
             "end_warning": audio_engine.end_warning,
             "fades": audio_engine.fade_settings,
             "autointros": audio_engine.intro_settings,
@@ -1343,6 +1346,7 @@ class ConfigManager:
 
         audio_engine.event_warning.update(data.get("event_warning", {}))
         audio_engine.ad_warnings.update(data.get("ad_warnings", {}))
+        audio_engine.vst_settings.update(data.get("vst", {}))
         audio_engine.end_warning.update(data.get("end_warning", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.intro_settings.update(data.get("autointros", {}))
@@ -2072,11 +2076,86 @@ class AudioSettingsDialog(QDialog):
                 scroll.setWidget(page)
                 self.tabs.insertTab(index, scroll, title)
         self.tabs.setCurrentIndex(0)
+        self._build_vst_tab()
         dialog_layout.addWidget(self.tabs)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         dialog_layout.addWidget(buttons)
+
+    def _build_vst_tab(self):
+        tabs = QTabWidget()
+        tabs.setAccessibleName("Apartados de plugins VST")
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.vst_entries = [dict(p) for p in self.engine.vst_settings.get("plugins", [])]
+        self.vst_list = QListWidget()
+        self.vst_list.setAccessibleName("Plugins VST registrados")
+        layout.addWidget(self.vst_list)
+        def refresh():
+            row = self.vst_list.currentRow()
+            self.vst_list.clear()
+            for p in self.vst_entries:
+                self.vst_list.addItem(f"{os.path.basename(p['path'])}, {p['bits']} bits, {'activación solicitada' if p.get('enabled') else 'desactivado'}, motor pendiente")
+            if self.vst_entries:
+                self.vst_list.setCurrentRow(max(0, min(row, len(self.vst_entries)-1)))
+        def add():
+            path, _ = QFileDialog.getOpenFileName(self, "Seleccionar plugin VST", "", "Plugins (*.dll *.vst3)")
+            if not path:
+                return
+            try:
+                with open(path, "rb") as f:
+                    if f.read(2) != b"MZ":
+                        raise ValueError("No es un ejecutable PE de Windows")
+                    f.seek(60)
+                    offset = struct.unpack("<I", f.read(4))[0]
+                    f.seek(offset)
+                    if f.read(4) != b"PE\\0\\0":
+                        raise ValueError("Cabecera PE inválida")
+                    machine = struct.unpack("<H", f.read(2))[0]
+                bits = {0x14c: 32, 0x8664: 64}.get(machine)
+                if bits is None:
+                    raise ValueError("Arquitectura no compatible")
+                if not any(os.path.normcase(p["path"]) == os.path.normcase(path) for p in self.vst_entries):
+                    self.vst_entries.append({"path": path, "bits": bits, "enabled": False})
+                refresh()
+            except Exception as exc:
+                QMessageBox.warning(self, "Plugin VST", str(exc))
+        def change(action):
+            i = self.vst_list.currentRow()
+            if not 0 <= i < len(self.vst_entries):
+                return
+            if action == "remove":
+                self.vst_entries.pop(i)
+            elif action == "toggle":
+                self.vst_entries[i]["enabled"] = not self.vst_entries[i].get("enabled", False)
+            else:
+                j = i + action
+                if 0 <= j < len(self.vst_entries):
+                    self.vst_entries[i], self.vst_entries[j] = self.vst_entries[j], self.vst_entries[i]
+                    refresh()
+                    self.vst_list.setCurrentRow(j)
+                    return
+            refresh()
+        for title, callback in (("Añadir plugin", add), ("Eliminar plugin", lambda: change("remove")), ("Cambiar activación solicitada", lambda: change("toggle")), ("Subir plugin", lambda: change(-1)), ("Bajar plugin", lambda: change(1))):
+            button = QPushButton(title)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        refresh()
+        tabs.addTab(page, "Plugins")
+        bridge = QWidget()
+        form = QFormLayout(bridge)
+        self.vst32 = QCheckBox("Solicitar compatibilidad de 32 bits")
+        self.vst64 = QCheckBox("Solicitar compatibilidad de 64 bits")
+        self.vst32.setChecked(self.engine.vst_settings.get("bridge32", True))
+        self.vst64.setChecked(self.engine.vst_settings.get("bridge64", True))
+        form.addRow(self.vst32)
+        form.addRow(self.vst64)
+        status = QLabel("Motor VST y ejecutables del puente pendientes de implementación. No se procesa audio VST todavía.")
+        status.setWordWrap(True)
+        form.addRow(status)
+        tabs.addTab(bridge, "Puente VST")
+        self.tabs.addTab(tabs, "Plugins VST")
 
     def _section_tab(self, page, form, sections):
         index = self.tabs.indexOf(page)
@@ -2270,6 +2349,7 @@ class AudioSettingsDialog(QDialog):
 
         audio_engine.event_warning = {"enabled": self.event_warning_enabled.isChecked(), "lead": self.event_warning_lead.value(), "interval": self.event_warning_interval.value()}
         audio_engine.ad_warnings = {"enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": self.ads_pre.value(), "interval": self.ads_interval.value()}
+        audio_engine.vst_settings = {"plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked()}
         audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "speech": self.warning_speech.isChecked(), "beep": self.warning_beep.isChecked()}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
