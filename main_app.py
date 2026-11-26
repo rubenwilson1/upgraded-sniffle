@@ -954,6 +954,7 @@ class MultiDeckAudioEngine:
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, 4)}
 
         self.scheduler_paused = False
+        self.ad_warnings = {"enabled": False, "count": 2, "starts": [0, 30, 15, 45], "durations": [4, 4, 4, 4], "prewarning": 60, "interval": 30}
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
         self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0}
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
@@ -1166,6 +1167,7 @@ class ConfigManager:
                 "split_enabled": audio_engine.recorder.split_enabled,
                 "split_interval_minutes": audio_engine.recorder.split_interval_minutes,
             },
+            "ad_warnings": audio_engine.ad_warnings,
             "end_warning": audio_engine.end_warning,
             "fades": audio_engine.fade_settings,
             "autointros": audio_engine.intro_settings,
@@ -1285,6 +1287,7 @@ class ConfigManager:
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
+        audio_engine.ad_warnings.update(data.get("ad_warnings", {}))
         audio_engine.end_warning.update(data.get("end_warning", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.intro_settings.update(data.get("autointros", {}))
@@ -1855,7 +1858,47 @@ class AudioSettingsDialog(QDialog):
         access_form.addRow("Antelación:", self.warning_seconds)
         access_form.addRow(self.warning_speech)
         access_form.addRow(self.warning_beep)
-        self.tabs.addTab(access_tab, "Accesibilidad")
+        ads = parent.audio_engine.ad_warnings
+        self.ads_enabled = QCheckBox("Activar avisos de pautas publicitarias")
+        self.ads_enabled.setChecked(ads["enabled"])
+        access_form.addRow(self.ads_enabled)
+        self.ads_count = QSpinBox()
+        self.ads_count.setRange(1, 4)
+        self.ads_count.setValue(ads["count"])
+        access_form.addRow("Pautas por hora:", self.ads_count)
+        self.ads_rows = []
+        for i in range(4):
+            start = QSpinBox()
+            start.setRange(0, 59)
+            start.setValue(ads["starts"][i])
+            duration = QSpinBox()
+            duration.setRange(1, 59)
+            duration.setValue(ads["durations"][i])
+            access_form.addRow(f"Minuto de inicio pauta {i+1}:", start)
+            access_form.addRow(f"Duración pauta {i+1} (minutos):", duration)
+            self.ads_rows.append((start, duration))
+        def refresh_ads(*args):
+            self.ads_count.setEnabled(self.ads_enabled.isChecked())
+            for i, row in enumerate(self.ads_rows):
+                for widget in row:
+                    widget.setEnabled(self.ads_enabled.isChecked() and i < self.ads_count.value())
+            self.ads_pre.setEnabled(self.ads_enabled.isChecked())
+            self.ads_interval.setEnabled(self.ads_enabled.isChecked())
+        self.ads_pre = QSpinBox()
+        self.ads_pre.setRange(0, 600)
+        self.ads_pre.setValue(ads["prewarning"])
+        access_form.addRow("Preaviso (segundos):", self.ads_pre)
+        self.ads_interval = QSpinBox()
+        self.ads_interval.setRange(5, 600)
+        self.ads_interval.setValue(ads["interval"])
+        access_form.addRow("Intervalo de avisos (segundos):", self.ads_interval)
+        self.ads_count.valueChanged.connect(refresh_ads)
+        self.ads_enabled.toggled.connect(refresh_ads)
+        refresh_ads()
+        scroll_access = QScrollArea()
+        scroll_access.setWidgetResizable(True)
+        scroll_access.setWidget(access_tab)
+        self.tabs.addTab(scroll_access, "Accesibilidad")
         for title, settings, specs in (("Fundidos", self.engine.fade_settings, (("in", "Fundido de entrada (segundos)", 0, 30), ("out", "Fundido de salida (segundos)", 0, 30), ("overlap", "Solapamiento (segundos)", 0, 30))), ("AutoIntros", self.engine.intro_settings, (("volume", "Volumen (%)", 0, 100), ("chance", "Probabilidad (%)", 0, 100), ("delay", "Retraso (segundos)", 0, 30)))):
             tab = QWidget()
             form = QFormLayout(tab)
@@ -2049,6 +2092,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
+        audio_engine.ad_warnings = {"enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": self.ads_pre.value(), "interval": self.ads_interval.value()}
         audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "speech": self.warning_speech.isChecked(), "beep": self.warning_beep.isChecked()}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
@@ -3117,8 +3161,44 @@ class RadioAutomationMainWindow(QMainWindow):
         if cfg["beep"]:
             QApplication.beep()
 
+    def _check_ad_warnings(self):
+        cfg = self.audio_engine.ad_warnings
+        if not cfg["enabled"]:
+            self._ad_last = {}
+            return
+        now = time.time()
+        local = time.localtime(now)
+        hour = now - local.tm_min * 60 - local.tm_sec - (now % 1)
+        seen = getattr(self, "_ad_last", {})
+        messages = []
+        for offset in (-3600, 0, 3600):
+            for i in range(cfg["count"]):
+                start = hour + offset + cfg["starts"][i] * 60
+                end = start + cfg["durations"][i] * 60
+                key = (start, i)
+                remaining = start - now
+                if 0 < remaining <= cfg["prewarning"]:
+                    phase = "pre"
+                    msg = f"Pauta {i+1} en {int(remaining + 0.99)} segundos"
+                elif start <= now < end:
+                    phase = "active"
+                    msg = f"Pauta {i+1} en curso, quedan {int(end-now+0.99)} segundos"
+                elif end <= now < end + 2 and key in seen:
+                    phase = "end"
+                    msg = f"Fin de pauta {i+1}"
+                else:
+                    continue
+                last_phase, last_time = seen.get(key, ("", 0))
+                if phase != last_phase or (phase != "end" and now-last_time >= cfg["interval"]):
+                    seen[key] = (phase, now)
+                    messages.append(msg)
+        self._ad_last = {key: val for key, val in seen.items() if key[0] > now - 7200}
+        if messages:
+            accessibility.speak_player(". ".join(messages), interrupt=True)
+
     def _on_clock_tick(self):
         self._check_end_warning()
+        self._check_ad_warnings()
         now = datetime.datetime.now()
         current_hm = now.strftime("%H:%M")
         if current_hm == self._last_clock_minute:
