@@ -180,11 +180,13 @@ class AudioPlayerDeck:
                 target_dev = device_id if (device_id is not None and device_id >= 0) else None
 
                 try:
+                    if device_id == -2 and engine and engine.master_bus:
+                        raise LookupError('Usar frecuencia del bus')
                     dev_info = sd.query_devices(target_dev, 'output')
                     native_sr = int(dev_info.get('default_samplerate', 44100))
                     max_ch = int(dev_info.get('max_output_channels', 2))
                 except Exception:
-                    native_sr = 44100
+                    native_sr = engine.master_bus.sample_rate if device_id == -2 and engine and engine.master_bus else 44100
                     max_ch = 2
 
                 if samplerate != native_sr:
@@ -213,6 +215,7 @@ class AudioPlayerDeck:
                 pos = 0
                 block_size = 1024
                 duck_factor = 1.0
+                deadline = time.perf_counter()
                 transition_sent = False
                 effective_overlap = min(float(overlap), len(data) / samplerate / 2)
 
@@ -249,8 +252,6 @@ class AudioPlayerDeck:
                     out_chunk = chunk[:, :1] if channels == 1 else chunk
                     if local_stream is not None:
                         local_stream.write(np.ascontiguousarray(out_chunk, dtype=np.float32))
-                    else:
-                        self.stop_requested.wait(len(chunk) / samplerate)
 
                     with self._stream_lock:
                         if my_token != self._play_token or self.stop_requested.is_set():
@@ -258,6 +259,9 @@ class AudioPlayerDeck:
                         if send_to_broadcast and engine and engine.master_bus:
                             engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
 
+                    if local_stream is None:
+                        deadline += len(chunk) / samplerate
+                        self.stop_requested.wait(max(0.0, deadline - time.perf_counter()))
                     pos += len(chunk)
                     self.position_seconds = pos / samplerate
                     if effective_overlap > 0 and not transition_sent and len(data) - pos <= effective_overlap * samplerate and self.signal_bridge is not None:
@@ -284,7 +288,7 @@ class AudioPlayerDeck:
 
                 with self._stream_lock:
                     if my_token == self._play_token:
-                        if engine and engine.master_bus and send_to_broadcast:
+                        if engine and engine.master_bus and send_to_broadcast and not completed_normally:
                             engine.master_bus.clear_source(self.source_id)
                         if not self.stop_requested.is_set():
                             self.is_playing = False
