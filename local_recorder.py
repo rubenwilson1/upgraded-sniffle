@@ -1,0 +1,113 @@
+import os
+import datetime
+import threading
+import numpy as np
+import soundfile as sf
+
+class LocalRecorder:
+    def __init__(self, sample_rate=44100):
+        self.sample_rate = sample_rate
+        self.is_recording = False
+        self.output_dir = os.path.join(os.path.expanduser("~"), "RadioRecordings")
+        self.format = "MP3"         # "WAV" o "MP3"
+        self.bitrate = 192          # 64, 128, 192, 256, 320 kbps
+        self.split_enabled = False
+        self.split_interval_minutes = 60
+        self.current_file = None
+        self._soundfile = None
+        self._lock = threading.Lock()
+        self._frames_written = 0
+
+    def start_recording(self, rec_format=None, rec_bitrate=None):
+        self.stop_recording()
+        if rec_format:
+            self.format = "MP3" if "MP3" in rec_format.upper() else "WAV"
+        if rec_bitrate:
+            self.bitrate = int(rec_bitrate)
+
+        try:
+            os.makedirs(self.output_dir, exist_ok=True)
+            ext = "mp3" if self.format == "MP3" else "wav"
+            timestamp = datetime.datetime.now().strftime(f"emision_%Y%m%d_%H%M%S_%f.{ext}")
+            self.current_file = os.path.join(self.output_dir, timestamp)
+
+            if self.format == "MP3":
+                try:
+                    self._soundfile = sf.SoundFile(
+                        self.current_file,
+                        mode='w',
+                        samplerate=self.sample_rate,
+                        channels=2,
+                        format='MP3'
+                    )
+                except Exception:
+                    # Si la versión de libsndfile del sistema no tiene códec MP3 de escritura, recurre a WAV
+                    self.format = "WAV"
+                    self.current_file = self.current_file.rsplit('.', 1)[0] + ".wav"
+                    self._soundfile = sf.SoundFile(
+                        self.current_file,
+                        mode='w',
+                        samplerate=self.sample_rate,
+                        channels=2,
+                        format='WAV',
+                        subtype='PCM_16'
+                    )
+            else:
+                self._soundfile = sf.SoundFile(
+                    self.current_file,
+                    mode='w',
+                    samplerate=self.sample_rate,
+                    channels=2,
+                    format='WAV',
+                    subtype='PCM_16'
+                )
+
+            self.is_recording = True
+            self._frames_written = 0
+            info = f"{self.format} (bitrate automático)" if self.format == "MP3" else "WAV (PCM 16-bit)"
+            return True, self.current_file, info
+        except Exception as e:
+            self.is_recording = False
+            return False, str(e), self.format
+
+    def write_audio(self, audio_chunk):
+        if not self.is_recording or self._soundfile is None:
+            return
+        try:
+            data = np.ascontiguousarray(audio_chunk, dtype=np.float32)
+            if data.ndim == 1:
+                data = np.column_stack((data, data))
+            elif data.ndim == 2 and data.shape[1] == 1:
+                data = np.column_stack((data[:, 0], data[:, 0]))
+            elif data.shape[1] > 2:
+                data = data[:, :2]
+
+            with self._lock:
+                if self._soundfile is not None:
+                    self._soundfile.write(data)
+                    self._frames_written += len(data)
+
+            if self.split_enabled and self._frames_written >= (self.split_interval_minutes * 60 * self.sample_rate):
+                self.start_recording(self.format, self.bitrate)
+        except Exception:
+            pass
+
+    def stop_recording(self):
+        if not self.is_recording:
+            return None
+        self.is_recording = False
+        with self._lock:
+            if self._soundfile is not None:
+                try:
+                    self._soundfile.flush()
+                    self._soundfile.close()
+                except Exception:
+                    pass
+                self._soundfile = None
+
+        saved = self.current_file
+        self.current_file = None
+        return saved
+
+# Alias de compatibilidad
+BroadcastRecorder = LocalRecorder

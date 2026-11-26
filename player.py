@@ -1,0 +1,367 @@
+import os
+import random
+import threading
+import numpy as np
+import sounddevice as sd
+import soundfile as sf
+
+from PySide6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QAbstractItemView
+from PySide6.QtCore import Qt, QObject, Signal, QTimer
+
+try:
+    from accessibility_manager import accessibility
+except ImportError:
+    accessibility = None
+
+
+RANDOM_PREFIX = "[ALEATORIA]"
+AUDIO_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a")
+
+
+def resample_stereo(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
+    """Re-muestreo lineal rápido y seguro para bloques estéreo float32."""
+    if audio is None or len(audio) == 0 or src_sr == dst_sr or src_sr <= 0 or dst_sr <= 0:
+        return audio
+    num_samples = max(1, int(round(len(audio) * float(dst_sr) / float(src_sr))))
+    if num_samples == len(audio):
+        return audio
+    old_x = np.arange(len(audio), dtype=np.float32)
+    new_x = np.linspace(0.0, len(audio) - 1 if len(audio) > 1 else 0.0, num_samples, dtype=np.float32)
+    out = np.empty((num_samples, audio.shape[1]), dtype=np.float32)
+    for ch in range(audio.shape[1]):
+        out[:, ch] = np.interp(new_x, old_x, audio[:, ch])
+    return out
+
+
+def ensure_stereo_float32(audio_data) -> np.ndarray:
+    """Garantiza array contiguo float32 con forma (N, 2)."""
+    data = np.ascontiguousarray(audio_data, dtype=np.float32)
+    if data.ndim == 1:
+        data = np.column_stack((data, data))
+    elif data.ndim == 2 and data.shape[1] == 1:
+        data = np.column_stack((data[:, 0], data[:, 0]))
+    elif data.ndim == 2 and data.shape[1] > 2:
+        data = np.ascontiguousarray(data[:, :2], dtype=np.float32)
+    return data
+
+
+def is_random_track_entry(track_path: str) -> bool:
+    """Determina si una entrada corresponde a pista aleatoria (.rot o carpeta aleatoria)."""
+    if not track_path:
+        return False
+    if track_path.startswith(RANDOM_PREFIX):
+        return True
+    if track_path.lower().endswith(".rot"):
+        return True
+    if os.path.isdir(track_path):
+        return True
+    return False
+
+
+def format_track_display(track_path: str) -> str:
+    """Devuelve solo el nombre del archivo o carpeta (sin ruta) o estado limpio."""
+    if not track_path or track_path == "Detenido":
+        return "Detenido"
+    if track_path.startswith(RANDOM_PREFIX):
+        folder = track_path[len(RANDOM_PREFIX):].strip()
+        folder_name = os.path.basename(os.path.normpath(folder)) or folder
+        return f"Aleatoria ({folder_name})"
+    if track_path.startswith("[") and track_path.endswith("]"):
+        return track_path
+    return os.path.basename(os.path.normpath(track_path)) or track_path
+
+
+def format_duration(seconds: float) -> str:
+    if seconds is None or seconds <= 0:
+        return "00:00"
+    total = int(round(seconds))
+    hours, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours:02d}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
+
+
+def get_audio_duration_seconds(file_path: str) -> float:
+    if not file_path or file_path.startswith("[") or file_path.lower().endswith(".rot"):
+        return 0.0
+    if not os.path.isfile(file_path):
+        return 0.0
+    try:
+        info = sf.info(file_path)
+        if info and info.samplerate > 0:
+            return float(info.frames) / float(info.samplerate)
+    except Exception:
+        pass
+    return 0.0
+
+
+def pick_random_audio_from_folder(folder_path: str):
+    if not folder_path or not os.path.isdir(folder_path):
+        return None
+    try:
+        candidates = [
+            os.path.join(folder_path, name)
+            for name in os.listdir(folder_path)
+            if name.lower().endswith(AUDIO_EXTENSIONS)
+            and os.path.isfile(os.path.join(folder_path, name))
+        ]
+        if not candidates:
+            return None
+        return random.choice(candidates)
+    except Exception:
+        return None
+
+
+class DeckSignalBridge(QObject):
+    track_finished = Signal(int)
+
+
+class AudioPlayerDeck:
+    """Motor de reproducción independiente por canal (Principal, Sintonías, Auxiliar)."""
+
+    def __init__(self, name: str, deck_num: int = 1, signal_bridge: DeckSignalBridge = None):
+        self.name = name
+        self.deck_num = deck_num
+        self.source_id = f"deck_{deck_num}_{name}"
+        self.current_track = "Detenido"
+        self.is_playing = False
+        self.stop_requested = threading.Event()
+        self._stream_lock = threading.Lock()
+        self._stream = None
+        self._play_token = 0
+        self.signal_bridge = signal_bridge
+
+    def stop(self):
+        self.stop_requested.set()
+        self.is_playing = False
+        self.current_track = "Detenido"
+        with self._stream_lock:
+            self._play_token += 1
+            if self._stream is not None:
+                try:
+                    self._stream.abort()
+                except Exception:
+                    pass
+
+    def play_track(
+        self,
+        file_path: str,
+        device_id: int,
+        volume_pct: int = 100,
+        engine=None,
+        use_dsp: bool = False,
+        send_to_broadcast: bool = True,
+        config=None
+    ):
+        self.stop()
+        if engine and engine.master_bus and send_to_broadcast:
+            engine.master_bus.clear_source(self.source_id)
+        self.stop_requested.clear()
+        self.is_playing = True
+        self.current_track = file_path
+        with self._stream_lock:
+            my_token = self._play_token
+
+        def _run():
+            local_stream = None
+            completed_normally = False
+            try:
+                data, samplerate = sf.read(file_path, dtype='float32')
+                data = ensure_stereo_float32(data)
+
+                target_dev = device_id if (device_id is not None and device_id >= 0) else None
+
+                try:
+                    dev_info = sd.query_devices(target_dev, 'output')
+                    native_sr = int(dev_info.get('default_samplerate', 44100))
+                    max_ch = int(dev_info.get('max_output_channels', 2))
+                except Exception:
+                    native_sr = 44100
+                    max_ch = 2
+
+                if samplerate != native_sr:
+                    data = resample_stereo(data, samplerate, native_sr)
+                    samplerate = native_sr
+
+                channels = min(2, max(1, max_ch))
+
+                local_stream = sd.OutputStream(
+                    samplerate=samplerate,
+                    device=target_dev,
+                    channels=channels,
+                    blocksize=1024,
+                    dtype='float32'
+                )
+                with self._stream_lock:
+                    if my_token != self._play_token or self.stop_requested.is_set():
+                        local_stream.close()
+                        return
+                    self._stream = local_stream
+                local_stream.start()
+
+                pos = 0
+                block_size = 1024
+                duck_factor = 1.0
+
+                while pos < len(data) and my_token == self._play_token and not self.stop_requested.is_set():
+                    if engine and engine.is_ducking_needed() and send_to_broadcast:
+                        att_pct = getattr(config, 'ducking_attenuation_pct', 30) if config else 30
+                        target_duck = att_pct / 100.0
+                    else:
+                        target_duck = 1.0
+
+                    duck_factor += (target_duck - duck_factor) * 0.15
+                    vol = (volume_pct / 100.0)
+                    chunk = data[pos:pos + block_size] * (duck_factor * vol)
+
+                    if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False):
+                        try:
+                            chunk = engine.dsp.process_master(chunk, sample_rate=samplerate)
+                        except Exception:
+                            pass
+
+                    chunk = ensure_stereo_float32(chunk)
+
+                    if my_token != self._play_token or self.stop_requested.is_set():
+                        break
+
+                    out_chunk = chunk[:, :1] if channels == 1 else chunk
+                    local_stream.write(np.ascontiguousarray(out_chunk, dtype=np.float32))
+
+                    with self._stream_lock:
+                        if my_token != self._play_token or self.stop_requested.is_set():
+                            break
+                        if send_to_broadcast and engine and engine.master_bus:
+                            engine.master_bus.submit_audio(self.source_id, chunk, samplerate)
+
+                    pos += block_size
+
+                if not self.stop_requested.is_set():
+                    completed_normally = True
+
+            except Exception as e:
+                print(f"Error en reproducción de {file_path}: {e}")
+                if not self.stop_requested.is_set():
+                    completed_normally = True
+            finally:
+                with self._stream_lock:
+                    if self._stream is local_stream:
+                        self._stream = None
+                if local_stream is not None:
+                    try:
+                        local_stream.stop()
+                        local_stream.close()
+                    except Exception:
+                        pass
+
+                with self._stream_lock:
+                    if my_token == self._play_token:
+                        if engine and engine.master_bus and send_to_broadcast:
+                            engine.master_bus.clear_source(self.source_id)
+                        if not self.stop_requested.is_set():
+                            self.is_playing = False
+                            self.current_track = "Detenido"
+                            if completed_normally and self.signal_bridge is not None:
+                                self.signal_bridge.track_finished.emit(self.deck_num)
+
+        threading.Thread(target=_run, daemon=True).start()
+
+
+class DeckListWidget(QListWidget):
+    """Reproductor visual en formato de lista accesible para lectores y accessible_output2."""
+
+    activated_key = Signal()
+
+    def __init__(self, deck_title: str, parent=None):
+        super().__init__(parent)
+        self.deck_title = deck_title
+        self._spoken_message = f"Detenido - {deck_title}"
+
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setWordWrap(False)
+        self.setMinimumHeight(36)
+        self.setMaximumHeight(44)
+        self.setAccessibleName(deck_title)
+
+        item = QListWidgetItem(f"Detenido | {deck_title}")
+        self.addItem(item)
+        self.setCurrentRow(0)
+
+        self._speak_timer = QTimer(self)
+        self._speak_timer.setSingleShot(True)
+        self._speak_timer.setInterval(60)
+        self._speak_timer.timeout.connect(self._speak_if_focused)
+
+    def keyboardSearch(self, search: str):
+        pass
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.activated_key.emit()
+            event.accept()
+            return
+        if event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right):
+            if accessibility is not None:
+                accessibility.speak_player(self._spoken_message, interrupt=True)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def set_status(
+        self,
+        track_or_status: str,
+        state_label: str = "",
+        duration_sec: float = 0.0,
+        play_time_str: str = "",
+        is_random: bool = False
+    ):
+        clean_name = format_track_display(track_or_status)
+
+        if clean_name == "Detenido" or not state_label:
+            display_text = f"Detenido | {self.deck_title}"
+            spoken = f"Detenido - {self.deck_title}"
+        else:
+            dur_str = format_duration(duration_sec)
+            kind_label = "Pista aleatoria" if is_random else "Pista"
+            parts_vis = [clean_name, dur_str]
+            parts_spk = [clean_name, f"duración {dur_str}"]
+            if play_time_str:
+                parts_vis.append(f"Hora: {play_time_str}")
+                parts_spk.append(f"hora {play_time_str}")
+            parts_vis.append(kind_label)
+            parts_spk.append(kind_label)
+
+            display_text = f"{' | '.join(parts_vis)} ({state_label})"
+            spoken = f"{', '.join(parts_spk)}, {state_label} en {self.deck_title}"
+
+        self._spoken_message = spoken
+        item = self.item(0)
+        if item is None:
+            item = QListWidgetItem(display_text)
+            self.addItem(item)
+        elif item.text() != display_text:
+            item.setText(display_text)
+
+        self.setCurrentRow(0)
+        self.setAccessibleName(f"{self.deck_title}: {spoken}")
+
+        # Si el widget tiene el foco actualmente, forzar la verbalización inmediata del nuevo estado
+        if self.hasFocus():
+            self._speak_timer.start()
+
+    def _speak_if_focused(self):
+        fw = QApplication.focusWidget()
+        if accessibility is not None and (
+            self.hasFocus() or self.viewport().hasFocus() or fw is self
+        ):
+            accessibility.speak_player(self._spoken_message, interrupt=True)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        if self.count() > 0:
+            self.setCurrentRow(0)
+        self._speak_timer.start()

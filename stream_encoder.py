@@ -1,0 +1,772 @@
+import os
+import sys
+import json
+import base64
+import shutil
+import socket
+import subprocess
+import threading
+import queue
+import uuid
+import numpy as np
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QIntValidator
+from PySide6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit, QComboBox,
+    QSpinBox, QCheckBox, QPushButton, QListWidget, QGroupBox,
+    QDialogButtonBox, QMessageBox
+)
+
+if getattr(sys, "frozen", False):
+    _BASE_DIR = os.path.dirname(sys.executable)
+else:
+    _BASE_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+
+ENCODERS_JSON_PATH = os.path.join(_BASE_DIR, "encoders_config.json")
+
+
+def _resolve_ffmpeg_path() -> str:
+    exe_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    candidates = [os.path.join(_BASE_DIR, exe_name)]
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(os.path.join(meipass, exe_name))
+
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+
+    return "ffmpeg"
+
+
+class Encoder:
+    def __init__(self, name="Nuevo Encoder", server_type="Servidor Integrado",
+                 host="127.0.0.1", port=8000, mount="/live",
+                 user="source", password="hackme", codec="MP3", bitrate=128,
+                 max_listeners=100, http_auth_enabled=False, http_auth_users=None,
+                 bind_host="0.0.0.0", enc_id=None, sample_rate=44100,
+                 auto_connect=False):
+        self.id = enc_id or str(uuid.uuid4())
+        self.name = name
+        self.server_type = server_type
+        self.host = host
+        self.port = int(port)
+        self.mount = mount if str(mount).startswith("/") else f"/{mount}"
+        self.user = user
+        self.password = password
+        self.codec = codec            # "MP3" o "AAC+"
+        self.bitrate = int(bitrate)   # 32 a 320 kbps
+        self.sample_rate = int(sample_rate)
+        self.auto_connect = bool(auto_connect)
+
+        # Opciones de Servidor Integrado y HTTP Basic Auth por encoder
+        self.integrated_server_enabled = (self.server_type == "Servidor Integrado")
+        self.integrated_bind_host = bind_host or "0.0.0.0"
+        self.integrated_port = self.port
+        self.integrated_mount = self.mount
+        self.integrated_max_listeners = max(1, int(max_listeners or 1))
+        self.http_auth_enabled = bool(http_auth_enabled)
+        self.http_auth_users = dict(http_auth_users or {})
+
+        self.is_connected = False
+        self.last_error = ""
+        self._manual_disconnect = False
+        self._socket = None
+        self._ffmpeg_proc = None
+        self._pcm_queue = queue.Queue(maxsize=64)
+        self._stop_event = threading.Event()
+        self._feeder_thread = None
+        self._sender_thread = None
+        self._lock = threading.Lock()
+        self._op_lock = threading.RLock()
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "server_type": self.server_type,
+            "host": self.host,
+            "port": int(self.port),
+            "mount": self.mount,
+            "user": self.user,
+            "password": self.password,
+            "codec": self.codec,
+            "bitrate": int(self.bitrate),
+            "sample_rate": int(self.sample_rate),
+            "auto_connect": bool(self.auto_connect),
+            "integrated_server_enabled": self.integrated_server_enabled,
+            "integrated_bind_host": self.integrated_bind_host,
+            "integrated_port": int(self.integrated_port),
+            "integrated_mount": self.integrated_mount,
+            "integrated_max_listeners": max(1, int(self.integrated_max_listeners)),
+            "http_auth_enabled": bool(self.http_auth_enabled),
+            "http_auth_users": dict(self.http_auth_users),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict):
+        return cls(
+            enc_id=data.get("id"),
+            name=data.get("name", "Nuevo Encoder"),
+            server_type=data.get("server_type", "Servidor Integrado"),
+            host=data.get("host", "127.0.0.1"),
+            port=int(data.get("port", 8000)),
+            mount=data.get("mount", "/live"),
+            user=data.get("user", "source"),
+            password=data.get("password", "hackme"),
+            codec=data.get("codec", "MP3"),
+            bitrate=int(data.get("bitrate", 128)),
+            sample_rate=int(data.get("sample_rate", 44100)),
+            auto_connect=bool(data.get("auto_connect", False)),
+            max_listeners=max(1, int(data.get("integrated_max_listeners", 100))),
+            http_auth_enabled=bool(data.get("http_auth_enabled", False)),
+            http_auth_users=data.get("http_auth_users", {}),
+            bind_host=data.get("integrated_bind_host", "0.0.0.0"),
+        )
+
+    def _start_ffmpeg_encoder(self):
+        if self.codec == "MP3":
+            codec_args = ["-c:a", "libmp3lame", "-b:a", f"{self.bitrate}k", "-f", "mp3"]
+        else:
+            codec_args = ["-c:a", "aac", "-b:a", f"{self.bitrate}k", "-f", "adts"]
+
+        cmd = [
+            _resolve_ffmpeg_path(),
+            "-hide_banner",
+            "-loglevel", "error",
+            "-f", "s16le",
+            "-ar", str(self.sample_rate),
+            "-ac", "2",
+            "-i", "pipe:0",
+            *codec_args,
+            "pipe:1",
+        ]
+
+        popen_kwargs = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "bufsize": 0,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        self._ffmpeg_proc = subprocess.Popen(cmd, **popen_kwargs)
+
+    def _feeder_loop(self):
+        proc = self._ffmpeg_proc
+        if proc is None or proc.stdin is None:
+            return
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    chunk = self._pcm_queue.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                if chunk is None:
+                    break
+                proc.stdin.write(chunk)
+                proc.stdin.flush()
+        except Exception as e:
+            if not self._stop_event.is_set():
+                self.last_error = f"Error enviando PCM al codificador: {e}"
+                self.disconnect(manual=False)
+
+    def _sender_loop(self):
+        proc = self._ffmpeg_proc
+        if proc is None or proc.stdout is None:
+            return
+        fd = proc.stdout.fileno()
+        try:
+            while not self._stop_event.is_set():
+                encoded = os.read(fd, 4096)
+                if not encoded:
+                    break
+                with self._lock:
+                    sock = self._socket
+                if sock is None:
+                    break
+                sock.sendall(encoded)
+        except Exception as e:
+            if not self._stop_event.is_set():
+                self.last_error = f"Error enviando stream por red: {e}"
+                self.disconnect(manual=False)
+
+    def connect(self):
+        with self._op_lock:
+            self.disconnect(manual=False)
+            self.last_error = ""
+            self._manual_disconnect = False
+            try:
+                # Si usa Servidor Integrado, nos aseguramos de levantarlo primero con su configuración
+                if self.server_type == "Servidor Integrado":
+                    self.host = "127.0.0.1"
+                    try:
+                        from server import integrated_server
+                        integrated_server.ensure_running_for_encoder(self)
+                    except Exception:
+                        pass
+
+                self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                self._socket.settimeout(5.0)
+                self._socket.connect((self.host, self.port))
+
+                content_type = "audio/mpeg" if self.codec == "MP3" else "audio/aacp"
+
+                if self.server_type in ("Servidor Integrado", "Icecast Externo"):
+                    if self.server_type == "Servidor Integrado":
+                        auth_str = "source:local"
+                    else:
+                        auth_str = f"{self.user}:{self.password}"
+                    auth_b64 = base64.b64encode(auth_str.encode("utf-8")).decode("utf-8")
+                    mount_path = self.mount if str(self.mount).startswith("/") else f"/{self.mount}"
+                    headers = (
+                        f"SOURCE {mount_path} HTTP/1.0\r\n"
+                        f"Authorization: Basic {auth_b64}\r\n"
+                        f"User-Agent: RadioBroadcaster/1.0\r\n"
+                        f"Content-Type: {content_type}\r\n"
+                        f"ice-name: {self.name}\r\n"
+                        f"ice-bitrate: {self.bitrate}\r\n"
+                        f"ice-audio-info: bitrate={self.bitrate};samplerate={self.sample_rate};channels=2\r\n"
+                        f"ice-public: 1\r\n\r\n"
+                    )
+                    self._socket.sendall(headers.encode("latin1"))
+                    resp = self._socket.recv(1024).decode("latin1", errors="ignore")
+                    if "200 OK" not in resp:
+                        self.disconnect(manual=False)
+                        err = resp.splitlines()[0] if resp else "Respuesta vacía"
+                        self.last_error = f"Servidor rechazó la conexión: {err}"
+                        return False, self.last_error
+                else:
+                    # Shoutcast v1
+                    self._socket.sendall(f"{self.password}\r\n".encode("latin1"))
+                    resp = self._socket.recv(1024).decode("latin1", errors="ignore")
+                    if "OK2" not in resp:
+                        self.disconnect(manual=False)
+                        self.last_error = "Contraseña rechazada por servidor Shoutcast"
+                        return False, self.last_error
+
+                    icy_headers = (
+                        f"icy-name:{self.name}\r\n"
+                        f"icy-genre:Various\r\n"
+                        f"icy-pub:1\r\n"
+                        f"icy-br:{self.bitrate}\r\n"
+                        f"content-type:{content_type}\r\n\r\n"
+                    )
+                    self._socket.sendall(icy_headers.encode("latin1"))
+
+                # Iniciar codificador FFmpeg y los hilos asíncronos
+                try:
+                    self._start_ffmpeg_encoder()
+                except FileNotFoundError:
+                    self.disconnect(manual=False)
+                    self.last_error = "No se encontró 'ffmpeg' en el sistema para codificar a MP3/AAC+."
+                    return False, self.last_error
+
+                self._socket.settimeout(10.0)
+                self._stop_event.clear()
+                while not self._pcm_queue.empty():
+                    try:
+                        self._pcm_queue.get_nowait()
+                    except queue.Empty:
+                        break
+
+                self.is_connected = True
+                self._feeder_thread = threading.Thread(target=self._feeder_loop, daemon=True)
+                self._sender_thread = threading.Thread(target=self._sender_loop, daemon=True)
+                self._feeder_thread.start()
+                self._sender_thread.start()
+
+                return True, f"Encoder '{self.name}' conectado ({self.codec} {self.bitrate} kbps)"
+            except Exception as e:
+                self.disconnect(manual=False)
+                self.last_error = str(e)
+                return False, str(e)
+
+    def send_audio(self, audio_chunk, sample_rate=None):
+        if not self.is_connected or self._socket is None or self._stop_event.is_set():
+            return
+        if audio_chunk is None:
+            return
+        try:
+            arr = np.asarray(audio_chunk)
+            if arr.size == 0:
+                return
+
+            # Soportar tanto float32 [-1, 1] como enteros PCM (p. ej. int16/int32)
+            if np.issubdtype(arr.dtype, np.integer):
+                info = np.iinfo(arr.dtype)
+                scale = float(max(abs(info.min), info.max))
+                data = arr.astype(np.float32) / np.float32(scale)
+            else:
+                data = arr.astype(np.float32, copy=False)
+
+            if data.ndim == 1:
+                data = np.column_stack((data, data))
+            elif data.ndim == 2:
+                if data.shape[1] == 1:
+                    data = np.column_stack((data[:, 0], data[:, 0]))
+                elif data.shape[1] > 2:
+                    data = data[:, :2]
+            else:
+                return
+
+            data = np.ascontiguousarray(data, dtype=np.float32)
+            np.nan_to_num(data, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
+            pcm_data = (np.clip(data, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+            try:
+                self._pcm_queue.put_nowait(pcm_data)
+            except queue.Full:
+                # No bloquear nunca el hilo de audio del automatizador
+                try:
+                    self._pcm_queue.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    self._pcm_queue.put_nowait(pcm_data)
+                except queue.Full:
+                    pass
+        except Exception as e:
+            self.last_error = str(e)
+            self.disconnect(manual=False)
+
+    def disconnect(self, manual: bool = True):
+        with self._op_lock:
+            if manual:
+                self._manual_disconnect = True
+            self.is_connected = False
+            self._stop_event.set()
+
+            # Desbloquear feeder si espera en la cola
+            try:
+                self._pcm_queue.put_nowait(None)
+            except queue.Full:
+                try:
+                    self._pcm_queue.get_nowait()
+                    self._pcm_queue.put_nowait(None)
+                except Exception:
+                    pass
+
+            with self._lock:
+                sock = self._socket
+                self._socket = None
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
+            proc = self._ffmpeg_proc
+            self._ffmpeg_proc = None
+            if proc is not None:
+                try:
+                    if proc.stdin:
+                        proc.stdin.close()
+                except Exception:
+                    pass
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+            cur = threading.current_thread()
+            if self._feeder_thread is not None and self._feeder_thread is not cur:
+                self._feeder_thread.join(timeout=1.0)
+            if self._sender_thread is not None and self._sender_thread is not cur:
+                self._sender_thread.join(timeout=1.0)
+            self._feeder_thread = None
+            self._sender_thread = None
+
+
+class EncoderManager:
+    """Gestiona múltiples encoders simultáneos e indefinidos con persistencia JSON y autoconexión."""
+    def __init__(self):
+        self.encoders = []
+        self._auto_stop_event = threading.Event()
+        self._auto_thread = None
+
+        if not self.load():
+            self.encoders.append(Encoder(
+                name="Emisión Principal",
+                server_type="Servidor Integrado",
+                host="127.0.0.1",
+                port=8000,
+                mount="/live",
+                codec="MP3",
+                bitrate=128,
+                max_listeners=100,
+                auto_connect=False,
+            ))
+            self.save()
+
+    def start_auto_connect(self):
+        if self._auto_thread is not None and self._auto_thread.is_alive():
+            return
+        self._auto_stop_event.clear()
+        self._auto_thread = threading.Thread(target=self._auto_connect_loop, daemon=True)
+        self._auto_thread.start()
+
+    def stop_auto_connect(self):
+        self._auto_stop_event.set()
+        if self._auto_thread is not None and self._auto_thread.is_alive():
+            self._auto_thread.join(timeout=1.5)
+        self._auto_thread = None
+
+    def _auto_connect_loop(self):
+        # Primera pasada inmediata tras iniciar la app; luego reintenta cada 10s si alguno cayó
+        while not self._auto_stop_event.is_set():
+            for enc in list(self.encoders):
+                if self._auto_stop_event.is_set():
+                    break
+                if getattr(enc, "auto_connect", False) and not enc.is_connected and not getattr(enc, "_manual_disconnect", False):
+                    try:
+                        enc.connect()
+                    except Exception as e:
+                        enc.last_error = str(e)
+            if self._auto_stop_event.wait(10.0):
+                break
+
+    def add_encoder(self, enc: Encoder):
+        self.encoders.append(enc)
+        self.save()
+
+    def remove_encoder(self, index: int):
+        if 0 <= index < len(self.encoders):
+            enc = self.encoders.pop(index)
+            enc.disconnect(manual=True)
+            try:
+                from server import integrated_server
+                integrated_server.stop_for_encoder(enc)
+            except Exception:
+                pass
+            self.save()
+
+    def send_audio(self, audio_chunk):
+        for enc in self.encoders:
+            if enc.is_connected:
+                enc.send_audio(audio_chunk)
+
+    def disconnect_all(self):
+        for enc in self.encoders:
+            enc.disconnect(manual=True)
+
+    def save(self, path: str = ENCODERS_JSON_PATH):
+        try:
+            data = [e.to_dict() for e in self.encoders]
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4, ensure_ascii=False)
+            os.replace(tmp, path)
+        except Exception as e:
+            print(f"Error guardando encoders_config.json: {e}")
+
+    def load(self, path: str = ENCODERS_JSON_PATH) -> bool:
+        if not os.path.exists(path):
+            return False
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, list) and len(raw) > 0:
+                self.encoders = [Encoder.from_dict(item) for item in raw if isinstance(item, dict)]
+                return len(self.encoders) > 0
+        except Exception as e:
+            print(f"Error cargando encoders_config.json: {e}")
+        return False
+
+
+encoder_manager = EncoderManager()
+
+
+# -------------------------------------------------------------
+# DIÁLOGO DE USUARIO HTTP BASIC AUTH PARA OYENTES
+# -------------------------------------------------------------
+class _ListenerUserDialog(QDialog):
+    def __init__(self, username="", password="", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Usuario de Autenticación HTTP")
+        self.resize(340, 150)
+        layout = QFormLayout(self)
+
+        self.txt_user = QLineEdit(username)
+        self.txt_pass = QLineEdit(password)
+        self.txt_pass.setEchoMode(QLineEdit.PasswordEchoOnEdit)
+
+        layout.addRow("Usuario:", self.txt_user)
+        layout.addRow("Contraseña:", self.txt_pass)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
+        btns.accepted.connect(self._on_accept)
+        btns.rejected.connect(self.reject)
+        layout.addRow(btns)
+
+    def _on_accept(self):
+        if not self.txt_user.text().strip():
+            QMessageBox.warning(self, "Campo Obligatorio", "Introduce un nombre de usuario.")
+            return
+        self.accept()
+
+    def get_credentials(self):
+        return self.txt_user.text().strip(), self.txt_pass.text()
+
+
+# -------------------------------------------------------------
+# DIÁLOGO DE EDICIÓN / ALTA DE ENCODER
+# -------------------------------------------------------------
+class EncoderEditDialog(QDialog):
+    def __init__(self, encoder: Encoder = None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Configurar Encoder")
+        self.resize(480, 570)
+        self.encoder = encoder
+        self._http_users = dict(getattr(encoder, "http_auth_users", {}) or {}) if encoder else {}
+
+        layout = QVBoxLayout(self)
+        self.form = QFormLayout()
+
+        self.txt_name = QLineEdit(encoder.name if encoder else "Nuevo Encoder")
+
+        self.combo_server = QComboBox()
+        self.combo_server.addItems(["Servidor Integrado", "Icecast Externo", "Shoutcast v1"])
+        if encoder:
+            srv = encoder.server_type
+            if srv not in ("Servidor Integrado", "Icecast Externo", "Shoutcast v1"):
+                srv = "Icecast Externo" if "icecast" in srv.lower() else ("Shoutcast v1" if "shoutcast" in srv.lower() else "Servidor Integrado")
+            self.combo_server.setCurrentText(srv)
+
+        self.txt_host = QLineEdit(encoder.host if encoder else "127.0.0.1")
+
+        self.spin_port = QSpinBox()
+        self.spin_port.setRange(1, 65535)
+        self.spin_port.setValue(encoder.port if encoder else 8000)
+
+        self.txt_mount = QLineEdit(encoder.mount if encoder else "/live")
+
+        self.txt_user = QLineEdit(encoder.user if encoder else "source")
+        self.txt_pass = QLineEdit(encoder.password if encoder else "hackme")
+        self.txt_pass.setEchoMode(QLineEdit.PasswordEchoOnEdit)
+
+        self.combo_codec = QComboBox()
+        self.combo_codec.addItems(["MP3", "AAC+"])
+        if encoder:
+            self.combo_codec.setCurrentText(encoder.codec)
+
+        self.combo_bitrate = QComboBox()
+        for b in [32, 48, 64, 96, 128, 160, 192, 256, 320]:
+            self.combo_bitrate.addItem(f"{b} kbps", b)
+        if encoder:
+            idx = self.combo_bitrate.findData(encoder.bitrate)
+            if idx >= 0:
+                self.combo_bitrate.setCurrentIndex(idx)
+        else:
+            self.combo_bitrate.setCurrentIndex(4)  # 128 kbps
+
+        self.chk_auto_connect = QCheckBox("Autoconectar al iniciar el programa y reconectar si se desconecta")
+        self.chk_auto_connect.setAccessibleName("Autoconectar encoder al iniciar y reconectar automáticamente")
+        self.chk_auto_connect.setChecked(bool(getattr(encoder, "auto_connect", False) if encoder else False))
+
+        self.form.addRow("Nombre del Encoder:", self.txt_name)
+        self.form.addRow("Tipo de Servidor:", self.combo_server)
+        self.form.addRow("Host / Dirección IP:", self.txt_host)
+        self.form.addRow("Puerto:", self.spin_port)
+        self.form.addRow("Punto de Montaje (Mount):", self.txt_mount)
+        self.form.addRow("Usuario Emisión (Source):", self.txt_user)
+        self.form.addRow("Contraseña Emisión:", self.txt_pass)
+        self.form.addRow("Códec de Audio:", self.combo_codec)
+        self.form.addRow("Bitrate:", self.combo_bitrate)
+        self.form.addRow(self.chk_auto_connect)
+
+        layout.addLayout(self.form)
+
+        # Grupo exclusivo para Servidor Integrado (límite de oyentes + HTTP Basic Auth)
+        self.grp_integrated = QGroupBox("Opciones del Servidor Integrado")
+        l_int = QVBoxLayout(self.grp_integrated)
+
+        f_int = QFormLayout()
+        max_l = max(1, int(getattr(encoder, "integrated_max_listeners", 100) if encoder else 100))
+        self.txt_max_listeners = QLineEdit(str(max_l))
+        self.txt_max_listeners.setValidator(QIntValidator(1, 100000, self))
+        self.txt_max_listeners.setPlaceholderText("Mínimo 1")
+        self.txt_max_listeners.setAccessibleName("Cantidad máxima de oyentes permitidos (mínimo 1)")
+        f_int.addRow("Máximo de oyentes permitidos (mín. 1):", self.txt_max_listeners)
+        l_int.addLayout(f_int)
+
+        self.chk_http_auth = QCheckBox("Exigir Autenticación Básica HTTP (usuario y contraseña) a los oyentes")
+        self.chk_http_auth.setChecked(bool(getattr(encoder, "http_auth_enabled", False) if encoder else False))
+        l_int.addWidget(self.chk_http_auth)
+
+        self.list_http_users = QListWidget()
+        l_int.addWidget(self.list_http_users)
+
+        hb_users = QHBoxLayout()
+        btn_add_u = QPushButton("Añadir Usuario...")
+        btn_edit_u = QPushButton("Editar...")
+        btn_del_u = QPushButton("Eliminar")
+        btn_add_u.clicked.connect(self._add_http_user)
+        btn_edit_u.clicked.connect(self._edit_http_user)
+        btn_del_u.clicked.connect(self._del_http_user)
+        hb_users.addWidget(btn_add_u)
+        hb_users.addWidget(btn_edit_u)
+        hb_users.addWidget(btn_del_u)
+        l_int.addLayout(hb_users)
+
+        layout.addWidget(self.grp_integrated)
+        self._refresh_http_users()
+
+        btn_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
+        btn_box.accepted.connect(self._validate_and_accept)
+        btn_box.rejected.connect(self.reject)
+        layout.addWidget(btn_box)
+
+        self.combo_server.currentTextChanged.connect(self._update_fields_visibility)
+        self._update_fields_visibility(self.combo_server.currentText())
+
+    def _set_row_visible(self, widget, visible: bool):
+        if hasattr(self.form, "setRowVisible"):
+            self.form.setRowVisible(widget, visible)
+        else:
+            widget.setVisible(visible)
+            lbl = self.form.labelForField(widget)
+            if lbl:
+                lbl.setVisible(visible)
+
+    def _update_fields_visibility(self, server_type: str):
+        is_integrated = (server_type == "Servidor Integrado")
+        is_icecast_ext = (server_type == "Icecast Externo")
+        is_shoutcast = (server_type == "Shoutcast v1")
+
+        # En Servidor Integrado no se pide Host ni Usuario Source ni Contraseña Source
+        self._set_row_visible(self.txt_host, not is_integrated)
+        self._set_row_visible(self.txt_mount, is_integrated or is_icecast_ext)
+        self._set_row_visible(self.txt_user, is_icecast_ext)
+        self._set_row_visible(self.txt_pass, is_icecast_ext or is_shoutcast)
+
+        self.grp_integrated.setVisible(is_integrated)
+
+    def _refresh_http_users(self):
+        self.list_http_users.clear()
+        for u in sorted(self._http_users.keys()):
+            masked = "*" * max(4, len(self._http_users[u]))
+            self.list_http_users.addItem(f"{u}  (contraseña: {masked})")
+
+    def _selected_http_user(self):
+        row = self.list_http_users.currentRow()
+        users = sorted(self._http_users.keys())
+        if 0 <= row < len(users):
+            return users[row]
+        return None
+
+    def _add_http_user(self):
+        dlg = _ListenerUserDialog(parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            u, p = dlg.get_credentials()
+            self._http_users[u] = p
+            self._refresh_http_users()
+
+    def _edit_http_user(self):
+        u_old = self._selected_http_user()
+        if not u_old:
+            return
+        dlg = _ListenerUserDialog(u_old, self._http_users.get(u_old, ""), parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            u_new, p_new = dlg.get_credentials()
+            if u_new != u_old:
+                self._http_users.pop(u_old, None)
+            self._http_users[u_new] = p_new
+            self._refresh_http_users()
+
+    def _del_http_user(self):
+        u = self._selected_http_user()
+        if u:
+            self._http_users.pop(u, None)
+            self._refresh_http_users()
+
+    def _validate_and_accept(self):
+        if not self.txt_name.text().strip():
+            QMessageBox.warning(self, "Campo Obligatorio", "Ingresa un nombre para el encoder.")
+            return
+
+        srv = self.combo_server.currentText()
+        if srv != "Servidor Integrado" and not self.txt_host.text().strip():
+            QMessageBox.warning(self, "Campo Obligatorio", "Ingresa la dirección o IP del servidor.")
+            return
+
+        if srv == "Servidor Integrado":
+            try:
+                max_l = int(self.txt_max_listeners.text().strip())
+            except ValueError:
+                max_l = 0
+            if max_l < 1:
+                QMessageBox.warning(
+                    self,
+                    "Valor inválido",
+                    "La cantidad máxima de oyentes debe ser un número igual o mayor a 1."
+                )
+                self.txt_max_listeners.setFocus()
+                self.txt_max_listeners.selectAll()
+                return
+
+        self.accept()
+
+    def apply_to_encoder(self, enc: Encoder):
+        enc.name = self.txt_name.text().strip()
+        enc.server_type = self.combo_server.currentText()
+        is_integrated = (enc.server_type == "Servidor Integrado")
+
+        enc.host = "127.0.0.1" if is_integrated else self.txt_host.text().strip()
+        enc.port = self.spin_port.value()
+        mount_val = self.txt_mount.text().strip() or "/live"
+        enc.mount = mount_val if mount_val.startswith("/") else f"/{mount_val}"
+
+        if is_integrated:
+            enc.user = "source"
+            enc.password = ""
+            enc.integrated_server_enabled = True
+            enc.integrated_port = enc.port
+            enc.integrated_mount = enc.mount
+            enc.integrated_max_listeners = max(1, int(self.txt_max_listeners.text().strip() or "1"))
+            enc.http_auth_enabled = self.chk_http_auth.isChecked()
+            enc.http_auth_users = dict(self._http_users)
+        else:
+            enc.user = self.txt_user.text().strip()
+            enc.password = self.txt_pass.text().strip()
+            enc.integrated_server_enabled = False
+
+        enc.codec = self.combo_codec.currentText()
+        enc.bitrate = self.combo_bitrate.currentData()
+        enc.auto_connect = self.chk_auto_connect.isChecked()
+        if enc.auto_connect:
+            enc._manual_disconnect = False
+
+        encoder_manager.save()
+
+        # Sincronizar inmediatamente con el servidor integrado (levantar o detener según el tipo)
+        try:
+            from server import integrated_server
+            if is_integrated:
+                integrated_server.apply_config_to_encoder(enc, {
+                    "enabled": True,
+                    "bind_host": getattr(enc, "integrated_bind_host", "0.0.0.0"),
+                    "port": enc.port,
+                    "mount": enc.mount,
+                    "max_listeners": enc.integrated_max_listeners,
+                    "http_auth_enabled": enc.http_auth_enabled,
+                    "http_auth_users": enc.http_auth_users,
+                })
+            else:
+                integrated_server.stop_for_encoder(enc)
+        except Exception:
+            pass

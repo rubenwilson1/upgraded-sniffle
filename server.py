@@ -1,0 +1,759 @@
+import os
+import sys
+import json
+import time
+import base64
+import socket
+import queue
+import threading
+from collections import deque
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QVBoxLayout, QHBoxLayout,
+    QLabel, QPushButton, QDialogButtonBox, QListWidget
+)
+
+try:
+    from accessibility_manager import accessibility
+except Exception:
+    class _DummyAcc:
+        def speak_player(self, *args, **kwargs):
+            pass
+    accessibility = _DummyAcc()
+
+if getattr(sys, "frozen", False):
+    _BASE_DIR = os.path.dirname(sys.executable)
+else:
+    _BASE_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+
+SERVER_CONFIG_PATH = os.path.join(_BASE_DIR, "server_config.json")
+
+
+def _normalize_mount(mount: str) -> str:
+    m = (mount or "/stream").strip()
+    return m if m.startswith("/") else "/" + m
+
+
+def _guess_content_type(codec: str) -> str:
+    c = (codec or "MP3").upper()
+    if "OGG" in c or "VORBIS" in c or "OPUS" in c:
+        return "audio/ogg"
+    if "AAC" in c:
+        return "audio/aacp"
+    if "FLAC" in c:
+        return "audio/flac"
+    return "audio/mpeg"
+
+
+def _is_local_host(host: str) -> bool:
+    return (host or "").strip().lower() in ("127.0.0.1", "localhost", "0.0.0.0", "::1", "")
+
+
+def _parse_basic_auth(headers: dict):
+    auth = headers.get("authorization", "")
+    if not auth.lower().startswith("basic "):
+        return None, None
+    token = auth.split(" ", 1)[1].strip()
+    try:
+        raw = base64.b64decode(token)
+        try:
+            decoded = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            decoded = raw.decode("latin-1", errors="ignore")
+        if ":" in decoded:
+            return decoded.split(":", 1)
+        return "", decoded
+    except Exception:
+        return None, None
+
+
+class MountPointState:
+    def __init__(self, mount: str, content_type="audio/mpeg", name="Radio Broadcaster",
+                 genre="Variado", bitrate=128, max_listeners=100,
+                 http_auth_enabled=False, http_auth_users=None):
+        self.mount = _normalize_mount(mount)
+        self.content_type = content_type
+        self.name = name
+        self.genre = genre
+        self.bitrate = int(bitrate)
+        self.max_listeners = max(1, int(max_listeners))
+        self.http_auth_enabled = bool(http_auth_enabled)
+        self.http_auth_users = dict(http_auth_users or {})
+        self.source_connected = False
+        self.bytes_received = 0
+        self.started_at = None
+        self.lock = threading.Lock()
+        self.listeners = []
+        self.burst_buffer = deque(maxlen=32)
+
+    def check_listener_credentials(self, user, pwd) -> bool:
+        if not self.http_auth_enabled:
+            return True
+        if user is None or pwd is None:
+            return False
+        expected = self.http_auth_users.get(user)
+        return expected is not None and expected == pwd
+
+    def add_listener(self, max_queue=64):
+        q = queue.Queue(maxsize=max_queue)
+        with self.lock:
+            for chunk in self.burst_buffer:
+                try:
+                    q.put_nowait(chunk)
+                except queue.Full:
+                    break
+            self.listeners.append(q)
+        return q
+
+    def remove_listener(self, q):
+        with self.lock:
+            if q in self.listeners:
+                self.listeners.remove(q)
+
+    def broadcast(self, chunk: bytes):
+        if not chunk:
+            return
+        with self.lock:
+            self.bytes_received += len(chunk)
+            self.burst_buffer.append(chunk)
+            dead = []
+            for q in self.listeners:
+                try:
+                    if q.full():
+                        try:
+                            q.get_nowait()
+                        except queue.Empty:
+                            pass
+                    q.put_nowait(chunk)
+                except Exception:
+                    dead.append(q)
+            for q in dead:
+                if q in self.listeners:
+                    self.listeners.remove(q)
+
+    def listener_count(self) -> int:
+        with self.lock:
+            return len(self.listeners)
+
+
+class ServerPortInstance:
+    def __init__(self, bind_host: str, port: int):
+        self.bind_host = bind_host or "0.0.0.0"
+        self.port = int(port)
+        self._lock = threading.Lock()
+        self._mounts = {}
+        self._running = False
+        self._server_socket = None
+        self._accept_thread = None
+        self.last_error = ""
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def register_mount(self, cfg: dict) -> MountPointState:
+        m_key = _normalize_mount(cfg.get("mount", "/stream"))
+        max_l = max(1, int(cfg.get("max_listeners", 100) or 1))
+        with self._lock:
+            st = self._mounts.get(m_key)
+            if st is None:
+                st = MountPointState(
+                    mount=m_key,
+                    content_type=_guess_content_type(cfg.get("codec", "MP3")),
+                    name=cfg.get("station_name", "Radio Broadcaster"),
+                    genre=cfg.get("station_genre", "Variado"),
+                    bitrate=cfg.get("bitrate", 128),
+                    max_listeners=max_l,
+                    http_auth_enabled=cfg.get("http_auth_enabled", False),
+                    http_auth_users=cfg.get("http_auth_users", {}),
+                )
+                self._mounts[m_key] = st
+            else:
+                st.content_type = _guess_content_type(cfg.get("codec", "MP3"))
+                st.name = cfg.get("station_name", st.name)
+                st.genre = cfg.get("station_genre", st.genre)
+                st.bitrate = int(cfg.get("bitrate", st.bitrate))
+                st.max_listeners = max_l
+                st.http_auth_enabled = bool(cfg.get("http_auth_enabled", False))
+                st.http_auth_users = dict(cfg.get("http_auth_users", {}))
+            return st
+
+    def unregister_mount(self, mount: str) -> bool:
+        m_key = _normalize_mount(mount)
+        with self._lock:
+            self._mounts.pop(m_key, None)
+            return len(self._mounts) == 0
+
+    def get_mounts(self):
+        with self._lock:
+            return list(self._mounts.values())
+
+    def start(self):
+        with self._lock:
+            if self._running:
+                return True, f"Puerto {self.port} ya activo"
+            self.last_error = ""
+            try:
+                srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                srv.bind((self.bind_host, self.port))
+                srv.listen(64)
+                srv.settimeout(1.0)
+                self._server_socket = srv
+                self._running = True
+            except Exception as e:
+                self.last_error = str(e)
+                self._running = False
+                return False, f"Error abriendo puerto {self.port}: {e}"
+
+        self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._accept_thread.start()
+        return True, f"Servidor escuchando en {self.bind_host}:{self.port}"
+
+    def stop(self):
+        with self._lock:
+            self._running = False
+            srv = self._server_socket
+            self._server_socket = None
+        if srv is not None:
+            try:
+                srv.close()
+            except Exception:
+                pass
+        if self._accept_thread and self._accept_thread.is_alive():
+            self._accept_thread.join(timeout=1.5)
+        self._accept_thread = None
+
+    def _accept_loop(self):
+        while self._running and self._server_socket is not None:
+            try:
+                conn, addr = self._server_socket.accept()
+                threading.Thread(target=self._handle_client, args=(conn, addr), daemon=True).start()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            except Exception as e:
+                print(f"Error aceptando conexión en puerto {self.port}: {e}")
+
+    def _read_header_block(self, conn: socket.socket):
+        conn.settimeout(5.0)
+        buf = b""
+        while b"\r\n\r\n" not in buf and b"\n\n" not in buf:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+            if b"\r\n" in buf and not buf.startswith((b"GET ", b"HEAD ", b"POST ", b"PUT ", b"SOURCE ", b"OPTIONS ")):
+                return buf, b""
+            if len(buf) > 16384:
+                break
+        if b"\r\n\r\n" in buf:
+            return buf.split(b"\r\n\r\n", 1)
+        if b"\n\n" in buf:
+            return buf.split(b"\n\n", 1)
+        return buf, b""
+
+    def _handle_client(self, conn: socket.socket, addr):
+        try:
+            head, leftover = self._read_header_block(conn)
+            if not head:
+                conn.close()
+                return
+
+            text = head.decode("utf-8", errors="ignore")
+            lines = [ln.strip("\r") for ln in text.split("\n") if ln.strip("\r")]
+            if not lines:
+                conn.close()
+                return
+
+            parts = lines[0].split(" ")
+            if len(parts) == 1:
+                mounts = self.get_mounts()
+                mount_state = mounts[0] if mounts else self.register_mount({"mount": "/stream"})
+                self._handle_shoutcast_source(conn, mount_state, leftover)
+                return
+
+            method = parts[0].upper()
+            path = parts[1].split("?", 1)[0] if len(parts) > 1 else "/"
+
+            headers = {}
+            for ln in lines[1:]:
+                if ":" in ln:
+                    k, v = ln.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+
+            if method in ("SOURCE", "PUT"):
+                self._handle_icecast_source(conn, method, path, headers, leftover)
+            elif method in ("GET", "HEAD"):
+                if path in ("/status-json.xsl", "/status.json"):
+                    self._send_status_json(conn)
+                else:
+                    self._handle_listener(conn, method, path, headers)
+            else:
+                conn.sendall(b"HTTP/1.0 405 Method Not Allowed\r\n\r\n")
+                conn.close()
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _handle_icecast_source(self, conn: socket.socket, method: str, path: str, headers: dict, leftover: bytes):
+        req_mount = _normalize_mount(path)
+        with self._lock:
+            mount_state = self._mounts.get(req_mount)
+            if mount_state is None and len(self._mounts) == 1:
+                mount_state = next(iter(self._mounts.values()))
+        if mount_state is None:
+            mount_state = self.register_mount({"mount": req_mount})
+
+        if "content-type" in headers:
+            mount_state.content_type = headers["content-type"]
+        if "ice-name" in headers:
+            mount_state.name = headers["ice-name"]
+        if "ice-genre" in headers:
+            mount_state.genre = headers["ice-genre"]
+        if "ice-bitrate" in headers:
+            try:
+                mount_state.bitrate = int(float(headers["ice-bitrate"]))
+            except Exception:
+                pass
+
+        if method == "PUT" and headers.get("expect", "").lower() == "100-continue":
+            conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+        else:
+            conn.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+
+        self._pump_source_stream(conn, mount_state, leftover)
+
+    def _handle_shoutcast_source(self, conn: socket.socket, mount_state: MountPointState, leftover: bytes):
+        conn.sendall(b"OK2\r\nicy-caps:11\r\n\r\n")
+        conn.settimeout(5.0)
+        buf = leftover
+        while b"\r\n\r\n" not in buf and b"\n\n" not in buf:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > 8192:
+                break
+        if b"\r\n\r\n" in buf:
+            _, audio_start = buf.split(b"\r\n\r\n", 1)
+        elif b"\n\n" in buf:
+            _, audio_start = buf.split(b"\n\n", 1)
+        else:
+            audio_start = b""
+        self._pump_source_stream(conn, mount_state, audio_start)
+
+    def _pump_source_stream(self, conn: socket.socket, mount_state: MountPointState, initial_data: bytes):
+        mount_state.source_connected = True
+        mount_state.started_at = time.time()
+        conn.settimeout(10.0)
+        try:
+            if initial_data:
+                mount_state.broadcast(initial_data)
+            while self._running:
+                data = conn.recv(4096)
+                if not data:
+                    break
+                mount_state.broadcast(data)
+        except Exception:
+            pass
+        finally:
+            mount_state.source_connected = False
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _handle_listener(self, conn: socket.socket, method: str, path: str, headers: dict):
+        req_mount = _normalize_mount(path)
+        with self._lock:
+            mount_state = self._mounts.get(req_mount)
+            if mount_state is None and req_mount == "/" and len(self._mounts) == 1:
+                mount_state = next(iter(self._mounts.values()))
+
+        if mount_state is None:
+            conn.sendall(b"HTTP/1.0 404 Not Found\r\n\r\nMountpoint no encontrado\r\n")
+            conn.close()
+            return
+
+        if mount_state.http_auth_enabled:
+            user, pwd = _parse_basic_auth(headers)
+            if not mount_state.check_listener_credentials(user, pwd):
+                realm = mount_state.name.replace('"', "'")
+                conn.sendall((
+                    "HTTP/1.1 401 Unauthorized\r\n"
+                    f'WWW-Authenticate: Basic realm="{realm}"\r\n'
+                    "Content-Type: text/plain; charset=utf-8\r\n"
+                    "Connection: close\r\n\r\n"
+                    "Autenticacion HTTP requerida.\r\n"
+                ).encode("utf-8", errors="ignore"))
+                conn.close()
+                return
+
+        if mount_state.listener_count() >= mount_state.max_listeners:
+            conn.sendall(
+                b"HTTP/1.0 503 Service Unavailable\r\n"
+                b"Content-Type: text/plain; charset=utf-8\r\n"
+                b"Connection: close\r\n\r\n"
+                b"Limite maximo de oyentes alcanzado.\r\n"
+            )
+            conn.close()
+            return
+
+        conn.sendall((
+            "HTTP/1.0 200 OK\r\n"
+            f"Content-Type: {mount_state.content_type}\r\n"
+            "Cache-Control: no-cache, no-store\r\n"
+            "Pragma: no-cache\r\n"
+            "Connection: close\r\n"
+            f"icy-name: {mount_state.name}\r\n"
+            f"icy-genre: {mount_state.genre}\r\n"
+            f"icy-br: {mount_state.bitrate}\r\n"
+            "Access-Control-Allow-Origin: *\r\n\r\n"
+        ).encode("utf-8", errors="ignore"))
+
+        if method == "HEAD":
+            conn.close()
+            return
+
+        q = mount_state.add_listener()
+        conn.settimeout(10.0)
+        try:
+            while self._running:
+                try:
+                    chunk = q.get(timeout=1.0)
+                except queue.Empty:
+                    continue
+                conn.sendall(chunk)
+        except Exception:
+            pass
+        finally:
+            mount_state.remove_listener(q)
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _send_status_json(self, conn: socket.socket):
+        sources = [
+            {
+                "mount": m.mount,
+                "listenurl": f"http://127.0.0.1:{self.port}{m.mount}",
+                "server_name": m.name,
+                "genre": m.genre,
+                "bitrate": m.bitrate,
+                "content_type": m.content_type,
+                "source_connected": m.source_connected,
+                "http_auth_enabled": m.http_auth_enabled,
+                "listeners": m.listener_count(),
+                "max_listeners": m.max_listeners,
+                "bytes_received": m.bytes_received,
+            }
+            for m in self.get_mounts()
+        ]
+        payload = json.dumps({"icestats": {"source": sources}}, ensure_ascii=False).encode("utf-8")
+        conn.sendall((
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: application/json; charset=utf-8\r\n"
+            f"Content-Length: {len(payload)}\r\n"
+            "Access-Control-Allow-Origin: *\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("utf-8") + payload)
+        conn.close()
+
+
+class IntegratedRadioServerManager:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._port_servers = {}
+        self._encoder_configs = {}
+        self._active_bindings = {}
+        self.default_bind_host = "0.0.0.0"
+        self.default_max_listeners = 100
+        self.last_error = ""
+        self.load_config()
+
+    def _encoder_key(self, enc) -> str:
+        eid = getattr(enc, "id", None) or getattr(enc, "uid", None)
+        if eid:
+            return f"id:{eid}"
+        name = str(getattr(enc, "name", "") or "").strip()
+        if name:
+            return f"name:{name}"
+        return f"addr:{getattr(enc, 'port', 8000)}:{_normalize_mount(getattr(enc, 'mount', '/stream'))}"
+
+    def is_integrated_encoder(self, enc) -> bool:
+        if enc is None:
+            return False
+        srv_type = str(getattr(enc, "server_type", "")).lower()
+        host = str(getattr(enc, "host", ""))
+        return ("integrado" in srv_type or "local" in srv_type) or _is_local_host(host)
+
+    def get_config_for_encoder(self, enc) -> dict:
+        key = self._encoder_key(enc)
+        saved = dict(self._encoder_configs.get(key, {}))
+        default_enabled = self.is_integrated_encoder(enc)
+        enc_port = int(getattr(enc, "port", saved.get("port", 8000)) or 8000)
+        enc_mount = _normalize_mount(getattr(enc, "mount", saved.get("mount", "/stream")))
+
+        cfg = {
+            "enabled": bool(getattr(enc, "integrated_server_enabled", saved.get("enabled", default_enabled))),
+            "bind_host": str(getattr(enc, "integrated_bind_host", saved.get("bind_host", self.default_bind_host)) or "0.0.0.0"),
+            "port": int(getattr(enc, "integrated_port", saved.get("port", enc_port)) or enc_port),
+            "mount": _normalize_mount(getattr(enc, "integrated_mount", saved.get("mount", enc_mount))),
+            "max_listeners": max(1, int(getattr(enc, "integrated_max_listeners", saved.get("max_listeners", self.default_max_listeners)) or 1)),
+            "http_auth_enabled": bool(getattr(enc, "http_auth_enabled", saved.get("http_auth_enabled", False))),
+            "http_auth_users": dict(getattr(enc, "http_auth_users", saved.get("http_auth_users", {})) or {}),
+            "station_name": str(getattr(enc, "name", saved.get("station_name", "Radio Broadcaster")) or "Radio Broadcaster"),
+            "station_genre": str(getattr(enc, "genre", saved.get("station_genre", "Variado")) or "Variado"),
+            "codec": str(getattr(enc, "codec", saved.get("codec", "MP3")) or "MP3"),
+            "bitrate": int(getattr(enc, "bitrate", saved.get("bitrate", 128)) or 128),
+        }
+        if not saved:
+            cfg["port"] = enc_port
+            cfg["mount"] = enc_mount
+        return cfg
+
+    def apply_config_to_encoder(self, enc, cfg: dict):
+        key = self._encoder_key(enc)
+        clean_cfg = {
+            "enabled": bool(cfg.get("enabled", True)),
+            "bind_host": str(cfg.get("bind_host", "0.0.0.0") or "0.0.0.0"),
+            "port": int(cfg.get("port", 8000)),
+            "mount": _normalize_mount(cfg.get("mount", "/stream")),
+            "max_listeners": max(1, int(cfg.get("max_listeners", 100) or 1)),
+            "http_auth_enabled": bool(cfg.get("http_auth_enabled", False)),
+            "http_auth_users": dict(cfg.get("http_auth_users", {})),
+            "station_name": str(getattr(enc, "name", "") or cfg.get("station_name", "Radio Broadcaster")),
+            "station_genre": str(getattr(enc, "genre", "") or cfg.get("station_genre", "Variado")),
+            "codec": str(getattr(enc, "codec", "") or cfg.get("codec", "MP3")),
+            "bitrate": int(getattr(enc, "bitrate", 0) or cfg.get("bitrate", 128)),
+        }
+        self._encoder_configs[key] = clean_cfg
+
+        enc.integrated_server_enabled = clean_cfg["enabled"]
+        enc.integrated_bind_host = clean_cfg["bind_host"]
+        enc.integrated_port = clean_cfg["port"]
+        enc.integrated_mount = clean_cfg["mount"]
+        enc.integrated_max_listeners = clean_cfg["max_listeners"]
+        enc.http_auth_enabled = clean_cfg["http_auth_enabled"]
+        enc.http_auth_users = dict(clean_cfg["http_auth_users"])
+
+        self.save_config()
+        if clean_cfg["enabled"]:
+            self.start_for_encoder(enc, clean_cfg)
+        else:
+            self.stop_for_encoder(enc)
+
+    def load_config(self, path: str = SERVER_CONFIG_PATH):
+        if not os.path.exists(path):
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.default_bind_host = str(data.get("default_bind_host", "0.0.0.0"))
+            self.default_max_listeners = max(1, int(data.get("default_max_listeners", 100)))
+            if isinstance(data.get("encoders"), dict):
+                self._encoder_configs = data["encoders"]
+        except Exception as e:
+            print(f"Error cargando server_config.json: {e}")
+
+    def save_config(self, path: str = SERVER_CONFIG_PATH):
+        data = {
+            "default_bind_host": self.default_bind_host,
+            "default_max_listeners": self.default_max_listeners,
+            "encoders": self._encoder_configs,
+        }
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4, ensure_ascii=False)
+            os.replace(tmp, path)
+        except Exception as e:
+            print(f"Error guardando server_config.json: {e}")
+
+    def start_for_encoder(self, enc, cfg_override=None):
+        key = self._encoder_key(enc)
+        cfg = cfg_override or self.get_config_for_encoder(enc)
+        port = int(cfg["port"])
+        mount = _normalize_mount(cfg["mount"])
+        bind_host = cfg.get("bind_host", "0.0.0.0") or "0.0.0.0"
+
+        old_binding = self._active_bindings.get(key)
+        if old_binding and old_binding != (port, mount):
+            self.stop_for_encoder(enc)
+
+        with self._lock:
+            srv = self._port_servers.get(port)
+            if srv is None:
+                srv = ServerPortInstance(bind_host, port)
+                self._port_servers[port] = srv
+            srv.register_mount(cfg)
+            self._active_bindings[key] = (port, mount)
+
+        if not srv.is_running:
+            ok, msg = srv.start()
+            if not ok:
+                self.last_error = msg
+            return ok, msg
+        return True, f"Punto de montaje {mount} activo en puerto {port}"
+
+    def stop_for_encoder(self, enc):
+        key = self._encoder_key(enc)
+        binding = self._active_bindings.pop(key, None)
+        if not binding:
+            return
+        old_port, old_mount = binding
+        with self._lock:
+            srv = self._port_servers.get(old_port)
+            if srv is not None:
+                is_empty = srv.unregister_mount(old_mount)
+                if is_empty:
+                    self._port_servers.pop(old_port, None)
+                else:
+                    srv = None
+        if srv is not None:
+            srv.stop()
+
+    def ensure_running_for_encoder(self, enc):
+        if enc is None:
+            return False, "Encoder nulo"
+        cfg = self.get_config_for_encoder(enc)
+        if not (cfg["enabled"] or self.is_integrated_encoder(enc)):
+            return True, "Servidor externo"
+        cfg["port"] = int(getattr(enc, "port", cfg["port"]) or cfg["port"])
+        cfg["mount"] = _normalize_mount(getattr(enc, "mount", cfg["mount"]) or cfg["mount"])
+        cfg["max_listeners"] = max(1, int(getattr(enc, "integrated_max_listeners", cfg["max_listeners"]) or 1))
+        cfg["http_auth_enabled"] = bool(getattr(enc, "http_auth_enabled", cfg["http_auth_enabled"]))
+        cfg["http_auth_users"] = dict(getattr(enc, "http_auth_users", cfg["http_auth_users"]) or {})
+        cfg["station_name"] = str(getattr(enc, "name", "") or cfg["station_name"])
+        cfg["codec"] = str(getattr(enc, "codec", "") or cfg["codec"])
+        cfg["bitrate"] = int(getattr(enc, "bitrate", 0) or cfg["bitrate"])
+        cfg["enabled"] = True
+        self._encoder_configs[self._encoder_key(enc)] = cfg
+        self.save_config()
+        return self.start_for_encoder(enc, cfg)
+
+    def auto_start_from_encoders(self, enc_manager):
+        encoders = getattr(enc_manager, "encoders", []) if enc_manager else []
+        started = 0
+        for enc in encoders:
+            cfg = self.get_config_for_encoder(enc)
+            if cfg.get("enabled"):
+                ok, _ = self.start_for_encoder(enc, cfg)
+                if ok:
+                    started += 1
+        return started > 0, f"{started} servidor(es) iniciado(s)"
+
+    def stop_all(self):
+        with self._lock:
+            servers = list(self._port_servers.values())
+            self._port_servers.clear()
+            self._active_bindings.clear()
+        for srv in servers:
+            srv.stop()
+
+    def stop(self):
+        self.stop_all()
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return any(s.is_running for s in self._port_servers.values())
+
+    def get_status_summary(self):
+        with self._lock:
+            servers = list(self._port_servers.values())
+        rows = []
+        for srv in sorted(servers, key=lambda s: s.port):
+            for m in srv.get_mounts():
+                rows.append({
+                    "port": srv.port,
+                    "running": srv.is_running,
+                    "mount": m.mount,
+                    "url": f"http://127.0.0.1:{srv.port}{m.mount}",
+                    "name": m.name,
+                    "listeners": m.listener_count(),
+                    "max_listeners": m.max_listeners,
+                    "source_connected": m.source_connected,
+                    "http_auth": m.http_auth_enabled,
+                    "users_count": len(m.http_auth_users),
+                })
+        return rows
+
+
+integrated_server = IntegratedRadioServerManager()
+
+
+class IntegratedServerDialog(QDialog):
+    def __init__(self, enc_manager=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Servidores Integrados Activos - Radio Broadcaster")
+        self.resize(680, 420)
+        self.enc_manager = enc_manager
+        self.mgr = integrated_server
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("Puertos y puntos de montaje activos (uno por cada Encoder configurado):"))
+
+        self.list_mounts = QListWidget()
+        layout.addWidget(self.list_mounts)
+
+        hb = QHBoxLayout()
+        btn_start = QPushButton("Iniciar Todos según Encoders")
+        btn_stop = QPushButton("Detener Todos")
+        btn_copy = QPushButton("Copiar URL Seleccionada")
+        btn_start.clicked.connect(self._on_start_all)
+        btn_stop.clicked.connect(self._on_stop_all)
+        btn_copy.clicked.connect(self._on_copy_url)
+        hb.addWidget(btn_start)
+        hb.addWidget(btn_stop)
+        hb.addWidget(btn_copy)
+        layout.addLayout(hb)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Close, Qt.Horizontal, self)
+        btns.rejected.connect(self.accept)
+        layout.addWidget(btns)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._refresh_status)
+        self._timer.start()
+        self._refresh_status()
+
+    def _refresh_status(self):
+        curr = self.list_mounts.currentRow()
+        self.list_mounts.clear()
+        self._rows = self.mgr.get_status_summary()
+        if not self._rows:
+            self.list_mounts.addItem("(No hay servidores integrados activos)")
+            return
+        for r in self._rows:
+            estado = "EN LÍNEA" if r["running"] else "DETENIDO"
+            fuente = "Emitiendo" if r["source_connected"] else "Esperando fuente"
+            auth = f"HTTP Auth: SÍ ({r['users_count']} usuarios)" if r["http_auth"] else "Pública"
+            self.list_mounts.addItem(
+                f"[{estado}] {r['url']} | {r['name']} | {fuente} | "
+                f"Oyentes: {r['listeners']}/{r['max_listeners']} | {auth}"
+            )
+        if 0 <= curr < self.list_mounts.count():
+            self.list_mounts.setCurrentRow(curr)
+
+    def _on_start_all(self):
+        self.mgr.auto_start_from_encoders(self.enc_manager)
+        self._refresh_status()
+        accessibility.speak_player("Servidores integrados iniciados según los encoders", interrupt=True)
+
+    def _on_stop_all(self):
+        self.mgr.stop_all()
+        self._refresh_status()
+        accessibility.speak_player("Servidores integrados detenidos", interrupt=True)
+
+    def _on_copy_url(self):
+        row = self.list_mounts.currentRow()
+        if 0 <= row < len(getattr(self, "_rows", [])):
+            url = self._rows[row]["url"]
