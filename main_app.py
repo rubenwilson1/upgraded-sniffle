@@ -1534,8 +1534,18 @@ class RadioScheduler(QDialog):
         d_layout.addRow("Nombre del evento:", txt_name)
         d_layout.addRow("Acción a realizar:", combo_action)
         d_layout.addRow("Parámetro de la acción:", h_f)
+        dtmf_enabled = QCheckBox("Activar detector DTMF durante la retransmisión")
+        dtmf_code = QLineEdit("*")
+        dtmf_code.setAccessibleName("Secuencia DTMF de desconexión")
+        dtmf_code.setMaxLength(16)
+        d_layout.addRow(dtmf_enabled)
+        d_layout.addRow("Secuencia DTMF:", dtmf_code)
+        dtmf_enabled.toggled.connect(lambda checked: dtmf_code.setEnabled(checked and combo_action.currentText() == "Iniciar retransmisión"))
         def refresh_action(*args):
             action = combo_action.currentText()
+            relay_action = action == "Iniciar retransmisión"
+            dtmf_enabled.setEnabled(relay_action)
+            dtmf_code.setEnabled(relay_action and dtmf_enabled.isChecked())
             labels = {"Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)")
             txt_file.setEnabled(browse or action in labels)
@@ -1554,6 +1564,9 @@ class RadioScheduler(QDialog):
                 valid = 0 < len(p) <= 128 and all(c in "0123456789ABCD*#" for c in p.upper())
             elif action == "Iniciar retransmisión":
                 valid = p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0
+                if dtmf_enabled.isChecked():
+                    code = dtmf_code.text().strip().upper()
+                    valid = valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
             elif action == "Insertar pista aleatoria":
                 valid = os.path.isdir(p)
             elif action == "Insertar rotación (.rot)":
@@ -1571,7 +1584,11 @@ class RadioScheduler(QDialog):
             n = txt_name.text().strip() or "Evento"
             act = combo_action.currentText()
             p = txt_file.text().strip()
-            self.audio_engine.scheduled_events.append({"time": t, "name": n, "action": act, "param": p})
+            event = {"time": t, "name": n, "action": act, "param": p}
+            if act == "Iniciar retransmisión":
+                event["dtmf_enabled"] = dtmf_enabled.isChecked()
+                event["dtmf_code"] = dtmf_code.text().strip().upper()
+            self.audio_engine.scheduled_events.append(event)
             self._refresh_list()
             ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
             accessibility.speak_player(f"Evento añadido para las {t}", interrupt=True)
@@ -3686,7 +3703,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._execute_scheduled_event({"action": "Reproducir Archivo de Audio...", "param": path, "name": "DTMF " + sequence})
                     return
                 elif action == "Iniciar retransmisión":
-                    if not param.lower().startswith(("http://", "https://")) or not self.relay.start_stream(param, -2):
+                    if not param.lower().startswith(("http://", "https://")) or (self.relay.thread and self.relay.thread.is_alive()):
+                        raise ValueError("No se pudo iniciar la retransmisión")
+                    code = ev.get("dtmf_code", "*").upper()
+                    if ev.get("dtmf_enabled", False) and (not code or any(c not in "0123456789ABCD*#" for c in code)):
+                        raise ValueError("Secuencia DTMF inválida")
+                    self.relay.detector = DTMFDetector(code) if ev.get("dtmf_enabled", False) else None
+                    if not self.relay.start_stream(param, -2):
                         raise ValueError("No se pudo iniciar la retransmisión")
                     self._relay_url = param
                 elif action == "Detener retransmisión":
