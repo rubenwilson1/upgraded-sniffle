@@ -17,6 +17,8 @@ class PersistentURLStreamManager:
         self.detector = None
         self.tone_callback = None
         self.local_break = threading.Event()
+        self.connection_detector = None
+        self.connection_timeout = 300
 
     def start_stream(self, url, device):
         if self.thread and self.thread.is_alive():
@@ -39,7 +41,13 @@ class PersistentURLStreamManager:
                 pass
 
     def _run(self, url, device):
+        waiting = self.connection_detector is not None
+        deadline = time.monotonic() + self.connection_timeout
+        if waiting:
+            self.connection_detector.reset()
         while not self.stop_event.is_set():
+            if waiting and time.monotonic() >= deadline:
+                break
             self.state_callback("backup")
             proc = None
             try:
@@ -66,13 +74,27 @@ class PersistentURLStreamManager:
                 if self.stop_event.is_set():
                     break
                 self.ready.clear()
-                self.state_callback("live")
-                if not self.ready.wait(5) or self.stop_event.is_set():
+                if not waiting:
+                    self.state_callback("live")
+                if (not waiting and not self.ready.wait(5)) or self.stop_event.is_set():
                     raise RuntimeError("Retransmisión cancelada")
                 with (nullcontext(None) if device == -2 else sd.OutputStream(device=device if device >= 0 else None, samplerate=44100, channels=2, dtype="float32")) as output:
                     while not self.stop_event.is_set():
                         data = initial.pop(0) if initial else blocks.get(timeout=5)
                         audio = np.frombuffer(data, dtype="<f4").reshape(-1, 2).copy()
+                        if waiting:
+                            if time.monotonic() >= deadline:
+                                self.stop_event.set()
+                                break
+                            if not self.connection_detector.process_chunk(audio):
+                                self.stop_event.wait(len(audio)/44100)
+                                continue
+                            waiting = False
+                            self.ready.clear()
+                            self.state_callback("live")
+                            if not self.ready.wait(5):
+                                raise RuntimeError("Conexión cancelada")
+                            continue
                         detector = self.detector
                         if detector and detector.process_chunk(audio) and self.tone_callback:
                             self.tone_callback()
