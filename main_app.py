@@ -954,6 +954,7 @@ class MultiDeckAudioEngine:
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, 4)}
 
         self.scheduler_paused = False
+        self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
         self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0}
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
@@ -1165,6 +1166,7 @@ class ConfigManager:
                 "split_enabled": audio_engine.recorder.split_enabled,
                 "split_interval_minutes": audio_engine.recorder.split_interval_minutes,
             },
+            "end_warning": audio_engine.end_warning,
             "fades": audio_engine.fade_settings,
             "autointros": audio_engine.intro_settings,
             "time_announcement": {
@@ -1283,6 +1285,7 @@ class ConfigManager:
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
+        audio_engine.end_warning.update(data.get("end_warning", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.intro_settings.update(data.get("autointros", {}))
         ta = data.get("time_announcement", {})
@@ -1834,6 +1837,25 @@ class AudioSettingsDialog(QDialog):
         l_time_ann.addRow(QLabel("Carpeta de Locuciones (hXXmYY.mp3):"), hb_time_dir)
         l_time_ann.addRow(self.chk_time_ann_enabled)
         self.tabs.addTab(tab_time_ann, "Locuciones Horarias")
+        access_tab = QWidget()
+        access_form = QFormLayout(access_tab)
+        warning = parent.audio_engine.end_warning
+        self.warning_enabled = QCheckBox("Activar aviso de fin de canción")
+        self.warning_enabled.setChecked(warning["enabled"])
+        self.warning_seconds = QSpinBox()
+        self.warning_seconds.setRange(1, 120)
+        self.warning_seconds.setValue(int(warning["seconds"]))
+        self.warning_seconds.setSuffix(" segundos")
+        self.warning_seconds.setAccessibleName("Segundos antes del fin de canción")
+        self.warning_speech = QCheckBox("Aviso hablado mediante lector de pantalla")
+        self.warning_speech.setChecked(warning["speech"])
+        self.warning_beep = QCheckBox("Aviso mediante pitido del sistema")
+        self.warning_beep.setChecked(warning["beep"])
+        access_form.addRow(self.warning_enabled)
+        access_form.addRow("Antelación:", self.warning_seconds)
+        access_form.addRow(self.warning_speech)
+        access_form.addRow(self.warning_beep)
+        self.tabs.addTab(access_tab, "Accesibilidad")
         for title, settings, specs in (("Fundidos", self.engine.fade_settings, (("in", "Fundido de entrada (segundos)", 0, 30), ("out", "Fundido de salida (segundos)", 0, 30), ("overlap", "Solapamiento (segundos)", 0, 30))), ("AutoIntros", self.engine.intro_settings, (("volume", "Volumen (%)", 0, 100), ("chance", "Probabilidad (%)", 0, 100), ("delay", "Retraso (segundos)", 0, 30)))):
             tab = QWidget()
             form = QFormLayout(tab)
@@ -2027,6 +2049,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
+        audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "speech": self.warning_speech.isChecked(), "beep": self.warning_beep.isChecked()}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.value()
@@ -3077,7 +3100,25 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._set_deck_status(1, "Detenido")
         return False
 
+    def _check_end_warning(self):
+        e = self.audio_engine
+        deck = e.player_principal
+        cfg = e.end_warning
+        if not cfg["enabled"] or not deck.is_playing or self.relay_live or self._silence_timer.isActive():
+            return
+        duration = getattr(deck, "duration_seconds", 0.0)
+        remaining = duration - deck.position_seconds
+        key = (deck.deck_num, deck._play_token)
+        if duration <= 0 or deck.position_seconds <= 0 or not 0 < remaining <= cfg["seconds"] or getattr(self, "_last_end_warning", None) == key:
+            return
+        self._last_end_warning = key
+        if cfg["speech"]:
+            accessibility.speak_player(f"Fin de canción en {max(1, int(remaining + 0.99))} segundos", interrupt=True)
+        if cfg["beep"]:
+            QApplication.beep()
+
     def _on_clock_tick(self):
+        self._check_end_warning()
         now = datetime.datetime.now()
         current_hm = now.strftime("%H:%M")
         if current_hm == self._last_clock_minute:
