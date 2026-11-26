@@ -1,0 +1,49 @@
+name: Prueba privada VST portátil
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/vst-test-portable.yml'
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - name: Dependencias
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: FFmpeg
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          $ff = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (!$ff) { throw 'FFmpeg no encontrado' }
+          Copy-Item $ff.FullName ffmpeg.exe
+      - name: Compilar aplicación
+        run: |
+          python -m compileall -q main_app.py player.py vst_bridge.py vst_chain.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m PyInstaller --noconfirm --clean ServiciosRadioBroadcaster.spec
+      - name: Incorporar puentes compilados
+        uses: actions/download-artifact@v4
+        with:
+          run-id: '45895516697'
+          github-token: ${{ github.token }}
+          pattern: VSTBridge*-experimental
+          merge-multiple: true
+          path: dist/ServiciosRadioBroadcaster/
+      - name: Verificar paquete
+        shell: pwsh
+        run: |
+          foreach ($bits in 32,64) {
+            if (!(Test-Path "dist/ServiciosRadioBroadcaster/VSTBridge$bits.exe")) { throw "Falta puente $bits" }
+          }
+          Set-Content dist/ServiciosRadioBroadcaster/version.txt '1.0.999'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SRB-VST-Prueba-Privada
+          path: dist/ServiciosRadioBroadcaster/
+          if-no-files-found: error
