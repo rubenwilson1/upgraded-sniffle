@@ -107,6 +107,7 @@ class AccessibleForms(QObject):
                 control.setAccessibleName(control.placeholderText())
 
 # Módulos desacoplados
+from vst_chain import VSTChain
 from accessibility_manager import accessibility
 from stream_manager import PersistentURLStreamManager
 from stream_encoder import encoder_manager, Encoder, EncoderEditDialog
@@ -643,6 +644,8 @@ class BroadcastMasterBus:
         self._variants = {key: {} for key in ("none", "delay", "reverb")}
         self._outputs = {}
         self._output_retry = {}
+        self.vst_chain = VSTChain()
+        self.vst_enabled = False
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._mix_loop, daemon=True)
         self._thread.start()
@@ -753,6 +756,9 @@ class BroadcastMasterBus:
                         mix += block
                 return np.clip(mix, -1, 1)
             mix = mix_sources(wet)
+            if self.vst_enabled:
+                mix = self.vst_chain.process(mix)
+                mix = np.clip(mix, -1, 1)
             for name in audio_config.output_routes:
                 effects = audio_config.output_effects[name]
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
@@ -780,6 +786,7 @@ class BroadcastMasterBus:
             except Exception:
                 pass
         self._outputs.clear()
+        self.vst_chain.close()
 
 
 # -------------------------------------------------------------
@@ -1047,7 +1054,8 @@ class MultiDeckAudioEngine:
         self.scheduler_paused = False
         self.event_warning = {"enabled": False, "lead": 120, "interval": 30}
         self.ad_warnings = {"enabled": False, "count": 2, "starts": [0, 30, 15, 45], "durations": [4, 4, 4, 4], "prewarning": 60, "interval": 30}
-        self.vst_settings = {"plugins": [], "bridge32": True, "bridge64": True}
+        self.vst_settings = {"enabled": False, "plugins": [], "bridge32": True, "bridge64": True}
+        self._vst_config_lock = threading.Lock()
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
         self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0}
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
@@ -1097,6 +1105,23 @@ class MultiDeckAudioEngine:
         is_on = stream_obj.is_active
         setattr(audio_config, f"line{line_num}_active", is_on)
         return is_on
+
+    def configure_vst(self):
+        settings = dict(self.vst_settings)
+        entries = [dict(p) for p in settings.get("plugins", []) if settings.get("bridge" + str(p.get("bits")), False)]
+        self.master_bus.vst_enabled = False
+        def worker():
+            with self._vst_config_lock:
+                if self.master_bus._stop_event.is_set():
+                    return
+                errors = self.master_bus.vst_chain.configure(entries if settings.get("enabled") else [], BASE_DIR)
+                if self.master_bus._stop_event.is_set():
+                    self.master_bus.vst_chain.close()
+                    return
+                self.master_bus.vst_enabled = bool(settings.get("enabled"))
+                for path, error in errors:
+                    print(f"VST {path}: {error}")
+        threading.Thread(target=worker, daemon=True).start()
 
     def stop_principal(self):
         for deck in self.principal_decks:
@@ -2144,7 +2169,7 @@ class AudioSettingsDialog(QDialog):
             row = self.vst_list.currentRow()
             self.vst_list.clear()
             for p in self.vst_entries:
-                self.vst_list.addItem(f"{os.path.basename(p['path'])}, {p['bits']} bits, {'activación solicitada' if p.get('enabled') else 'desactivado'}, motor pendiente")
+                self.vst_list.addItem(f"{os.path.basename(p['path'])}, {p['bits']} bits, {'activación solicitada' if p.get('enabled') else 'desactivado'}, experimental")
             if self.vst_entries:
                 self.vst_list.setCurrentRow(max(0, min(row, len(self.vst_entries)-1)))
         def add():
@@ -2193,13 +2218,16 @@ class AudioSettingsDialog(QDialog):
         tabs.addTab(page, "Plugins")
         bridge = QWidget()
         form = QFormLayout(bridge)
+        self.vst_enabled = QCheckBox("Activar VST experimental en emisión y grabación")
+        self.vst_enabled.setChecked(self.engine.vst_settings.get("enabled", False))
+        form.addRow(self.vst_enabled)
         self.vst32 = QCheckBox("Solicitar compatibilidad de 32 bits")
         self.vst64 = QCheckBox("Solicitar compatibilidad de 64 bits")
         self.vst32.setChecked(self.engine.vst_settings.get("bridge32", True))
         self.vst64.setChecked(self.engine.vst_settings.get("bridge64", True))
         form.addRow(self.vst32)
         form.addRow(self.vst64)
-        status = QLabel("Motor VST y ejecutables del puente pendientes de implementación. No se procesa audio VST todavía.")
+        status = QLabel("Procesamiento experimental de emisión y grabación. Requiere los ejecutables VSTBridge junto al programa. No afecta a las salidas físicas.")
         status.setWordWrap(True)
         form.addRow(status)
         tabs.addTab(bridge, "Puente VST")
@@ -2397,7 +2425,8 @@ class AudioSettingsDialog(QDialog):
 
         audio_engine.event_warning = {"enabled": self.event_warning_enabled.isChecked(), "lead": self.event_warning_lead.value(), "interval": self.event_warning_interval.value()}
         audio_engine.ad_warnings = {"enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": self.ads_pre.value(), "interval": self.ads_interval.value()}
-        audio_engine.vst_settings = {"plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked()}
+        audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked()}
+        audio_engine.configure_vst()
         audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "speech": self.warning_speech.isChecked(), "beep": self.warning_beep.isChecked()}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
@@ -2586,6 +2615,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._shortcuts = []
 
         saved_playlist = ConfigManager.load(self.audio_engine)
+        self.audio_engine.configure_vst()
         integrated_server.auto_start_from_encoders(encoder_manager)
 
         self.relay_live = False
