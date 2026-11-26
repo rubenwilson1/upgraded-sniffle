@@ -21,13 +21,14 @@ class VSTChain:
                 exe = bridge_path(base, int(entry["bits"]))
                 if not os.path.isfile(exe) or not os.path.exists(path):
                     raise FileNotFoundError("Plugin o puente no disponible")
-                bridge = VSTBridge(exe, path, rate, timeout=0.015)
+                bridge = VSTBridge(exe, path, rate, timeout=15.0)
                 bridge.start()
                 # Calentar y validar antes de incorporar a la cadena.
                 import numpy as np
                 bridge.process_block(np.zeros((1024, 2), dtype=np.float32))
                 if bridge.failed:
                     raise RuntimeError("El anfitrión no respondió")
+                bridge.timeout = 0.015
                 new.append(bridge)
             except Exception as exc:
                 if bridge is not None:
