@@ -3105,7 +3105,8 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("H", self._play_hour_background),
                               ("N", lambda: self._next_track_deck(1)),
                               ("Q", self._queue_marked),
-                              ("Shift+Q", self._unqueue_marked)):
+                              ("Shift+Q", self._unqueue_marked),
+                              ("Delete", self._delete_focused_track)):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.ApplicationShortcut)
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
@@ -3570,11 +3571,21 @@ class RadioAutomationMainWindow(QMainWindow):
         queue[:] = [path for path in queue if path not in paths]
         accessibility.speak_player(f"{old_count - len(queue)} pistas retiradas de la cola de {name}", interrupt=True)
 
+    def _delete_focused_track(self):
+        if QApplication.focusWidget() in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
+            self._menu_remove_item()
+
     def _menu_remove_item(self):
-        if self.deck_auxiliar_list.hasFocus():
-            self._remove_auxiliar_track()
+        widget = QApplication.focusWidget()
+        if widget in (self.deck_auxiliar_list, self.deck_sintonias_list):
+            row = widget.currentRow()
+            if row >= 0:
+                item = widget.takeItem(row)
+                accessibility.speak_player(f"{item.text()} eliminada de {widget.deck_title}", interrupt=True)
+            else:
+                accessibility.speak_player("No hay ninguna pista seleccionada para eliminar", interrupt=True)
             return
-        row = self.list_tracks.currentRow()
+        row = self.deck_principal_list.currentRow() if widget is self.deck_principal_list else self.list_tracks.currentRow()
         if row >= 0:
             item = self.list_tracks.takeItem(row)
             track_label = format_track_display(self.list_tracks.get_item_path(item)) if item else "Pista"
