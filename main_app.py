@@ -34,8 +34,50 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QLineEdit, QSpinBox, QTabWidget, QFileDialog,
     QDoubleSpinBox, QMessageBox, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit
 )
-from PySide6.QtCore import QTimer, Qt, QTime, QObject, Signal
+from PySide6.QtCore import QTimer, Qt, QTime, QObject, Signal, QEvent
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont
+
+class AccessibleForms(QObject):
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
+            self.label_forms(obj)
+        return False
+
+    def label_forms(self, root):
+        types = (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QSlider, QTimeEdit, QTextEdit, QPlainTextEdit, QListWidget)
+        def fields(item):
+            if item is None:
+                return []
+            w = item.widget()
+            if isinstance(w, types):
+                return [w]
+            layout = item.layout() or (w.layout() if w else None)
+            return [f for i in range(layout.count()) for f in fields(layout.itemAt(i))] if layout else []
+        for form in root.findChildren(QFormLayout):
+            for row in range(form.rowCount()):
+                label = form.itemAt(row, QFormLayout.LabelRole)
+                if not label or not isinstance(label.widget(), QLabel):
+                    continue
+                text = label.widget().text().replace("&", "").rstrip(":")
+                controls = fields(form.itemAt(row, QFormLayout.FieldRole))
+                for control in controls:
+                    group = control.parentWidget()
+                    while group and not isinstance(group, QGroupBox):
+                        group = group.parentWidget()
+                    name = (group.title() + ", " if group else "") + text
+                    if not control.accessibleName():
+                        control.setAccessibleName(name)
+                if controls:
+                    label.widget().setBuddy(controls[0])
+        for control in root.findChildren(QCheckBox):
+            if not control.accessibleName():
+                control.setAccessibleName(control.text().replace("&", ""))
+        for control in root.findChildren(QPushButton):
+            if not control.accessibleName() and control.text():
+                control.setAccessibleName(control.text().replace("&", ""))
+        for control in root.findChildren(QLineEdit):
+            if not control.accessibleName() and control.placeholderText():
+                control.setAccessibleName(control.placeholderText())
 
 # Módulos desacoplados
 from accessibility_manager import accessibility
@@ -1457,7 +1499,8 @@ class AudioSettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Configuración - Radio Broadcaster")
-        self.resize(900, 700)
+        area = self.screen().availableGeometry()
+        self.resize(min(760, area.width()-40), min(580, area.height()-80))
         self.engine = parent.audio_engine if parent else None
         dialog_layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -1524,6 +1567,9 @@ class AudioSettingsDialog(QDialog):
         self.tabs.addTab(tab_outputs, "Salidas")
         routing = QWidget()
         route_layout = QVBoxLayout(routing)
+        route_tabs = QTabWidget()
+        route_tabs.setAccessibleName("Apartados de enrutamiento")
+        route_layout.addWidget(route_tabs)
         self.route_checks = {}
         self.process_checks = {}
         self.effect_checks = {}
@@ -1548,7 +1594,7 @@ class AudioSettingsDialog(QDialog):
                 fx.setChecked(audio_config.output_effects[name][effect])
                 self.effect_checks[name][effect] = fx
                 form.addRow(fx)
-            route_layout.addWidget(group)
+            route_tabs.addTab(group, label)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(routing)
@@ -1626,6 +1672,9 @@ class AudioSettingsDialog(QDialog):
         scroll_mics.setWidgetResizable(True)
         container_mics = QWidget()
         l_mics_form = QVBoxLayout(container_mics)
+        mics_tabs = QTabWidget()
+        mics_tabs.setAccessibleName("Apartados de micrófono")
+        l_mics_form.addWidget(mics_tabs)
 
         self.mic_configs = []
         for i in range(1, 4):
@@ -1680,7 +1729,7 @@ class AudioSettingsDialog(QDialog):
             g_layout.addRow("Ganancia máxima:", maximum)
             g_layout.addRow("Efectos dedicados:", h_fx)
 
-            l_mics_form.addWidget(group_mic)
+            mics_tabs.addTab(group_mic, f"Micrófono {i}")
             self.mic_configs.append({"device": combo_mic_dev, "volume": slider_mic_vol, "use_dsp": chk_mic_dsp, "agc": agc, "agc_target": target, "agc_max": maximum})
 
         scroll_mics.setWidget(container_mics)
@@ -1694,6 +1743,9 @@ class AudioSettingsDialog(QDialog):
         scroll_lines.setWidgetResizable(True)
         container_lines = QWidget()
         l_lines_form = QVBoxLayout(container_lines)
+        lines_tabs = QTabWidget()
+        lines_tabs.setAccessibleName("Apartados de línea")
+        l_lines_form.addWidget(lines_tabs)
 
         self.line_configs = []
         for i in range(1, 4):
@@ -1748,7 +1800,7 @@ class AudioSettingsDialog(QDialog):
             g_layout.addRow("Ganancia máxima:", maximum)
             g_layout.addRow("Efectos dedicados:", h_line_fx)
 
-            l_lines_form.addWidget(group_line)
+            lines_tabs.addTab(group_line, f"Línea {i}")
             self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "agc": agc, "agc_target": target, "agc_max": maximum})
 
         scroll_lines.setWidget(container_lines)
@@ -1945,10 +1997,10 @@ class AudioSettingsDialog(QDialog):
         self.ads_count.valueChanged.connect(refresh_ads)
         self.ads_enabled.toggled.connect(refresh_ads)
         refresh_ads()
-        scroll_access = QScrollArea()
-        scroll_access.setWidgetResizable(True)
-        scroll_access.setWidget(access_tab)
-        self.tabs.addTab(scroll_access, "Accesibilidad")
+        access_sections = QTabWidget()
+        access_sections.setAccessibleName("Apartados de accesibilidad")
+        self._split_form(access_form, access_sections, [(0, "Fin de canción"), (4, "Próximo evento"), (7, "Pautas publicitarias")])
+        self.tabs.addTab(access_sections, "Accesibilidad")
         for title, settings, specs in (("Fundidos", self.engine.fade_settings, (("in", "Fundido de entrada (segundos)", 0, 30), ("out", "Fundido de salida (segundos)", 0, 30), ("overlap", "Solapamiento (segundos)", 0, 30))), ("AutoIntros", self.engine.intro_settings, (("volume", "Volumen (%)", 0, 100), ("chance", "Probabilidad (%)", 0, 100), ("delay", "Retraso (segundos)", 0, 30)))):
             tab = QWidget()
             form = QFormLayout(tab)
@@ -1980,11 +2032,58 @@ class AudioSettingsDialog(QDialog):
             setattr(self, "fade_fields" if title == "Fundidos" else "intro_fields", fields)
             self.tabs.addTab(tab, title)
 
+        self._section_tab(tab_outputs, l_out, [(0, "Dispositivos"), (l_out.rowCount()-5, "Niveles de reproductores")])
+        self._section_tab(tab_dsp, l_dsp, [(0, "Ecualización"), (5, "Compresión y AGC")])
+        self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "División de archivos")])
+        self.tabs.setAccessibleName("Categorías de configuración")
+        for index in range(self.tabs.count()):
+            page = self.tabs.widget(index)
+            if not isinstance(page, (QScrollArea, QTabWidget)):
+                title = self.tabs.tabText(index)
+                self.tabs.removeTab(index)
+                scroll = QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setAccessibleName(title)
+                scroll.setWidget(page)
+                self.tabs.insertTab(index, scroll, title)
+        self.tabs.setCurrentIndex(0)
         dialog_layout.addWidget(self.tabs)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         dialog_layout.addWidget(buttons)
+
+    def _section_tab(self, page, form, sections):
+        index = self.tabs.indexOf(page)
+        title = self.tabs.tabText(index)
+        tabs = QTabWidget()
+        tabs.setAccessibleName("Apartados de " + title)
+        self._split_form(form, tabs, sections)
+        self.tabs.removeTab(index)
+        self.tabs.insertTab(index, tabs, title)
+
+    def _split_form(self, form, tabs, sections):
+        current = None
+        row = 0
+        boundaries = dict(sections)
+        while form.rowCount():
+            if row in boundaries or current is None:
+                page = QWidget()
+                current = QFormLayout(page)
+                scroll = QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setWidget(page)
+                tabs.addTab(scroll, boundaries.get(row, "General"))
+            taken = form.takeRow(0)
+            label, field = taken.labelItem, taken.fieldItem
+            def item_value(item):
+                return (item.widget() or item.layout()) if item else None
+            a, b = item_value(label), item_value(field)
+            if a is not None and b is not None:
+                current.addRow(a, b)
+            elif a is not None or b is not None:
+                current.addRow(a if a is not None else b)
+            row += 1
 
     def _refresh_encoders_list(self):
         self.list_encoders.clear()
@@ -3668,6 +3767,8 @@ class RadioAutomationMainWindow(QMainWindow):
 # -------------------------------------------------------------
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    accessibility_forms = AccessibleForms(app)
+    app.installEventFilter(accessibility_forms)
     window = RadioAutomationMainWindow()
     window.show()
     sys.exit(app.exec())
