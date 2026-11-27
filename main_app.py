@@ -591,12 +591,11 @@ class DTMFGeneratorDialog(QDialog):
         layout.addRow("Sistema de tonos:", self.kind)
         self.sequence = QLineEdit(self.settings.get("dtmf", ""))
         self.mf_sequence = QLineEdit(self.settings.get("mf", ""))
-        for label, field in (("Secuencia DTMF (0-9, A-D, * y #)", self.sequence), ("Secuencia MF (0-9, K inicio, S fin)", self.mf_sequence)):
+        for label, field in (("Secuencia DTMF (0-9, A-D, * y #)", self.sequence), ("Secuencia MF en Hz (separar con punto y coma)", self.mf_sequence)):
             field.setMaxLength(128)
             field.setAccessibleName(label)
             layout.addRow(label, field)
-        self.kind.currentTextChanged.connect(self._select_kind)
-        self._select_kind(self.kind.currentText())
+
         for attr, label, low, high, default in (("duration", "Duración de tono (ms)", 20, 5000, 250), ("pause", "Pausa entre tonos (ms)", 0, 5000, 100), ("volume", "Volumen (%)", 0, 100, 100)):
             field = QSpinBox()
             field.setRange(low, high)
@@ -604,6 +603,16 @@ class DTMFGeneratorDialog(QDialog):
             field.setAccessibleName(label)
             setattr(self, attr, field)
             layout.addRow(label, field)
+        for attr, label, default in (("mf_duration", "Duración MF (segundos)", 3.0), ("mf_pause", "Pausa MF (segundos)", 1.0)):
+            field = QDoubleSpinBox()
+            field.setDecimals(2)
+            field.setRange(2.0 if attr == "mf_duration" else 0.0, 60.0)
+            field.setValue(self.settings.get(attr, default))
+            field.setAccessibleName(label)
+            setattr(self, attr, field)
+            layout.addRow(label, field)
+        self.kind.currentTextChanged.connect(self._select_kind)
+        self._select_kind(self.kind.currentText())
         self.device = QComboBox()
         self.device.addItem("Dispositivo de preescucha configurado", -2)
         for i, dev in enumerate(sd.query_devices()):
@@ -624,16 +633,41 @@ class DTMFGeneratorDialog(QDialog):
     def _select_kind(self, kind):
         self.sequence.setEnabled(kind == "DTMF")
         self.mf_sequence.setEnabled(kind == "MF")
+        self.duration.setEnabled(kind == "DTMF")
+        self.pause.setEnabled(kind == "DTMF")
+        self.mf_duration.setEnabled(kind == "MF")
+        self.mf_pause.setEnabled(kind == "MF")
 
     def _save(self):
-        self.settings.update(kind=self.kind.currentText(), dtmf=self.sequence.text(), mf=self.mf_sequence.text(), duration=self.duration.value(), pause=self.pause.value(), volume=self.volume.value(), device=self.device.currentData(), zero_fade=self.zero_fade.isChecked())
+        self.settings.update(mf_duration=self.mf_duration.value(), mf_pause=self.mf_pause.value(), kind=self.kind.currentText(), dtmf=self.sequence.text(), mf=self.mf_sequence.text(), duration=self.duration.value(), pause=self.pause.value(), volume=self.volume.value(), device=self.device.currentData(), zero_fade=self.zero_fade.isChecked())
         ConfigManager.save(self.parent().audio_engine, playlist_items=self.parent()._get_playlist_items())
         accessibility.speak_player("Configuración de tonos guardada", interrupt=True)
 
     def _audio(self):
         mf = self.kind.currentText() == "MF"
         sequence = (self.mf_sequence if mf else self.sequence).text().strip().upper()
-        mapping = self.MF if mf else self.dtmf.key_mapping
+        if mf:
+            try:
+                frequencies = [float(v.strip().replace(",", ".")) for v in sequence.split(";")]
+                if not frequencies or len(frequencies)>16 or any(not 5 <= f <= 100 for f in frequencies):
+                    raise ValueError()
+            except ValueError:
+                QMessageBox.warning(self, "MF", "Introduzca frecuencias de 5 a 100 Hz separadas por punto y coma.")
+                return None, None
+            sr = self.dtmf.sample_rate
+            t = np.arange(int(sr*self.mf_duration.value()))/sr
+            parts = []
+            for f in frequencies:
+                if parts:
+                    parts.append(np.zeros(int(sr*self.mf_pause.value()), dtype=np.float32))
+                tone = np.sin(2*np.pi*f*t).astype(np.float32)
+                if not self.zero_fade.isChecked():
+                    n = min(len(tone)//2, int(sr*.01))
+                    tone[:n] *= np.linspace(0,1,n)
+                    tone[-n:] *= np.linspace(1,0,n)
+                parts.append(tone)
+            return sequence, np.concatenate(parts)*(self.volume.value()/100)
+        mapping = self.dtmf.key_mapping
         if not sequence or any(key not in mapping for key in sequence):
             QMessageBox.warning(self, "Secuencia inválida", "Escriba una secuencia válida para el sistema seleccionado.")
             return None, None
