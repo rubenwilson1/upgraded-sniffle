@@ -1748,7 +1748,7 @@ class RadioScheduler(QDialog):
         wait_minutes.setSpecialValueText("0")
         wait_minutes.setValue(old.get("wait_minutes", 0))
         wait_seconds = QSpinBox()
-        wait_seconds.setRange(0, 60)
+        wait_seconds.setRange(0, 59)
         wait_seconds.setValue(old.get("wait_seconds", 0))
         bypass_lock = QCheckBox("Excluir del bloqueo al vencer la espera")
         bypass_lock.setChecked(old.get("expiry_bypass_lock", True))
@@ -1756,6 +1756,10 @@ class RadioScheduler(QDialog):
         expiry.addItems(["Descartar evento", "Reproducir inmediatamente"])
         expiry.setCurrentText(old.get("expiry_action", "Descartar evento"))
         def refresh_expiry(*args):
+            maximum = wait_minutes.value() == 60
+            wait_seconds.setEnabled(not maximum)
+            if maximum and wait_seconds.value():
+                wait_seconds.setValue(0)
             active = wait_minutes.value() > 0 or wait_seconds.value() > 0
             expiry.setEnabled(active)
             bypass_lock.setEnabled(active and expiry.currentText() == "Reproducir inmediatamente")
