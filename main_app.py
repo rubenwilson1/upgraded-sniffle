@@ -5703,14 +5703,17 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _play_pisador(self, index):
         slot = self._pisador_pages[self._pisador_page]["slots"][index]
-        if not os.path.isfile(slot["path"]):
-            accessibility.speak_player("Pisador no configurado o archivo no disponible", interrupt=True)
+        path = slot["path"]
+        if os.path.isdir(path):
+            path = pick_random_audio_from_folder(path)
+        if not path or not os.path.isfile(path):
+            accessibility.speak_player("Pisador no configurado, archivo no disponible o carpeta sin audios", interrupt=True)
             return
         self._stop_pisador()
         bus = self.audio_engine.master_bus
         bus.pisador_gain = slot["music"] / 100
         bus.pisador_source = self._pisador_deck
-        self._pisador_deck.play_track(slot["path"], -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+        self._pisador_deck.play_track(path, -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
         accessibility.speak_player(slot["name"] or os.path.basename(slot["path"]), interrupt=True)
 
     def _manage_pisadores(self):
@@ -5757,6 +5760,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 if file:
                     path.setText(file)
             browse.clicked.connect(choose)
+            folder = QPushButton("Seleccionar carpeta de audios...")
+            def choose_folder():
+                directory = QFileDialog.getExistingDirectory(sub, "Carpeta de pisadores", path.text() if os.path.isdir(path.text()) else "")
+                if directory:
+                    path.setText(directory)
+            folder.clicked.connect(choose_folder)
             music = QSpinBox()
             music.setRange(0, 100)
             music.setSuffix(" %")
@@ -5766,8 +5775,9 @@ class RadioAutomationMainWindow(QMainWindow):
             volume.setSuffix(" %")
             volume.setValue(slot["volume"])
             f.addRow("Nombre:", label)
-            f.addRow("Archivo:", path)
+            f.addRow("Archivo o carpeta:", path)
             f.addRow(browse)
+            f.addRow(folder)
             f.addRow("Volumen restante de Principal y Sintonías:", music)
             f.addRow("Volumen del pisador:", volume)
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
