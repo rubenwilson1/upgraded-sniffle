@@ -2847,6 +2847,35 @@ class AudioSettingsDialog(QDialog):
         self.tabs.setAccessibleName("Categorías de configuración")
         self.tabs.setCurrentIndex(0)
         self._build_vst_tab()
+        self._live_volume_restore = []
+        def bind_volume(slider, apply):
+            initial = slider.value()
+            self._live_volume_restore.append((apply, initial))
+            slider.setTracking(True)
+            slider.valueChanged.connect(apply)
+        for name, slider in self.output_volume_sliders.items():
+            def apply_output(value, name=name):
+                audio_config.output_volumes[name] = value
+                if name == "preview":
+                    self.engine.player_preview.volume_pct = value
+            bind_volume(slider, apply_output)
+        for name, slider, decks in (
+            ("principal", self.slider_vol_principal, self.engine.principal_decks),
+            ("sintonias", self.slider_vol_sintonias, [self.engine.player_sintonias]),
+            ("auxiliar", self.slider_vol_auxiliar, [self.engine.player_auxiliar]),
+        ):
+            def apply_deck(value, name=name, decks=decks):
+                setattr(audio_config, name + "_volume", value)
+                for deck in decks:
+                    deck.volume_pct = value
+            bind_volume(slider, apply_deck)
+        for kind, configs, streams in (("mic", self.mic_configs, self.engine.mic_streams), ("line", self.line_configs, self.engine.line_streams)):
+            for idx, cfg in enumerate(configs, 1):
+                def apply_input(value, kind=kind, idx=idx, streams=streams):
+                    setattr(audio_config, f"{kind}{idx}_volume", value)
+                    streams[idx].set_volume(value)
+                bind_volume(cfg["volume"], apply_input)
+        self.rejected.connect(self._restore_live_volumes)
         for tabs in [self.tabs] + self.tabs.findChildren(QTabWidget):
             tabs.setUsesScrollButtons(False)
             tabs.tabBar().setElideMode(Qt.ElideRight)
@@ -2855,6 +2884,10 @@ class AudioSettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         dialog_layout.addWidget(buttons)
+
+    def _restore_live_volumes(self):
+        for apply, initial in self._live_volume_restore:
+            apply(initial)
 
     def _build_vst_tab(self):
         tabs = QTabWidget()
@@ -3143,6 +3176,8 @@ class AudioSettingsDialog(QDialog):
             MicReverbConfigDialog(ch_num, dsp_proc, self).exec()
 
     def save_settings(self, audio_engine: MultiDeckAudioEngine, playlist_items=None):
+        previous_vst = dict(audio_engine.vst_settings)
+        previous_routes = tuple((audio_config.output_effects[n].get('vst', False), audio_config.output_device(n) != -2) for n in audio_engine.master_bus.vst_outputs)
         new_principal_dev = self.combo_principal.currentData() if self.combo_principal.currentData() is not None else -1
         audio_config.principal_device_id = new_principal_dev
         audio_config.monitor_device_id = self.combo_monitor.currentData() if self.combo_monitor.currentData() is not None else -1
@@ -3226,7 +3261,14 @@ class AudioSettingsDialog(QDialog):
         audio_engine.event_warning = {"enabled": self.event_warning_enabled.isChecked(), "lead": self.event_warning_lead.value(), "interval": self.event_warning_interval.value()}
         audio_engine.ad_warnings = {"enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": self.ads_pre.value(), "interval": self.ads_interval.value()}
         audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value()}
-        audio_engine.configure_vst()
+        current_routes = tuple((audio_config.output_effects[n].get('vst', False), audio_config.output_device(n) != -2) for n in audio_engine.master_bus.vst_outputs)
+        keys = ("enabled", "plugins", "bridge32", "bridge64")
+        if any(previous_vst.get(k) != audio_engine.vst_settings.get(k) for k in keys) or previous_routes != current_routes:
+            audio_engine.configure_vst()
+        else:
+            for chain in [audio_engine.master_bus.vst_chain, *audio_engine.master_bus.vst_outputs.values()]:
+                chain.input_db = float(audio_engine.vst_settings["input_db"])
+                chain.output_db = float(audio_engine.vst_settings["output_db"])
         audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "speech": self.warning_speech.isChecked(), "beep": self.warning_beep.isChecked()}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
