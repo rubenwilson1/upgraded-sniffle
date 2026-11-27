@@ -1223,7 +1223,7 @@ class MultiDeckAudioEngine:
         self.vst_settings = {"enabled": False, "plugins": [], "bridge32": True, "bridge64": True}
         self._vst_config_lock = threading.Lock()
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
-        self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0}
+        self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
         self.folder_fades = []
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
@@ -2888,6 +2888,17 @@ class AudioSettingsDialog(QDialog):
                 fields[key] = spin
                 form.addRow(label, spin)
             if title == "Fundidos":
+                trim = QCheckBox("Omitir silencios al principio y al final de las pistas")
+                trim.setChecked(settings.get("trim_silence", True))
+                fields["trim_silence"] = trim
+                form.addRow(trim)
+                threshold = QSpinBox()
+                threshold.setRange(-80, -20)
+                threshold.setValue(int(settings.get("silence_db", -50)))
+                threshold.setAccessibleName("Umbral de silencio en dBFS")
+                threshold.setSuffix(" dBFS")
+                fields["silence_db"] = threshold
+                form.addRow("Umbral de silencio", threshold)
                 self.folder_fade_rules = [dict(rule) for rule in self.engine.folder_fades]
                 button = QPushButton("Fundidos personalizados por carpetas...")
                 button.clicked.connect(self._folder_fades_dialog)
@@ -4278,6 +4289,8 @@ class RadioAutomationMainWindow(QMainWindow):
             fade_in=fades["in"] if fades["enabled"] else 0,
             fade_out=fades["out"] if fades["enabled"] else 0,
             overlap=fades["overlap"] if fades["enabled"] else 0,
+            trim_silence=e.fade_settings.get("trim_silence", True) and e.track_type(track_text) == "Música",
+            silence_db=e.fade_settings.get("silence_db", -50),
         )
         if e.track_type(track_text) == "Música":
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
