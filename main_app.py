@@ -1231,7 +1231,7 @@ class MultiDeckAudioEngine:
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
         self.event_categories = ["General"]
-        self.system_settings = {"tray": False, "autostart": False, "development_updates": False}
+        self.system_settings = {"tray": False, "tray_on_close": False, "autostart": False, "development_updates": False}
         self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_enabled = True
@@ -2902,6 +2902,13 @@ class AudioSettingsDialog(QDialog):
         self.system_autostart.setChecked(self.engine.system_settings["autostart"])
         self.system_autostart.setEnabled(sys.platform == "win32")
         system_form.addRow(self.system_tray)
+        self.system_close_action = QComboBox()
+        self.system_close_action.addItems(["Cerrar el programa", "Minimizar a la bandeja del sistema"])
+        self.system_close_action.setAccessibleName("Acción al cerrar la ventana o pulsar Alt+F4")
+        self.system_close_action.setCurrentIndex(int(bool(self.engine.system_settings.get("tray_on_close", False))))
+        self.system_close_action.setEnabled(self.system_tray.isEnabled() and self.system_tray.isChecked())
+        self.system_tray.toggled.connect(lambda checked: self.system_close_action.setEnabled(checked and self.system_tray.isEnabled()))
+        system_form.addRow("Al cerrar la ventana o pulsar Alt+F4", self.system_close_action)
         system_form.addRow(self.system_autostart)
         self.system_development = QCheckBox("Activar canal de desarrollo (usuarios avanzados)")
         self.system_development.setChecked(self.engine.system_settings.get("development_updates", False))
@@ -3339,6 +3346,7 @@ class AudioSettingsDialog(QDialog):
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.value()
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
+        audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
         if sys.platform == "win32" and PROFILE_NAME is None:
             try:
@@ -5337,7 +5345,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if os.path.isfile(CONFIG_JSON_PATH):
                 shutil.copy2(CONFIG_JSON_PATH, CONFIG_JSON_PATH + ".preupdate.bak")
             subprocess.Popen([path, "/DIR=" + BASE_DIR, "/NOCLOSEAPPLICATIONS"], cwd=os.path.dirname(path))
-            self.close()
+            self._exit_application()
         except Exception as exc:
             QMessageBox.warning(self, "Error de instalación", str(exc))
 
@@ -6217,7 +6225,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         self._tray_icon.setToolTip("Servicios Radio Broadcaster")
         self._tray_menu = QMenu(self)
         self._tray_menu.addAction("Restaurar ventana", self._restore_from_tray)
-        self._tray_menu.addAction("Salir del automatizador", self.close)
+        self._tray_menu.addAction("Salir del automatizador", self._exit_application)
         self._tray_icon.setContextMenu(self._tray_menu)
         self._tray_icon.activated.connect(self._tray_activated)
 
@@ -6242,7 +6250,22 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if self.isMinimized() and self._tray_icon.isVisible():
             self.hide()
 
+    def _exit_application(self):
+        self._force_application_exit = True
+        try:
+            self.close()
+        finally:
+            self._force_application_exit = False
+
     def closeEvent(self, event):
+        settings = self.audio_engine.system_settings
+        if (not getattr(self, "_force_application_exit", False)
+                and settings.get("tray", False) and settings.get("tray_on_close", False)
+                and hasattr(self, "_tray_icon") and QSystemTrayIcon.isSystemTrayAvailable()):
+            self._tray_icon.show()
+            event.ignore()
+            self.hide()
+            return
         self._stop_pisador()
         self._tone_timer.stop()
         self._stop_tone_detector()
