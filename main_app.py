@@ -2946,6 +2946,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._consecutive_auto_failures = 0
         self._pending_scheduled_events = deque()
         self._event_lock = None
+        self._hidden_event_playback = None
         self._blocked_events = deque()
         self._overlay_decks = []
         self._overlay_serial = 100
@@ -3154,6 +3155,14 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _refresh_playlist_schedule(self):
         count = self.list_tracks.count()
+        if self._hidden_event_active():
+            paths = self._get_playlist_items()
+            visible = self.deck_principal_list
+            if paths == [visible.item(i).data(Qt.UserRole) for i in range(visible.count())]:
+                return
+            # Las modificaciones explícitas de la lista siguen siendo visibles.
+            visible.set_tracks([(path, self.list_tracks.item(i).text()) for i, path in enumerate(paths)])
+            return
         if count == 0:
             self.deck_principal_list.set_tracks([])
             return
@@ -3330,7 +3339,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _transition_ready(self, deck_num):
         e = self.audio_engine
-        if self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not e.fade_settings["enabled"] or self.list_tracks.count() < 2:
+        if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not e.fade_settings["enabled"] or self.list_tracks.count() < 2:
             return
         row = (self._playing_row + 1) % self.list_tracks.count()
         queue = getattr(self, "_priority_queue", [])
@@ -3370,13 +3379,13 @@ class RadioAutomationMainWindow(QMainWindow):
         if deck_num in (1, 5):
             if deck_num != self.audio_engine.player_principal.deck_num:
                 return
+            self._hidden_event_playback = None
             if self._check_event_lock():
                 return
             if self._dtmf_active:
                 self._dtmf_next()
                 return
             if self.relay_live:
-                self._protect_event(ev, self.audio_engine.player_principal)
                 return
             if self._pending_scheduled_events:
                 next_ev = self._pending_scheduled_events.popleft()
@@ -3417,6 +3426,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return track_text, is_random, ""
 
     def _play_deck(self, deck_num, auto_advance: bool = False):
+        self._hidden_event_playback = None
         self._silence_timer.stop()
         if getattr(self, 'relay_live', False):
             return
@@ -3552,6 +3562,7 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("No se pudieron reproducir las pistas de la Lista Principal", interrupt=True)
 
     def _stop_deck(self, deck_num):
+        self._hidden_event_playback = None
         self._intro_timer.stop()
         self._silence_timer.stop()
         self._consecutive_auto_failures = 0
@@ -3840,11 +3851,12 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         self.audio_engine.player_hora.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
 
-    def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False):
+    def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False, hidden=False):
         now = datetime.datetime.now()
         filename = f"h{now.hour:02d}m{now.minute:02d}.mp3"
         play_time_str = now.strftime("%H:%M:%S")
-        accessibility.speak_player(f"Locución horaria: {now.hour:02d} horas {now.minute:02d} minutos", interrupt=True)
+        if not hidden:
+            accessibility.speak_player(f"Locución horaria: {now.hour:02d} horas {now.minute:02d} minutos", interrupt=True)
         folder = getattr(self.audio_engine, 'time_announcement_folder', '')
         filepath = os.path.join(folder, filename) if folder else filename
         if os.path.exists(filepath):
@@ -3858,12 +3870,15 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._playing_duration_sec = 0.0
 
             dur_sec = self._get_cached_duration(filepath, sync=True)
-            self._set_deck_status(1, filename, "En emisión", dur_sec, play_time_str, False)
+            if not hidden:
+                self._set_deck_status(1, filename, "En emisión", dur_sec, play_time_str, False)
             self.audio_engine.player_principal.play_track(
                 filepath, -2, audio_config.principal_volume,
                 engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True, config=audio_config,
             )
+            if hidden:
+                self._mark_hidden_event()
             return True
 
         accessibility.speak_player(f"{filename} no encontrado para locución horaria", interrupt=True)
@@ -3884,7 +3899,7 @@ class RadioAutomationMainWindow(QMainWindow):
         e = self.audio_engine
         deck = e.player_principal
         cfg = e.end_warning
-        if not cfg["enabled"] or not deck.is_playing or self.relay_live or self._silence_timer.isActive():
+        if not cfg["enabled"] or not deck.is_playing or self._hidden_event_active() or self.relay_live or self._silence_timer.isActive():
             return
         duration = getattr(deck, "duration_seconds", 0.0)
         remaining = duration - deck.position_seconds
@@ -3999,7 +4014,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         time_ann_started = False
         if new_minute and self.audio_engine.time_announcement_enabled and now.minute == 0 and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
-            time_ann_started = self._play_time_announcement_action()
+            time_ann_started = self._play_time_announcement_action(hidden=True)
 
         if not self.audio_engine.scheduler_paused:
             matching_events = [
@@ -4078,9 +4093,19 @@ class RadioAutomationMainWindow(QMainWindow):
             self._overlay_decks.append(deck)
             deck.play_track(path, -2, int(ev.get("overlay_volume", 80)), engine=self.audio_engine,
                             use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
-            accessibility.speak_player("Evento superpuesto: " + ev.get("name", ""), interrupt=False)
         except Exception as exc:
             accessibility.speak_player(f"Error en evento superpuesto: {exc}", interrupt=True)
+
+    def _hidden_event_active(self):
+        state = getattr(self, "_hidden_event_playback", None)
+        if state is None:
+            return False
+        deck, token = state
+        return deck.is_playing and deck._play_token == token
+
+    def _mark_hidden_event(self):
+        deck = self.audio_engine.player_principal
+        self._hidden_event_playback = (deck, deck._play_token)
 
     def _execute_scheduled_event(self, ev):
         if ev.get("disabled", False):
@@ -4103,7 +4128,6 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_event_action(self, ev):
         action = ev.get("action", "")
         param = ev.get("param", "")
-        accessibility.speak_player(f"Ejecutando evento: {ev.get('name', '')}", interrupt=True)
 
         if action in ("Emitir secuencia DTMF", "Iniciar retransmisión", "Detener retransmisión", "Insertar pista aleatoria", "Insertar rotación (.rot)"):
             try:
@@ -4186,18 +4210,19 @@ class RadioAutomationMainWindow(QMainWindow):
 
                 dur_sec = self._get_cached_duration(resolved_path, sync=True)
                 play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
-                self._set_deck_status(1, format_track_display(resolved_path), "Evento en emisión", dur_sec, play_time_str, is_random)
                 self.audio_engine.player_principal.play_track(
                     resolved_path, -2, audio_config.principal_volume,
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
                 )
+                self._mark_hidden_event()
+                self._protect_event(ev, self.audio_engine.player_principal)
                 return
             if self._pending_scheduled_events:
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)
         elif "Locución Horaria" in action:
-            played = self._play_time_announcement_action()
+            played = self._play_time_announcement_action(hidden=True)
             if played:
                 self._protect_event(ev, self.audio_engine.player_principal)
             if not played and self._pending_scheduled_events:
