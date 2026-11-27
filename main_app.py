@@ -1776,6 +1776,8 @@ class RadioScheduler(QDialog):
             "Emitir secuencia DTMF",
             "Iniciar retransmisión",
             "Detener retransmisión",
+            "Activar línea de entrada",
+            "Desactivar línea de entrada",
             "Insertar pista aleatoria",
             "Insertar rotación (.rot)",
             "Reproducir rotación (.rot)"
@@ -1783,6 +1785,13 @@ class RadioScheduler(QDialog):
 
         combo_action.setCurrentText(old.get("action", combo_action.currentText()))
         txt_file = QLineEdit(old.get("param", ""))
+        line_choice = QComboBox()
+        line_choice.setAccessibleName("Línea de entrada")
+        for number in (1, 2, 3):
+            line_choice.addItem(f"Línea {number}", str(number))
+        saved_line = line_choice.findData(str(old.get("param", "")))
+        if saved_line >= 0:
+            line_choice.setCurrentIndex(saved_line)
         btn_browse = QPushButton("Examinar...")
 
         def _browse():
@@ -1994,6 +2003,7 @@ class RadioScheduler(QDialog):
         refresh_kind()
         d_layout.addRow("Acción a realizar:", combo_action)
         d_layout.addRow("Parámetro de la acción:", h_f)
+        d_layout.addRow("Línea de entrada:", line_choice)
         dtmf_enabled = QCheckBox("Activar detector de desconexión durante la retransmisión")
         dtmf_code = QLineEdit("*")
         dtmf_code.setAccessibleName("Secuencia DTMF de desconexión")
@@ -2036,6 +2046,7 @@ class RadioScheduler(QDialog):
         def refresh_action(*args):
             action = combo_action.currentText()
             relay_action = action == "Iniciar retransmisión"
+            line_choice.setEnabled(action in ("Activar línea de entrada", "Desactivar línea de entrada"))
             mf = tone_type.currentText() == "MF"
             tone_type.setEnabled(relay_action)
             connection_type.setEnabled(relay_action and connection_enabled.isChecked())
@@ -2107,6 +2118,8 @@ class RadioScheduler(QDialog):
             n = txt_name.text().strip() or "Evento"
             act = combo_action.currentText()
             p = txt_file.text().strip()
+            if act in ("Activar línea de entrada", "Desactivar línea de entrada"):
+                p = line_choice.currentData()
             event = {"time": t, "name": n, "action": act, "param": p}
             event["category"] = category.currentText().strip() or "General"
             event.update(days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
@@ -4663,6 +4676,25 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_event_action(self, ev):
         action = ev.get("action", "")
         param = ev.get("param", "")
+
+        if action in ("Activar línea de entrada", "Desactivar línea de entrada"):
+            try:
+                line = int(param)
+                if line not in (1, 2, 3):
+                    raise ValueError("Línea de entrada inválida")
+                desired = action == "Activar línea de entrada"
+                engine = self.audio_engine
+                stream = engine.line_streams[line]
+                if bool(stream.is_active) != desired:
+                    engine.toggle_line(line)
+                if bool(stream.is_active) != desired:
+                    raise RuntimeError(f"No se pudo cambiar la línea {line}")
+                accessibility.speak_player(f"Línea de entrada {line} {'activada' if desired else 'desactivada'}", interrupt=True)
+            except Exception as exc:
+                accessibility.speak_player(f"Error en evento: {exc}", interrupt=True)
+            if self._pending_scheduled_events:
+                self._execute_scheduled_event(self._pending_scheduled_events.popleft())
+            return
 
         if action in ("Emitir secuencia DTMF", "Iniciar retransmisión", "Detener retransmisión", "Insertar pista aleatoria", "Insertar rotación (.rot)"):
             try:
