@@ -1913,11 +1913,11 @@ class RadioScheduler(QDialog):
         refresh_kind()
         d_layout.addRow("Acción a realizar:", combo_action)
         d_layout.addRow("Parámetro de la acción:", h_f)
-        dtmf_enabled = QCheckBox("Activar detector DTMF durante la retransmisión")
+        dtmf_enabled = QCheckBox("Activar detector de desconexión durante la retransmisión")
         dtmf_code = QLineEdit("*")
         dtmf_code.setAccessibleName("Secuencia DTMF de desconexión")
         dtmf_code.setMaxLength(16)
-        connection_enabled = QCheckBox("Esperar tono DTMF de conexión")
+        connection_enabled = QCheckBox("Esperar tono de conexión")
         connection_code = QLineEdit("#")
         connection_code.setAccessibleName("Secuencia DTMF de conexión")
         connection_code.setMaxLength(16)
@@ -1931,7 +1931,11 @@ class RadioScheduler(QDialog):
         tone_type = QComboBox()
         tone_type.addItems(["DTMF", "MF"])
         tone_type.setCurrentText(old.get("tone_type", "DTMF"))
-        d_layout.addRow("Sistema de tonos:", tone_type)
+        d_layout.addRow("Sistema de desconexión:", tone_type)
+        connection_type = QComboBox()
+        connection_type.addItems(["DTMF", "MF"])
+        connection_type.setCurrentText(old.get("connection_type", old.get("tone_type", "DTMF")))
+        d_layout.addRow("Sistema de conexión:", connection_type)
         mf_fields = []
         for key, label, default in [("mf_c1","MF conexión frecuencia 1",700),("mf_c2","MF conexión frecuencia 2",900),("mf_d1","MF desconexión frecuencia 1",1100),("mf_d2","MF desconexión frecuencia 2",1300)]:
             spin = QSpinBox()
@@ -1953,10 +1957,12 @@ class RadioScheduler(QDialog):
             relay_action = action == "Iniciar retransmisión"
             mf = tone_type.currentText() == "MF"
             tone_type.setEnabled(relay_action)
-            for _, spin in mf_fields:
-                spin.setEnabled(relay_action and mf)
+            connection_type.setEnabled(relay_action and connection_enabled.isChecked())
+            connection_mf = connection_type.currentText() == "MF"
+            for key, spin in mf_fields:
+                spin.setEnabled(relay_action and (connection_enabled.isChecked() and connection_mf if key.startswith("mf_c") else dtmf_enabled.isChecked() and mf))
             connection_enabled.setEnabled(relay_action)
-            connection_code.setEnabled(relay_action and connection_enabled.isChecked() and not mf)
+            connection_code.setEnabled(relay_action and connection_enabled.isChecked() and not connection_mf)
             connection_wait.setEnabled(relay_action and connection_enabled.isChecked())
             dtmf_enabled.setEnabled(relay_action)
             dtmf_code.setEnabled(relay_action and dtmf_enabled.isChecked() and not mf)
@@ -1967,6 +1973,7 @@ class RadioScheduler(QDialog):
             txt_file.setAccessibleName(labels.get(action, "Archivo de audio"))
             txt_file.setPlaceholderText(labels.get(action, ""))
         tone_type.currentTextChanged.connect(refresh_action)
+        connection_type.currentTextChanged.connect(refresh_action)
         connection_enabled.toggled.connect(refresh_action)
         dtmf_enabled.toggled.connect(refresh_action)
         combo_action.currentTextChanged.connect(refresh_action)
@@ -1981,10 +1988,12 @@ class RadioScheduler(QDialog):
                 valid = 0 < len(p) <= 128 and all(c in "0123456789ABCD*#" for c in p.upper())
             elif action == "Iniciar retransmisión":
                 valid = p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0
-                if tone_type.currentText() == "MF":
-                    values = [spin.value() for _,spin in mf_fields]
-                    valid = valid and (not connection_enabled.isChecked() or values[0] != values[1]) and (not dtmf_enabled.isChecked() or values[2] != values[3])
-                if connection_enabled.isChecked() and tone_type.currentText() == "DTMF":
+                values = [spin.value() for _,spin in mf_fields]
+                if connection_enabled.isChecked() and connection_type.currentText() == "MF":
+                    valid = valid and values[0] != values[1]
+                if dtmf_enabled.isChecked() and tone_type.currentText() == "MF":
+                    valid = valid and values[2] != values[3]
+                if connection_enabled.isChecked() and connection_type.currentText() == "DTMF":
                     code = connection_code.text().strip().upper()
                     valid = valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
                 if dtmf_enabled.isChecked() and tone_type.currentText() == "DTMF":
@@ -2025,6 +2034,7 @@ class RadioScheduler(QDialog):
                          block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=bypass_lock.isChecked())
             if act == "Iniciar retransmisión":
                 event["tone_type"] = tone_type.currentText()
+                event["connection_type"] = connection_type.currentText()
                 event.update({key:spin.value() for key,spin in mf_fields})
                 event["connection_enabled"] = connection_enabled.isChecked()
                 event["connection_code"] = connection_code.text().strip().upper()
@@ -4492,14 +4502,15 @@ class RadioAutomationMainWindow(QMainWindow):
                     if not param.lower().startswith(("http://", "https://")) or (self.relay.thread and self.relay.thread.is_alive()):
                         raise ValueError("No se pudo iniciar la retransmisión")
                     code = ev.get("dtmf_code", "*").upper()
-                    if ev.get("dtmf_enabled", False) and (not code or any(c not in "0123456789ABCD*#" for c in code)):
+                    if ev.get("dtmf_enabled", False) and ev.get("tone_type", "DTMF") == "DTMF" and (not code or any(c not in "0123456789ABCD*#" for c in code)):
                         raise ValueError("Secuencia DTMF inválida")
                     mf = ev.get("tone_type") == "MF"
                     self.relay.detector = (MFDetector(ev.get("mf_d1",1100),ev.get("mf_d2",1300)) if mf else DTMFDetector(code)) if ev.get("dtmf_enabled", False) else None
                     connect_code = ev.get("connection_code", "#").upper()
-                    if ev.get("connection_enabled", False) and (not connect_code or any(c not in "0123456789ABCD*#" for c in connect_code)):
+                    connection_mf = ev.get("connection_type", ev.get("tone_type", "DTMF")) == "MF"
+                    if ev.get("connection_enabled", False) and not connection_mf and (not connect_code or any(c not in "0123456789ABCD*#" for c in connect_code)):
                         raise ValueError("Secuencia de conexión inválida")
-                    self.relay.connection_detector = (MFDetector(ev.get("mf_c1",700),ev.get("mf_c2",900)) if mf else DTMFDetector(connect_code)) if ev.get("connection_enabled", False) else None
+                    self.relay.connection_detector = (MFDetector(ev.get("mf_c1",700),ev.get("mf_c2",900)) if connection_mf else DTMFDetector(connect_code)) if ev.get("connection_enabled", False) else None
                     self.relay.connection_timeout = max(1, min(1440, int(ev.get("connection_wait", 5)))) * 60
                     if not self.relay.start_stream(param, -2):
                         raise ValueError("No se pudo iniciar la retransmisión")
