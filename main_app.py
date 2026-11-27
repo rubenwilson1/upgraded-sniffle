@@ -4093,8 +4093,6 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
-        menu_help = menu_bar.addMenu("&Ayuda")
-        menu_help.addAction(QAction("Buscar actualizaciones...", self, triggered=lambda: self._check_updates(True)))
         menu_lista = menu_bar.addMenu("&Lista")
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio a la Lista Principal...", self, shortcut=QKeySequence("Ctrl+A"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_files))
@@ -4123,6 +4121,43 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools.addAction(act_sched)
 
         menu_tools.addAction(QAction("Servidores Integrados y Oyentes...", self, triggered=lambda: IntegratedServerDialog(encoder_manager, self).exec()))
+
+        menu_help = menu_bar.addMenu("&Ayuda")
+        menu_help.addAction(QAction("Buscar actualizaciones...", self, triggered=lambda: self._check_updates(True)))
+        menu_help.addAction(QAction("Historial de cambios...", self, triggered=self._show_change_history))
+        menu_help.addAction(QAction("Contactar por e-mail...", self, triggered=lambda: webbrowser.open("mailto:radio@serviciosderadio.com")))
+
+    def _show_change_history(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Historial de cambios - Servicios Radio Broadcaster")
+        dialog.resize(640, 480)
+        layout = QVBoxLayout(dialog)
+        history = QPlainTextEdit()
+        history.setReadOnly(True)
+        history.setAccessibleName("Historial de cambios")
+        initial = """Novedades incorporadas recientemente
+
+- Volumen independiente de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha.
+- Selección de procesamiento DSP y VST por encoder.
+- Preamplificación manual de micrófonos y líneas.
+- Anuncios de estado de casillas de verificación.
+- Ajustes de búfer de retransmisión.
+- Planificador con edición, categorías y ejecución manual.
+- Detección de tonos DTMF y MF.
+- Puentes VST de 32 y 64 bits.
+- Menú Ayuda al final, historial y contacto por correo."""
+        try:
+            with open(os.path.join(BASE_DIR, "historial_cambios.txt"), encoding="utf-8-sig") as f:
+                initial = f.read() + "\n\n" + initial
+        except OSError:
+            pass
+        history.setPlainText(initial)
+        layout.addWidget(history)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        history.setFocus()
+        dialog.exec()
 
     def _menu_add_random_folder(self):
         auxiliary = self.deck_auxiliar_list.hasFocus()
