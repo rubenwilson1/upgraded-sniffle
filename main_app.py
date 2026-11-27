@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QLabel, QGroupBox, QPushButton, QMenu, QDialog,
     QFormLayout, QComboBox, QSlider, QCheckBox, QDialogButtonBox, QScrollArea,
     QListWidget, QListWidgetItem, QLineEdit, QSpinBox, QTabWidget, QFileDialog,
-    QDoubleSpinBox, QMessageBox, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle
+    QDoubleSpinBox, QMessageBox, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle, QInputDialog
 )
 from PySide6.QtCore import QTimer, Qt, QTime, QObject, Signal, QEvent
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont
@@ -1068,6 +1068,7 @@ class MultiDeckAudioEngine:
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
         self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6)
+        self.event_categories = ["General"]
         self.system_settings = {"tray": False, "autostart": False}
         self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
@@ -1305,6 +1306,7 @@ class ConfigManager:
             "ad_warnings": audio_engine.ad_warnings,
             "vst": audio_engine.vst_settings,
             "end_warning": audio_engine.end_warning,
+            "event_categories": audio_engine.event_categories,
             "system": audio_engine.system_settings,
             "fades": audio_engine.fade_settings,
             "autointros": audio_engine.intro_settings,
@@ -1430,6 +1432,7 @@ class ConfigManager:
         audio_engine.ad_warnings.update(data.get("ad_warnings", {}))
         audio_engine.vst_settings.update(data.get("vst", {}))
         audio_engine.end_warning.update(data.get("end_warning", {}))
+        audio_engine.event_categories = sorted({"General"} | set(data.get("event_categories", [])))
         audio_engine.system_settings.update(data.get("system", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.intro_settings.update(data.get("autointros", {}))
@@ -1468,6 +1471,12 @@ class RadioScheduler(QDialog):
         self.category_filter.currentIndexChanged.connect(self._refresh_list)
         self._refresh_list()
         layout.addWidget(self.list_events)
+        category_buttons = QHBoxLayout()
+        for label, callback in (("Añadir categoría", self._add_category), ("Editar categoría", self._edit_category), ("Eliminar categoría", self._delete_category)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            category_buttons.addWidget(button)
+        layout.addLayout(category_buttons)
 
         btn_layout = QHBoxLayout()
         self.btn_add = QPushButton("Añadir Evento...")
@@ -1498,7 +1507,7 @@ class RadioScheduler(QDialog):
 
     def _refresh_list(self, *args):
         selected = self.category_filter.currentText()
-        categories = sorted({ev.get("category", "General") for ev in self.audio_engine.scheduled_events})
+        categories = sorted(set(self.audio_engine.event_categories) | {ev.get("category", "General") for ev in self.audio_engine.scheduled_events})
         self.category_filter.blockSignals(True)
         self.category_filter.clear()
         self.category_filter.addItems(["Todas las categorías"] + categories)
@@ -1521,6 +1530,54 @@ class RadioScheduler(QDialog):
             if ev.get("block"):
                 display_str += " - Bloqueo " + (str(ev["block_minutes"]) + " min" if ev.get("block_minutes") else "infinito")
             self.list_events.addItem(ev.get("category", "General") + " - " + display_str)
+
+    def _save_categories(self):
+        ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
+        self._refresh_list()
+
+    def _add_category(self):
+        name, ok = QInputDialog.getText(self, "Añadir categoría", "Nombre de categoría:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if self.category_filter.findText(name) >= 0:
+            QMessageBox.warning(self, "Categorías", "La categoría ya existe.")
+            return
+        self.audio_engine.event_categories.append(name)
+        self._save_categories()
+        self.category_filter.setCurrentText(name)
+
+    def _edit_category(self):
+        old = self.category_filter.currentText()
+        if self.category_filter.currentIndex() <= 0 or old == "General":
+            QMessageBox.information(self, "Categorías", "Seleccione una categoría distinta de General.")
+            return
+        name, ok = QInputDialog.getText(self, "Editar categoría", "Nuevo nombre:", QLineEdit.EchoMode.Normal, old)
+        name = name.strip()
+        if not ok or not name or name == old:
+            return
+        if self.category_filter.findText(name) >= 0:
+            QMessageBox.warning(self, "Categorías", "La categoría ya existe.")
+            return
+        self.audio_engine.event_categories = [v for v in self.audio_engine.event_categories if v != old] + [name]
+        for ev in self.audio_engine.scheduled_events:
+            if ev.get("category", "General") == old:
+                ev["category"] = name
+        self._save_categories()
+        self.category_filter.setCurrentText(name)
+
+    def _delete_category(self):
+        name = self.category_filter.currentText()
+        if self.category_filter.currentIndex() <= 0 or name == "General":
+            QMessageBox.information(self, "Categorías", "Seleccione una categoría distinta de General.")
+            return
+        if QMessageBox.question(self, "Eliminar categoría", "¿Eliminar esta categoría y trasladar sus eventos a General? No se eliminarán archivos ni eventos.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self.audio_engine.event_categories = [v for v in self.audio_engine.event_categories if v != name]
+        for ev in self.audio_engine.scheduled_events:
+            if ev.get("category", "General") == name:
+                ev["category"] = "General"
+        self._save_categories()
 
     def _selected_index(self):
         row = self.list_events.currentRow()
@@ -1563,7 +1620,7 @@ class RadioScheduler(QDialog):
         category = QComboBox()
         category.setEditable(True)
         category.setAccessibleName("Categoría del evento")
-        category.addItems(sorted({"General"} | {e.get("category", "General") for e in self.audio_engine.scheduled_events}))
+        category.addItems(sorted(set(self.audio_engine.event_categories) | {e.get("category", "General") for e in self.audio_engine.scheduled_events}))
         category.setCurrentText(old.get("category", "General"))
 
         combo_action = QComboBox()
