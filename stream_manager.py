@@ -20,6 +20,10 @@ class PersistentURLStreamManager:
         self.local_break = threading.Event()
         self.connection_detector = None
         self.connection_timeout = 300
+        self.silence_enabled = False
+        self.silence_threshold = -45
+        self.silence_seconds = 5
+        self.recovery_seconds = 2
 
     def start_stream(self, url, device):
         if self.thread and self.thread.is_alive():
@@ -78,6 +82,8 @@ class PersistentURLStreamManager:
                     initial.append(blocks.get(timeout=5))
                 if self.stop_event.is_set():
                     break
+                silent = False
+                quiet_frames = sound_frames = 0
                 self.ready.clear()
                 if not waiting:
                     self.state_callback("live")
@@ -102,6 +108,30 @@ class PersistentURLStreamManager:
                             if not self.ready.wait(5):
                                 raise RuntimeError("Conexión cancelada")
                             tick = time.monotonic()
+                            continue
+                        if self.silence_enabled and not self.local_break.is_set():
+                            power = float(np.max(np.mean(audio.astype(np.float64)**2, axis=0)))
+                            threshold = 10 ** (self.silence_threshold / 10)
+                            if not silent:
+                                quiet_frames = quiet_frames + len(audio) if power < threshold else 0
+                                if quiet_frames >= self.silence_seconds * 44100:
+                                    silent = True
+                                    sound_frames = 0
+                                    self.bus.clear_source("relay")
+                                    self.state_callback("silence")
+                            else:
+                                sound_frames = sound_frames + len(audio) if power >= threshold * 2 else 0
+                                if sound_frames >= self.recovery_seconds * 44100:
+                                    silent = False
+                                    quiet_frames = 0
+                                    self.ready.clear()
+                                    self.state_callback("live")
+                                    if not self.ready.wait(5) or self.stop_event.is_set():
+                                        raise RuntimeError("Recuperación cancelada")
+                                    tick = time.monotonic()
+                        if silent:
+                            tick = max(tick, time.monotonic() - .1) + len(audio)/44100
+                            self.stop_event.wait(max(0, tick-time.monotonic()))
                             continue
                         detector = self.detector
                         if detector and detector.process_chunk(audio) and self.tone_callback:
