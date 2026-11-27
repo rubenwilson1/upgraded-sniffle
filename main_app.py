@@ -2093,7 +2093,7 @@ class RadioScheduler(QDialog):
         silence_enabled.setChecked(old.get("silence_enabled", False))
         d_layout.addRow(silence_enabled)
         silence_fields = {}
-        for key, label, low, high, default in (("silence_threshold", "Umbral de silencio (dBFS)", -80, -10, -45), ("silence_seconds", "Tiempo de silencio (segundos)", 1, 300, 5), ("recovery_seconds", "Tiempo de recuperación (segundos)", 1, 60, 2)):
+        for key, label, low, high, default in (("silence_threshold", "Umbral de silencio (dBFS)", -80, -10, -45), ("silence_seconds", "Tiempo de silencio (segundos)", 1, 300, 5)):
             field = QSpinBox()
             field.setRange(low, high)
             field.setValue(old.get(key, default))
@@ -5077,7 +5077,6 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.relay.silence_enabled = ev.get("silence_enabled", False)
                     self.relay.silence_threshold = max(-80, min(-10, int(ev.get("silence_threshold", -45))))
                     self.relay.silence_seconds = max(1, min(300, int(ev.get("silence_seconds", 5))))
-                    self.relay.recovery_seconds = max(1, min(60, int(ev.get("recovery_seconds", 2))))
                     self.relay.tone_action = ev.get("tone_action", "Ejecutar todos los eventos pendientes")
                     self.relay.detector = (LowMFSequenceDetector([ev.get("mf_d_hz",50)],ev.get("mf_d_seconds",2)) if mf else DTMFDetector(code)) if ev.get("dtmf_enabled", False) else None
                     connect_code = ev.get("connection_code", "#").upper()
