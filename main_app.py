@@ -1240,6 +1240,7 @@ class MultiDeckAudioEngine:
         self.time_announcement_folder = ""
         self.manual_time_folder = ""
         self.automatic_time_minutes = [0]
+        self.automatic_time_exclusions = []
         self.time_announcement_enabled = True
         self.scheduled_events = []
 
@@ -1533,6 +1534,7 @@ class ConfigManager:
                 "folder": audio_engine.time_announcement_folder,
                 "manual_folder": audio_engine.manual_time_folder,
                 "minutes": audio_engine.automatic_time_minutes,
+                "exclusions": audio_engine.automatic_time_exclusions,
                 "toks": audio_engine.toks_settings,
                 "fades": audio_engine.time_fades,
                 "enabled": audio_engine.time_announcement_enabled,
@@ -1668,6 +1670,7 @@ class ConfigManager:
         audio_engine.time_announcement_folder = ta.get("folder", "")
         audio_engine.manual_time_folder = ta.get("manual_folder", audio_engine.time_announcement_folder)
         audio_engine.automatic_time_minutes = ta.get("minutes", [0])
+        audio_engine.automatic_time_exclusions = ta.get("exclusions", [])
         audio_engine.time_announcement_enabled = bool(ta.get("enabled", True))
 
         sched = data.get("scheduler", {})
@@ -2439,6 +2442,80 @@ class RadioScheduler(QDialog):
 # 12. DIÁLOGO GENERAL DE CONFIGURACIÓN
 # -------------------------------------------------------------
 class AudioSettingsDialog(QDialog):
+    def _manage_time_exclusions(self, rules, toks=False):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Exclusiones de toks" if toks else "Exclusiones de locuciones automáticas")
+        layout = QVBoxLayout(dialog)
+        listing = QListWidget()
+        listing.setAccessibleName("Reglas de exclusión")
+        layout.addWidget(listing)
+        working = json.loads(json.dumps(rules))
+        days = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+        def refresh():
+            row = listing.currentRow()
+            listing.clear()
+            for rule in working:
+                listing.addItem(rule["name"] + (" - Activada" if rule["enabled"] else " - Desactivada") + " - " + ", ".join(days[d] for d in rule["days"]) + " - " + ", ".join(f"{h:02d}:00" for h in rule["hours"]))
+            if working:
+                listing.setCurrentRow(max(0, min(row, len(working)-1)))
+        def edit(index):
+            old = working[index] if index >= 0 else {}
+            editor = QDialog(dialog)
+            editor.setWindowTitle("Editar exclusión" if old else "Añadir exclusión")
+            form = QFormLayout(editor)
+            name = QLineEdit(old.get("name", "Nueva exclusión"))
+            form.addRow("Nombre:", name)
+            enabled = QCheckBox("Activar regla")
+            enabled.setChecked(old.get("enabled", True))
+            form.addRow(enabled)
+            groups = []
+            for label, labels, selected in (("Días", days, old.get("days", [])), ("Horas", [f"Hora {h:02d}" for h in range(24)], old.get("hours", []))):
+                group = QWidget()
+                box = QVBoxLayout(group)
+                checks = []
+                for i, caption in enumerate(labels):
+                    check = QCheckBox(caption)
+                    check.setChecked(i in selected)
+                    box.addWidget(check)
+                    checks.append(check)
+                for caption, state in (("Marcar todos", True), ("Desmarcar todos", False)):
+                    button = QPushButton(caption + " " + label.lower())
+                    button.clicked.connect(lambda checked=False, cs=checks, value=state: [c.setChecked(value) for c in cs])
+                    box.addWidget(button)
+                scroll = QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setWidget(group)
+                scroll.setMinimumHeight(120)
+                form.addRow(label, scroll)
+                groups.append(checks)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            buttons.accepted.connect(editor.accept)
+            buttons.rejected.connect(editor.reject)
+            form.addRow(buttons)
+            if editor.exec() == QDialog.Accepted:
+                rule = {"name": name.text().strip() or "Exclusión", "enabled": enabled.isChecked(), "days": [i for i,c in enumerate(groups[0]) if c.isChecked()], "hours": [i for i,c in enumerate(groups[1]) if c.isChecked()]}
+                if index >= 0:
+                    working[index] = rule
+                else:
+                    working.append(rule)
+                refresh()
+        def remove():
+            row = listing.currentRow()
+            if row >= 0:
+                working.pop(row)
+                refresh()
+        for caption, callback in (("Añadir regla", lambda: edit(-1)), ("Editar regla", lambda: edit(listing.currentRow()) if listing.currentRow() >= 0 else None), ("Eliminar regla", remove)):
+            button = QPushButton(caption)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        refresh()
+        if dialog.exec() == QDialog.Accepted:
+            rules[:] = working
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Configuración - Servicios Radio Broadcaster")
@@ -2933,6 +3010,10 @@ class AudioSettingsDialog(QDialog):
                 self.auto_minutes = [i for i, check in enumerate(checks) if check.isChecked()]
         minute_button.clicked.connect(choose_minutes)
         l_time_ann.addRow(minute_button)
+        self.auto_exclusions = json.loads(json.dumps(parent.audio_engine.automatic_time_exclusions))
+        exclusions_button = QPushButton("Gestionar exclusiones de locuciones automáticas")
+        exclusions_button.clicked.connect(lambda: self._manage_time_exclusions(self.auto_exclusions, False))
+        l_time_ann.addRow(exclusions_button)
         self.time_fade_enabled = QCheckBox("Activar fundidos de locución horaria")
         self.time_fade_enabled.setChecked(parent.audio_engine.time_fades["enabled"])
         l_time_ann.addRow(self.time_fade_enabled)
@@ -3579,6 +3660,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.time_announcement_folder = self.txt_time_ann_dir.text().strip()
         audio_engine.manual_time_folder = self.manual_time_dir.text().strip()
         audio_engine.automatic_time_minutes = list(self.auto_minutes)
+        audio_engine.automatic_time_exclusions = self.auto_exclusions
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
         audio_engine.time_fades = {"enabled": self.time_fade_enabled.isChecked(), **{key: field.value() for key, field in self.time_fade_fields.items()}}
         audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value()}
@@ -5136,7 +5218,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
 
         time_ann_started = False
-        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
+        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not any(rule.get('enabled', True) and now.weekday() in rule.get('days', []) and now.hour in rule.get('hours', []) for rule in self.audio_engine.automatic_time_exclusions) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             time_ann_started = self._play_time_announcement_action(hidden=True)
 
         if not self.audio_engine.scheduler_paused:
