@@ -19,6 +19,7 @@ class VSTBridge:
         self.requests = queue.Queue(maxsize=1)
         self.responses = queue.Queue(maxsize=1)
         self.failed = False
+        self.last_error = ""
         self.lock = threading.Lock()
 
     def start(self):
@@ -62,7 +63,8 @@ class VSTBridge:
                 if not np.isfinite(result).all():
                     raise ValueError("Audio VST inválido")
                 self.responses.put_nowait(result)
-        except Exception:
+        except Exception as exc:
+            self.last_error = str(exc)
             self.failed = True
             try:
                 self.responses.put_nowait(None)
@@ -71,7 +73,11 @@ class VSTBridge:
 
     def process_block(self, audio):
         """Bypass ante error. Llamar desde trabajador DSP, no callback de dispositivo."""
-        if self.failed or self.process is None or self.process.poll() is not None:
+        if self.failed:
+            return audio
+        if self.process is None or self.process.poll() is not None:
+            self.last_error = "El proceso del puente no está activo"
+            self.close()
             return audio
         block = np.ascontiguousarray(audio, dtype="<f4")
         if block.ndim != 2 or block.shape[1] != 2 or not 0 < len(block) <= MAX_FRAMES:
@@ -86,6 +92,7 @@ class VSTBridge:
                 return audio
             return result
         except (queue.Empty, queue.Full):
+            self.last_error = "Tiempo de espera agotado o cola VST ocupada"
             self.close()
             return audio
         finally:
