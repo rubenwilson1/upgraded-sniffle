@@ -3918,6 +3918,14 @@ class RadioAutomationMainWindow(QMainWindow):
         l_p = QVBoxLayout(group_principal)
         self.deck_principal_list = DeckListWidget("Principal")
         self.deck_principal_list.activated_key.connect(self._play_principal_selection)
+        self.relay_title_label = QLabel("")
+        self.relay_title_label.setWordWrap(True)
+        self.relay_title_label.setFocusPolicy(Qt.StrongFocus)
+        self.relay_title_label.hide()
+        l_p.addWidget(self.relay_title_label)
+        self.relay_title_timer = QTimer(self)
+        self.relay_title_timer.timeout.connect(self._refresh_relay_title)
+        self.relay_title_timer.start(500)
         l_p.addWidget(self.deck_principal_list)
 
         h_ctrls1 = QHBoxLayout()
@@ -6189,7 +6197,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._dtmf_active = False
         self.relay.local_break.clear()
         if self.relay_live:
-            self._set_deck_status(1, "Retransmisión", "En emisión")
+            self._set_deck_status(1, getattr(self, "_relay_metadata_event", {}).get("name", "Retransmisión"), "En emisión")
             self._send_event_metadata(getattr(self, "_relay_metadata_event", {}))
             accessibility.speak_player("Retransmisión recuperada", interrupt=False)
         elif not self.audio_engine.player_principal.is_playing and not self._silence_timer.isActive():
@@ -6249,6 +6257,18 @@ class RadioAutomationMainWindow(QMainWindow):
         close.clicked.connect(dialog.reject)
         dialog.exec()
 
+    def _refresh_relay_title(self):
+        active = self.relay_live and not self._dtmf_active
+        self.relay_title_label.setVisible(active)
+        if not active:
+            return
+        name = getattr(self, "_relay_metadata_event", {}).get("name", "Retransmisión")
+        title = self.relay.stream_title or "Sin título recibido"
+        label = name + "\n" + title
+        if self.relay_title_label.text() != label:
+            self.relay_title_label.setText(label)
+            self.relay_title_label.setAccessibleName(label)
+
     def _relay_changed(self, state):
         if state == "live" and not self.relay.stop_event.is_set():
             self.relay_live = True
@@ -6258,7 +6278,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._silence_timer.stop()
             self.audio_engine.stop_principal()
             self.audio_engine.player_sintonias.stop()
-            self._set_deck_status(1, "Retransmisión", "En emisión")
+            self._set_deck_status(1, getattr(self, "_relay_metadata_event", {}).get("name", "Retransmisión"), "En emisión")
             accessibility.speak_player("Retransmisión recuperada", interrupt=True)
             self.relay.ready.set()
         elif state in ("backup", "silence", "stopped"):
