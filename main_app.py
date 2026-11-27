@@ -5642,7 +5642,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
-        menu_tools.addAction(QAction("Gestor de pisadores...", self, triggered=self._manage_pisadores))
+        menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
         menu_tools.addAction(QAction("Detener pisador", self, triggered=self._stop_pisador))
         menu_tools.addAction(QAction("Retransmisión automática...", self, triggered=self._relay_dialog))
         menu_tools.addAction(QAction("Reproducir Archivo de Rotación (.rot)...", self, triggered=self._play_rot_file))
