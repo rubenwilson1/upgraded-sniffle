@@ -750,7 +750,7 @@ class RotFileManager:
     def __init__(self):
         self.rot_indices = {}
 
-    def get_next_track_from_rot(self, rot_path: str):
+    def get_next_track_from_rot(self, rot_path: str, position=0):
         if not os.path.exists(rot_path):
             return None
         try:
@@ -758,7 +758,9 @@ class RotFileManager:
                 lines = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
             if not lines:
                 return None
-            idx = self.rot_indices.get(rot_path, 0)
+            idx = position - 1 if position else self.rot_indices.get(rot_path, 0)
+            if position and not 0 <= idx < len(lines):
+                return None
             if idx >= len(lines):
                 idx = 0
             track_path = lines[idx]
@@ -2043,6 +2045,16 @@ class RadioScheduler(QDialog):
         refresh_kind()
         d_layout.addRow("Acción a realizar:", combo_action)
         d_layout.addRow("Parámetro de la acción:", h_f)
+        rot_position = QSpinBox()
+        rot_position.setRange(0, 1000000)
+        rot_position.setSpecialValueText("Continuar rotación")
+        rot_position.setValue(old.get("rot_position", 0))
+        rot_position.setAccessibleName("Posición inicial de la rotación")
+        d_layout.addRow("Posición inicial de la rotación:", rot_position)
+        def refresh_rot_position(*args):
+            rot_position.setEnabled(combo_action.currentText() in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)"))
+        combo_action.currentTextChanged.connect(refresh_rot_position)
+        refresh_rot_position()
         dtmf_enabled = QCheckBox("Activar detector de desconexión durante la retransmisión")
         dtmf_code = QLineEdit("*")
         dtmf_code.setAccessibleName("Secuencia DTMF de desconexión")
@@ -2138,6 +2150,13 @@ class RadioScheduler(QDialog):
                 valid = os.path.isdir(p)
             elif action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)"):
                 valid = os.path.isfile(p) and p.lower().endswith(".rot")
+                if valid and rot_position.value():
+                    try:
+                        with open(p, encoding="utf-8") as f:
+                            count = sum(1 for line in f if line.strip() and not line.strip().startswith("#"))
+                        valid = rot_position.value() <= count
+                    except (OSError, UnicodeError):
+                        valid = False
             if not selected_days or not selected_times:
                 QMessageBox.warning(diag, "Días", "Seleccione al menos un día.")
                 return
@@ -2167,6 +2186,8 @@ class RadioScheduler(QDialog):
                          kind=kind.currentText(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=bypass_lock.isChecked())
+            if act in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)"):
+                event["rot_position"] = rot_position.value()
             if act == "Iniciar retransmisión":
                 event["tone_type"] = tone_type.currentText()
                 event["connection_type"] = connection_type.currentText()
@@ -3920,7 +3941,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             self._set_deck_status(3, "Detenido")
 
-    def _resolve_playable_path(self, raw_entry: str):
+    def _resolve_playable_path(self, raw_entry: str, rot_position=0):
         """Resuelve entradas especiales (RANDOM:, carpeta, .rot) a ruta de audio real y flag is_random."""
         track_text = raw_entry
         is_random = is_random_track_entry(raw_entry)
@@ -3939,7 +3960,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return resolved, True, ""
 
         if track_text.lower().endswith(".rot"):
-            resolved = self.audio_engine.rot_manager.get_next_track_from_rot(track_text)
+            resolved = self.audio_engine.rot_manager.get_next_track_from_rot(track_text, rot_position)
             if not resolved:
                 return None, True, "Archivo de rotación vacío o inaccesible"
             return resolved, True, ""
@@ -4733,7 +4754,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     wav.writeframes((np.clip(np.concatenate(parts), -1, 1)*32767).astype("<i2").tobytes())
             elif not (action.startswith("Reproducir Archivo") or action == "Reproducir rotación (.rot)"):
                 raise ValueError("Acción no compatible con superposición")
-            path, _, error = self._resolve_playable_path(param)
+            path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)))
             if error or not path or not os.path.isfile(path):
                 raise ValueError(error or "Archivo no disponible")
             self._overlay_serial += 1
@@ -4837,6 +4858,10 @@ class RadioAutomationMainWindow(QMainWindow):
                         if not os.path.isfile(param) or not param.lower().endswith(".rot"):
                             raise ValueError("Rotación no disponible")
                         entry = param
+                        if ev.get("rot_position", 0):
+                            entry = self.audio_engine.rot_manager.get_next_track_from_rot(param, int(ev["rot_position"]))
+                            if not entry or not os.path.isfile(entry):
+                                raise ValueError("Posición de rotación no disponible")
                     row = self._playing_row + 1 if self._playing_row >= 0 else self.list_tracks.count()
                     self.list_tracks.add_track_path(entry, insert_row=row)
                     self._refresh_playlist_schedule()
