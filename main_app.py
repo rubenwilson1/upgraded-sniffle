@@ -1236,7 +1236,7 @@ class MultiDeckAudioEngine:
         self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6)
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
-        self.event_categories = ["General"]
+        self.event_categories = []
         self.system_settings = {"tray": False, "tray_on_close": False, "playlist_autoplay": False, "autostart": False, "development_updates": False}
         self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
@@ -1661,7 +1661,7 @@ class ConfigManager:
         audio_engine.end_warning.update(data.get("end_warning", {}))
         audio_engine.tone_detector_settings.update(data.get("tone_detector", {}))
         audio_engine.tone_generator_settings.update(data.get("tone_generator", {}))
-        audio_engine.event_categories = sorted({"General"} | set(data.get("event_categories", [])))
+        audio_engine.event_categories = sorted(set(data.get("event_categories", [])) - {"Todas las categorías", "Todos"})
         audio_engine.system_settings.update(data.get("system", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.folder_fades = data.get("folder_fades", [])
@@ -1788,26 +1788,26 @@ class RadioScheduler(QDialog):
         categories = sorted(set(self.audio_engine.event_categories) | {ev.get("category", "General") for ev in self.audio_engine.scheduled_events})
         self.category_filter.blockSignals(True)
         self.category_filter.clear()
-        self.category_filter.addItems(["Todas las categorías"] + categories)
+        self.category_filter.addItems(categories)
         self.category_filter.setCurrentIndex(max(0, self.category_filter.findText(selected)))
         self.category_filter.blockSignals(False)
         self.list_events.clear()
         self.visible_indices = []
         for i, ev in enumerate(self.audio_engine.scheduled_events):
-            if self.category_filter.currentIndex() and ev.get("category", "General") != self.category_filter.currentText():
+            if ev.get("category", "General") != self.category_filter.currentText():
                 continue
             self.visible_indices.append(i)
             hours = ", ".join(ev.get("times", [ev["time"]]))
-            display_str = f"{hours} - {ev['name']} [{ev['action']}]"
+            display_str = f"{ev['name']} - {hours} [{ev['action']}]"
             if ev.get("disabled", False):
-                display_str = "Desactivado - " + display_str
+                display_str += " - Desactivado"
             if ev.get("param"):
                 display_str += f" ({os.path.basename(ev['param'])})"
             day_names = ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
             display_str += " - " + ev.get("kind", "Normal") + " - " + ", ".join(day_names[d] for d in ev.get("days", range(7)) if d in range(7))
             if ev.get("block"):
                 display_str += " - Bloqueo " + (str(ev["block_minutes"]) + " min" if ev.get("block_minutes") else "infinito")
-            self.list_events.addItem(ev.get("category", "General") + " - " + display_str)
+            self.list_events.addItem(display_str)
 
     def _save_categories(self):
         ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
@@ -1816,7 +1816,7 @@ class RadioScheduler(QDialog):
     def _add_category(self):
         name, ok = QInputDialog.getText(self, "Añadir categoría", "Nombre de categoría:")
         name = name.strip()
-        if not ok or not name:
+        if not ok or not name or name.casefold() in ("todos", "todas las categorías"):
             return
         if self.category_filter.findText(name) >= 0:
             QMessageBox.warning(self, "Categorías", "La categoría ya existe.")
@@ -1827,12 +1827,12 @@ class RadioScheduler(QDialog):
 
     def _edit_category(self):
         old = self.category_filter.currentText()
-        if self.category_filter.currentIndex() <= 0 or old == "General":
-            QMessageBox.information(self, "Categorías", "Seleccione una categoría distinta de General.")
+        if self.category_filter.currentIndex() < 0:
+            QMessageBox.information(self, "Categorías", "Seleccione una categoría.")
             return
         name, ok = QInputDialog.getText(self, "Editar categoría", "Nuevo nombre:", QLineEdit.EchoMode.Normal, old)
         name = name.strip()
-        if not ok or not name or name == old:
+        if not ok or not name or name == old or name.casefold() in ("todos", "todas las categorías"):
             return
         if self.category_filter.findText(name) >= 0:
             QMessageBox.warning(self, "Categorías", "La categoría ya existe.")
@@ -1846,15 +1846,21 @@ class RadioScheduler(QDialog):
 
     def _delete_category(self):
         name = self.category_filter.currentText()
-        if self.category_filter.currentIndex() <= 0 or name == "General":
-            QMessageBox.information(self, "Categorías", "Seleccione una categoría distinta de General.")
+        if self.category_filter.currentIndex() < 0:
+            QMessageBox.information(self, "Categorías", "Seleccione una categoría.")
             return
-        if QMessageBox.question(self, "Eliminar categoría", "¿Eliminar esta categoría y trasladar sus eventos a General? No se eliminarán archivos ni eventos.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-            return
+        assigned = [ev for ev in self.audio_engine.scheduled_events if ev.get("category", "General") == name]
+        if assigned:
+            alternatives = [self.category_filter.itemText(i) for i in range(self.category_filter.count()) if self.category_filter.itemText(i) != name]
+            if not alternatives:
+                QMessageBox.warning(self, "Categorías", "Cree otra categoría antes de eliminar una categoría con eventos.")
+                return
+            target, ok = QInputDialog.getItem(self, "Trasladar eventos", "Categoría de destino:", alternatives, 0, False)
+            if not ok:
+                return
+            for ev in assigned:
+                ev["category"] = target
         self.audio_engine.event_categories = [v for v in self.audio_engine.event_categories if v != name]
-        for ev in self.audio_engine.scheduled_events:
-            if ev.get("category", "General") == name:
-                ev["category"] = "General"
         self._save_categories()
 
     def _selected_index(self):
@@ -1905,7 +1911,7 @@ class RadioScheduler(QDialog):
         category.setEditable(True)
         category.setAccessibleName("Categoría del evento")
         category.addItems(sorted(set(self.audio_engine.event_categories) | {e.get("category", "General") for e in self.audio_engine.scheduled_events}))
-        category.setCurrentText(old.get("category", "General"))
+        category.setCurrentText(old.get("category", self.category_filter.currentText()))
 
         combo_action = QComboBox()
         combo_action.addItems([
@@ -2345,6 +2351,10 @@ class RadioScheduler(QDialog):
         settings_button.clicked.connect(settings_dialog.exec)
         btn_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, diag)
         def validate_event():
+            if not category.currentText().strip() or category.currentText().strip().casefold() in ("todos", "todas las categorías"):
+                QMessageBox.warning(diag, "Categoría", "Introduzca un nombre de categoría válido.")
+                category.setFocus()
+                return
             action = combo_action.currentText()
             p = txt_file.text().strip()
             valid = True
@@ -2403,7 +2413,9 @@ class RadioScheduler(QDialog):
             act = combo_action.currentText()
             p = txt_file.text().strip()
             event = {"time": t, "name": n, "action": act, "param": p}
-            event["category"] = category.currentText().strip() or "General"
+            event["category"] = category.currentText().strip()
+            if event["category"] not in self.audio_engine.event_categories:
+                self.audio_engine.event_categories.append(event["category"])
             event.update(days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
                          kind=kind.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
