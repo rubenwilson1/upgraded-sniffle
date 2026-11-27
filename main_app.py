@@ -2860,6 +2860,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self.list_tracks.itemActivated.connect(lambda: self._play_deck(1))
         for item_text in saved_playlist:
             self.list_tracks.add_track_path(item_text)
+        self._playlist_saved = tuple(self._get_playlist_items())
         layout_playlist.addWidget(self.list_tracks)
 
         pl_buttons = QHBoxLayout()
@@ -4095,7 +4096,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_bar = self.menuBar()
         menu_lista = menu_bar.addMenu("&Lista")
         self._playlist_file = None
-        self._playlist_saved = tuple(self._get_playlist_items())
+        self._playlist_saved = ()
         files_menu = menu_lista.addMenu("Gestionar listas")
         for label, callback in (("Nuevo", self._playlist_new), ("Abrir...", self._playlist_open), ("Guardar", self._playlist_save), ("Guardar como...", self._playlist_save_as)):
             files_menu.addAction(QAction(label, self, triggered=callback))
