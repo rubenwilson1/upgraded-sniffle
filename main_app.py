@@ -4111,9 +4111,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if raw_path.startswith("[ALEATORIA]"):
                 folder = raw_path[len("[ALEATORIA]"):].strip()
                 folder_name = os.path.basename(os.path.normpath(folder)) or os.path.splitdrive(folder)[0] or "Carpeta"
-                clean_name = f"Aleatoria ({folder_name})"
-                if display_path != raw_path:
-                    clean_name += f" - {format_track_display(display_path)}"
+                clean_name = format_track_display(display_path) if display_path != raw_path else folder_name
             kind_label = "Pista aleatoria" if is_rand else "Pista"
 
             if offset == 0 and self.audio_engine.player_principal.is_playing and self._playing_duration_sec > 0:
@@ -4124,7 +4122,7 @@ class RadioAutomationMainWindow(QMainWindow):
             dur_str = format_duration(dur_sec)
             play_time_str = t_cursor.strftime("%H:%M:%S")
             track_type = self.audio_engine.track_type(self.list_tracks.get_item_path(item))
-            display = f"{clean_name} | {dur_str} | Hora: {play_time_str} | {kind_label} | Tipo de pista: {track_type}"
+            display = f"{clean_name} | {dur_str} | Hora: {play_time_str} | Tipo de pista: {track_type} | {kind_label}"
             if item.text() != display:
                 item.setText(display)
 
