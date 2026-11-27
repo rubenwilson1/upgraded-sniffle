@@ -3250,6 +3250,7 @@ class AudioSettingsDialog(QDialog):
                 bind_volume(cfg["volume"], apply_input)
         self.rejected.connect(self._restore_live_volumes)
         for tabs in [self.tabs] + self.tabs.findChildren(QTabWidget):
+            tabs.setTabPosition(QTabWidget.TabPosition.North)
             tabs.setUsesScrollButtons(False)
             tabs.tabBar().setElideMode(Qt.ElideRight)
         dialog_layout.addWidget(self.tabs)
