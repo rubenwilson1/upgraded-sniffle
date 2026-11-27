@@ -6491,7 +6491,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
 1. Reproducción
 Tab permite recorrer los controles. Selecciona una pista en Principal, Sintonías o Auxiliar. P reproduce y S detiene el reproductor enfocado. N avanza en Principal. Suprimir elimina la pista seleccionada de la lista, no del disco.
-Ctrl+A añade archivos; Ctrl+L añade una pista aleatoria de una carpeta. Ctrl+J anuncia la duración de la lista enfocada; F5 abre el generador de silencio; Ctrl+Suprimir vacía la lista enfocada; Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
+Ctrl+A añade archivos; Ctrl+L añade una pista aleatoria de una carpeta. Ctrl+J anuncia la duración de las pistas marcadas con Espacio; F5 abre el generador de silencio; Ctrl+Suprimir vacía la lista enfocada; Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
 
 2. Listas
 Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta y nombre. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal. Auxiliar y Sintonías conservan sus listas independientes.
@@ -6628,12 +6628,14 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if widget not in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
             return
         principal = widget in (self.list_tracks, self.deck_principal_list)
-        target = self.list_tracks if principal else widget
         name = "Principal" if principal else "Sintonías" if widget is self.deck_sintonias_list else "Auxiliar"
+        marked = [widget.item(i) for i in range(widget.count()) if widget.item(i).data(Qt.UserRole + 1)]
+        if not marked:
+            accessibility.speak_player("No hay pistas marcadas", interrupt=True)
+            return
         total = 0.0
         unknown = 0
-        for i in range(target.count()):
-            item = target.item(i)
+        for item in marked:
             path = item.data(Qt.UserRole) or ""
             try:
                 duration = self._get_cached_duration(path, sync=True)
@@ -6645,7 +6647,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 unknown += 1
         hours, remainder = divmod(int(round(total)), 3600)
         minutes, seconds = divmod(remainder, 60)
-        message = f"Lista {name}, {target.count()} pistas. Duración {'conocida' if unknown else 'total'}: {hours} horas, {minutes} minutos y {seconds} segundos"
+        message = f"Lista {name}, {len(marked)} pistas marcadas. Duración {'conocida' if unknown else 'total'}: {hours} horas, {minutes} minutos y {seconds} segundos"
         if unknown:
             message += f". {unknown} pistas de duración indeterminada"
         accessibility.speak_player(message, interrupt=True)
