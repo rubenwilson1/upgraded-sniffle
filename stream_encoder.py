@@ -414,6 +414,7 @@ class EncoderManager:
         threading.Thread(target=self._metadata_loop, daemon=True).start()
         self._auto_stop_event = threading.Event()
         self._auto_thread = None
+        self._auto_wakeup = threading.Event()
 
         if not self.load():
             self.encoders.append(Encoder(
@@ -438,6 +439,7 @@ class EncoderManager:
 
     def stop_auto_connect(self):
         self._auto_stop_event.set()
+        self._auto_wakeup.set()
         if self._auto_thread is not None and self._auto_thread.is_alive():
             self._auto_thread.join(timeout=1.5)
         self._auto_thread = None
@@ -445,6 +447,7 @@ class EncoderManager:
     def _auto_connect_loop(self):
         # Primera pasada inmediata tras iniciar la app; luego reintenta cada 10s si alguno cayó
         while not self._auto_stop_event.is_set():
+            self._auto_wakeup.clear()
             for enc in list(self.encoders):
                 if self._auto_stop_event.is_set():
                     break
@@ -453,12 +456,12 @@ class EncoderManager:
                         enc.connect()
                     except Exception as e:
                         enc.last_error = str(e)
-            if self._auto_stop_event.wait(10.0):
-                break
+            self._auto_wakeup.wait(10.0)
 
     def add_encoder(self, enc: Encoder):
         self.encoders.append(enc)
         self.save()
+        self._auto_wakeup.set()
 
     def remove_encoder(self, index: int):
         if 0 <= index < len(self.encoders):
@@ -793,6 +796,13 @@ class EncoderEditDialog(QDialog):
         self.accept()
 
     def apply_to_encoder(self, enc: Encoder):
+        with enc._op_lock:
+            self._apply_encoder_settings(enc)
+
+    def _apply_encoder_settings(self, enc: Encoder):
+        previous = enc.to_dict()
+        was_connected = enc.is_connected
+        enc._manual_disconnect = True
         enc.name = self.txt_name.text().strip()
         enc.server_type = self.combo_server.currentText()
         is_integrated = (enc.server_type == "Servidor Integrado")
@@ -820,8 +830,8 @@ class EncoderEditDialog(QDialog):
         enc.bitrate = self.combo_bitrate.currentData()
         enc.auto_connect = self.chk_auto_connect.isChecked()
         enc.processed = self.chk_processed.isChecked()
-        if enc.auto_connect:
-            enc._manual_disconnect = False
+        if was_connected and previous != enc.to_dict():
+            enc.disconnect(manual=False)
 
         encoder_manager.save()
 
@@ -852,3 +862,6 @@ class EncoderEditDialog(QDialog):
                 integrated_server.stop_for_encoder(enc)
         except Exception:
             pass
+        finally:
+            enc._manual_disconnect = not enc.auto_connect
+            encoder_manager._auto_wakeup.set()
