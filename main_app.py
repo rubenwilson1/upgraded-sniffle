@@ -2309,8 +2309,13 @@ class AudioSettingsDialog(QDialog):
         dialog_layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
 
-        out_devs = audio_config.get_output_devices()
-        in_devs = audio_config.get_input_devices()
+        # Reutilizar una sola enumeración de dispositivos durante todo el diálogo.
+        try:
+            devices = list(sd.query_devices())
+        except Exception:
+            devices = []
+        out_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in enumerate(devices) if dev["max_output_channels"] > 0]
+        in_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in enumerate(devices) if dev["max_input_channels"] > 0]
 
         # 1. Salidas
         tab_outputs = QWidget()
@@ -2396,7 +2401,7 @@ class AudioSettingsDialog(QDialog):
         self.preview_device = QComboBox()
         self.preview_device.setAccessibleName("Dispositivo independiente de preescucha")
         self.preview_device.addItem("Sin dispositivo", -2)
-        for index, dev in enumerate(sd.query_devices()):
+        for index, dev in enumerate(devices):
             if dev["max_output_channels"] > 0:
                 self.preview_device.addItem(dev["name"], index)
         idx = self.preview_device.findData(audio_config.preview_device_id)
