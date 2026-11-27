@@ -750,7 +750,7 @@ class RotFileManager:
     def __init__(self):
         self.rot_indices = {}
 
-    def get_next_track_from_rot(self, rot_path: str, position=0):
+    def get_next_track_from_rot(self, rot_path: str, position=0, random_order=False):
         if not os.path.exists(rot_path):
             return None
         try:
@@ -758,7 +758,7 @@ class RotFileManager:
                 lines = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
             if not lines:
                 return None
-            idx = position - 1 if position else self.rot_indices.get(rot_path, 0)
+            idx = random.randrange(len(lines)) if random_order else (position - 1 if position else self.rot_indices.get(rot_path, 0))
             if position and not 0 <= idx < len(lines):
                 return None
             if idx >= len(lines):
@@ -2051,8 +2051,15 @@ class RadioScheduler(QDialog):
         rot_position.setValue(old.get("rot_position", 0))
         rot_position.setAccessibleName("Posición inicial de la rotación")
         d_layout.addRow("Posición inicial de la rotación:", rot_position)
+        rot_mode = QComboBox()
+        rot_mode.addItems(["En orden", "Aleatoria"])
+        rot_mode.setCurrentText(old.get("rot_mode", "En orden"))
+        d_layout.addRow("Selección de rotación:", rot_mode)
         def refresh_rot_position(*args):
-            rot_position.setEnabled(combo_action.currentText() in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)"))
+            active = combo_action.currentText() in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)")
+            rot_mode.setEnabled(active)
+            rot_position.setEnabled(active and rot_mode.currentText() == "En orden")
+        rot_mode.currentTextChanged.connect(refresh_rot_position)
         combo_action.currentTextChanged.connect(refresh_rot_position)
         refresh_rot_position()
         dtmf_enabled = QCheckBox("Activar detector de desconexión durante la retransmisión")
@@ -2150,7 +2157,7 @@ class RadioScheduler(QDialog):
                 valid = os.path.isdir(p)
             elif action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)"):
                 valid = os.path.isfile(p) and p.lower().endswith(".rot")
-                if valid and rot_position.value():
+                if valid and rot_mode.currentText() == "En orden" and rot_position.value():
                     try:
                         with open(p, encoding="utf-8") as f:
                             count = sum(1 for line in f if line.strip() and not line.strip().startswith("#"))
@@ -2187,7 +2194,8 @@ class RadioScheduler(QDialog):
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=bypass_lock.isChecked())
             if act in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)"):
-                event["rot_position"] = rot_position.value()
+                event["rot_position"] = rot_position.value() if rot_mode.currentText() == "En orden" else 0
+                event["rot_mode"] = rot_mode.currentText()
             if act == "Iniciar retransmisión":
                 event["tone_type"] = tone_type.currentText()
                 event["connection_type"] = connection_type.currentText()
@@ -3941,7 +3949,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             self._set_deck_status(3, "Detenido")
 
-    def _resolve_playable_path(self, raw_entry: str, rot_position=0):
+    def _resolve_playable_path(self, raw_entry: str, rot_position=0, rot_random=False):
         """Resuelve entradas especiales (RANDOM:, carpeta, .rot) a ruta de audio real y flag is_random."""
         track_text = raw_entry
         is_random = is_random_track_entry(raw_entry)
@@ -3960,7 +3968,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return resolved, True, ""
 
         if track_text.lower().endswith(".rot"):
-            resolved = self.audio_engine.rot_manager.get_next_track_from_rot(track_text, rot_position)
+            resolved = self.audio_engine.rot_manager.get_next_track_from_rot(track_text, rot_position, rot_random)
             if not resolved:
                 return None, True, "Archivo de rotación vacío o inaccesible"
             return resolved, True, ""
@@ -4754,7 +4762,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     wav.writeframes((np.clip(np.concatenate(parts), -1, 1)*32767).astype("<i2").tobytes())
             elif not (action.startswith("Reproducir Archivo") or action == "Reproducir rotación (.rot)"):
                 raise ValueError("Acción no compatible con superposición")
-            path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)))
+            path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
             if error or not path or not os.path.isfile(path):
                 raise ValueError(error or "Archivo no disponible")
             self._overlay_serial += 1
@@ -4858,8 +4866,8 @@ class RadioAutomationMainWindow(QMainWindow):
                         if not os.path.isfile(param) or not param.lower().endswith(".rot"):
                             raise ValueError("Rotación no disponible")
                         entry = param
-                        if ev.get("rot_position", 0):
-                            entry = self.audio_engine.rot_manager.get_next_track_from_rot(param, int(ev["rot_position"]))
+                        if ev.get("rot_position", 0) or ev.get("rot_mode") == "Aleatoria":
+                            entry = self.audio_engine.rot_manager.get_next_track_from_rot(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
                             if not entry or not os.path.isfile(entry):
                                 raise ValueError("Posición de rotación no disponible")
                     row = self._playing_row + 1 if self._playing_row >= 0 else self.list_tracks.count()
