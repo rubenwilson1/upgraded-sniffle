@@ -2488,12 +2488,19 @@ class AudioSettingsDialog(QDialog):
                 scroll.setMinimumHeight(120)
                 form.addRow(label, scroll)
                 groups.append(checks)
+            mode = QComboBox()
+            if toks:
+                mode.addItems(["Reproducir en superposición", "Desactivar toks horarios"])
+                mode.setCurrentText(old.get("mode", "Desactivar toks horarios"))
+                form.addRow("Acción:", mode)
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             buttons.accepted.connect(editor.accept)
             buttons.rejected.connect(editor.reject)
             form.addRow(buttons)
             if editor.exec() == QDialog.Accepted:
                 rule = {"name": name.text().strip() or "Exclusión", "enabled": enabled.isChecked(), "days": [i for i,c in enumerate(groups[0]) if c.isChecked()], "hours": [i for i,c in enumerate(groups[1]) if c.isChecked()]}
+                if toks:
+                    rule["mode"] = mode.currentText()
                 if index >= 0:
                     working[index] = rule
                 else:
@@ -3051,6 +3058,10 @@ class AudioSettingsDialog(QDialog):
         l_time_ann.addRow(self.toks_hour)
         l_time_ann.addRow("Archivo de toks horarios:", toks_row)
         l_time_ann.addRow("Volumen de toks (%):", self.toks_volume)
+        self.toks_exclusions = json.loads(json.dumps(toks.get("exclusions", [])))
+        toks_exclusions_button = QPushButton("Gestionar exclusiones de toks horarios")
+        toks_exclusions_button.clicked.connect(lambda: self._manage_time_exclusions(self.toks_exclusions, True))
+        l_time_ann.addRow(toks_exclusions_button)
         self.tabs.addTab(tab_time_ann, "Locuciones Horarias")
         access_tab = QWidget()
         access_form = QFormLayout(access_tab)
@@ -3663,7 +3674,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.automatic_time_exclusions = self.auto_exclusions
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
         audio_engine.time_fades = {"enabled": self.time_fade_enabled.isChecked(), **{key: field.value() for key, field in self.time_fade_fields.items()}}
-        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value()}
+        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value(), "exclusions": self.toks_exclusions}
 
         ConfigManager.save(audio_engine, playlist_items=playlist_items)
         accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
@@ -5209,7 +5220,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._last_event_second = second_key
         toks = self.audio_engine.toks_settings
         if now.second == 55 and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
-            if os.path.isfile(toks["file"]):
+            matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", [])]
+            disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
+            if not disabled and os.path.isfile(toks["file"]):
                 self.audio_engine.player_toks.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=0, fade_out=0, overlap=0)
         new_minute = current_hm != self._last_clock_minute
         self._last_clock_minute = current_hm
