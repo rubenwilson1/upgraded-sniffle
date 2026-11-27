@@ -2204,8 +2204,8 @@ class RadioScheduler(QDialog):
         connection_enabled.toggled.connect(lambda checked: (connection_code.setEnabled(checked), connection_wait.setEnabled(checked)))
         disconnect_form.addRow(dtmf_enabled)
         tone_action = QComboBox()
-        tone_action.addItems(["Ejecutar todos los eventos pendientes", "Ejecutar primer evento pendiente", "Detener retransmisión", "Sin acción"])
-        tone_action.setCurrentText(old.get("tone_action", "Ejecutar todos los eventos pendientes"))
+        tone_action.addItems(["Ejecutar desconexión de eventos pendientes", "Detener retransmisión", "Sin acción"])
+        tone_action.setCurrentText(old.get("tone_action") if old.get("tone_action") in ("Detener retransmisión", "Sin acción") else "Ejecutar desconexión de eventos pendientes")
         disconnect_form.addRow("Acción al detectar tono DTMF o MF de desconexión:", tone_action)
         disconnect_form.addRow("Secuencia DTMF:", dtmf_code)
         def refresh_action(*args):
@@ -3600,6 +3600,7 @@ class _DurationProbeBridge(QObject):
 class RadioAutomationMainWindow(QMainWindow):
     relay_state = Signal(str)
     dtmf_detected = Signal()
+    connection_tone_detected = Signal()
     update_result = Signal(object)
     update_downloaded = Signal(object)
 
@@ -3652,6 +3653,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self.relay_state.connect(self._relay_changed)
         self.relay.tone_callback = self.dtmf_detected.emit
         self.dtmf_detected.connect(self._dtmf_break)
+        self.relay.connection_callback = self.connection_tone_detected.emit
+        self.connection_tone_detected.connect(self._announce_connection_tone)
         self._dtmf_events = deque()
         self._dtmf_active = False
         self._load_pisadores()
@@ -5227,7 +5230,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.relay.silence_enabled = ev.get("silence_enabled", False)
                     self.relay.silence_threshold = max(-80, min(-10, int(ev.get("silence_threshold", -45))))
                     self.relay.silence_seconds = max(1, min(300, int(ev.get("silence_seconds", 5))))
-                    self.relay.tone_action = ev.get("tone_action", "Ejecutar todos los eventos pendientes")
+                    self.relay.tone_action = ev.get("tone_action", "Ejecutar desconexión de eventos pendientes")
                     self.relay.detector = (LowMFSequenceDetector([ev.get("mf_d_hz",50)],ev.get("mf_d_seconds",2)) if mf else DTMFDetector(code)) if ev.get("dtmf_enabled", False) else None
                     connect_code = ev.get("connection_code", "#").upper()
                     connection_mf = ev.get("connection_type", ev.get("tone_type", "DTMF")) == "MF"
@@ -5580,6 +5583,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 rule=self._tone_messages.get_nowait()
             except queue.Empty:
                 return
+            accessibility.speak_player(f"Tono {rule['kind']} detectado: {rule['code']}", interrupt=False)
             action=rule["action"]
             if action=="Ejecutar primer evento pendiente":
                 self._run_first_pending(require_focus=False)
@@ -5689,10 +5693,16 @@ class RadioAutomationMainWindow(QMainWindow):
             ConfigManager.save(self.audio_engine,playlist_items=self._get_playlist_items())
             self._start_tone_detector()
 
+    def _announce_connection_tone(self):
+        kind = "MF" if isinstance(self.relay.connection_detector, LowMFSequenceDetector) else "DTMF"
+        accessibility.speak_player(f"Tono {kind} de conexión detectado", interrupt=False)
+
     def _dtmf_break(self):
+        kind = "MF" if isinstance(self.relay.detector, LowMFSequenceDetector) else "DTMF"
+        accessibility.speak_player(f"Tono {kind} de desconexión detectado", interrupt=False)
         if (self._event_lock and self._event_lock[0] != "relay") or not self.relay_live or self._dtmf_active or self.audio_engine.scheduler_paused or self.relay.detector is None:
             return
-        action = getattr(self.relay, "tone_action", "Ejecutar todos los eventos pendientes")
+        action = getattr(self.relay, "tone_action", "Ejecutar desconexión de eventos pendientes")
         if action == "Sin acción":
             return
         if action == "Detener retransmisión":
@@ -5706,10 +5716,8 @@ class RadioAutomationMainWindow(QMainWindow):
             path = ev.get("param", "")
             if os.path.isfile(path) or ev.get("action") in ("Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF"):
                 ready.append((ev, path))
-        if action == "Ejecutar primer evento pendiente":
-            ready = ready[:1]
         if not ready:
-            accessibility.speak_player("Tono de desconexión recibido, no hay eventos de audio pendientes", interrupt=False)
+            accessibility.speak_player("No hay eventos de audio pendientes", interrupt=False)
             return
         if self._event_lock and self._event_lock[0] == "relay":
             self._event_lock = None
