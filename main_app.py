@@ -5276,6 +5276,16 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._pending_scheduled_events.extend(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
 
+    def _automatic_time_is_playing(self):
+        state = getattr(self, "_automatic_time_playback", None)
+        if state is None:
+            return False
+        deck, token = state
+        if deck.is_playing and deck._play_token == token:
+            return True
+        self._automatic_time_playback = None
+        return False
+
     def _check_pending_expiry(self):
         if self.audio_engine.scheduler_paused:
             return
@@ -5288,7 +5298,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 started = ev.setdefault("_queued_at", now)
                 if limit and now - started >= limit:
                     if not ev.get("disabled", False) and ev.get("expiry_action") == "Reproducir inmediatamente":
-                        if self._event_lock and not ev.get("expiry_bypass_lock", True):
+                        if self._automatic_time_is_playing() or (self._event_lock and not ev.get("expiry_bypass_lock", True)):
                             kept.append(ev)
                         else:
                             forced.append(ev)
@@ -5318,7 +5328,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if not alive or (deadline is not None and time.monotonic() >= deadline):
                 self._event_lock = None
                 accessibility.speak_player("Bloqueo de eventos finalizado", interrupt=False)
-        if not self._event_lock and self._blocked_events and not self.audio_engine.scheduler_paused:
+        if not self._event_lock and self._blocked_events and not self.audio_engine.scheduler_paused and not self._automatic_time_is_playing():
             if self.relay_live and self.relay.detector is not None:
                 self._pending_scheduled_events.extend(self._blocked_events)
                 self._blocked_events.clear()
