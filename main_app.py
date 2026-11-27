@@ -1687,6 +1687,11 @@ class RadioScheduler(QDialog):
         layout.addWidget(QLabel("Eventos programados por hora (HH:mm):"))
 
         self.list_events = QListWidget()
+        self.list_events.setSelectionMode(QListWidget.ExtendedSelection)
+        for key, mode in (("Ctrl+C", "copy"), ("Ctrl+X", "cut"), ("Ctrl+V", "paste")):
+            shortcut = QShortcut(QKeySequence(key), self.list_events)
+            shortcut.setContext(Qt.WidgetShortcut)
+            shortcut.activated.connect(lambda m=mode: self._event_clipboard(m))
         self.category_filter = QComboBox()
         self.category_filter.setAccessibleName("Filtrar categoría")
         layout.addWidget(self.category_filter)
@@ -1720,6 +1725,34 @@ class RadioScheduler(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Close, Qt.Horizontal, self)
         buttons.rejected.connect(self.accept)
         layout.addWidget(buttons)
+
+    def _event_clipboard(self, mode):
+        events = self.audio_engine.scheduled_events
+        if mode == "paste":
+            payload = getattr(self.audio_engine, "_event_clipboard", [])
+            if not payload:
+                return
+            for event in payload:
+                clone = json.loads(json.dumps(event))
+                if "id" in clone:
+                    clone["id"] = uuid.uuid4().hex
+                events.append(clone)
+            count = len(payload)
+        else:
+            rows = sorted({self.list_events.row(item) for item in self.list_events.selectedItems()})
+            indices = [self.visible_indices[row] for row in rows]
+            if not indices:
+                return
+            self.audio_engine._event_clipboard = json.loads(json.dumps([events[i] for i in indices]))
+            count = len(indices)
+            if mode == "cut":
+                for i in reversed(indices):
+                    events.pop(i)
+        if mode != "copy":
+            ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
+            self._refresh_list()
+        action = {"copy": "copiados", "cut": "cortados", "paste": "pegados"}[mode]
+        accessibility.speak_player(f"{count} eventos {action}", interrupt=True)
 
     def _get_parent_playlist(self):
         p = self.parent()
@@ -4077,6 +4110,9 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("N", lambda: self._next_track_deck(1)),
                               ("Q", self._queue_marked),
                               ("Shift+Q", self._unqueue_marked),
+                              ("Ctrl+C", lambda: self._playlist_clipboard("copy")),
+                              ("Ctrl+X", lambda: self._playlist_clipboard("cut")),
+                              ("Ctrl+V", lambda: self._playlist_clipboard("paste")),
                               ("Delete", self._delete_focused_track)):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.ApplicationShortcut)
@@ -4759,6 +4795,54 @@ class RadioAutomationMainWindow(QMainWindow):
         old_count = len(queue)
         queue[:] = [path for path in queue if path not in paths]
         accessibility.speak_player(f"{old_count - len(queue)} pistas retiradas de la cola de {name}", interrupt=True)
+
+    def _playlist_clipboard(self, mode):
+        widget = QApplication.focusWidget()
+        if widget not in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
+            return
+        principal = widget in (self.list_tracks, self.deck_principal_list)
+        target = self.list_tracks if principal else widget
+        number = 1 if principal else 2 if widget is self.deck_sintonias_list else 3
+        secondary = getattr(self, "_secondary_playing_rows", {})
+        playing = self._playing_row if principal else secondary.get(number, -1)
+        if mode == "paste":
+            paths = getattr(self, "_track_clipboard", [])
+            if not paths:
+                return
+            row = widget.currentRow() + 1 if widget.currentRow() >= 0 else target.count()
+            for offset, path in enumerate(paths):
+                if principal:
+                    target.add_track_path(path, insert_row=row + offset)
+                else:
+                    item = QListWidgetItem(format_track_display(path))
+                    item.setData(Qt.UserRole, path)
+                    target.insertItem(row + offset, item)
+            if playing >= row:
+                playing += len(paths)
+            count = len(paths)
+        else:
+            rows = [i for i in range(widget.count()) if widget.item(i).data(Qt.UserRole + 1)]
+            if not rows and widget.currentRow() >= 0:
+                rows = [widget.currentRow()]
+            if not rows:
+                return
+            self._track_clipboard = [widget.item(i).data(Qt.UserRole) for i in rows]
+            count = len(rows)
+            if mode == "cut":
+                for row in reversed(rows):
+                    target.takeItem(row)
+                    if playing == row:
+                        playing = -1
+                    elif playing > row:
+                        playing -= 1
+        if mode != "copy":
+            if principal:
+                self._playing_row = playing
+                self._refresh_playlist_schedule()
+            elif number in secondary:
+                secondary[number] = playing
+        action = {"copy": "copiadas", "cut": "cortadas", "paste": "pegadas"}[mode]
+        accessibility.speak_player(f"{count} pistas {action}", interrupt=True)
 
     def _delete_focused_track(self):
         if QApplication.focusWidget() in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
