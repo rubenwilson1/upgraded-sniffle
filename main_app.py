@@ -1544,13 +1544,13 @@ class RadioScheduler(QDialog):
             "Reproducir Archivo de Audio...",
             "Insertar / Reproducir Locución Horaria",
             "Iniciar Reproducción en Lista Principal",
-            "Vaciar Lista Principal",
             "Eliminar Pista Seleccionada",
             "Emitir secuencia DTMF",
             "Iniciar retransmisión",
             "Detener retransmisión",
             "Insertar pista aleatoria",
-            "Insertar rotación (.rot)"
+            "Insertar rotación (.rot)",
+            "Reproducir rotación (.rot)"
         ])
 
         combo_action.setCurrentText(old.get("action", combo_action.currentText()))
@@ -1562,7 +1562,7 @@ class RadioScheduler(QDialog):
             if action == "Insertar pista aleatoria":
                 f = QFileDialog.getExistingDirectory(diag, "Carpeta musical")
             else:
-                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Rotaciones (*.rot)" if action == "Insertar rotación (.rot)" else "Audio (*.mp3 *.wav *.ogg *.flac *.rot)")
+                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Rotaciones (*.rot)" if action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)") else "Audio (*.mp3 *.wav *.ogg *.flac *.rot)")
             if f:
                 txt_file.setText(f)
         btn_browse.clicked.connect(_browse)
@@ -1623,8 +1623,8 @@ class RadioScheduler(QDialog):
             connection_wait.setEnabled(relay_action and connection_enabled.isChecked())
             dtmf_enabled.setEnabled(relay_action)
             dtmf_code.setEnabled(relay_action and dtmf_enabled.isChecked() and not mf)
-            labels = {"Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación"}
-            browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)")
+            labels = {"Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
+            browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
             txt_file.setEnabled(browse or action in labels)
             btn_browse.setEnabled(browse)
             txt_file.setAccessibleName(labels.get(action, "Archivo de audio"))
@@ -1655,7 +1655,7 @@ class RadioScheduler(QDialog):
                     valid = valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
             elif action == "Insertar pista aleatoria":
                 valid = os.path.isdir(p)
-            elif action == "Insertar rotación (.rot)":
+            elif action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)"):
                 valid = os.path.isfile(p) and p.lower().endswith(".rot")
             if valid:
                 diag.accept()
@@ -2866,6 +2866,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self.btn_add = QPushButton("Añadir Pistas (Q)")
         self.btn_del = QPushButton("Quitar Pista (Shift+Q)")
         self.btn_clear = QPushButton("Vaciar Lista")
+        self.btn_clear.hide()
         self.btn_time = QPushButton("Insertar Hora")
 
         for b in (self.btn_add, self.btn_del, self.btn_clear, self.btn_time):
@@ -3438,7 +3439,6 @@ class RadioAutomationMainWindow(QMainWindow):
         menu = QMenu(self)
         menu.addAction("Añadir pistas al Auxiliar", self._load_auxiliar_files)
         menu.addAction("Quitar pista seleccionada", self._remove_auxiliar_track)
-        menu.addAction("Vaciar lista Auxiliar", self.deck_auxiliar_list.clear)
         menu.exec(self.deck_auxiliar_list.mapToGlobal(pos))
 
     def _remove_auxiliar_track(self):
@@ -3857,7 +3857,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._execute_scheduled_event(self._pending_scheduled_events.popleft())
             return
 
-        if "Reproducir Archivo" in action and param:
+        if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:
             resolved_path, is_random, err_msg = self._resolve_playable_path(param)
             if not err_msg and resolved_path and os.path.exists(resolved_path):
                 if self.audio_engine.player_sintonias.is_playing:
@@ -3886,7 +3886,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)
         elif "Vaciar Lista Principal" in action:
-            self._menu_clear_list()
+            accessibility.speak_player("Evento de vaciado de lista deshabilitado", interrupt=True)
             if self._pending_scheduled_events:
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)
@@ -4105,7 +4105,6 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
         menu_lista.addAction(QAction("Insertar silencio...", self, triggered=self._insert_silence))
         menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada", self, triggered=self._menu_remove_item))
-        menu_lista.addAction(QAction("4. Vaciar Lista Principal", self, triggered=self._menu_clear_list))
         menu_lista.addAction(QAction("5. Insertar Pista Aleatoria (Carpeta)...", self, shortcut=QKeySequence("Ctrl+L"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_random_folder))
 
         menu_config = menu_bar.addMenu("&Configuración")
@@ -4273,7 +4272,7 @@ En Configuración, Encoders, crea o edita una conexión y establece servidor, pu
 Configura el DSP general y los efectos de entrada. En VST añade plugins compatibles y activa el procesamiento. Selecciona VST por salida en Enrutamiento. Evita ganancias excesivas que produzcan saturación.
 
 6. Automatización
-F2 abre el planificador. Añade eventos con hora, acción y categoría; edita o ejecuta manualmente un evento seleccionado. F3 alterna la pausa del planificador. H reproduce una locución horaria en segundo plano.
+F2 abre el planificador. Añade eventos con hora, acción y categoría; selecciona Reproducir rotación para emitir la siguiente pista de un archivo ROT; edita o ejecuta manualmente un evento seleccionado. F3 alterna la pausa del planificador. H reproduce una locución horaria en segundo plano.
 Herramientas > Retransmisión automática permite introducir una URL y conectar o detener. Los eventos de retransmisión admiten detección de tonos DTMF o MF. F4 abre el generador DTMF.
 
 7. Ayuda
