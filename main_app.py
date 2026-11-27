@@ -3910,10 +3910,14 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             self._next_track_deck(1, auto_advance=True)
         elif deck_num == 2:
+            if self._advance_secondary_playlist(2):
+                return
             self._set_deck_status(2, "Detenido")
             if getattr(self, "_priority_queue", []) and not self.audio_engine.player_principal.is_playing and not self._event_lock and not self._pending_scheduled_events and not self._dtmf_active and not self.relay_live:
                 self._next_track_deck(1, auto_advance=True)
         elif deck_num == 3:
+            if self._advance_secondary_playlist(3):
+                return
             self._set_deck_status(3, "Detenido")
 
     def _resolve_playable_path(self, raw_entry: str):
@@ -4131,8 +4135,57 @@ class RadioAutomationMainWindow(QMainWindow):
         self.list_tracks.setCurrentRow(next_row)
         self._play_deck(deck_num, auto_advance=auto_advance)
 
+    def _expand_m3u_files(self, files, active=None):
+        active = set() if active is None else active
+        result = []
+        for path in files:
+            if not path.lower().endswith(".m3u"):
+                result.append(path)
+                continue
+            key = os.path.normcase(os.path.abspath(path))
+            if key in active or len(active)>=16:
+                continue
+            try:
+                with open(path,"rb") as f:
+                    raw=f.read()
+                try:
+                    content=raw.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    content=raw.decode("cp1252")
+                entries=[]
+                for line in content.splitlines():
+                    line=line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if not (line.startswith("[") or "://" in line or os.path.isabs(line)):
+                        line=os.path.normpath(os.path.join(os.path.dirname(path),line))
+                    entries.append(line)
+                result.extend(self._expand_m3u_files(entries,active|{key}))
+            except OSError as exc:
+                QMessageBox.warning(self,"Lista M3U",str(exc))
+        return result
+
+    def _advance_secondary_playlist(self, number):
+        row = getattr(self, "_secondary_playing_rows", {}).get(number, -1)
+        if row < 0:
+            return False
+        widget = self.deck_sintonias_list if number == 2 else self.deck_auxiliar_list
+        for next_row in range(row+1,widget.count()):
+            path=widget.item(next_row).data(Qt.UserRole)
+            if os.path.isfile(path) or (number==3 and self._resolve_playable_path(path)[0]):
+                widget.setCurrentRow(next_row)
+                if number==2:
+                    self._play_sintonias()
+                else:
+                    self._play_auxiliar_selection()
+                return True
+        self._secondary_playing_rows.pop(number,None)
+        return False
+
     def _load_sintonias_file(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio (*.mp3 *.wav *.ogg *.flac)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.m3u)")
+        self._sintonias_m3u = any(f.lower().endswith(".m3u") for f in files) if files else getattr(self,"_sintonias_m3u",False)
+        files = self._expand_m3u_files(files)
         if files:
             entries = [(f, format_track_display(f) + " | " + format_duration(self._get_cached_duration(f, sync=True))) for f in files]
             self.deck_sintonias_list.set_tracks(entries)
@@ -4175,6 +4228,9 @@ class RadioAutomationMainWindow(QMainWindow):
             interrupt=True
         )
 
+        if not hasattr(self,"_secondary_playing_rows"):
+            self._secondary_playing_rows={}
+        self._secondary_playing_rows[2]=self.deck_sintonias_list.currentRow() if getattr(self,"_sintonias_m3u",False) and queued_path is None else -1
         self.audio_engine.player_sintonias.play_track(
             self.current_sintonias_file,
             -2,
@@ -4186,6 +4242,7 @@ class RadioAutomationMainWindow(QMainWindow):
         )
 
     def _stop_sintonias(self):
+        getattr(self,"_secondary_playing_rows",{}).pop(2,None)
         self.audio_engine.player_sintonias.stop()
         self._set_deck_status(2, "Detenido")
         accessibility.speak_player("Detenido - Reproductor Sintonías", interrupt=True)
@@ -4202,7 +4259,10 @@ class RadioAutomationMainWindow(QMainWindow):
             self.deck_auxiliar_list.takeItem(row)
 
     def _load_auxiliar_files(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Añadir pistas al Auxiliar", "", "Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.wma *.opus)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Añadir pistas al Auxiliar", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.wma *.opus *.m3u)")
+        if any(f.lower().endswith(".m3u") for f in files):
+            self._auxiliar_m3u=True
+        files=self._expand_m3u_files(files)
         if not files:
             return
         w = self.deck_auxiliar_list
@@ -4231,6 +4291,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 f"{filename}, duración {dur_str}, hora {play_time_str}, {kind_label}, En emisión en Reproductor Auxiliar",
                 interrupt=True
             )
+            if not hasattr(self,"_secondary_playing_rows"):
+                self._secondary_playing_rows={}
+            self._secondary_playing_rows[3]=self.deck_auxiliar_list.currentRow() if getattr(self,"_auxiliar_m3u",False) else -1
             self.audio_engine.player_auxiliar.play_track(
                 track,
                 -2,
@@ -4244,6 +4307,7 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player(err_msg or "El elemento seleccionado no es un archivo de audio", interrupt=True)
 
     def _stop_auxiliar(self):
+        getattr(self,"_secondary_playing_rows",{}).pop(3,None)
         self.audio_engine.player_auxiliar.stop()
         self._set_deck_status(3, "Detenido")
         accessibility.speak_player("Detenido - Reproductor Auxiliar", interrupt=True)
@@ -5560,8 +5624,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return
         files, _ = QFileDialog.getOpenFileNames(
             self, "Añadir Archivos de Audio a la Lista Principal", "",
-            "Archivos de Audio (*.mp3 *.wav *.aac *.flac *.ogg *.rot);;Todos los archivos (*.*)"
+            "Archivos de Audio (*.mp3 *.wav *.aac *.flac *.ogg *.rot *.m3u);;Todos los archivos (*.*)"
         )
+        files = self._expand_m3u_files(files)
         if files:
             for f in files:
                 self.list_tracks.add_track_path(f)
