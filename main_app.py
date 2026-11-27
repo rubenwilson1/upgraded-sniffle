@@ -1546,6 +1546,7 @@ class RadioScheduler(QDialog):
         diag.resize(640, 560)
 
         selected_times = sorted(set(old.get("times", [old.get("time", QTime.currentTime().toString("HH:mm"))])))
+        selected_times = sorted({v + ":00" if len(v) == 5 else v for v in selected_times})
         selected_days = list(old.get("days", range(7)))
         txt_name = QLineEdit(old.get("name", "Nuevo Evento"))
         category = QComboBox()
@@ -1625,49 +1626,67 @@ class RadioScheduler(QDialog):
             child.setWindowTitle("Seleccionar horas de ejecución")
             child.resize(460, 420)
             layout = QVBoxLayout(child)
-            hour = QComboBox()
-            hour.setAccessibleName("Hora del día, de 00 a 23")
-            hour.addItems([f"{h:02d}" for h in range(24)])
-            hour.setCurrentIndex(int(selected_times[0][:2]) if selected_times else 0)
-            layout.addWidget(QLabel("Seleccione la hora del día y marque los minutos deseados."))
-            layout.addWidget(hour)
+            form = QFormLayout()
+            minute = QLineEdit("00")
+            second = QLineEdit("00")
+            for label, field in (("Minutos (00 a 59)", minute), ("Segundos (00 a 59)", second)):
+                field.setMaxLength(2)
+                field.setAccessibleName(label)
+                form.addRow(label, field)
+            layout.addLayout(form)
+            chosen = set(selected_times)
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             page = QWidget()
-            form = QVBoxLayout(page)
-            chosen = set(selected_times)
+            rows = QVBoxLayout(page)
             checks = []
-            for minute in range(60):
+            summary = QLabel()
+            def suffix():
+                values = (minute.text(), second.text())
+                if all(v.isascii() and v.isdigit() and 0 <= int(v) <= 59 for v in values):
+                    return f"{int(values[0]):02d}:{int(values[1]):02d}"
+                return None
+            def refresh(*args):
+                value = suffix()
+                for h, check in enumerate(checks):
+                    check.blockSignals(True)
+                    check.setEnabled(value is not None)
+                    label = f"{h:02d}:{value}" if value else f"{h:02d}"
+                    check.setText(label)
+                    check.setAccessibleName(label)
+                    check.setChecked(value is not None and label in chosen)
+                    check.blockSignals(False)
+                summary.setText(", ".join(sorted(chosen)) or "Ningún horario seleccionado")
+            for h in range(24):
                 check = QCheckBox()
                 checks.append(check)
-                form.addWidget(check)
-                def change(checked, m=minute):
-                    value = f"{hour.currentIndex():02d}:{m:02d}"
+                rows.addWidget(check)
+                def change(checked, hour=h):
+                    value = suffix()
+                    if value is None:
+                        return
+                    key = f"{hour:02d}:{value}"
                     if checked:
-                        chosen.add(value)
+                        chosen.add(key)
                     else:
-                        chosen.discard(value)
-                    summary.setText(f"{len(chosen)} horarios seleccionados")
+                        chosen.discard(key)
+                    summary.setText(", ".join(sorted(chosen)) or "Ningún horario seleccionado")
                 check.toggled.connect(change)
             scroll.setWidget(page)
             layout.addWidget(scroll)
-            summary = QLabel()
+            summary.setWordWrap(True)
+            summary.setAccessibleName("Horarios seleccionados")
             layout.addWidget(summary)
-            def refresh_hours(*args):
-                for m, check in enumerate(checks):
-                    value = f"{hour.currentIndex():02d}:{m:02d}"
-                    check.blockSignals(True)
-                    check.setText(value)
-                    check.setAccessibleName(value)
-                    check.setChecked(value in chosen)
-                    check.blockSignals(False)
-                summary.setText(f"{len(chosen)} horarios seleccionados")
-            hour.currentIndexChanged.connect(refresh_hours)
-            refresh_hours()
+            if selected_times:
+                minute.setText(selected_times[0][3:5])
+                second.setText(selected_times[0][6:8])
+            minute.textChanged.connect(refresh)
+            second.textChanged.connect(refresh)
+            refresh()
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             def accept_hours():
-                if not chosen:
-                    QMessageBox.warning(child, "Horas", "Seleccione al menos una hora.")
+                if not chosen or suffix() is None:
+                    QMessageBox.warning(child, "Horas", "Seleccione al menos una hora y escriba minutos y segundos válidos.")
                     return
                 child.accept()
             buttons.accepted.connect(accept_hours)
@@ -3907,8 +3926,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not days:
                     continue
                 for value in ev.get("times", [ev["time"]]):
-                    h, m = map(int, value.split(":"))
-                    when = now.replace(hour=h, minute=m, second=0, microsecond=0)
+                    h, m, sec = map(int, (value + ":00" if len(value) == 5 else value).split(":"))
+                    when = now.replace(hour=h, minute=m, second=sec, microsecond=0)
                     if when <= now:
                         when += datetime.timedelta(days=1)
                     for _ in range(7):
@@ -3945,21 +3964,25 @@ class RadioAutomationMainWindow(QMainWindow):
         self._check_ad_warnings()
         now = datetime.datetime.now()
         current_hm = now.strftime("%H:%M")
-        if current_hm == self._last_clock_minute:
+        current_hms = now.strftime("%H:%M:%S")
+        second_key = now.replace(microsecond=0)
+        if second_key == getattr(self, "_last_event_second", None):
             return
+        self._last_event_second = second_key
+        new_minute = current_hm != self._last_clock_minute
         self._last_clock_minute = current_hm
 
-        if not self.audio_engine.player_principal.is_playing:
+        if new_minute and not self.audio_engine.player_principal.is_playing:
             self._refresh_playlist_schedule()
 
         time_ann_started = False
-        if self.audio_engine.time_announcement_enabled and now.minute == 0 and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
+        if new_minute and self.audio_engine.time_announcement_enabled and now.minute == 0 and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             time_ann_started = self._play_time_announcement_action()
 
         if not self.audio_engine.scheduler_paused:
             matching_events = [
                 ev for ev in self.audio_engine.scheduled_events
-                if not ev.get("disabled", False) and current_hm in ev.get("times", [ev.get("time")]) and now.weekday() in ev.get("days", range(7))
+                if not ev.get("disabled", False) and current_hms in [v + ":00" if len(v) == 5 else v for v in ev.get("times", [ev.get("time", "")])] and now.weekday() in ev.get("days", range(7))
             ]
             for ev in matching_events[:]:
                 if ev.get("kind") == "Superpuesto":
