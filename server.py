@@ -30,7 +30,7 @@ if getattr(sys, "frozen", False):
 else:
     _BASE_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
 
-SERVER_CONFIG_PATH = os.path.join(_BASE_DIR, "server_config.json")
+SERVER_CONFIG_PATH = os.path.join(os.environ.get("SRB_PROFILE_DIR", _BASE_DIR), "server_config.json")
 
 
 def _normalize_mount(mount: str) -> str:
