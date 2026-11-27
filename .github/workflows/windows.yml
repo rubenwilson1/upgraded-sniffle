@@ -70,8 +70,15 @@ jobs:
       - name: Incorporar cliente ACME lego
         shell: pwsh
         run: |
-          choco install lego -y --no-progress
-          $lego = Get-ChildItem C:\ProgramData\chocolatey\lib\lego -Recurse -Filter lego.exe | Select-Object -First 1
+          $release = Invoke-RestMethod https://api.github.com/repos/go-acme/lego/releases/latest
+          $asset = $release.assets | Where-Object { $_.name -match 'windows_amd64\.zip$' } | Select-Object -First 1
+          if (!$asset) { throw "No se encontró el paquete oficial Windows x64 de lego" }
+          Invoke-WebRequest $asset.browser_download_url -OutFile lego.zip
+          if ($asset.digest -match '^sha256:([a-fA-F0-9]{64})$') {
+            if ((Get-FileHash lego.zip -Algorithm SHA256).Hash -ne $Matches[1]) { throw "SHA256 incorrecto" }
+          }
+          Expand-Archive lego.zip -DestinationPath lego-dist -Force
+          $lego = Get-ChildItem lego-dist -Recurse -Filter lego.exe | Select-Object -First 1
           if (!$lego) { throw "No se encontró lego.exe" }
           Copy-Item $lego.FullName dist/ServiciosRadioBroadcaster/lego.exe
           & dist/ServiciosRadioBroadcaster/lego.exe --version
