@@ -1743,6 +1743,17 @@ class RadioScheduler(QDialog):
         minutes.setSpecialValueText("Infinito")
         minutes.setValue(old.get("block_minutes", 0))
         d_layout.addRow("Duración máxima del bloqueo (minutos):", minutes)
+        wait_minutes = QSpinBox()
+        wait_minutes.setRange(0, 10080)
+        wait_minutes.setSpecialValueText("Sin límite")
+        wait_minutes.setValue(old.get("wait_minutes", 0))
+        expiry = QComboBox()
+        expiry.addItems(["Descartar evento", "Reproducir inmediatamente"])
+        expiry.setCurrentText(old.get("expiry_action", "Descartar evento"))
+        expiry.setEnabled(wait_minutes.value() > 0)
+        wait_minutes.valueChanged.connect(lambda value: expiry.setEnabled(value > 0))
+        d_layout.addRow("Tiempo máximo de espera (minutos):", wait_minutes)
+        d_layout.addRow("Al superar el tiempo de espera:", expiry)
         def refresh_kind(*args):
             overlay = kind.currentText() == "Superpuesto"
             overlay_volume.setEnabled(overlay)
@@ -1862,7 +1873,7 @@ class RadioScheduler(QDialog):
             event.update(days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
                          kind=kind.currentText(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
-                         block_minutes=minutes.value())
+                         block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), expiry_action=expiry.currentText())
             if act == "Iniciar retransmisión":
                 event["tone_type"] = tone_type.currentText()
                 event.update({key:spin.value() for key,spin in mf_fields})
@@ -3998,6 +4009,7 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player(f"Próximo evento: {names}, en {duration}", interrupt=False)
 
     def _on_clock_tick(self):
+        self._check_pending_expiry()
         self._check_event_lock()
         self._overlay_decks = [d for d in self._overlay_decks if d.is_playing]
         self._check_next_event_warning()
@@ -4025,6 +4037,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 ev for ev in self.audio_engine.scheduled_events
                 if not ev.get("disabled", False) and current_hms in [v + ":00" if len(v) == 5 else v for v in ev.get("times", [ev.get("time", "")])] and now.weekday() in ev.get("days", range(7))
             ]
+            matching_events = [dict(ev, _queued_at=time.monotonic()) for ev in matching_events]
             for ev in matching_events[:]:
                 if ev.get("kind") == "Superpuesto":
                     self._execute_scheduled_event(ev)
@@ -4042,6 +4055,37 @@ class RadioAutomationMainWindow(QMainWindow):
                     if len(matching_events) > 1:
                         self._pending_scheduled_events.extend(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
+
+    def _check_pending_expiry(self):
+        if self.audio_engine.scheduler_paused:
+            return
+        now = time.monotonic()
+        forced = []
+        for queue in (self._blocked_events, self._pending_scheduled_events, self._dtmf_events):
+            kept = []
+            for ev in queue:
+                limit = int(ev.get("wait_minutes", 0))
+                started = ev.setdefault("_queued_at", now)
+                if limit and now - started >= limit * 60:
+                    if not ev.get("disabled", False) and ev.get("expiry_action") == "Reproducir inmediatamente":
+                        forced.append(ev)
+                else:
+                    kept.append(ev)
+            queue.clear()
+            queue.extend(kept)
+        if forced:
+            ev = forced.pop(0)
+            for pending in reversed(forced):
+                pending["_queued_at"] = now
+                self._pending_scheduled_events.appendleft(pending)
+            self._event_lock = None
+            if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
+                self._dtmf_active = True
+                self.relay.local_break.set()
+                self.audio_engine.master_bus.clear_source("relay")
+            self._execute_scheduled_event(ev)
+            if self._dtmf_active and not self.audio_engine.player_principal.is_playing:
+                self._dtmf_next()
 
     def _check_event_lock(self):
         lock = self._event_lock
@@ -4118,7 +4162,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._play_overlay_event(ev)
             return
         if self._event_lock:
-            self._blocked_events.append(dict(ev))
+            self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             return
         self._execute_event_action(ev)
 
