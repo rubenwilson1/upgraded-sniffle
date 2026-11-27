@@ -21,7 +21,7 @@ class MFDetector:
     def process_chunk(self, chunk):
         a = np.asarray(chunk,dtype=float)
         if a.ndim == 2:
-            a = a.mean(axis=1)
+            a = a[:, int(np.argmax(np.mean(a*a, axis=0)))]
         self.buffer = np.concatenate((self.buffer,a))
         matched = False
         while len(self.buffer) >= self.n:
@@ -44,7 +44,7 @@ def parse_low_mf(code):
     return values
 
 class LowMFSequenceDetector:
-    def __init__(self, frequencies, duration=2.0, gap=5.0, sample_rate=44100, threshold=-40):
+    def __init__(self, frequencies, duration=2.0, gap=5.0, sample_rate=44100, threshold=-50):
         self.freqs = tuple(frequencies)
         self.sr = sample_rate
         self.n = int(sample_rate * min(duration, max(1.0, 5/min(self.freqs))))
@@ -65,7 +65,7 @@ class LowMFSequenceDetector:
     def process_chunk(self, chunk):
         a = np.asarray(chunk,dtype=float)
         if a.ndim == 2:
-            a = a.mean(axis=1)
+            a = a[:, int(np.argmax(np.mean(a*a, axis=0)))]
         self.buffer = np.concatenate((self.buffer,a))
         matched = False
         dt = self.hop/self.sr
@@ -77,7 +77,7 @@ class LowMFSequenceDetector:
             total = np.dot(w,w)*self.n
             p = abs(self.bank @ w)**2
             key = None
-            if total>0 and np.mean(x*x)>=self.threshold and max(p)>.25*total:
+            if total>0 and np.mean(x*x)>=self.threshold and max(p)>.20*total:
                 key = self.freqs[int(np.argmax(p))]
             if key != self.previous:
                 self.held = 0.
