@@ -1697,10 +1697,13 @@ class RadioScheduler(QDialog):
 
         self.list_events = QListWidget()
         self.list_events.setSelectionMode(QListWidget.ExtendedSelection)
+        self.list_events.setAccessibleName("Eventos programados")
+        self._clipboard_shortcuts = []
         for key, mode in (("Ctrl+C", "copy"), ("Ctrl+X", "cut"), ("Ctrl+V", "paste")):
             shortcut = QShortcut(QKeySequence(key), self.list_events)
             shortcut.setContext(Qt.WidgetShortcut)
             shortcut.activated.connect(lambda m=mode: self._event_clipboard(m))
+            self._clipboard_shortcuts.append(shortcut)
         self.category_filter = QComboBox()
         self.category_filter.setAccessibleName("Filtrar categoría")
         layout.addWidget(self.category_filter)
@@ -1730,6 +1733,12 @@ class RadioScheduler(QDialog):
         btn_layout.addWidget(run)
         btn_layout.addWidget(self.btn_remove)
         layout.addLayout(btn_layout)
+        clipboard_layout = QHBoxLayout()
+        for label, mode in (("Copiar eventos", "copy"), ("Cortar eventos", "cut"), ("Pegar eventos", "paste")):
+            button = QPushButton(label)
+            button.clicked.connect(lambda checked=False, m=mode: self._event_clipboard(m))
+            clipboard_layout.addWidget(button)
+        layout.addLayout(clipboard_layout)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close, Qt.Horizontal, self)
         buttons.rejected.connect(self.accept)
@@ -1750,7 +1759,10 @@ class RadioScheduler(QDialog):
         else:
             rows = sorted({self.list_events.row(item) for item in self.list_events.selectedItems()})
             indices = [self.visible_indices[row] for row in rows]
+            if not indices and self.list_events.currentRow() >= 0:
+                indices = [self.visible_indices[self.list_events.currentRow()]]
             if not indices:
+                accessibility.speak_player("No hay eventos seleccionados", interrupt=True)
                 return
             self.audio_engine._event_clipboard = json.loads(json.dumps([events[i] for i in indices]))
             count = len(indices)
@@ -4259,7 +4271,7 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("Ctrl+Delete", self._clear_focused_playlist),
                               ("Delete", self._delete_focused_track)):
             sc = QShortcut(QKeySequence(key), self)
-            sc.setContext(Qt.ApplicationShortcut)
+            sc.setContext(Qt.WindowShortcut if key in ("Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+Delete") else Qt.ApplicationShortcut)
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
             self._shortcuts.append(sc)
 
