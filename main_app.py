@@ -804,6 +804,9 @@ class BroadcastMasterBus:
         self.block_size = block_size
         self._lock = threading.Lock()
         self._sources = {}
+        self.pisador_source = None
+        self.pisador_gain = 1.0
+        self.pisador_duck = 1.0
         self._dry = {}
         self._variants = {key: {} for key in ("none", "delay", "reverb")}
         self._outputs = {}
@@ -916,13 +919,17 @@ class BroadcastMasterBus:
                 wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items()}
                 dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items()}
                 variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items()} for key, store in self._variants.items()}
+            active = self.pisador_source
+            target = self.pisador_gain if active and active.is_playing else 1.0
+            self.pisador_duck += (target - self.pisador_duck) * .35
             def mix_sources(blocks, routes=None, preview=False):
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
                 for sid, block in blocks.items():
                     if sid == "preview" and not preview:
                         continue
                     if routes is None or routes.get(sid, True):
-                        mix += block
+                        gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
+                        mix += block * gain
                 return mix
             mix = mix_sources(wet)
             if self.vst_enabled:
@@ -3548,6 +3555,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self.dtmf_detected.connect(self._dtmf_break)
         self._dtmf_events = deque()
         self._dtmf_active = False
+        self._load_pisadores()
         self._create_menu_bar()
         self._setup_system_tray()
         self._tone_input = None
@@ -3884,6 +3892,13 @@ class RadioAutomationMainWindow(QMainWindow):
         self._stop_deck(1)
 
     def _setup_global_actions(self):
+        for index, key in enumerate("1234567890"):
+            for prefix, callback in (("Ctrl+", self._select_pisador_page), ("", self._play_pisador)):
+                shortcut = QShortcut(QKeySequence(prefix + key), self)
+                shortcut.setContext(Qt.WindowShortcut)
+                shortcut.setAutoRepeat(False)
+                shortcut.activated.connect(lambda i=index, cb=callback: self._run_if_main_active_and_not_typing(lambda: cb(i)))
+                self._shortcuts.append(shortcut)
         for i in range(1, 4):
             sc_m = QShortcut(QKeySequence(f"Ctrl+Shift+{i}"), self)
             sc_m.setContext(Qt.ApplicationShortcut)
@@ -5627,6 +5642,8 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
+        menu_tools.addAction(QAction("Gestor de pisadores...", self, triggered=self._manage_pisadores))
+        menu_tools.addAction(QAction("Detener pisador", self, triggered=self._stop_pisador))
         menu_tools.addAction(QAction("Retransmisión automática...", self, triggered=self._relay_dialog))
         menu_tools.addAction(QAction("Reproducir Archivo de Rotación (.rot)...", self, triggered=self._play_rot_file))
         menu_tools.addAction(QAction("Guardar rotaciones...", self, triggered=self._save_rotation))
@@ -5650,6 +5667,140 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_help.addAction(QAction("Manual de ayuda...", self, triggered=self._show_help_manual))
         menu_help.addAction(QAction("Historial de cambios...", self, triggered=self._show_change_history))
         menu_help.addAction(QAction("Contactar por e-mail...", self, triggered=lambda: webbrowser.open("mailto:radio@serviciosderadio.com")))
+
+    def _load_pisadores(self):
+        self._pisador_path = os.path.join(DATA_DIR, "pisadores.json")
+        self._pisador_pages = [{"name": "Página " + key, "slots": [{"name": "", "path": "", "music": 30, "volume": 100} for _ in range(10)]} for key in "1234567890"]
+        self._pisador_page = 0
+        self._pisador_deck = AudioPlayerDeck("Pisador", deck_num=92)
+        try:
+            with open(self._pisador_path, encoding="utf-8") as f:
+                saved = json.load(f)
+            for i, page in enumerate(saved.get("pages", [])[:10]):
+                self._pisador_pages[i]["name"] = str(page.get("name", self._pisador_pages[i]["name"]))
+                for j, slot in enumerate(page.get("slots", [])[:10]):
+                    self._pisador_pages[i]["slots"][j] = {"name": str(slot.get("name", "")), "path": str(slot.get("path", "")), "music": max(0, min(100, int(slot.get("music", 30)))), "volume": max(0, min(100, int(slot.get("volume", 100))))}
+            self._pisador_page = max(0, min(9, int(saved.get("active", 0))))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+
+    def _save_pisadores(self):
+        with open(self._pisador_path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"pages": self._pisador_pages, "active": self._pisador_page}, f, ensure_ascii=False, indent=2)
+        os.replace(self._pisador_path + ".tmp", self._pisador_path)
+
+    def _select_pisador_page(self, index):
+        self._pisador_page = index
+        try:
+            self._save_pisadores()
+        except OSError:
+            accessibility.speak_player("No se pudo guardar la página activa", interrupt=True)
+        accessibility.speak_player(self._pisador_pages[index]["name"], interrupt=True)
+
+    def _stop_pisador(self):
+        self._pisador_deck.stop()
+        self.audio_engine.master_bus.clear_source(self._pisador_deck.source_id)
+
+    def _play_pisador(self, index):
+        slot = self._pisador_pages[self._pisador_page]["slots"][index]
+        if not os.path.isfile(slot["path"]):
+            accessibility.speak_player("Pisador no configurado o archivo no disponible", interrupt=True)
+            return
+        self._stop_pisador()
+        bus = self.audio_engine.master_bus
+        bus.pisador_gain = slot["music"] / 100
+        bus.pisador_source = self._pisador_deck
+        self._pisador_deck.play_track(slot["path"], -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+        accessibility.speak_player(slot["name"] or os.path.basename(slot["path"]), interrupt=True)
+
+    def _manage_pisadores(self):
+        pages = json.loads(json.dumps(self._pisador_pages))
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Gestor de pisadores")
+        form = QFormLayout(dlg)
+        page = QComboBox()
+        for i, p in enumerate(pages):
+            page.addItem("1234567890"[i] + " - " + p["name"])
+        page.setCurrentIndex(self._pisador_page)
+        form.addRow("Página:", page)
+        name = QLineEdit()
+        form.addRow("Nombre de la página:", name)
+        slots = QListWidget()
+        slots.setAccessibleName("Pisadores de la página")
+        form.addRow(slots)
+        def refresh():
+            i = page.currentIndex()
+            name.setText(pages[i]["name"])
+            slots.clear()
+            for j, slot in enumerate(pages[i]["slots"]):
+                slots.addItem("1234567890"[j] + " - " + (slot["name"] or os.path.basename(slot["path"]) or "Sin asignar"))
+            slots.setCurrentRow(0)
+        def rename():
+            i = page.currentIndex()
+            pages[i]["name"] = name.text().strip() or ("Página " + "1234567890"[i])
+            page.setItemText(i, "1234567890"[i] + " - " + pages[i]["name"])
+        name.textEdited.connect(lambda _: rename())
+        page.currentIndexChanged.connect(refresh)
+        def edit():
+            i, j = page.currentIndex(), slots.currentRow()
+            if j < 0:
+                return
+            slot = pages[i]["slots"][j]
+            sub = QDialog(dlg)
+            sub.setWindowTitle("Configurar pisador " + "1234567890"[j])
+            f = QFormLayout(sub)
+            label = QLineEdit(slot["name"])
+            path = QLineEdit(slot["path"])
+            browse = QPushButton("Buscar archivo de audio...")
+            def choose():
+                file, _ = QFileDialog.getOpenFileName(sub, "Archivo del pisador", "", "Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a)")
+                if file:
+                    path.setText(file)
+            browse.clicked.connect(choose)
+            music = QSpinBox()
+            music.setRange(0, 100)
+            music.setSuffix(" %")
+            music.setValue(slot["music"])
+            volume = QSpinBox()
+            volume.setRange(0, 100)
+            volume.setSuffix(" %")
+            volume.setValue(slot["volume"])
+            f.addRow("Nombre:", label)
+            f.addRow("Archivo:", path)
+            f.addRow(browse)
+            f.addRow("Volumen restante de Principal y Sintonías:", music)
+            f.addRow("Volumen del pisador:", volume)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            buttons.accepted.connect(sub.accept)
+            buttons.rejected.connect(sub.reject)
+            f.addRow(buttons)
+            if sub.exec() == QDialog.Accepted:
+                pages[i]["slots"][j] = {"name": label.text().strip(), "path": path.text().strip(), "music": music.value(), "volume": volume.value()}
+                refresh()
+                slots.setCurrentRow(j)
+        def remove():
+            i, j = page.currentIndex(), slots.currentRow()
+            if j >= 0:
+                pages[i]["slots"][j] = {"name": "", "path": "", "music": 30, "volume": 100}
+                refresh()
+                slots.setCurrentRow(j)
+        for label, cb in (("Editar pisador...", edit), ("Quitar asignación", remove)):
+            button = QPushButton(label)
+            button.clicked.connect(cb)
+            form.addRow(button)
+        slots.itemActivated.connect(lambda _: edit())
+        refresh()
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        if dlg.exec() == QDialog.Accepted:
+            self._pisador_pages = pages
+            self._pisador_page = page.currentIndex()
+            try:
+                self._save_pisadores()
+            except OSError as exc:
+                QMessageBox.warning(self, "Pisadores", str(exc))
 
     def _save_rotation(self):
         entries = self._get_playlist_items()
@@ -6036,6 +6187,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self.hide()
 
     def closeEvent(self, event):
+        self._stop_pisador()
         self._tone_timer.stop()
         self._stop_tone_detector()
         if hasattr(self, "_tray_icon"):
