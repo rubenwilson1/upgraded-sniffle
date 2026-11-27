@@ -398,7 +398,11 @@ class ServerPortInstance:
             if initial_data:
                 mount_state.broadcast(initial_data)
             while self._running:
-                data = conn.recv(4096)
+                try:
+                    data = conn.recv(4096)
+                except socket.timeout:
+                    # Una pausa temporal del codificador no equivale a una desconexión.
+                    continue
                 if not data:
                     break
                 mount_state.broadcast(data)
