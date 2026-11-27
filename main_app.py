@@ -3394,7 +3394,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._next_track_deck(1, auto_advance=True)
         elif deck_num == 2:
             self._set_deck_status(2, "Detenido")
-            if getattr(self, "_priority_queue", []) and not self.audio_engine.player_principal.is_playing:
+            if getattr(self, "_priority_queue", []) and not self.audio_engine.player_principal.is_playing and not self._event_lock and not self._pending_scheduled_events and not self._dtmf_active and not self.relay_live:
                 self._next_track_deck(1, auto_advance=True)
         elif deck_num == 3:
             self._set_deck_status(3, "Detenido")
@@ -3582,18 +3582,22 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player("Detenido - Reproductor Principal", interrupt=True)
 
     def _next_track_deck(self, deck_num, auto_advance: bool = False):
+        # No consumir la cola mientras una retransmisión impide reproducir Principal.
+        if self.relay_live or self._hidden_event_active():
+            return
         count = self.list_tracks.count()
         if count == 0 and not getattr(self, "_priority_queue", []):
             return
         curr_row = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
         queue = getattr(self, "_priority_queue", [])
         if queue:
-            path = queue.pop(0)
+            path = queue[0]
             row = next((i for i in range(count) if self.list_tracks.get_item_path(self.list_tracks.item(i)) == path), -1)
             if row < 0:
                 self.list_tracks.add_track_path(path)
                 row = self.list_tracks.count() - 1
             self.list_tracks.setCurrentRow(row)
+            queue.pop(0)
             self._play_deck(deck_num, auto_advance=auto_advance)
             return
         next_row = (curr_row + 1) % count if curr_row >= 0 else 0
@@ -4174,8 +4178,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 elif action == "Detener retransmisión":
                     self.relay.stop_stream()
                     self.relay_live = False
-                    if self.list_tracks.count() and not self.audio_engine.player_principal.is_playing:
-                        self._play_deck(1)
+                    if not self._pending_scheduled_events and not self._blocked_events and not self.audio_engine.player_principal.is_playing:
+                        if getattr(self, "_priority_queue", []):
+                            self._next_track_deck(1, auto_advance=True)
+                        elif self.list_tracks.count():
+                            self._play_deck(1)
                 else:
                     if action == "Insertar pista aleatoria":
                         if not os.path.isdir(param):
@@ -4239,7 +4246,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)
         elif "Lista Principal" in action:
-            self._play_deck(1)
+            if getattr(self, "_priority_queue", []):
+                self._next_track_deck(1, auto_advance=True)
+            else:
+                self._play_deck(1)
 
     def _check_updates(self, manual=True):
         if getattr(self, "_checking_updates", False):
@@ -4430,7 +4440,10 @@ class RadioAutomationMainWindow(QMainWindow):
             self.relay_live = False
             if state == "backup" and not self.relay.stop_event.is_set() and self.list_tracks.count() and (was_live or (not self.audio_engine.player_principal.is_playing and not self._silence_timer.isActive())):
                 accessibility.speak_player("Retransmisión no disponible, Lista Principal de respaldo", interrupt=True)
-                self._play_deck(1)
+                if getattr(self, "_priority_queue", []) and not self._event_lock and not self._pending_scheduled_events:
+                    self._next_track_deck(1, auto_advance=True)
+                else:
+                    self._play_deck(1)
             elif state == "stopped":
                 accessibility.speak_player("Retransmisión detenida", interrupt=True)
 
