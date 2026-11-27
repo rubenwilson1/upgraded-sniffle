@@ -818,12 +818,14 @@ class IntegratedServerDialog(QDialog):
         self._timer.start()
         self._refresh_status()
 
-    def _configure_tls(self):
+    def _configure_tls(self, encoder_port=None, draft=None):
         dlg = QDialog(self)
         dlg.setWindowTitle("Configuración SSL / TLS")
         form = QFormLayout(dlg)
         source = QComboBox()
         ports = sorted({int(e.port) for e in self.enc_manager.encoders if e.server_type == "Servidor Integrado"}) if self.enc_manager else []
+        if encoder_port is not None:
+            ports = [encoder_port]
         if not ports:
             QMessageBox.warning(self,"SSL / TLS","Configure primero un encoder integrado.")
             return
@@ -855,7 +857,7 @@ class IntegratedServerDialog(QDialog):
         generate = QPushButton("Generar certificado autofirmado")
         form.addRow(generate)
         def load():
-            cfg = self.mgr.tls_configs.get(source.currentText(),{})
+            cfg = draft if draft is not None else self.mgr.tls_configs.get(source.currentText(),{})
             enabled.setChecked(cfg.get("enabled",False))
             port.setValue(int(source.currentText()))
             cert.setText(cfg.get("cert",""))
@@ -902,6 +904,11 @@ class IntegratedServerDialog(QDialog):
                 if cfg["enabled"]:
                     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                     ctx.load_cert_chain(cfg["cert"],cfg["key"])
+                if draft is not None:
+                    draft.clear()
+                    draft.update(cfg)
+                    dlg.accept()
+                    return
                 srv = self.mgr._port_servers.get(int(source.currentText()))
                 if srv and srv.is_running:
                     old = self.mgr.tls_configs.get(source.currentText(),{})
