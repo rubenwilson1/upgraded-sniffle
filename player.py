@@ -158,7 +158,7 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0
     ):
         self.stop()
         if engine and engine.master_bus and send_to_broadcast:
@@ -179,6 +179,25 @@ class AudioPlayerDeck:
             try:
                 data, samplerate = sf.read(file_path, dtype='float32')
                 data = ensure_stereo_float32(data)
+                if trim_silence and len(data):
+                    # Analizar ventanas de 10 ms, conservando 30 ms de margen.
+                    window = max(1, int(samplerate * .01))
+                    threshold = 10.0 ** (float(silence_db) / 20.0)
+                    def audible(start):
+                        return np.max(np.abs(data[start:start + window])) >= threshold
+                    first = 0
+                    while first < len(data) and not audible(first):
+                        if my_token != self._play_token or self.stop_requested.is_set():
+                            return
+                        first += window
+                    if first < len(data):
+                        last = ((len(data) - 1) // window) * window
+                        while last > first and not audible(last):
+                            if my_token != self._play_token or self.stop_requested.is_set():
+                                return
+                            last -= window
+                        margin = int(samplerate * .03)
+                        data = data[max(0, first - margin):min(len(data), last + window + margin)]
 
                 target_dev = device_id if (device_id is not None and device_id >= 0) else None
 
