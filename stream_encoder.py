@@ -24,7 +24,7 @@ if getattr(sys, "frozen", False):
 else:
     _BASE_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
 
-ENCODERS_JSON_PATH = os.path.join(_BASE_DIR, "encoders_config.json")
+ENCODERS_JSON_PATH = os.path.join(os.environ.get("SRB_PROFILE_DIR", _BASE_DIR), "encoders_config.json")
 
 
 def _resolve_ffmpeg_path() -> str:
