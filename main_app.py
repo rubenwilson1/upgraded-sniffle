@@ -2020,6 +2020,13 @@ class RadioScheduler(QDialog):
         main_form.addRow(settings_button)
         d_layout.addRow(day_button)
         d_layout.addRow(time_button)
+        immediate_settings = QCheckBox("Ejecutar evento inmediatamente")
+        immediate_settings.setChecked(immediate.isChecked())
+        immediate.toggled.connect(immediate_settings.setChecked)
+        immediate_settings.toggled.connect(immediate.setChecked)
+        d_layout.addRow(immediate_settings)
+        d_layout.addRow("Acción a realizar:", combo_action)
+        d_layout.addRow("Parámetro de la acción:", h_f)
         kind = QComboBox()
         kind.addItems(["Normal", "Superpuesto"])
         kind.setCurrentText(old.get("kind", "Normal"))
@@ -2076,8 +2083,6 @@ class RadioScheduler(QDialog):
         kind.currentTextChanged.connect(refresh_kind)
         block.toggled.connect(refresh_kind)
         refresh_kind()
-        d_layout.addRow("Acción a realizar:", combo_action)
-        d_layout.addRow("Parámetro de la acción:", h_f)
         rot_position = QSpinBox()
         rot_position.setRange(0, 1000000)
         rot_position.setSpecialValueText("Continuar rotación")
@@ -2107,7 +2112,7 @@ class RadioScheduler(QDialog):
             field.setAccessibleName(label)
             d_layout.addRow(label, field)
             silence_fields[key] = field
-        dtmf_enabled = QCheckBox("Activar detector de desconexión durante la retransmisión")
+        dtmf_enabled = QCheckBox("Activar detector de tonos DTMF o MF de desconexión durante la retransmisión")
         dtmf_code = QLineEdit("*")
         dtmf_code.setAccessibleName("Secuencia DTMF de desconexión")
         dtmf_code.setMaxLength(16)
@@ -2148,9 +2153,8 @@ class RadioScheduler(QDialog):
         tone_action = QComboBox()
         tone_action.addItems(["Ejecutar todos los eventos pendientes", "Ejecutar primer evento pendiente", "Detener retransmisión", "Sin acción"])
         tone_action.setCurrentText(old.get("tone_action", "Ejecutar todos los eventos pendientes"))
-        d_layout.addRow("Acción del tono de desconexión:", tone_action)
+        d_layout.addRow("Acción al detectar tono DTMF o MF de desconexión:", tone_action)
         d_layout.addRow("Secuencia DTMF:", dtmf_code)
-        dtmf_enabled.toggled.connect(lambda checked: dtmf_code.setEnabled(checked and combo_action.currentText() == "Iniciar retransmisión"))
         def refresh_action(*args):
             action = combo_action.currentText()
             relay_action = action == "Iniciar retransmisión"
@@ -4844,7 +4848,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._execute_immediate_event(first)
                 return
             if self._event_lock:
-                self._blocked_events.extend(matching_events
+                self._blocked_events.extend(matching_events)
                 return
             if matching_events:
                 if self.relay_live and self.relay.detector is not None:
