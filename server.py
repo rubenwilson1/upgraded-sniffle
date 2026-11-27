@@ -80,6 +80,7 @@ class MountPointState:
         self.max_listeners = max(1, int(max_listeners))
         self.http_auth_enabled = bool(http_auth_enabled)
         self.http_auth_users = dict(http_auth_users or {})
+        self.title = ""
         self.source_connected = False
         self.bytes_received = 0
         self.started_at = None
@@ -404,6 +405,7 @@ class ServerPortInstance:
             conn.close()
             return
 
+        metaint = 8192 if headers.get("icy-metadata") == "1" else 0
         conn.sendall((
             "HTTP/1.0 200 OK\r\n"
             f"Content-Type: {mount_state.content_type}\r\n"
@@ -413,6 +415,7 @@ class ServerPortInstance:
             f"icy-name: {mount_state.name}\r\n"
             f"icy-genre: {mount_state.genre}\r\n"
             f"icy-br: {mount_state.bitrate}\r\n"
+            + (f"icy-metaint: {metaint}\r\n" if metaint else "") +
             "Access-Control-Allow-Origin: *\r\n\r\n"
         ).encode("utf-8", errors="ignore"))
 
@@ -421,6 +424,8 @@ class ServerPortInstance:
             return
 
         q = mount_state.add_listener()
+        remaining = metaint
+        last_title = None
         conn.settimeout(10.0)
         try:
             while self._running:
@@ -428,7 +433,24 @@ class ServerPortInstance:
                     chunk = q.get(timeout=1.0)
                 except queue.Empty:
                     continue
-                conn.sendall(chunk)
+                if not metaint:
+                    conn.sendall(chunk)
+                    continue
+                while chunk:
+                    part, chunk = chunk[:remaining], chunk[remaining:]
+                    conn.sendall(part)
+                    remaining -= len(part)
+                    if remaining == 0:
+                        title = mount_state.title
+                        if title != last_title:
+                            clean = title.replace("'", "’").replace("\\x00", "")
+                            payload = ("StreamTitle='"+clean+"';").encode("utf-8")[:4080]
+                            blocks = (len(payload)+15)//16
+                            conn.sendall(bytes([blocks])+payload.ljust(blocks*16,b"\\x00"))
+                            last_title = title
+                        else:
+                            conn.sendall(b"\\x00")
+                        remaining = metaint
         except Exception:
             pass
         finally:
@@ -444,6 +466,7 @@ class ServerPortInstance:
                 "mount": m.mount,
                 "listenurl": f"http://127.0.0.1:{self.port}{m.mount}",
                 "server_name": m.name,
+                "title": m.title,
                 "genre": m.genre,
                 "bitrate": m.bitrate,
                 "content_type": m.content_type,
@@ -601,6 +624,19 @@ class IntegratedRadioServerManager:
                 self.last_error = msg
             return ok, msg
         return True, f"Punto de montaje {mount} activo en puerto {port}"
+
+    def update_metadata(self, enc, title):
+        with self._lock:
+            binding = self._active_bindings.get(self._encoder_key(enc))
+            if not binding:
+                return
+            port, mount = binding
+            srv = self._port_servers.get(port)
+            if srv:
+                for state in srv.get_mounts():
+                    if state.mount == mount:
+                        state.title = str(title)
+                        break
 
     def stop_for_encoder(self, enc):
         key = self._encoder_key(enc)
