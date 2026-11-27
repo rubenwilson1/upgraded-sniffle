@@ -4114,6 +4114,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools = menu_bar.addMenu("&Herramientas")
         menu_tools.addAction(QAction("Retransmisión automática...", self, triggered=self._relay_dialog))
         menu_tools.addAction(QAction("Reproducir Archivo de Rotación (.rot)...", self, triggered=self._play_rot_file))
+        menu_tools.addAction(QAction("Guardar rotaciones...", self, triggered=self._save_rotation))
 
         act_dtmf = QAction("Generador de Tonos DTMF...", self, triggered=self._open_dtmf_generator)
         act_dtmf.setShortcut(QKeySequence("F4"))
@@ -4133,6 +4134,31 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_help.addAction(QAction("Manual de ayuda...", self, triggered=self._show_help_manual))
         menu_help.addAction(QAction("Historial de cambios...", self, triggered=self._show_change_history))
         menu_help.addAction(QAction("Contactar por e-mail...", self, triggered=lambda: webbrowser.open("mailto:radio@serviciosderadio.com")))
+
+    def _save_rotation(self):
+        entries = self._get_playlist_items()
+        tracks = [os.path.abspath(p) for p in entries if os.path.isfile(p) and os.path.splitext(p)[1].lower() in VALID_AUDIO_EXTENSIONS - {".rot"}]
+        if not tracks:
+            QMessageBox.warning(self, "Guardar rotaciones", "No hay pistas de audio válidas en Principal.")
+            return
+        if len(tracks) != len(entries):
+            if QMessageBox.question(self, "Guardar rotaciones", f"Se omitirán {len(entries)-len(tracks)} entradas especiales o archivos no disponibles. ¿Continuar?") != QMessageBox.Yes:
+                return
+        path, _ = QFileDialog.getSaveFileName(self, "Guardar rotaciones", "", "Archivos de rotación (*.rot)")
+        if not path:
+            return
+        if not path.lower().endswith(".rot"):
+            path += ".rot"
+            if os.path.exists(path) and QMessageBox.question(self, "Guardar rotaciones", "¿Reemplazar el archivo existente?") != QMessageBox.Yes:
+                return
+        try:
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.write("".join(p + "\n" for p in tracks))
+            os.replace(path + ".tmp", path)
+            self.audio_engine.rot_manager.rot_indices.pop(path, None)
+            accessibility.speak_player(f"Rotación guardada, {len(tracks)} pistas", interrupt=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "Guardar rotaciones", str(exc))
 
     def _playlist_confirm_replace(self):
         if tuple(self._get_playlist_items()) == self._playlist_saved:
@@ -4233,6 +4259,8 @@ Ctrl+A añade archivos; Ctrl+L añade una pista aleatoria de una carpeta. Espaci
 
 2. Listas
 Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta y nombre. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal. Auxiliar y Sintonías conservan sus listas independientes.
+
+Herramientas > Guardar rotaciones permite guardar las pistas de audio de Principal en un archivo ROT, sin cambiar la lista M3U. Las entradas especiales y archivos no disponibles se omiten previa confirmación.
 
 3. Audio
 Ctrl+O abre Configuración. Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha según tus necesidades. Ajusta sus volúmenes independientes. En Enrutamiento selecciona las entradas y efectos de cada salida.
