@@ -50,7 +50,7 @@ class Encoder:
                  user="source", password="hackme", codec="MP3", bitrate=128,
                  max_listeners=100, http_auth_enabled=False, http_auth_users=None,
                  bind_host="0.0.0.0", enc_id=None, sample_rate=44100,
-                 auto_connect=False):
+                 auto_connect=False, processed=True):
         self.id = enc_id or str(uuid.uuid4())
         self.name = name
         self.server_type = server_type
@@ -63,6 +63,7 @@ class Encoder:
         self.bitrate = int(bitrate)   # 32 a 320 kbps
         self.sample_rate = int(sample_rate)
         self.auto_connect = bool(auto_connect)
+        self.processed = bool(processed)
 
         # Opciones de Servidor Integrado y HTTP Basic Auth por encoder
         self.integrated_server_enabled = (self.server_type == "Servidor Integrado")
@@ -99,6 +100,7 @@ class Encoder:
             "bitrate": int(self.bitrate),
             "sample_rate": int(self.sample_rate),
             "auto_connect": bool(self.auto_connect),
+            "processed": self.processed,
             "integrated_server_enabled": self.integrated_server_enabled,
             "integrated_bind_host": self.integrated_bind_host,
             "integrated_port": int(self.integrated_port),
@@ -123,6 +125,7 @@ class Encoder:
             bitrate=int(data.get("bitrate", 128)),
             sample_rate=int(data.get("sample_rate", 44100)),
             auto_connect=bool(data.get("auto_connect", False)),
+            processed=bool(data.get("processed", True)),
             max_listeners=max(1, int(data.get("integrated_max_listeners", 100))),
             http_auth_enabled=bool(data.get("http_auth_enabled", False)),
             http_auth_users=data.get("http_auth_users", {}),
@@ -455,10 +458,10 @@ class EncoderManager:
                 pass
             self.save()
 
-    def send_audio(self, audio_chunk):
-        for enc in self.encoders:
+    def send_audio(self, audio_chunk, dry=None):
+        for enc in list(self.encoders):
             if enc.is_connected:
-                enc.send_audio(audio_chunk)
+                enc.send_audio(audio_chunk if enc.processed or dry is None else dry)
 
     def disconnect_all(self):
         for enc in self.encoders:
@@ -588,6 +591,9 @@ class EncoderEditDialog(QDialog):
         self.form.addRow("Códec de Audio:", self.combo_codec)
         self.form.addRow("Bitrate:", self.combo_bitrate)
         self.form.addRow(self.chk_auto_connect)
+        self.chk_processed = QCheckBox("Aplicar procesamiento DSP y VST de emisión")
+        self.chk_processed.setChecked(getattr(encoder, "processed", True))
+        self.form.addRow(self.chk_processed)
 
         layout.addLayout(self.form)
 
@@ -748,6 +754,7 @@ class EncoderEditDialog(QDialog):
         enc.codec = self.combo_codec.currentText()
         enc.bitrate = self.combo_bitrate.currentData()
         enc.auto_connect = self.chk_auto_connect.isChecked()
+        enc.processed = self.chk_processed.isChecked()
         if enc.auto_connect:
             enc._manual_disconnect = False
 
