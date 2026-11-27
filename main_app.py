@@ -3237,7 +3237,9 @@ class RadioPlaylistWidget(QListWidget):
     def _format_spoken_item(self, item: QListWidgetItem) -> str:
         if item is None:
             return "Lista Principal vacía"
-        return item.text().replace(" | ", ", ") + (", seleccionada" if item.data(Qt.UserRole + 1) else ", no seleccionada")
+        label, sep, track_type = item.text().rpartition(" | Tipo de pista: ")
+        state = ", seleccionada" if item.data(Qt.UserRole + 1) else ", no seleccionada"
+        return (label.replace(" | ", ", ") + state + ", Tipo de pista: " + track_type) if sep else item.text().replace(" | ", ", ") + state
 
     def keyboardSearch(self, search: str):
         # Evita que teclas como P, S, N, Q, R disparen búsqueda incremental en lugar de su atajo
