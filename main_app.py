@@ -1873,8 +1873,7 @@ class RadioScheduler(QDialog):
             if ev.get("disabled", False):
                 QMessageBox.information(self, "Evento desactivado", "Active el evento antes de ejecutarlo.")
                 return
-            if QMessageBox.question(self, "Ejecutar evento", "¿Ejecutar ahora " + ev["name"] + "?") == QMessageBox.Yes:
-                self.parent()._execute_immediate_event(dict(ev))
+            self.parent()._execute_immediate_event(dict(ev))
 
     def _add_event_dialog(self, index=None):
         if isinstance(index, bool):
@@ -5635,8 +5634,11 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._execute_scheduled_event(dict(ev, action="Reproducir Archivo de Audio...", param=path, name="DTMF " + sequence))
                     return
                 elif action == "Iniciar retransmisión":
-                    if not param.lower().startswith(("http://", "https://")) or (self.relay.thread and self.relay.thread.is_alive()):
+                    if not param.lower().startswith(("http://", "https://")) or not urllib.parse.urlsplit(param).netloc:
                         raise ValueError("No se pudo iniciar la retransmisión")
+                    if self.relay.thread and self.relay.thread.is_alive():
+                        self.relay.stop_stream()
+                        self.relay_live = False
                     code = ev.get("dtmf_code", "*").upper()
                     if ev.get("dtmf_enabled", False) and ev.get("tone_type", "DTMF") == "DTMF" and (not code or any(c not in "0123456789ABCD*#" for c in code)):
                         raise ValueError("Secuencia DTMF inválida")
