@@ -42,6 +42,8 @@ class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
             self.label_forms(obj)
+            if isinstance(obj, QDialog):
+                self.order_dialog(obj)
         if isinstance(obj, QCheckBox) and event.type() in (QEvent.Type.Show, QEvent.Type.FocusIn):
             self.connect_checkbox(obj)
         if isinstance(obj, QComboBox) and event.type() == QEvent.Type.FocusIn:
@@ -54,7 +56,7 @@ class AccessibleForms(QObject):
             return
         checkbox.setProperty("srbAccessibleCheckbox", True)
         def changed(*args):
-            if not checkbox.isVisible():
+            if not checkbox.isVisible() or not checkbox.hasFocus():
                 return
             state = checkbox.checkState()
             status = "marcada" if state == Qt.CheckState.Checked else "parcialmente marcada" if state == Qt.CheckState.PartiallyChecked else "desmarcada"
@@ -83,6 +85,40 @@ class AccessibleForms(QObject):
         combo.highlighted.connect(highlighted)
         combo.view().setAccessibleName((combo.accessibleName() or "Opciones") + ", lista de opciones")
 
+    def order_dialog(self, root):
+        # Mantener el orden visual de los layouts, sin incluir elementos decorativos.
+        controls = []
+        def walk(layout):
+            if layout is None:
+                return
+            for i in range(layout.count()):
+                item = layout.itemAt(i)
+                widget = item.widget()
+                if widget is None:
+                    walk(item.layout())
+                    continue
+                if isinstance(widget, QTabWidget):
+                    controls.append(widget.tabBar())
+                    for index in range(widget.count()):
+                        walk(widget.widget(index).layout())
+                elif isinstance(widget, QScrollArea):
+                    if widget.widget():
+                        walk(widget.widget().layout())
+                elif isinstance(widget, QDialogButtonBox):
+                    controls.extend(widget.buttons())
+                elif isinstance(widget, (QLineEdit,QComboBox,QSpinBox,QDoubleSpinBox,QTimeEdit,QSlider,QCheckBox,QPushButton,QListWidget,QTextEdit,QPlainTextEdit)):
+                    if widget.focusPolicy() != Qt.NoFocus:
+                        controls.append(widget)
+                elif widget.layout():
+                    walk(widget.layout())
+        walk(root.layout())
+        unique = []
+        for control in controls:
+            if control not in unique:
+                unique.append(control)
+        for first, second in zip(unique, unique[1:]):
+            QWidget.setTabOrder(first, second)
+
     def label_forms(self, root):
         types = (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QSlider, QTimeEdit, QTextEdit, QPlainTextEdit, QListWidget)
         def fields(item):
@@ -100,15 +136,21 @@ class AccessibleForms(QObject):
                     continue
                 text = label.widget().text().replace("&", "").rstrip(":")
                 controls = fields(form.itemAt(row, QFormLayout.FieldRole))
-                for control in controls:
+                for index, control in enumerate(controls):
                     group = control.parentWidget()
                     while group and not isinstance(group, QGroupBox):
                         group = group.parentWidget()
                     name = (group.title() + ", " if group else "") + text
                     if not control.accessibleName():
-                        control.setAccessibleName(name)
+                        control.setAccessibleName(name + (f", campo {index+1}" if len(controls)>1 else ""))
                 if controls:
                     label.widget().setBuddy(controls[0])
+        for group in root.findChildren(QGroupBox):
+            if group.title() and not group.accessibleName():
+                group.setAccessibleName(group.title().replace("&", ""))
+        for tabs in root.findChildren(QTabWidget):
+            if not tabs.tabBar().accessibleName():
+                tabs.tabBar().setAccessibleName("Pestañas de configuración")
         for combo in root.findChildren(QComboBox):
             self.connect_combo(combo)
         for control in root.findChildren(QCheckBox):
