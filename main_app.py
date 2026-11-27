@@ -2204,15 +2204,15 @@ class RadioScheduler(QDialog):
         connection_enabled.toggled.connect(lambda checked: (connection_code.setEnabled(checked), connection_wait.setEnabled(checked)))
         disconnect_form.addRow(dtmf_enabled)
         tone_action = QComboBox()
-        tone_action.addItems(["Ejecutar eventos pendientes", "Activar línea de entrada", "Sin acción"])
-        tone_action.setCurrentText("Sin acción" if old.get("tone_action") == "Detener retransmisión" else old.get("tone_action") if old.get("tone_action") in ("Activar línea de entrada", "Sin acción") else "Ejecutar eventos pendientes")
+        tone_action.addItems(["Ejecutar eventos pendientes", "Activar línea de entrada", "Desactivar línea de entrada", "Sin acción"])
+        tone_action.setCurrentText("Sin acción" if old.get("tone_action") == "Detener retransmisión" else old.get("tone_action") if old.get("tone_action") in ("Activar línea de entrada", "Desactivar línea de entrada", "Sin acción") else "Ejecutar eventos pendientes")
         disconnect_form.addRow("Acción al detectar tono DTMF o MF de desconexión:", tone_action)
         tone_line = QComboBox()
         for number in range(1, 4):
             tone_line.addItem(f"Línea de entrada {number}", number)
-        tone_line.setAccessibleName("Línea de entrada a activar al detectar el tono")
+        tone_line.setAccessibleName("Línea de entrada a controlar al detectar el tono")
         tone_line.setCurrentIndex(max(0, min(2, int(old.get("tone_line", 1)) - 1)))
-        disconnect_form.addRow("Línea de entrada a activar:", tone_line)
+        disconnect_form.addRow("Línea de entrada:", tone_line)
         disconnect_form.addRow("Secuencia DTMF:", dtmf_code)
         def refresh_action(*args):
             action = combo_action.currentText()
@@ -2241,7 +2241,7 @@ class RadioScheduler(QDialog):
                 field.setEnabled(relay_action and silence_enabled.isChecked())
             dtmf_enabled.setEnabled(relay_action)
             tone_action.setEnabled(relay_action and dtmf_enabled.isChecked())
-            tone_line.setEnabled(relay_action and dtmf_enabled.isChecked() and tone_action.currentText() == "Activar línea de entrada")
+            tone_line.setEnabled(relay_action and dtmf_enabled.isChecked() and tone_action.currentText() in ("Activar línea de entrada", "Desactivar línea de entrada"))
             dtmf_code.setEnabled(relay_action and dtmf_enabled.isChecked() and not mf)
             labels = {"Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
@@ -5717,12 +5717,14 @@ class RadioAutomationMainWindow(QMainWindow):
         action = getattr(self.relay, "tone_action", "Ejecutar eventos pendientes")
         if action == "Sin acción":
             return
-        if action == "Activar línea de entrada":
+        if action in ("Activar línea de entrada", "Desactivar línea de entrada"):
             line = getattr(self.relay, "tone_line", 1)
-            if not self.audio_engine.line_streams[line].is_active:
+            desired = action == "Activar línea de entrada"
+            if self.audio_engine.line_streams[line].is_active != desired:
                 self.audio_engine.toggle_line(line)
             active = self.audio_engine.line_streams[line].is_active
-            accessibility.speak_player(f"Línea de entrada {line} activada" if active else f"No se pudo activar la línea de entrada {line}", interrupt=False)
+            verb = "activar" if desired else "desactivar"
+            accessibility.speak_player(f"Línea de entrada {line} {'activada' if active else 'desactivada'}" if active == desired else f"No se pudo {verb} la línea de entrada {line}", interrupt=False)
             return
         ready = []
         for ev in list(self._pending_scheduled_events) + list(self._blocked_events):
