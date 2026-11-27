@@ -1,10 +1,9 @@
 name: Compilar Windows x64
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '.github/workflows/vst-bridge.yml'
+concurrency:
+  group: official-windows
+  cancel-in-progress: false
 jobs:
   bridges:
     runs-on: windows-latest
@@ -18,11 +17,20 @@ jobs:
             bits: 64
     steps:
       - uses: actions/checkout@v4
+      - name: Recuperar puente VST
+        id: bridge-cache
+        uses: actions/cache@v4
+        with:
+          path: bridge-output
+          key: vst-windows-${{ matrix.bits }}-${{ hashFiles('vst_host/**') }}-v1
       - name: Configurar CMake
+        if: steps.bridge-cache.outputs.cache-hit != 'true'
         run: cmake -S vst_host -B vst-build -A ${{ matrix.arch }}
       - name: Compilar
+        if: steps.bridge-cache.outputs.cache-hit != 'true'
         run: cmake --build vst-build --config Release --parallel 2
       - name: Localizar ejecutable
+        if: steps.bridge-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $file = Get-ChildItem vst-build -Recurse -Filter VSTBridge${{ matrix.bits }}.exe | Select-Object -First 1
@@ -33,6 +41,7 @@ jobs:
         with:
           name: VSTBridge${{ matrix.bits }}-experimental
           path: bridge-output/
+          retention-days: 1
           if-no-files-found: error
   build:
     needs: bridges
@@ -78,6 +87,7 @@ jobs:
         with:
           name: ServiciosRadioBroadcaster-Windows-x64
           path: dist/ServiciosRadioBroadcaster/
+          retention-days: 1
           if-no-files-found: error
       - name: Registrar versión
         shell: pwsh
@@ -93,6 +103,7 @@ jobs:
         with:
           name: ServiciosRadioBroadcaster-Setup
           path: installer-output/*.exe
+          retention-days: 1
           if-no-files-found: error
       - name: Publicar instalador
         if: github.ref == 'refs/heads/main'
