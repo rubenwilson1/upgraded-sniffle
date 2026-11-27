@@ -1,13 +1,6 @@
 name: Prueba privada VST portátil
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/vst-test-portable.yml'
-      - 'main_app.py'
-      - 'vst_chain.py'
-      - 'vst_bridge.py'
-      - 'vst_host/**'
 jobs:
   bridges:
     runs-on: windows-latest
@@ -36,6 +29,7 @@ jobs:
         with:
           name: VSTBridge${{ matrix.bits }}-experimental
           path: bridge-output/
+          retention-days: 1
           if-no-files-found: error
   portable:
     needs: bridges
@@ -77,4 +71,5 @@ jobs:
         with:
           name: SRB-VST-Prueba-Privada
           path: dist/ServiciosRadioBroadcaster/
+          retention-days: 1
           if-no-files-found: error
