@@ -4256,6 +4256,7 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("Ctrl+C", lambda: self._playlist_clipboard("copy")),
                               ("Ctrl+X", lambda: self._playlist_clipboard("cut")),
                               ("Ctrl+V", lambda: self._playlist_clipboard("paste")),
+                              ("Ctrl+Delete", self._clear_focused_playlist),
                               ("Delete", self._delete_focused_track)):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.ApplicationShortcut)
@@ -6477,7 +6478,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
 1. Reproducción
 Tab permite recorrer los controles. Selecciona una pista en Principal, Sintonías o Auxiliar. P reproduce y S detiene el reproductor enfocado. N avanza en Principal. Suprimir elimina la pista seleccionada de la lista, no del disco.
-Ctrl+A añade archivos; Ctrl+L añade una pista aleatoria de una carpeta. Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
+Ctrl+A añade archivos; Ctrl+L añade una pista aleatoria de una carpeta. Ctrl+Suprimir vacía la lista enfocada; Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
 
 2. Listas
 Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta y nombre. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal. Auxiliar y Sintonías conservan sus listas independientes.
@@ -6608,6 +6609,31 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self.list_tracks.setCurrentRow(self.list_tracks.count() - 1)
         self._refresh_playlist_schedule()
         accessibility.speak_player("Locución horaria insertada en la Lista Principal", interrupt=True)
+
+    def _clear_focused_playlist(self):
+        widget = QApplication.focusWidget()
+        if widget not in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
+            return
+        principal = widget in (self.list_tracks, self.deck_principal_list)
+        target = self.list_tracks if principal else widget
+        number = 1 if principal else 2 if widget is self.deck_sintonias_list else 3
+        name = {1: "Principal", 2: "Sintonías", 3: "Auxiliar"}[number]
+        paths = {target.item(i).data(Qt.UserRole) for i in range(target.count())}
+        target.clear()
+        if principal:
+            self.deck_principal_list.set_tracks([])
+            self._playing_row = -1
+            self._playing_start_dt = None
+            self._playing_duration_sec = 0.0
+            self._refresh_playlist_schedule()
+        else:
+            getattr(self, "_secondary_playing_rows", {}).pop(number, None)
+        if number in (1, 2):
+            other = self.deck_sintonias_list if principal else self.list_tracks
+            remaining = {other.item(i).data(Qt.UserRole) for i in range(other.count())}
+            queue = getattr(self, "_priority_queue", [])
+            queue[:] = [path for path in queue if path not in paths or path in remaining]
+        accessibility.speak_player(f"Lista {name} vaciada", interrupt=True)
 
     def _menu_clear_list(self):
         if self.deck_auxiliar_list.hasFocus():
