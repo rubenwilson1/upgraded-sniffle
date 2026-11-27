@@ -1444,7 +1444,7 @@ class RadioScheduler(QDialog):
     def __init__(self, audio_engine: MultiDeckAudioEngine, parent=None):
         super().__init__(parent)
         self.audio_engine = audio_engine
-        self.setWindowTitle("Planificador de Eventos - Radio Broadcaster")
+        self.setWindowTitle("Planificador de Eventos - Servicios Radio Broadcaster")
         self.resize(620, 460)
 
         layout = QVBoxLayout(self)
@@ -1705,7 +1705,7 @@ class RadioScheduler(QDialog):
 class AudioSettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Configuración - Radio Broadcaster")
+        self.setWindowTitle("Configuración - Servicios Radio Broadcaster")
         area = self.screen().availableGeometry()
         self.resize(min(760, area.width()-40), min(580, area.height()-80))
         self.engine = parent.audio_engine if parent else None
@@ -2715,7 +2715,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Radio Broadcaster - Automatización de Emisión Profesional v1.1")
+        self.setWindowTitle("Servicios Radio Broadcaster - Automatización de Emisión Profesional")
         self.resize(1180, 800)
         self.audio_engine = MultiDeckAudioEngine()
         self.audio_engine.signal_bridge.track_finished.connect(self._on_deck_track_finished)
