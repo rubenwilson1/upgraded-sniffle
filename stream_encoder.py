@@ -674,6 +674,10 @@ class EncoderEditDialog(QDialog):
         hb_users.addWidget(btn_del_u)
         l_int.addLayout(hb_users)
 
+        self._tls_drafts = {}
+        ssl_button = QPushButton("Configurar SSL / TLS (HTTPS)...")
+        ssl_button.clicked.connect(self._edit_tls)
+        l_int.addWidget(ssl_button)
         layout.addWidget(self.grp_integrated)
         self._refresh_http_users()
 
@@ -684,6 +688,14 @@ class EncoderEditDialog(QDialog):
 
         self.combo_server.currentTextChanged.connect(self._update_fields_visibility)
         self._update_fields_visibility(self.combo_server.currentText())
+
+    def _edit_tls(self):
+        from server import IntegratedServerDialog, integrated_server
+        port = self.spin_port.value()
+        draft = self._tls_drafts.setdefault(port, dict(integrated_server.tls_configs.get(str(port), {})))
+        dialog = IntegratedServerDialog(encoder_manager, self)
+        dialog._timer.stop()
+        dialog._configure_tls(encoder_port=port, draft=draft)
 
     def _set_row_visible(self, widget, visible: bool):
         if hasattr(self.form, "setRowVisible"):
@@ -809,6 +821,16 @@ class EncoderEditDialog(QDialog):
         try:
             from server import integrated_server
             if is_integrated:
+                cfg = self._tls_drafts.get(enc.port)
+                if cfg:
+                    srv = integrated_server._port_servers.get(enc.port)
+                    if srv and srv.is_running:
+                        if cfg.get("enabled"):
+                            srv.start_tls(cfg)
+                        else:
+                            srv.stop_tls()
+                    integrated_server.tls_configs[str(enc.port)] = cfg
+                    integrated_server.save_config()
                 integrated_server.apply_config_to_encoder(enc, {
                     "enabled": True,
                     "bind_host": getattr(enc, "integrated_bind_host", "0.0.0.0"),
