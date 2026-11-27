@@ -2017,6 +2017,9 @@ class RadioScheduler(QDialog):
         kind.addItems(["Normal", "Superpuesto"])
         kind.setCurrentText(old.get("kind", "Normal"))
         d_layout.addRow("Tipo de evento:", kind)
+        record_event = QCheckBox("Iniciar grabación al ejecutar el evento")
+        record_event.setChecked(old.get("record_event", False))
+        d_layout.addRow(record_event)
         overlay_volume = QSpinBox()
         overlay_volume.setRange(0, 100)
         overlay_volume.setValue(old.get("overlay_volume", 80))
@@ -2222,7 +2225,7 @@ class RadioScheduler(QDialog):
             event = {"time": t, "name": n, "action": act, "param": p}
             event["category"] = category.currentText().strip() or "General"
             event.update(days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
-                         kind=kind.currentText(), immediate=immediate.isChecked(), overlay_volume=overlay_volume.value(),
+                         kind=kind.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=bypass_lock.isChecked())
             if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
@@ -4933,12 +4936,18 @@ class RadioAutomationMainWindow(QMainWindow):
         if ev.get("disabled", False):
             return
         if ev.get("kind") == "Superpuesto":
+            self._start_event_recording(ev)
             self._play_overlay_event(ev)
             return
         if self._event_lock:
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             return
+        self._start_event_recording(ev)
         self._execute_event_action(ev)
+
+    def _start_event_recording(self, ev):
+        if ev.get("record_event", False) and not self.audio_engine.recorder.is_recording:
+            self._toggle_recording()
 
     def _protect_event(self, ev, owner):
         if ev.get("block"):
