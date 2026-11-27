@@ -1841,12 +1841,11 @@ class RadioScheduler(QDialog):
             "Emitir secuencia DTMF",
             "Iniciar retransmisión",
             "Detener retransmisión",
-            "Insertar pista aleatoria",
-            "Insertar rotación (.rot)",
-            "Reproducir rotación (.rot)"
+            "Insertar pista aleatoria"
         ])
 
-        combo_action.setCurrentText(old.get("action", combo_action.currentText()))
+        legacy_action = old.get("action", "")
+        combo_action.setCurrentText("Reproducir Archivo de Audio..." if legacy_action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)") else old.get("action", combo_action.currentText()))
         txt_file = QLineEdit(old.get("param", ""))
         btn_browse = QPushButton("Examinar...")
 
@@ -1855,7 +1854,7 @@ class RadioScheduler(QDialog):
             if action == "Insertar pista aleatoria":
                 f = QFileDialog.getExistingDirectory(diag, "Carpeta musical")
             else:
-                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Rotaciones (*.rot)" if action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)") else "Audio (*.mp3 *.wav *.ogg *.flac *.rot)")
+                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Audio, rotaciones y listas (*.mp3 *.wav *.ogg *.flac *.rot *.m3u *.m3u8)")
             if f:
                 txt_file.setText(f)
         btn_browse.clicked.connect(_browse)
@@ -2077,11 +2076,12 @@ class RadioScheduler(QDialog):
         rot_mode.setCurrentText(old.get("rot_mode", "En orden"))
         d_layout.addRow("Selección de rotación:", rot_mode)
         def refresh_rot_position(*args):
-            active = combo_action.currentText() in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)")
+            active = combo_action.currentText().startswith("Reproducir Archivo") and txt_file.text().strip().lower().endswith(".rot")
             rot_mode.setEnabled(active)
             rot_position.setEnabled(active and rot_mode.currentText() == "En orden")
         rot_mode.currentTextChanged.connect(refresh_rot_position)
         combo_action.currentTextChanged.connect(refresh_rot_position)
+        txt_file.textChanged.connect(refresh_rot_position)
         refresh_rot_position()
         dtmf_enabled = QCheckBox("Activar detector de desconexión durante la retransmisión")
         dtmf_code = QLineEdit("*")
@@ -2176,9 +2176,9 @@ class RadioScheduler(QDialog):
                     valid = valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
             elif action == "Insertar pista aleatoria":
                 valid = os.path.isdir(p)
-            elif action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)"):
-                valid = os.path.isfile(p) and p.lower().endswith(".rot")
-                if valid and rot_mode.currentText() == "En orden" and rot_position.value():
+            elif action.startswith("Reproducir Archivo"):
+                valid = os.path.isfile(p)
+                if valid and p.lower().endswith(".rot") and rot_mode.currentText() == "En orden" and rot_position.value():
                     try:
                         with open(p, encoding="utf-8") as f:
                             count = sum(1 for line in f if line.strip() and not line.strip().startswith("#"))
@@ -2189,6 +2189,9 @@ class RadioScheduler(QDialog):
                 QMessageBox.warning(diag, "Días", "Seleccione al menos un día.")
                 return
             playable = action.startswith("Reproducir Archivo") or action in ("Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")
+            if kind.currentText() == "Superpuesto" and p.lower().endswith((".m3u", ".m3u8")):
+                QMessageBox.warning(diag, "Superpuesto", "Las listas M3U requieren un evento normal.")
+                return
             if kind.currentText() == "Superpuesto" and not playable:
                 QMessageBox.warning(diag, "Superpuesto", "Seleccione una acción de audio que no interrumpa Principal.")
                 return
@@ -2214,7 +2217,7 @@ class RadioScheduler(QDialog):
                          kind=kind.currentText(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=bypass_lock.isChecked())
-            if act in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)"):
+            if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
                 event["rot_position"] = rot_position.value() if rot_mode.currentText() == "En orden" else 0
                 event["rot_mode"] = rot_mode.currentText()
             if act == "Iniciar retransmisión":
@@ -4028,6 +4031,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if deck_num in (1, 5):
             if deck_num != self.audio_engine.player_principal.deck_num:
                 return
+            if self._hidden_event_playback and getattr(self, "_event_m3u_remaining", None):
+                if self._continue_event_m3u():
+                    return
+            self._event_m3u_remaining = deque()
             self._hidden_event_playback = None
             if self._check_event_lock():
                 return
@@ -4278,7 +4285,7 @@ class RadioAutomationMainWindow(QMainWindow):
         active = set() if active is None else active
         result = []
         for path in files:
-            if not path.lower().endswith(".m3u"):
+            if not path.lower().endswith((".m3u", ".m3u8")):
                 result.append(path)
                 continue
             key = os.path.normcase(os.path.abspath(path))
@@ -4322,7 +4329,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return False
 
     def _load_sintonias_file(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.m3u)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.m3u *.m3u8)")
         self._sintonias_m3u = any(f.lower().endswith(".m3u") for f in files) if files else getattr(self,"_sintonias_m3u",False)
         files = self._expand_m3u_files(files)
         if files:
@@ -4872,6 +4879,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     wav.writeframes((np.clip(np.concatenate(parts), -1, 1)*32767).astype("<i2").tobytes())
             elif not (action.startswith("Reproducir Archivo") or action == "Reproducir rotación (.rot)"):
                 raise ValueError("Acción no compatible con superposición")
+            if param.lower().endswith((".m3u", ".m3u8")):
+                raise ValueError("Las listas M3U requieren un evento normal")
             path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
             if error or not path or not os.path.isfile(path):
                 raise ValueError(error or "Archivo no disponible")
@@ -4922,6 +4931,20 @@ class RadioAutomationMainWindow(QMainWindow):
             self._event_lock = (owner, None if owner == "relay" else owner._play_token,
                                 time.monotonic() + minutes * 60 if minutes else None)
             accessibility.speak_player("Bloqueo de eventos activado", interrupt=False)
+
+    def _continue_event_m3u(self):
+        while self._event_m3u_remaining:
+            raw = self._event_m3u_remaining.popleft()
+            path, _, error = self._resolve_playable_path(raw)
+            if error or not path or not os.path.isfile(path):
+                continue
+            deck = self.audio_engine.player_principal
+            deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+            self._mark_hidden_event()
+            if self._event_lock and self._event_lock[0] is deck:
+                self._event_lock = (deck, deck._play_token, self._event_lock[2])
+            return True
+        return False
 
     def _execute_event_action(self, ev):
         action = ev.get("action", "")
@@ -5001,7 +5024,18 @@ class RadioAutomationMainWindow(QMainWindow):
             return
 
         if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:
-            resolved_path, is_random, err_msg = self._resolve_playable_path(param)
+            self._event_m3u_remaining = deque()
+            if param.lower().endswith((".m3u", ".m3u8")):
+                entries = self._expand_m3u_files([param])
+                while entries:
+                    resolved_path, is_random, err_msg = self._resolve_playable_path(entries.pop(0))
+                    if not err_msg and resolved_path and os.path.isfile(resolved_path):
+                        self._event_m3u_remaining = deque(entries)
+                        break
+                else:
+                    resolved_path, is_random, err_msg = None, False, "Lista vacía o inaccesible"
+            else:
+                resolved_path, is_random, err_msg = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
             if not err_msg and resolved_path and os.path.exists(resolved_path):
                 if self.audio_engine.player_sintonias.is_playing:
                     self.audio_engine.player_sintonias.stop()
@@ -5666,7 +5700,7 @@ En Configuración, Encoders, crea o edita una conexión y establece servidor, pu
 Configura el DSP general y los efectos de entrada. En VST añade plugins compatibles y activa el procesamiento. Selecciona VST por salida en Enrutamiento. Evita ganancias excesivas que produzcan saturación.
 
 6. Automatización
-F2 abre el planificador. Añade eventos con hora, acción y categoría; selecciona Reproducir rotación para emitir la siguiente pista de un archivo ROT; edita o ejecuta manualmente un evento seleccionado. F3 alterna la pausa del planificador. H reproduce una locución horaria en segundo plano.
+F2 abre el planificador. Añade eventos con hora, acción y categoría; selecciona Reproducir Archivo de Audio para emitir audio, ROT o listas M3U; edita o ejecuta manualmente un evento seleccionado. F3 alterna la pausa del planificador. H reproduce una locución horaria en segundo plano.
 Herramientas > Retransmisión automática permite introducir una URL y conectar o detener. Los eventos de retransmisión admiten detección de tonos DTMF o MF. F4 abre el generador DTMF.
 
 7. Ayuda
@@ -5793,7 +5827,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return
         files, _ = QFileDialog.getOpenFileNames(
             self, "Añadir Archivos de Audio a la Lista Principal", "",
-            "Archivos de Audio (*.mp3 *.wav *.aac *.flac *.ogg *.rot *.m3u);;Todos los archivos (*.*)"
+            "Archivos de Audio (*.mp3 *.wav *.aac *.flac *.ogg *.rot *.m3u *.m3u8);;Todos los archivos (*.*)"
         )
         files = self._expand_m3u_files(files)
         if files:
