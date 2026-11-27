@@ -5244,6 +5244,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 if ev.get("kind") == "Superpuesto":
                     self._execute_scheduled_event(ev)
                     matching_events.remove(ev)
+            if time_ann_started:
+                self._pending_scheduled_events.extend(matching_events)
+                return
             immediate_events = [ev for ev in matching_events if ev.get("immediate")]
             if immediate_events:
                 first = immediate_events[0]
