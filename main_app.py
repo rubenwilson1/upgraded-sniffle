@@ -1780,7 +1780,7 @@ class RadioScheduler(QDialog):
                 QMessageBox.information(self, "Evento desactivado", "Active el evento antes de ejecutarlo.")
                 return
             if QMessageBox.question(self, "Ejecutar evento", "¿Ejecutar ahora " + ev["name"] + "?") == QMessageBox.Yes:
-                self.parent()._execute_scheduled_event(dict(ev))
+                self.parent()._execute_immediate_event(dict(ev))
 
     def _add_event_dialog(self, index=None):
         if isinstance(index, bool):
@@ -1882,15 +1882,15 @@ class RadioScheduler(QDialog):
                 selected_days[:] = [i for i,c in enumerate(checks) if c.isChecked()]
                 refresh_schedule_buttons()
         def edit_times():
-            child = QDialog(diag)
+            child = QDialog(settings_dialog)
             child.setWindowTitle("Seleccionar horas de ejecución")
             child.resize(460, 420)
             layout = QVBoxLayout(child)
             form = QFormLayout()
             minute = QLineEdit("00")
             second = QLineEdit("00")
-            for label, field in (("Minutos (00 a 59)", minute), ("Segundos (00 a 59)", second)):
-                field.setMaxLength(2)
+            for label, field in (("Minutos (uno o dos, separados por coma)", minute), ("Segundos (00 a 59)", second)):
+                field.setMaxLength(5 if field is minute else 2)
                 field.setAccessibleName(label)
                 form.addRow(label, field)
             layout.addLayout(form)
@@ -1902,21 +1902,24 @@ class RadioScheduler(QDialog):
             checks = []
             summary = QLabel()
             def suffix():
-                values = (minute.text(), second.text())
-                if all(v.isascii() and v.isdigit() and 0 <= int(v) <= 59 for v in values):
-                    return f"{int(values[0]):02d}:{int(values[1]):02d}"
+                values = [v.strip() for v in minute.text().split(",")]
+                sec = second.text().strip()
+                if 1 <= len(values) <= 2 and all(v.isascii() and v.isdigit() and 0 <= int(v) <= 59 for v in values + [sec]):
+                    return tuple(f"{m:02d}:{int(sec):02d}" for m in sorted(set(map(int, values))))
                 return None
+            def update_summary():
+                summary.setText(f"{len({v[:2] for v in chosen})} horas seleccionadas, {len(chosen)} horarios")
             def refresh(*args):
                 value = suffix()
                 for h, check in enumerate(checks):
                     check.blockSignals(True)
                     check.setEnabled(value is not None)
-                    label = f"{h:02d}:{value}" if value else f"{h:02d}"
+                    label = f"{h:02d}" + (" — " + ", ".join(value) if value else "")
                     check.setText(label)
                     check.setAccessibleName(label)
-                    check.setChecked(value is not None and label in chosen)
+                    check.setChecked(value is not None and all(f"{h:02d}:{v}" in chosen for v in value))
                     check.blockSignals(False)
-                summary.setText(", ".join(sorted(chosen)) or "Ningún horario seleccionado")
+                update_summary()
             for h in range(24):
                 check = QCheckBox()
                 checks.append(check)
@@ -1925,11 +1928,11 @@ class RadioScheduler(QDialog):
                     value = suffix()
                     if value is None:
                         return
-                    key = f"{hour:02d}:{value}"
+                    keys = {f"{hour:02d}:{v}" for v in value}
                     if checked:
-                        chosen.add(key)
+                        chosen.update(keys)
                     else:
-                        chosen.discard(key)
+                        chosen.difference_update(keys)
                     summary.setText(", ".join(sorted(chosen)) or "Ningún horario seleccionado")
                 check.toggled.connect(change)
             scroll.setWidget(page)
@@ -1938,7 +1941,7 @@ class RadioScheduler(QDialog):
             summary.setAccessibleName("Horarios seleccionados")
             layout.addWidget(summary)
             if selected_times:
-                minute.setText(selected_times[0][3:5])
+                minute.setText(",".join(sorted({v[3:5] for v in selected_times if v[6:8] == selected_times[0][6:8]})[:2]))
                 second.setText(selected_times[0][6:8])
             def select_all_hours(checked=False):
                 value = suffix()
@@ -1946,9 +1949,9 @@ class RadioScheduler(QDialog):
                     QMessageBox.warning(child, "Horas", "Introduzca minutos y segundos válidos.")
                     return
                 chosen.clear()
-                chosen.update(f"{h:02d}:{value}" for h in range(24))
+                chosen.update(f"{h:02d}:{v}" for h in range(24) for v in value)
                 refresh()
-                accessibility.speak_player("Todas las horas marcadas para " + value, interrupt=True)
+                accessibility.speak_player("24 horas marcadas", interrupt=True)
             def deselect_all_hours(checked=False):
                 value = suffix()
                 if value is None:
@@ -1956,7 +1959,7 @@ class RadioScheduler(QDialog):
                     return
                 chosen.clear()
                 refresh()
-                accessibility.speak_player("Todas las horas desmarcadas para " + value, interrupt=True)
+                accessibility.speak_player("Todas las horas desmarcadas", interrupt=True)
             select_all = QPushButton("Marcar todas las horas")
             deselect_all = QPushButton("Desmarcar todas las horas")
             select_all.clicked.connect(select_all_hours)
@@ -4872,6 +4875,17 @@ class RadioAutomationMainWindow(QMainWindow):
     def _mark_hidden_event(self):
         deck = self.audio_engine.player_principal
         self._hidden_event_playback = (deck, deck._play_token)
+
+    def _execute_immediate_event(self, ev):
+        if ev.get("disabled", False):
+            return
+        if ev.get("kind") != "Superpuesto":
+            self._event_lock = None
+            if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
+                self._dtmf_active = True
+                self.relay.local_break.set()
+                self.audio_engine.master_bus.clear_source("relay")
+        self._execute_scheduled_event(ev)
 
     def _execute_scheduled_event(self, ev):
         if ev.get("disabled", False):
