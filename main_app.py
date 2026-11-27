@@ -1068,6 +1068,7 @@ class MultiDeckAudioEngine:
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
         self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6)
+        self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_enabled = True
         self.scheduled_events = []
@@ -1308,6 +1309,7 @@ class ConfigManager:
             "time_announcement": {
                 "folder": audio_engine.time_announcement_folder,
                 "toks": audio_engine.toks_settings,
+                "fades": audio_engine.time_fades,
                 "enabled": audio_engine.time_announcement_enabled,
             },
             "scheduler": {
@@ -1430,6 +1432,7 @@ class ConfigManager:
         audio_engine.intro_settings.update(data.get("autointros", {}))
         ta = data.get("time_announcement", {})
         audio_engine.toks_settings.update(ta.get("toks", {}))
+        audio_engine.time_fades.update(ta.get("fades", {}))
         audio_engine.time_announcement_folder = ta.get("folder", "")
         audio_engine.time_announcement_enabled = bool(ta.get("enabled", True))
 
@@ -2383,6 +2386,19 @@ class AudioSettingsDialog(QDialog):
 
         l_time_ann.addRow(QLabel("Carpeta de Locuciones (hXXmYY.mp3):"), hb_time_dir)
         l_time_ann.addRow(self.chk_time_ann_enabled)
+        self.time_fade_enabled = QCheckBox("Activar fundidos de locución horaria")
+        self.time_fade_enabled.setChecked(parent.audio_engine.time_fades["enabled"])
+        l_time_ann.addRow(self.time_fade_enabled)
+        self.time_fade_fields = {}
+        for key, label in (("in", "Entrada de locución (segundos)"), ("out", "Salida de locución (segundos)"), ("overlap", "Solapamiento de locución (segundos)")):
+            field = QDoubleSpinBox()
+            field.setRange(0, 30)
+            field.setValue(parent.audio_engine.time_fades[key])
+            field.setAccessibleName(label)
+            field.setEnabled(self.time_fade_enabled.isChecked())
+            self.time_fade_enabled.toggled.connect(field.setEnabled)
+            self.time_fade_fields[key] = field
+            l_time_ann.addRow(label, field)
         toks = parent.audio_engine.toks_settings
         self.toks_half = QCheckBox("Emitir toks a los 29:55")
         self.toks_half.setChecked(toks["half"])
@@ -2823,6 +2839,7 @@ class AudioSettingsDialog(QDialog):
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.value()
         audio_engine.time_announcement_folder = self.txt_time_ann_dir.text().strip()
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
+        audio_engine.time_fades = {"enabled": self.time_fade_enabled.isChecked(), **{key: field.value() for key, field in self.time_fade_fields.items()}}
         audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value()}
 
         ConfigManager.save(audio_engine, playlist_items=playlist_items)
@@ -3907,13 +3924,17 @@ class RadioAutomationMainWindow(QMainWindow):
             else:
                 accessibility.speak_player("El archivo de rotación está vacío o no contiene rutas válidas", interrupt=True)
 
+    def _time_fade_args(self):
+        f = self.audio_engine.time_fades
+        return {"fade_in": f["in"] if f["enabled"] else 0, "fade_out": f["out"] if f["enabled"] else 0, "overlap": f["overlap"] if f["enabled"] else 0}
+
     def _play_hour_background(self):
         now = datetime.datetime.now()
         path = os.path.join(self.audio_engine.time_announcement_folder, f"h{now.hour:02d}m{now.minute:02d}.mp3")
         if not os.path.isfile(path):
             accessibility.speak_player("Locución horaria no encontrada", interrupt=True)
             return
-        self.audio_engine.player_hora.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+        self.audio_engine.player_hora.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, **self._time_fade_args())
 
     def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False, hidden=False):
         now = datetime.datetime.now()
@@ -3940,6 +3961,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 filepath, -2, audio_config.principal_volume,
                 engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True, config=audio_config,
+                **self._time_fade_args(),
             )
             if hidden:
                 self._mark_hidden_event()
@@ -4074,7 +4096,7 @@ class RadioAutomationMainWindow(QMainWindow):
         toks = self.audio_engine.toks_settings
         if now.second == 55 and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
             if os.path.isfile(toks["file"]):
-                self.audio_engine.player_toks.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+                self.audio_engine.player_toks.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=0, fade_out=0, overlap=0)
         new_minute = current_hm != self._last_clock_minute
         self._last_clock_minute = current_hm
 
