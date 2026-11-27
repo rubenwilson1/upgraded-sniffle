@@ -5233,6 +5233,9 @@ class RadioAutomationMainWindow(QMainWindow):
         time_ann_started = False
         if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not any(rule.get('enabled', True) and now.weekday() in rule.get('days', []) and now.hour in rule.get('hours', []) for rule in self.audio_engine.automatic_time_exclusions) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             time_ann_started = self._play_time_announcement_action(hidden=True)
+            if time_ann_started:
+                deck = self.audio_engine.player_principal
+                self._automatic_time_playback = (deck, deck._play_token)
 
         if not self.audio_engine.scheduler_paused:
             matching_events = [
@@ -5244,7 +5247,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 if ev.get("kind") == "Superpuesto":
                     self._execute_scheduled_event(ev)
                     matching_events.remove(ev)
-            if time_ann_started:
+            active_time = getattr(self, "_automatic_time_playback", None)
+            if active_time is not None:
+                deck, token = active_time
+                if not deck.is_playing or deck._play_token != token:
+                    self._automatic_time_playback = None
+                    active_time = None
+            if time_ann_started or active_time is not None:
                 self._pending_scheduled_events.extend(matching_events)
                 return
             immediate_events = [ev for ev in matching_events if ev.get("immediate")]
