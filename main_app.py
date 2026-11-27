@@ -2929,7 +2929,7 @@ class AudioSettingsDialog(QDialog):
         self._live_volume_restore = []
         def bind_volume(slider, apply):
             initial = slider.value()
-            self._live_volume_restore.append((apply, initial))
+            self._live_volume_restore.append((apply, initial, slider))
             slider.setTracking(True)
             slider.valueChanged.connect(apply)
         for name, slider in self.output_volume_sliders.items():
@@ -2965,8 +2965,9 @@ class AudioSettingsDialog(QDialog):
         dialog_layout.addWidget(buttons)
 
     def _restore_live_volumes(self):
-        for apply, initial in self._live_volume_restore:
-            apply(initial)
+        for apply, initial, slider in self._live_volume_restore:
+            if slider.value() != initial:
+                apply(initial)
 
     def _build_vst_tab(self):
         tabs = QTabWidget()
@@ -3357,7 +3358,8 @@ class AudioSettingsDialog(QDialog):
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
-        if sys.platform == "win32" and PROFILE_NAME is None:
+        if (sys.platform == "win32" and PROFILE_NAME is None
+                and self.system_autostart.isChecked() != audio_engine.system_settings.get("autostart", False)):
             try:
                 import winreg
                 with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as key:
@@ -6319,6 +6321,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 # 16. PUNTO DE ENTRADA PRINCIPAL
 # -------------------------------------------------------------
 if __name__ == "__main__":
+    # Reducir la espera de los hilos Python de audio durante trabajo de interfaz.
+    sys.setswitchinterval(0.002)
     app = QApplication(sys.argv)
     profile_lock = QLockFile(os.path.join(DATA_DIR, "instance.lock"))
     if not profile_lock.tryLock(0):
