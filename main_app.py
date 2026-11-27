@@ -209,6 +209,7 @@ class AudioDevicesConfig:
         self.output_routes = {name: {f'{kind}_{i}': True for kind in ('mic', 'line') for i in range(1, 4)} for name in ('principal', 'master2', 'monitor', 'monitor2')}
         self.output_processed = {name: True for name in self.output_routes}
         self.output_volumes = {name: 100 for name in (*self.output_routes, "preview")}
+        self.mute_on_mic = {"principal": False, "master2": False}
         self.output_effects = {name: {"delay": True, "reverb": True, "vst": False} for name in self.output_routes}
 
 
@@ -779,6 +780,7 @@ class BroadcastMasterBus:
             if self.vst_enabled:
                 mix = self.vst_chain.process(mix)
             mix = np.clip(mix, -1, 1)
+            mic_open = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, 4))
             for name in audio_config.output_routes:
                 effects = audio_config.output_effects[name]
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
@@ -787,7 +789,8 @@ class BroadcastMasterBus:
                     output = mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor"))
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = np.clip(self.vst_outputs[name].process(output), -1, 1)
-                    self._output(name, np.clip(output * (audio_config.output_volumes[name] / 100.0), -1, 1))
+                    gain = 0.0 if mic_open and audio_config.mute_on_mic.get(name, False) else audio_config.output_volumes[name] / 100.0
+                    self._output(name, np.clip(output * gain, -1, 1))
                 except Exception as exc:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
@@ -1227,6 +1230,7 @@ class ConfigManager:
                 "output_routes": audio_config.output_routes,
                 "output_processed": audio_config.output_processed,
                 "output_volumes": audio_config.output_volumes,
+                "mute_on_mic": audio_config.mute_on_mic,
                 "output_effects": audio_config.output_effects,
                 **{name + "_enabled": getattr(audio_config, name + "_enabled") for name in ("principal", "monitor", "master2", "monitor2")},
                 "principal_volume": audio_config.principal_volume,
@@ -1355,6 +1359,8 @@ class ConfigManager:
         audio_config.master2_device_id = audio.get("master2_device_id", -2)
         audio_config.monitor2_device_id = audio.get("monitor2_device_id", -2)
         audio_config.preview_device_id = audio.get("preview_device_id", -2)
+        for name in audio_config.mute_on_mic:
+            audio_config.mute_on_mic[name] = bool(audio.get("mute_on_mic", {}).get(name, False))
         for name in audio_config.output_volumes:
             audio_config.output_volumes[name] = max(0, min(100, int(audio.get("output_volumes", {}).get(name, 100))))
         audio_config.preview_enabled = bool(audio.get("preview_enabled", False))
@@ -2054,6 +2060,7 @@ class AudioSettingsDialog(QDialog):
             combo.setCurrentIndex(max(0, combo.findData(getattr(audio_config, attr))))
             setattr(self, "combo_" + attr, combo)
         self.output_volume_sliders = {}
+        self.mute_on_mic_checks = {}
         for name, label, combo in (
             ("principal", "Master 1", self.combo_principal),
             ("master2", "Master 2", self.combo_master2_device_id),
@@ -2075,6 +2082,12 @@ class AudioSettingsDialog(QDialog):
             slider.setAccessibleName("Volumen de " + label + " en porcentaje")
             self.output_volume_sliders[name] = slider
             form.addRow("Volumen (%):", slider)
+            if name in audio_config.mute_on_mic:
+                mute = QCheckBox("Silenciar al abrir el micrófono")
+                mute.setAccessibleName(label + ": Silenciar al abrir el micrófono")
+                mute.setChecked(audio_config.mute_on_mic[name])
+                self.mute_on_mic_checks[name] = mute
+                form.addRow(mute)
             l_out.addRow(group)
         l_out.addRow(QLabel("<hr><b>Niveles de Reproductores:</b>"))
         l_out.addRow("Volumen Emisión Principal (%):", self.slider_vol_principal)
@@ -2838,6 +2851,7 @@ class AudioSettingsDialog(QDialog):
         audio_config.preview_device_id = self.preview_device.currentData()
         for name, slider in self.output_volume_sliders.items():
             audio_config.output_volumes[name] = slider.value()
+        audio_config.mute_on_mic = {name: check.isChecked() for name, check in self.mute_on_mic_checks.items()}
         audio_config.preview_enabled = self.preview_enabled.isChecked()
         audio_config.principal_volume = self.slider_vol_principal.value()
         audio_config.sintonias_volume = self.slider_vol_sintonias.value()
