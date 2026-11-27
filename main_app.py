@@ -11,6 +11,7 @@ import wave
 import uuid
 import random
 import urllib.request
+import urllib.error
 import webbrowser
 import hashlib
 import tempfile
@@ -5281,6 +5282,11 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if getattr(self, "_checking_updates", False) or getattr(self, "_downloading_update", False) or getattr(self, "_update_prompt_open", False):
             return
+        if time.time() < getattr(self, "_update_retry_at", 0):
+            if manual:
+                minutes = max(1, int((self._update_retry_at - time.time() + 59) // 60))
+                QMessageBox.information(self, "Actualizaciones", f"Límite de GitHub alcanzado. Próxima consulta en aproximadamente {minutes} minutos.")
+            return
         self._checking_updates = True
         development = self.audio_engine.system_settings.get("development_updates", False)
         def worker():
@@ -5288,9 +5294,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 path = os.path.join(BASE_DIR, "version.txt")
                 with open(path, encoding="utf-8") as f:
                     current = f.read().strip()
-                req = urllib.request.Request("https://api.github.com/repos/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/latest", headers={"User-Agent": "ServiciosRadioBroadcaster", "Accept": "application/vnd.github+json"})
+                endpoint = "releases?per_page=100" if development else "releases/latest"
+                req = urllib.request.Request("https://api.github.com/repos/rubenwilson1/ServiciosRadioBroadcaster-Updates/" + endpoint, headers={"User-Agent": "ServiciosRadioBroadcaster", "Accept": "application/vnd.github+json"})
                 with urllib.request.urlopen(req, timeout=12) as response:
-                    release = json.load(response)
+                    payload = json.load(response)
+                    if response.headers.get("X-RateLimit-Remaining") == "0":
+                        self._update_retry_at = float(response.headers.get("X-RateLimit-Reset", time.time() + 3600)) + 5
+                release = payload
                 def version_key(value):
                     import re
                     match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(-dev)?", value)
@@ -5298,14 +5308,23 @@ class RadioAutomationMainWindow(QMainWindow):
                         return (-1, -1, -1, -1)
                     return tuple(int(match.group(i)) for i in (1,2,3)) + (0 if match.group(4) else 1,)
                 if development:
-                    req = urllib.request.Request("https://api.github.com/repos/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases?per_page=100", headers={"User-Agent": "ServiciosRadioBroadcaster", "Accept": "application/vnd.github+json"})
-                    with urllib.request.urlopen(req, timeout=12) as response:
-                        releases = json.load(response)
-                    candidates = [release] + [x for x in releases if x.get("prerelease") and not x.get("draft") and x.get("tag_name","").endswith("-dev") and version_key(x["tag_name"])[0] >= 0]
+                    candidates = [x for x in payload if not x.get("draft") and (not x.get("prerelease") or x.get("tag_name", "").endswith("-dev")) and version_key(x.get("tag_name", ""))[0] >= 0]
+                    if not candidates:
+                        raise ValueError("No hay versiones disponibles")
                     release = max(candidates, key=lambda x: version_key(x["tag_name"]))
                 latest = release["tag_name"].lstrip("v")
                 newer = version_key(latest) > version_key(current) or (not development and current.endswith("-dev") and not latest.endswith("-dev"))
                 self.update_result.emit((manual, newer, latest, None, release.get("assets", [])))
+            except urllib.error.HTTPError as exc:
+                if exc.code == 429 or (exc.code == 403 and (exc.headers.get("X-RateLimit-Remaining") == "0" or exc.headers.get("Retry-After"))):
+                    now = time.time()
+                    try:
+                        self._update_retry_at = max(now + 60, float(exc.headers.get("X-RateLimit-Reset", now + 3600)), now + float(exc.headers.get("Retry-After", "0"))) + 5
+                    except ValueError:
+                        self._update_retry_at = now + 3600
+                    self.update_result.emit((manual, False, "", "Límite de consultas de GitHub alcanzado. Se reanudará automáticamente cuando se restablezca.", []))
+                else:
+                    self.update_result.emit((manual, False, "", str(exc), []))
             except Exception as exc:
                 self.update_result.emit((manual, False, "", str(exc), []))
         threading.Thread(target=worker, daemon=True).start()
