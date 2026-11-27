@@ -192,6 +192,7 @@ class AudioDevicesConfig:
             setattr(self, name + '_enabled', False)
         self.output_routes = {name: {f'{kind}_{i}': True for kind in ('mic', 'line') for i in range(1, 4)} for name in ('principal', 'master2', 'monitor', 'monitor2')}
         self.output_processed = {name: True for name in self.output_routes}
+        self.output_volumes = {name: 100 for name in (*self.output_routes, "preview")}
         self.output_effects = {name: {"delay": True, "reverb": True, "vst": False} for name in self.output_routes}
 
 
@@ -573,7 +574,7 @@ class DTMFGeneratorDialog(QDialog):
         def play(device):
             try:
                 with sd.OutputStream(device=device, samplerate=self.dtmf.sample_rate, channels=1, dtype="float32") as stream:
-                    stream.write(audio[:, np.newaxis])
+                    stream.write(audio[:, np.newaxis] * (audio_config.output_volumes["preview"] / 100.0))
             except Exception as exc:
                 print(f"Error de preescucha DTMF: {exc}")
         for device in devices:
@@ -774,7 +775,7 @@ class BroadcastMasterBus:
                     output = mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor"))
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = np.clip(self.vst_outputs[name].process(output), -1, 1)
-                    self._output(name, np.clip(output, -1, 1))
+                    self._output(name, np.clip(output * (audio_config.output_volumes[name] / 100.0), -1, 1))
                 except Exception as exc:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
@@ -783,7 +784,7 @@ class BroadcastMasterBus:
                 except Exception as exc:
                     print(exc)
             try:
-                encoder_manager.send_audio(mix)
+                encoder_manager.send_audio(mix, dry=np.clip(mix_sources(dry), -1, 1))
             except Exception as exc:
                 print(exc)
 
@@ -1225,6 +1226,7 @@ class ConfigManager:
                 "preview_enabled": audio_config.preview_enabled,
                 "output_routes": audio_config.output_routes,
                 "output_processed": audio_config.output_processed,
+                "output_volumes": audio_config.output_volumes,
                 "output_effects": audio_config.output_effects,
                 **{name + "_enabled": getattr(audio_config, name + "_enabled") for name in ("principal", "monitor", "master2", "monitor2")},
                 "principal_volume": audio_config.principal_volume,
@@ -1353,6 +1355,8 @@ class ConfigManager:
         audio_config.master2_device_id = audio.get("master2_device_id", -2)
         audio_config.monitor2_device_id = audio.get("monitor2_device_id", -2)
         audio_config.preview_device_id = audio.get("preview_device_id", -2)
+        for name in audio_config.output_volumes:
+            audio_config.output_volumes[name] = max(0, min(100, int(audio.get("output_volumes", {}).get(name, 100))))
         audio_config.preview_enabled = bool(audio.get("preview_enabled", False))
         for name in ("principal", "monitor", "master2", "monitor2"):
             setattr(audio_config, name + "_enabled", bool(audio.get(name + "_enabled", False)))
@@ -1767,6 +1771,7 @@ class AudioSettingsDialog(QDialog):
                 combo.addItem(dev_name, dev_id)
             combo.setCurrentIndex(max(0, combo.findData(getattr(audio_config, attr))))
             setattr(self, "combo_" + attr, combo)
+        self.output_volume_sliders = {}
         for name, label, combo in (
             ("principal", "Master 1", self.combo_principal),
             ("master2", "Master 2", self.combo_master2_device_id),
@@ -1782,6 +1787,12 @@ class AudioSettingsDialog(QDialog):
             combo.setAccessibleName("Dispositivo de audio de " + label)
             form.addRow(chk)
             form.addRow("Dispositivo:", combo)
+            slider = QSlider(Qt.Horizontal)
+            slider.setRange(0, 100)
+            slider.setValue(audio_config.output_volumes[name])
+            slider.setAccessibleName("Volumen de " + label + " en porcentaje")
+            self.output_volume_sliders[name] = slider
+            form.addRow("Volumen (%):", slider)
             l_out.addRow(group)
         l_out.addRow(QLabel("<hr><b>Niveles de Reproductores:</b>"))
         l_out.addRow("Volumen Emisión Principal (%):", self.slider_vol_principal)
@@ -1804,6 +1815,12 @@ class AudioSettingsDialog(QDialog):
         self.preview_device.setCurrentIndex(max(0, idx))
         preview_form.addRow(self.preview_enabled)
         preview_form.addRow("Dispositivo de preescucha:", self.preview_device)
+        slider = QSlider(Qt.Horizontal)
+        slider.setRange(0, 100)
+        slider.setValue(audio_config.output_volumes["preview"])
+        slider.setAccessibleName("Volumen de preescucha en porcentaje")
+        self.output_volume_sliders["preview"] = slider
+        preview_form.addRow("Volumen (%):", slider)
         self.tabs.addTab(preview_tab, "Preescucha")
         routing = QWidget()
         route_layout = QVBoxLayout(routing)
@@ -2509,6 +2526,8 @@ class AudioSettingsDialog(QDialog):
         audio_config.master2_device_id = self.combo_master2_device_id.currentData()
         audio_config.monitor2_device_id = self.combo_monitor2_device_id.currentData()
         audio_config.preview_device_id = self.preview_device.currentData()
+        for name, slider in self.output_volume_sliders.items():
+            audio_config.output_volumes[name] = slider.value()
         audio_config.preview_enabled = self.preview_enabled.isChecked()
         audio_config.principal_volume = self.slider_vol_principal.value()
         audio_config.sintonias_volume = self.slider_vol_sintonias.value()
