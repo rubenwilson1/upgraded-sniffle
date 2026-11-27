@@ -2328,10 +2328,7 @@ class AudioSettingsDialog(QDialog):
                 self.effect_checks[name][effect] = fx
                 form.addRow(fx)
             route_tabs.addTab(group, label)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(routing)
-        self.tabs.addTab(scroll, "Enrutamiento de salidas")
+        self.tabs.addTab(routing, "Enrutamiento de salidas")
 
         # 2. DSP Master / EQ
         tab_dsp = QWidget()
@@ -2401,8 +2398,6 @@ class AudioSettingsDialog(QDialog):
         # 3. Micrófonos
         tab_mics = QWidget()
         l_mics_main = QVBoxLayout(tab_mics)
-        scroll_mics = QScrollArea()
-        scroll_mics.setWidgetResizable(True)
         container_mics = QWidget()
         l_mics_form = QVBoxLayout(container_mics)
         mics_tabs = QTabWidget()
@@ -2455,15 +2450,12 @@ class AudioSettingsDialog(QDialog):
             mics_tabs.addTab(group_mic, f"Micrófono {i}")
             self.mic_configs.append({"device": combo_mic_dev, "volume": slider_mic_vol, "use_dsp": chk_mic_dsp, "preamp": preamp})
 
-        scroll_mics.setWidget(container_mics)
-        l_mics_main.addWidget(scroll_mics)
+        l_mics_main.addWidget(container_mics)
         self.tabs.addTab(tab_mics, "Micrófonos")
 
         # 4. Líneas de Entrada (1-3)
         tab_lines = QWidget()
         l_lines_main = QVBoxLayout(tab_lines)
-        scroll_lines = QScrollArea()
-        scroll_lines.setWidgetResizable(True)
         container_lines = QWidget()
         l_lines_form = QVBoxLayout(container_lines)
         lines_tabs = QTabWidget()
@@ -2516,8 +2508,7 @@ class AudioSettingsDialog(QDialog):
             lines_tabs.addTab(group_line, f"Línea {i}")
             self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "preamp": preamp})
 
-        scroll_lines.setWidget(container_lines)
-        l_lines_main.addWidget(scroll_lines)
+        l_lines_main.addWidget(container_lines)
         self.tabs.addTab(tab_lines, "Líneas de Entrada")
 
         # 5. Ducking
@@ -2806,18 +2797,11 @@ class AudioSettingsDialog(QDialog):
         system_form.addRow(self.system_development)
         self.tabs.addTab(system_tab, "Sistema")
         self.tabs.setAccessibleName("Categorías de configuración")
-        for index in range(self.tabs.count()):
-            page = self.tabs.widget(index)
-            if not isinstance(page, (QScrollArea, QTabWidget)):
-                title = self.tabs.tabText(index)
-                self.tabs.removeTab(index)
-                scroll = QScrollArea()
-                scroll.setWidgetResizable(True)
-                scroll.setAccessibleName(title)
-                scroll.setWidget(page)
-                self.tabs.insertTab(index, scroll, title)
         self.tabs.setCurrentIndex(0)
         self._build_vst_tab()
+        for tabs in [self.tabs] + self.tabs.findChildren(QTabWidget):
+            tabs.setUsesScrollButtons(False)
+            tabs.tabBar().setElideMode(Qt.ElideRight)
         dialog_layout.addWidget(self.tabs)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
         buttons.accepted.connect(self.accept)
@@ -3022,10 +3006,7 @@ class AudioSettingsDialog(QDialog):
             if row in boundaries or current is None:
                 page = QWidget()
                 current = QFormLayout(page)
-                scroll = QScrollArea()
-                scroll.setWidgetResizable(True)
-                scroll.setWidget(page)
-                tabs.addTab(scroll, boundaries.get(row, "General"))
+                tabs.addTab(page, boundaries.get(row, "General"))
             taken = form.takeRow(0)
             label, field = taken.labelItem, taken.fieldItem
             def item_value(item):
