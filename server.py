@@ -856,12 +856,80 @@ class IntegratedServerDialog(QDialog):
         form.addRow("Validez en días:",days)
         generate = QPushButton("Generar certificado autofirmado")
         form.addRow(generate)
+        le_email = QLineEdit()
+        form.addRow("Correo de Let's Encrypt:", le_email)
+        le_exe = QLineEdit()
+        form.addRow("Ruta de lego.exe (cliente ACME):", le_exe)
+        le_browse = QPushButton("Examinar cliente ACME")
+        def browse_acme():
+            p, _ = QFileDialog.getOpenFileName(dlg, "Cliente ACME", "", "Ejecutable (lego.exe)")
+            if p:
+                le_exe.setText(p)
+        le_browse.clicked.connect(browse_acme)
+        form.addRow(le_browse)
+        le_token = QLineEdit()
+        le_token.setEchoMode(QLineEdit.Password)
+        form.addRow("Token API DNS Cloudflare:", le_token)
+        le_status = QLabel("Validación DNS-01 mediante Cloudflare")
+        form.addRow(le_status)
+        le_button = QPushButton("Solicitar o renovar certificado Let's Encrypt")
+        form.addRow(le_button)
+        def request_le():
+            import re
+            import subprocess
+            host = domain.text().strip().encode("idna").decode("ascii").lower()
+            email = le_email.text().strip()
+            exe = le_exe.text().strip()
+            token = le_token.text().strip()
+            if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host) or not email or not os.path.isfile(exe) or not token:
+                QMessageBox.warning(dlg, "Let's Encrypt", "Indique dominio DNS, correo, cliente lego.exe y token Cloudflare.")
+                return
+            if QMessageBox.question(dlg, "Let's Encrypt", "¿Acepta los términos del servicio de Let's Encrypt y autoriza la validación DNS?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            folder = os.path.join(os.path.dirname(SERVER_CONFIG_PATH), "acme", str(port.value()), host)
+            os.makedirs(folder, exist_ok=True)
+            crt = os.path.join(folder, "certificates", host + ".crt")
+            private = os.path.join(folder, "certificates", host + ".key")
+            args = [exe, "--path", folder, "--email", email, "--domains", host, "--dns", "cloudflare", "--accept-tos"]
+            args += ["renew", "--days", "30"] if os.path.isfile(crt) else ["run"]
+            env = dict(os.environ, CF_DNS_API_TOKEN=token)
+            le_button.setEnabled(False)
+            le_status.setText("Validando DNS y solicitando certificado...")
+            result = queue.Queue()
+            def worker():
+                try:
+                    subprocess.run(args, env=env, check=True, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    ctx.load_cert_chain(crt, private)
+                    result.put((True, "Certificado disponible"))
+                except Exception as exc:
+                    result.put((False, str(exc)))
+            threading.Thread(target=worker, daemon=True).start()
+            timer = QTimer(dlg)
+            def poll():
+                try:
+                    ok, msg = result.get_nowait()
+                except queue.Empty:
+                    return
+                timer.stop()
+                le_button.setEnabled(True)
+                le_status.setText(msg)
+                if ok:
+                    cert.setText(crt)
+                    key.setText(private)
+                    enabled.setChecked(True)
+            timer.timeout.connect(poll)
+            timer.start(250)
+        le_button.clicked.connect(request_le)
         def load():
             cfg = draft if draft is not None else self.mgr.tls_configs.get(source.currentText(),{})
             enabled.setChecked(cfg.get("enabled",False))
             port.setValue(int(source.currentText()))
             cert.setText(cfg.get("cert",""))
             key.setText(cfg.get("key",""))
+            domain.setText(cfg.get("domain", "localhost"))
+            le_email.setText(cfg.get("acme_email", ""))
+            le_exe.setText(cfg.get("acme_exe", ""))
         source.currentIndexChanged.connect(load)
         load()
         def create():
@@ -899,7 +967,7 @@ class IntegratedServerDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
         form.addRow(buttons)
         def save():
-            cfg = dict(enabled=enabled.isChecked(),port=port.value(),cert=cert.text().strip(),key=key.text().strip())
+            cfg = dict(enabled=enabled.isChecked(),port=port.value(),cert=cert.text().strip(),key=key.text().strip(),domain=domain.text().strip(),acme_email=le_email.text().strip(),acme_exe=le_exe.text().strip())
             try:
                 if cfg["enabled"]:
                     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
