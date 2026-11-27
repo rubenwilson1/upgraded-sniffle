@@ -1177,7 +1177,11 @@ class MultiDeckAudioEngine:
         self.scheduled_events = []
 
     def folder_rule(self, path):
-        folder = os.path.normcase(os.path.abspath(os.path.dirname(path)))
+        if path.startswith(RANDOM_PREFIX):
+            path = path[len(RANDOM_PREFIX):].strip()
+            folder = os.path.normcase(os.path.abspath(path))
+        else:
+            folder = os.path.normcase(os.path.abspath(path if os.path.isdir(path) else os.path.dirname(path)))
         matches = []
         for rule in self.folder_fades:
             root = os.path.normcase(os.path.abspath(rule["folder"]))
@@ -1189,8 +1193,11 @@ class MultiDeckAudioEngine:
         return max(matches,key=lambda item:item[0])[1] if matches else None
 
     def track_type(self, path):
-        if not path or path.startswith("[") or path.lower().endswith(".rot") or os.path.isdir(path):
+        if not path or (path.startswith("[") and not path.startswith(RANDOM_PREFIX)):
             return "Otros contenidos"
+        if path.startswith(RANDOM_PREFIX):
+            rule = self.folder_rule(path)
+            return rule["type"] if rule else "Música"
         if os.path.basename(os.path.dirname(path)).lower() == "tonos_dtmf":
             return "Otros contenidos"
         if self.time_announcement_folder:
@@ -3625,6 +3632,9 @@ class RadioAutomationMainWindow(QMainWindow):
             item = self.list_tracks.item(idx)
             raw_path = self.list_tracks.get_item_path(item)
             clean_name = format_track_display(raw_path)
+            if raw_path.startswith(RANDOM_PREFIX):
+                folder = raw_path[len(RANDOM_PREFIX):].strip()
+                clean_name = f"Aleatoria ({os.path.normpath(folder)})"
             is_rand = is_random_track_entry(raw_path)
             kind_label = "Pista aleatoria" if is_rand else "Pista"
 
