@@ -1680,6 +1680,28 @@ class RadioScheduler(QDialog):
             if selected_times:
                 minute.setText(selected_times[0][3:5])
                 second.setText(selected_times[0][6:8])
+            def select_all_hours(checked=False):
+                value = suffix()
+                if value is None:
+                    QMessageBox.warning(child, "Horas", "Introduzca minutos y segundos válidos.")
+                    return
+                chosen.update(f"{h:02d}:{value}" for h in range(24))
+                refresh()
+                accessibility.speak_player("Todas las horas marcadas para " + value, interrupt=True)
+            def deselect_all_hours(checked=False):
+                value = suffix()
+                if value is None:
+                    QMessageBox.warning(child, "Horas", "Introduzca minutos y segundos válidos.")
+                    return
+                chosen.difference_update(f"{h:02d}:{value}" for h in range(24))
+                refresh()
+                accessibility.speak_player("Todas las horas desmarcadas para " + value, interrupt=True)
+            select_all = QPushButton("Marcar todas las horas")
+            deselect_all = QPushButton("Desmarcar todas las horas")
+            select_all.clicked.connect(select_all_hours)
+            deselect_all.clicked.connect(deselect_all_hours)
+            layout.insertWidget(1, select_all)
+            layout.insertWidget(2, deselect_all)
             minute.textChanged.connect(refresh)
             second.textChanged.connect(refresh)
             refresh()
