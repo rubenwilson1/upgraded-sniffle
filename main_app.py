@@ -3900,7 +3900,15 @@ class RadioAutomationMainWindow(QMainWindow):
             deck.stop()
             accessibility.speak_player("Preescucha detenida", interrupt=True)
             return
-        if not self.list_tracks.hasFocus():
+        focused = QApplication.focusWidget()
+        if focused is self.deck_principal_list:
+            item = self.deck_principal_list.currentItem()
+            path = item.data(Qt.UserRole) if item else ""
+        elif self.list_tracks.hasFocus():
+            item = self.list_tracks.currentItem()
+            path = self.list_tracks.get_item_path(item) if item else ""
+        else:
+            accessibility.speak_player("Seleccione una pista de la lista principal", interrupt=True)
             return
         device = audio_config.preview_device_id
         occupied = {audio_config.output_device(name) for name in ("principal", "master2", "monitor", "monitor2")}
@@ -3909,8 +3917,6 @@ class RadioAutomationMainWindow(QMainWindow):
         if not audio_config.preview_enabled or device in occupied or device is None or device < 0:
             accessibility.speak_player("Configure un dispositivo independiente de preescucha", interrupt=True)
             return
-        item = self.list_tracks.currentItem()
-        path = self.list_tracks.get_item_path(item) if item else ""
         if not path or not os.path.isfile(path):
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
