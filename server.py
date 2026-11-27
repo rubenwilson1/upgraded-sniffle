@@ -398,7 +398,10 @@ class ServerPortInstance:
             if initial_data:
                 mount_state.broadcast(initial_data)
             while self._running:
-                data = conn.recv(4096)
+                try:
+                    data = conn.recv(4096)
+                except socket.timeout:
+                    continue
                 if not data:
                     break
                 mount_state.broadcast(data)
@@ -485,13 +488,13 @@ class ServerPortInstance:
                     if remaining == 0:
                         title = mount_state.title
                         if title != last_title:
-                            clean = title.replace("'", "’").replace("\\x00", "")
+                            clean = title.replace("'", "’").replace("\x00", "")
                             payload = ("StreamTitle='"+clean+"';").encode("utf-8")[:4080]
                             blocks = (len(payload)+15)//16
-                            conn.sendall(bytes([blocks])+payload.ljust(blocks*16,b"\\x00"))
+                            conn.sendall(bytes([blocks])+payload.ljust(blocks*16,b"\x00"))
                             last_title = title
                         else:
-                            conn.sendall(b"\\x00")
+                            conn.sendall(b"\x00")
                         remaining = metaint
         except Exception:
             pass
