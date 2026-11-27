@@ -1648,13 +1648,13 @@ class RadioScheduler(QDialog):
         layout.addWidget(self.category_filter)
         self.category_filter.currentIndexChanged.connect(self._refresh_list)
         self._refresh_list()
-        layout.addWidget(self.list_events)
         category_buttons = QHBoxLayout()
         for label, callback in (("Añadir categoría", self._add_category), ("Editar categoría", self._edit_category), ("Eliminar categoría", self._delete_category)):
             button = QPushButton(label)
             button.clicked.connect(callback)
             category_buttons.addWidget(button)
         layout.addLayout(category_buttons)
+        layout.addWidget(self.list_events)
 
         btn_layout = QHBoxLayout()
         self.btn_add = QPushButton("Añadir Evento...")
