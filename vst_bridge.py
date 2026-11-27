@@ -4,6 +4,7 @@ import struct
 import subprocess
 import threading
 import queue
+import logging
 import numpy as np
 
 HEADER = struct.Struct("<4sII")
@@ -21,6 +22,9 @@ class VSTBridge:
         self.failed = False
         self.last_error = ""
         self.lock = threading.Lock()
+        self.pending = False
+        self.missed = 0
+        self.stderr_tail = []
 
     def start(self):
         if self.process is not None:
@@ -28,9 +32,18 @@ class VSTBridge:
         self.process = subprocess.Popen(
             [self.executable, self.plugin, str(self.rate)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, bufsize=0,
+            stderr=subprocess.PIPE, bufsize=0,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._read_stderr, daemon=True).start()
+
+    def _read_stderr(self):
+        try:
+            for line in iter(self.process.stderr.readline, b""):
+                self.stderr_tail.append(line.decode("utf-8", errors="replace").strip())
+                del self.stderr_tail[:-20]
+        except (OSError, ValueError):
+            pass
 
     @staticmethod
     def _read_exact(pipe, size):
@@ -85,21 +98,43 @@ class VSTBridge:
         if not self.lock.acquire(blocking=False):
             return audio
         try:
+            if self.pending:
+                try:
+                    stale = self.responses.get_nowait()
+                except queue.Empty:
+                    self.missed += 1
+                    if self.missed >= 20:
+                        self.last_error = "Puente VST sin respuesta sostenida"
+                        self.close()
+                    return audio
+                self.pending = False
+                if stale is None:
+                    self.close()
+                    return audio
             self.requests.put_nowait(block)
+            self.pending = True
             result = self.responses.get(timeout=self.timeout)
+            self.pending = False
             if result is None:
                 self.close()
                 return audio
+            self.missed = 0
             return result
-        except (queue.Empty, queue.Full):
-            self.last_error = "Tiempo de espera agotado o cola VST ocupada"
-            self.close()
+        except queue.Empty:
+            self.missed += 1
+            if self.timeout >= 1 or self.missed >= 20:
+                self.last_error = "Tiempo de espera VST agotado"
+                self.close()
+            return audio
+        except queue.Full:
             return audio
         finally:
             self.lock.release()
 
     def close(self):
         self.failed = True
+        if self.last_error:
+            logging.getLogger(__name__).warning("VST %s: %s; %s", self.plugin, self.last_error, " | ".join(self.stderr_tail))
         try:
             self.requests.put_nowait(None)
         except queue.Full:
