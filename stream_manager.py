@@ -3,6 +3,7 @@ import subprocess
 import threading
 import time
 import queue
+import logging
 import numpy as np
 import sounddevice as sd
 
@@ -53,6 +54,10 @@ class PersistentURLStreamManager:
             try:
                 proc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "error", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
+                if self.detector:
+                    self.detector.reset()
+                if waiting and self.connection_detector:
+                    self.connection_detector.reset()
                 blocks = queue.Queue(maxsize=30)
                 def reader(p=proc, q=blocks):
                     while not self.stop_event.is_set():
@@ -117,7 +122,7 @@ class PersistentURLStreamManager:
                         else:
                             tick = time.monotonic()
             except Exception:
-                pass
+                logging.exception("Error en retransmisión o detector de tonos")
             finally:
                 self.bus.clear_source("relay")
                 if proc:
