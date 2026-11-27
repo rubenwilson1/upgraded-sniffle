@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QLabel, QGroupBox, QPushButton, QMenu, QDialog,
     QFormLayout, QComboBox, QSlider, QCheckBox, QDialogButtonBox, QScrollArea,
     QListWidget, QListWidgetItem, QLineEdit, QSpinBox, QTabWidget, QFileDialog,
-    QDoubleSpinBox, QMessageBox, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit
+    QDoubleSpinBox, QMessageBox, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle
 )
 from PySide6.QtCore import QTimer, Qt, QTime, QObject, Signal, QEvent
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont
@@ -1068,6 +1068,7 @@ class MultiDeckAudioEngine:
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
         self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6)
+        self.system_settings = {"tray": False, "autostart": False}
         self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_enabled = True
@@ -1304,6 +1305,7 @@ class ConfigManager:
             "ad_warnings": audio_engine.ad_warnings,
             "vst": audio_engine.vst_settings,
             "end_warning": audio_engine.end_warning,
+            "system": audio_engine.system_settings,
             "fades": audio_engine.fade_settings,
             "autointros": audio_engine.intro_settings,
             "time_announcement": {
@@ -1428,6 +1430,7 @@ class ConfigManager:
         audio_engine.ad_warnings.update(data.get("ad_warnings", {}))
         audio_engine.vst_settings.update(data.get("vst", {}))
         audio_engine.end_warning.update(data.get("end_warning", {}))
+        audio_engine.system_settings.update(data.get("system", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.intro_settings.update(data.get("autointros", {}))
         ta = data.get("time_announcement", {})
@@ -2529,6 +2532,17 @@ class AudioSettingsDialog(QDialog):
         self._section_tab(tab_outputs, l_out, [(0, "Master 1"), (1, "Master 2"), (2, "Monitor 1"), (3, "Monitor 2"), (4, "Niveles de reproductores")])
         self._section_tab(tab_dsp, l_dsp, [(0, "Ecualización"), (5, "Compresión y AGC")])
         self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "División de archivos")])
+        system_tab = QWidget()
+        system_form = QFormLayout(system_tab)
+        self.system_tray = QCheckBox("Minimizar a la bandeja del sistema")
+        self.system_tray.setChecked(self.engine.system_settings["tray"])
+        self.system_tray.setEnabled(QSystemTrayIcon.isSystemTrayAvailable())
+        self.system_autostart = QCheckBox("Iniciar automáticamente con Windows")
+        self.system_autostart.setChecked(self.engine.system_settings["autostart"])
+        self.system_autostart.setEnabled(sys.platform == "win32")
+        system_form.addRow(self.system_tray)
+        system_form.addRow(self.system_autostart)
+        self.tabs.addTab(system_tab, "Sistema")
         self.tabs.setAccessibleName("Categorías de configuración")
         for index in range(self.tabs.count()):
             page = self.tabs.widget(index)
@@ -2837,6 +2851,22 @@ class AudioSettingsDialog(QDialog):
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.value()
+        audio_engine.system_settings["tray"] = self.system_tray.isChecked()
+        if sys.platform == "win32":
+            try:
+                import winreg
+                with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as key:
+                    if self.system_autostart.isChecked():
+                        args = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+                        winreg.SetValueEx(key, "ServiciosRadioBroadcaster", 0, winreg.REG_SZ, subprocess.list2cmdline(args))
+                    else:
+                        try:
+                            winreg.DeleteValue(key, "ServiciosRadioBroadcaster")
+                        except FileNotFoundError:
+                            pass
+                audio_engine.system_settings["autostart"] = self.system_autostart.isChecked()
+            except OSError as exc:
+                QMessageBox.warning(self, "Inicio con Windows", str(exc))
         audio_engine.time_announcement_folder = self.txt_time_ann_dir.text().strip()
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
         audio_engine.time_fades = {"enabled": self.time_fade_enabled.isChecked(), **{key: field.value() for key, field in self.time_fade_fields.items()}}
@@ -3040,6 +3070,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._dtmf_events = deque()
         self._dtmf_active = False
         self._create_menu_bar()
+        self._setup_system_tray()
         self.update_result.connect(self._show_update_result)
         self.update_downloaded.connect(self._finish_update_download)
         self._update_timer = QTimer(self)
@@ -4897,7 +4928,42 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if dialog.exec() == QDialog.Accepted:
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
 
+    def _setup_system_tray(self):
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        self._tray_icon = QSystemTrayIcon(icon, self)
+        self._tray_icon.setToolTip("Servicios Radio Broadcaster")
+        self._tray_menu = QMenu(self)
+        self._tray_menu.addAction("Restaurar ventana", self._restore_from_tray)
+        self._tray_menu.addAction("Salir del automatizador", self.close)
+        self._tray_icon.setContextMenu(self._tray_menu)
+        self._tray_icon.activated.connect(self._tray_activated)
+
+    def _tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self._restore_from_tray()
+
+    def _restore_from_tray(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self._tray_icon.hide()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized() and hasattr(self, "_tray_icon"):
+            if self.audio_engine.system_settings["tray"] and QSystemTrayIcon.isSystemTrayAvailable():
+                self._tray_icon.show()
+                QTimer.singleShot(0, self._hide_minimized_to_tray)
+
+    def _hide_minimized_to_tray(self):
+        if self.isMinimized() and self._tray_icon.isVisible():
+            self.hide()
+
     def closeEvent(self, event):
+        if hasattr(self, "_tray_icon"):
+            self._tray_icon.hide()
         for deck in self._overlay_decks:
             deck.stop()
         self.relay.stop_stream()
