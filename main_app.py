@@ -4094,6 +4094,12 @@ class RadioAutomationMainWindow(QMainWindow):
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
         menu_lista = menu_bar.addMenu("&Lista")
+        self._playlist_file = None
+        self._playlist_saved = tuple(self._get_playlist_items())
+        files_menu = menu_lista.addMenu("Gestionar listas")
+        for label, callback in (("Nuevo", self._playlist_new), ("Abrir...", self._playlist_open), ("Guardar", self._playlist_save), ("Guardar como...", self._playlist_save_as)):
+            files_menu.addAction(QAction(label, self, triggered=callback))
+        menu_lista.addSeparator()
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio a la Lista Principal...", self, shortcut=QKeySequence("Ctrl+A"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_files))
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
@@ -4124,8 +4130,130 @@ class RadioAutomationMainWindow(QMainWindow):
 
         menu_help = menu_bar.addMenu("&Ayuda")
         menu_help.addAction(QAction("Buscar actualizaciones...", self, triggered=lambda: self._check_updates(True)))
+        menu_help.addAction(QAction("Manual de ayuda...", self, triggered=self._show_help_manual))
         menu_help.addAction(QAction("Historial de cambios...", self, triggered=self._show_change_history))
         menu_help.addAction(QAction("Contactar por e-mail...", self, triggered=lambda: webbrowser.open("mailto:radio@serviciosderadio.com")))
+
+    def _playlist_confirm_replace(self):
+        if tuple(self._get_playlist_items()) == self._playlist_saved:
+            return True
+        answer = QMessageBox.question(self, "Cambios sin guardar", "¿Guardar la lista actual antes de continuar?", QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+        if answer == QMessageBox.Save:
+            return self._playlist_save()
+        return answer == QMessageBox.Discard
+
+    def _playlist_replace(self, entries, path):
+        self.audio_engine.stop_principal()
+        self._playing_row = -1
+        self._playing_start_dt = None
+        self._playing_duration_sec = 0.0
+        self._priority_queue = []
+        self.list_tracks.clear()
+        for entry in entries:
+            self.list_tracks.add_track_path(entry)
+        self._playlist_file = path
+        self._playlist_saved = tuple(entries)
+        self._refresh_playlist_schedule()
+        self.deck_principal_list.setFocus()
+        accessibility.speak_player(f"Lista {os.path.basename(path) if path else 'nueva'}, {len(entries)} pistas", interrupt=True)
+
+    def _playlist_new(self):
+        if self._playlist_confirm_replace():
+            self._playlist_replace([], None)
+
+    def _playlist_open(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Abrir lista", "", "Listas M3U (*.m3u *.m3u8)")
+        if not path or not self._playlist_confirm_replace():
+            return
+        try:
+            with open(path, "rb") as f:
+                raw = f.read()
+            try:
+                content = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                content = raw.decode("cp1252")
+            entries = []
+            for line in content.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("[") or "://" in line or os.path.isabs(line):
+                    entries.append(line)
+                else:
+                    entries.append(os.path.normpath(os.path.join(os.path.dirname(path), line)))
+            self._playlist_replace(entries, path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Abrir lista", str(exc))
+
+    def _playlist_save(self):
+        if not self._playlist_file:
+            return self._playlist_save_as()
+        return self._playlist_write(self._playlist_file)
+
+    def _playlist_save_as(self):
+        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", self._playlist_file or "", "Lista M3U (*.m3u);;Lista M3U8 (*.m3u8)")
+        if not path:
+            return False
+        if not path.lower().endswith((".m3u", ".m3u8")):
+            path += ".m3u8" if "M3U8" in selected else ".m3u"
+            if os.path.exists(path) and QMessageBox.question(self, "Guardar lista", "¿Reemplazar el archivo existente?") != QMessageBox.Yes:
+                return False
+        return self._playlist_write(path)
+
+    def _playlist_write(self, path):
+        entries = self._get_playlist_items()
+        try:
+            with open(path + ".tmp", "w", encoding="utf-8", newline="") as f:
+                f.write("#EXTM3U\n" + "".join(entry + "\n" for entry in entries))
+            os.replace(path + ".tmp", path)
+            self._playlist_file = path
+            self._playlist_saved = tuple(entries)
+            accessibility.speak_player("Lista guardada: " + os.path.basename(path), interrupt=True)
+            return True
+        except Exception as exc:
+            QMessageBox.warning(self, "Guardar lista", str(exc))
+            return False
+
+    def _show_help_manual(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Manual de ayuda - Servicios Radio Broadcaster")
+        dialog.resize(700, 500)
+        layout = QVBoxLayout(dialog)
+        manual = QPlainTextEdit()
+        manual.setReadOnly(True)
+        manual.setAccessibleName("Manual de ayuda")
+        manual.setPlainText("""SERVICIOS RADIO BROADCASTER
+
+1. Reproducción
+Tab permite recorrer los controles. Selecciona una pista en Principal, Sintonías o Auxiliar. P reproduce y S detiene el reproductor enfocado. N avanza en Principal. Suprimir elimina la pista seleccionada de la lista, no del disco.
+Ctrl+A añade archivos; Ctrl+L añade una pista aleatoria de una carpeta. Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
+
+2. Listas
+Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U o M3U8; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta, nombre y formato. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal. Auxiliar y Sintonías conservan sus listas independientes.
+
+3. Audio
+Ctrl+O abre Configuración. Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha según tus necesidades. Ajusta sus volúmenes independientes. En Enrutamiento selecciona las entradas y efectos de cada salida.
+Cada micrófono y línea dispone de volumen y preamplificación manual en dB. Ctrl+Mayús+1 a 3 activa o desactiva micrófonos; Ctrl+Mayús+4 a 6 controla líneas. M alterna la atenuación manual.
+
+4. Emisión y grabación
+En Configuración, Encoders, crea o edita una conexión y establece servidor, puerto, credenciales, códec y bitrate. Elige si recibe procesamiento DSP y VST. R inicia o detiene la grabación local.
+
+5. Procesamiento
+Configura el DSP general y los efectos de entrada. En VST añade plugins compatibles y activa el procesamiento. Selecciona VST por salida en Enrutamiento. Evita ganancias excesivas que produzcan saturación.
+
+6. Automatización
+F2 abre el planificador. Añade eventos con hora, acción y categoría; edita o ejecuta manualmente un evento seleccionado. F3 alterna la pausa del planificador. H reproduce una locución horaria en segundo plano.
+Herramientas > Retransmisión automática permite introducir una URL y conectar o detener. Los eventos de retransmisión admiten detección de tonos DTMF o MF. F4 abre el generador DTMF.
+
+7. Ayuda
+Consulta el historial de cambios, busca actualizaciones o contacta con radio@serviciosderadio.com.
+""")
+        layout.addWidget(manual)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        manual.setFocus()
+        dialog.exec()
 
     def _show_change_history(self):
         dialog = QDialog(self)
