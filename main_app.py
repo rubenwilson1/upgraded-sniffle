@@ -2204,8 +2204,8 @@ class RadioScheduler(QDialog):
         connection_enabled.toggled.connect(lambda checked: (connection_code.setEnabled(checked), connection_wait.setEnabled(checked)))
         disconnect_form.addRow(dtmf_enabled)
         tone_action = QComboBox()
-        tone_action.addItems(["Ejecutar desconexión de eventos pendientes", "Detener retransmisión", "Sin acción"])
-        tone_action.setCurrentText(old.get("tone_action") if old.get("tone_action") in ("Detener retransmisión", "Sin acción") else "Ejecutar desconexión de eventos pendientes")
+        tone_action.addItems(["Ejecutar eventos pendientes", "Detener retransmisión", "Sin acción"])
+        tone_action.setCurrentText(old.get("tone_action") if old.get("tone_action") in ("Detener retransmisión", "Sin acción") else "Ejecutar eventos pendientes")
         disconnect_form.addRow("Acción al detectar tono DTMF o MF de desconexión:", tone_action)
         disconnect_form.addRow("Secuencia DTMF:", dtmf_code)
         def refresh_action(*args):
@@ -5230,7 +5230,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.relay.silence_enabled = ev.get("silence_enabled", False)
                     self.relay.silence_threshold = max(-80, min(-10, int(ev.get("silence_threshold", -45))))
                     self.relay.silence_seconds = max(1, min(300, int(ev.get("silence_seconds", 5))))
-                    self.relay.tone_action = ev.get("tone_action", "Ejecutar desconexión de eventos pendientes")
+                    self.relay.tone_action = ev.get("tone_action", "Ejecutar eventos pendientes")
                     self.relay.detector = (LowMFSequenceDetector([ev.get("mf_d_hz",50)],ev.get("mf_d_seconds",2)) if mf else DTMFDetector(code)) if ev.get("dtmf_enabled", False) else None
                     connect_code = ev.get("connection_code", "#").upper()
                     connection_mf = ev.get("connection_type", ev.get("tone_type", "DTMF")) == "MF"
@@ -5702,7 +5702,7 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player(f"Tono {kind} de desconexión detectado", interrupt=False)
         if (self._event_lock and self._event_lock[0] != "relay") or not self.relay_live or self._dtmf_active or self.audio_engine.scheduler_paused or self.relay.detector is None:
             return
-        action = getattr(self.relay, "tone_action", "Ejecutar desconexión de eventos pendientes")
+        action = getattr(self.relay, "tone_action", "Ejecutar eventos pendientes")
         if action == "Sin acción":
             return
         if action == "Detener retransmisión":
