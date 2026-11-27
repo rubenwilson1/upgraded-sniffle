@@ -1231,7 +1231,7 @@ class MultiDeckAudioEngine:
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
         self.event_categories = ["General"]
-        self.system_settings = {"tray": False, "tray_on_close": False, "autostart": False, "development_updates": False}
+        self.system_settings = {"tray": False, "tray_on_close": False, "playlist_autoplay": False, "autostart": False, "development_updates": False}
         self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_enabled = True
@@ -2910,6 +2910,9 @@ class AudioSettingsDialog(QDialog):
         self.system_tray.toggled.connect(lambda checked: self.system_close_action.setEnabled(checked and self.system_tray.isEnabled()))
         system_form.addRow("Al cerrar la ventana o pulsar Alt+F4", self.system_close_action)
         system_form.addRow(self.system_autostart)
+        self.system_playlist_autoplay = QCheckBox("Iniciar automáticamente la lista principal al abrir el programa")
+        self.system_playlist_autoplay.setChecked(self.engine.system_settings.get("playlist_autoplay", False))
+        system_form.addRow(self.system_playlist_autoplay)
         self.system_development = QCheckBox("Activar canal de desarrollo (usuarios avanzados)")
         self.system_development.setChecked(self.engine.system_settings.get("development_updates", False))
         self.system_development.setAccessibleDescription("Recibir versiones experimentales que pueden contener errores")
@@ -3347,6 +3350,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
+        audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
         if sys.platform == "win32" and PROFILE_NAME is None:
             try:
@@ -6250,6 +6254,15 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if self.isMinimized() and self._tray_icon.isVisible():
             self.hide()
 
+    def _autoplay_startup_playlist(self):
+        if (self.audio_engine.system_settings.get("playlist_autoplay", False)
+                and self.list_tracks.count() > 0 and not self.relay_live
+                and not (self.relay.thread and self.relay.thread.is_alive())
+                and not self.audio_engine.player_principal.is_playing
+                and not self._silence_timer.isActive() and not self._hidden_event_active()):
+            self.list_tracks.setCurrentRow(0)
+            self._play_deck(1)
+
     def _exit_application(self):
         self._force_application_exit = True
         try:
@@ -6297,5 +6310,6 @@ if __name__ == "__main__":
     app.installEventFilter(accessibility_forms)
     window = RadioAutomationMainWindow()
     window.show()
+    QTimer.singleShot(0, window._autoplay_startup_playlist)
     integrated_server.start_acme_renewal(window)
     sys.exit(app.exec())
