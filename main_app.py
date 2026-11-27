@@ -5809,7 +5809,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         os.makedirs(PROFILES_ROOT, exist_ok=True)
         listing = QListWidget()
         listing.setAccessibleName("Perfiles existentes")
-        listing.addItems(sorted(n for n in os.listdir(PROFILES_ROOT) if os.path.isdir(os.path.join(PROFILES_ROOT, n))))
+        listing.addItems(sorted(n for n in os.listdir(PROFILES_ROOT) if not n.startswith(".") and os.path.isdir(os.path.join(PROFILES_ROOT, n))))
         layout.addWidget(listing)
         def launch(name):
             args = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
@@ -5838,7 +5838,37 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             item = listing.currentItem()
             if item:
                 launch(item.text())
-        for label, callback in (("Crear perfil limpio", create), ("Abrir perfil seleccionado", open_existing), ("Cerrar", dlg.reject)):
+        def delete_profile():
+            item = listing.currentItem()
+            if not item:
+                return
+            name = item.text()
+            folder = os.path.join(PROFILES_ROOT, name)
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,47}", name) or os.path.islink(folder) or os.path.realpath(folder) != os.path.join(os.path.realpath(PROFILES_ROOT), name):
+                QMessageBox.warning(dlg, "Perfil", "Ruta de perfil no válida.")
+                return
+            if PROFILE_NAME and name.casefold() == PROFILE_NAME.casefold():
+                QMessageBox.warning(dlg, "Perfil en uso", "No puede eliminar el perfil actual.")
+                return
+            if QMessageBox.question(dlg, "Eliminar perfil", f"¿Eliminar definitivamente el perfil {name}, su configuración y sus archivos internos, incluidas las grabaciones?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            lock = QLockFile(os.path.join(folder, "instance.lock"))
+            if not lock.tryLock(0):
+                QMessageBox.warning(dlg, "Perfil en uso", "Cierre la instancia del perfil antes de eliminarlo.")
+                return
+            try:
+                # Renombrar bajo bloqueo para que no se abra la carpeta mientras se elimina.
+                tomb = os.path.join(PROFILES_ROOT, ".deleted-" + uuid.uuid4().hex)
+                os.rename(folder, tomb)
+                lock.unlock()
+                shutil.rmtree(tomb)
+                listing.takeItem(listing.row(item))
+                accessibility.speak_player("Perfil eliminado: " + name, interrupt=True)
+            except OSError as exc:
+                QMessageBox.warning(dlg, "Eliminar perfil", str(exc))
+            finally:
+                lock.unlock()
+        for label, callback in (("Crear perfil limpio", create), ("Abrir perfil seleccionado", open_existing), ("Eliminar perfil seleccionado", delete_profile), ("Cerrar", dlg.reject)):
             button = QPushButton(label)
             button.clicked.connect(callback)
             layout.addWidget(button)
