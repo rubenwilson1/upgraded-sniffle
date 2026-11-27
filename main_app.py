@@ -1695,7 +1695,7 @@ class RadioScheduler(QDialog):
         self.resize(620, 460)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Eventos programados por hora (HH:mm):"))
+        layout.addWidget(QLabel("Eventos programados:"))
 
         self.list_events = QListWidget()
         self.list_events.setSelectionMode(QListWidget.ExtendedSelection)
@@ -1797,15 +1797,7 @@ class RadioScheduler(QDialog):
             if ev.get("category", "General") != self.category_filter.currentText():
                 continue
             self.visible_indices.append(i)
-            display_str = f"{ev['name']} [{ev['action']}]"
-            if ev.get("disabled", False):
-                display_str += " - Desactivado"
-            if ev.get("param"):
-                display_str += f" ({os.path.basename(ev['param'])})"
-            day_names = ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
-            display_str += " - " + ev.get("kind", "Normal") + " - " + ", ".join(day_names[d] for d in ev.get("days", range(7)) if d in range(7))
-            if ev.get("block"):
-                display_str += " - Bloqueo " + (str(ev["block_minutes"]) + " min" if ev.get("block_minutes") else "infinito")
+            display_str = ev["name"]
             self.list_events.addItem(display_str)
 
     def _save_categories(self):
