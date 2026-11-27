@@ -4076,7 +4076,7 @@ class RadioAutomationMainWindow(QMainWindow):
         row = (self._playing_row + 1) % self.list_tracks.count()
         queue = getattr(self, "_priority_queue", [])
         raw = queue[0] if queue else self.list_tracks.get_item_path(self.list_tracks.item(row))
-        if not raw or raw.startswith("[") or os.path.basename(raw).startswith("SILENCIO_ZERO_"):
+        if not raw or (raw.startswith("[") and not raw.startswith(RANDOM_PREFIX)) or os.path.basename(raw).startswith("SILENCIO_ZERO_"):
             return
         self._crossfading = True
         try:
@@ -4238,13 +4238,28 @@ class RadioAutomationMainWindow(QMainWindow):
             return
 
         cached = selected.data(Qt.UserRole + 1) if selected else None
-        if cached and cached[0] == raw_entry and os.path.isfile(cached[1]):
+        if cached and cached[0] == raw_entry and os.path.isfile(cached[1]) and not (raw_entry.startswith(RANDOM_PREFIX) or os.path.isdir(raw_entry)):
             track_text, is_random, err_msg = cached[1], True, ""
             selected.setData(Qt.UserRole + 1, None)
             if raw_entry.lower().endswith(".rot"):
                 self.audio_engine.rot_manager.get_next_track_from_rot(raw_entry)
         else:
             track_text, is_random, err_msg = self._resolve_playable_path(raw_entry)
+        if not err_msg and track_text and (raw_entry.startswith(RANDOM_PREFIX) or os.path.isdir(raw_entry)):
+            folder = raw_entry[len(RANDOM_PREFIX):].strip() if raw_entry.startswith(RANDOM_PREFIX) else raw_entry
+            key = os.path.normcase(os.path.abspath(folder))
+            history = getattr(self, "_last_random_by_folder", {})
+            previous = history.get(key)
+            if previous == track_text:
+                for _ in range(12):
+                    alternative = pick_random_audio_from_folder(folder)
+                    if alternative and alternative != previous:
+                        track_text = alternative
+                        break
+            history[key] = track_text
+            self._last_random_by_folder = history
+            if selected:
+                selected.setData(Qt.UserRole + 1, None)
         if err_msg or not track_text:
             accessibility.speak_player(err_msg or "Elemento de audio inválido", interrupt=True)
             self._handle_auto_track_failure(count, auto_advance)
@@ -5647,6 +5662,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if self.relay_live:
             self._set_deck_status(1, "Retransmisión", "En emisión")
             accessibility.speak_player("Retransmisión recuperada", interrupt=False)
+        elif not self.audio_engine.player_principal.is_playing and not self._silence_timer.isActive():
+            self._next_track_deck(1, auto_advance=True)
 
     def _relay_dialog(self):
         dialog = QDialog(self)
