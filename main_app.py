@@ -4162,8 +4162,11 @@ class RadioAutomationMainWindow(QMainWindow):
             self._playlist_replace([], None)
 
     def _playlist_open(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Abrir lista", "", "Listas M3U (*.m3u *.m3u8)")
+        path, _ = QFileDialog.getOpenFileName(self, "Abrir lista", "", "Listas M3U (*.m3u)")
         if not path or not self._playlist_confirm_replace():
+            return
+        if not path.lower().endswith(".m3u"):
+            QMessageBox.warning(self, "Abrir lista", "Selecciona un archivo .m3u.")
             return
         try:
             with open(path, "rb") as f:
@@ -4191,11 +4194,11 @@ class RadioAutomationMainWindow(QMainWindow):
         return self._playlist_write(self._playlist_file)
 
     def _playlist_save_as(self):
-        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", self._playlist_file or "", "Lista M3U (*.m3u);;Lista M3U8 (*.m3u8)")
+        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", self._playlist_file or "", "Lista M3U (*.m3u)")
         if not path:
             return False
-        if not path.lower().endswith((".m3u", ".m3u8")):
-            path += ".m3u8" if "M3U8" in selected else ".m3u"
+        if not path.lower().endswith(".m3u"):
+            path += ".m3u"
             if os.path.exists(path) and QMessageBox.question(self, "Guardar lista", "¿Reemplazar el archivo existente?") != QMessageBox.Yes:
                 return False
         return self._playlist_write(path)
@@ -4229,7 +4232,7 @@ Tab permite recorrer los controles. Selecciona una pista en Principal, Sintonía
 Ctrl+A añade archivos; Ctrl+L añade una pista aleatoria de una carpeta. Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
 
 2. Listas
-Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U o M3U8; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta, nombre y formato. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal. Auxiliar y Sintonías conservan sus listas independientes.
+Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta y nombre. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal. Auxiliar y Sintonías conservan sus listas independientes.
 
 3. Audio
 Ctrl+O abre Configuración. Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha según tus necesidades. Ajusta sus volúmenes independientes. En Enrutamiento selecciona las entradas y efectos de cada salida.
