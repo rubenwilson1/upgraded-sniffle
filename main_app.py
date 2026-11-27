@@ -5012,6 +5012,13 @@ class RadioAutomationMainWindow(QMainWindow):
         if not overlay and self._event_lock:
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             return
+        action = ev.get("action", "")
+        if (not overlay and self.relay.thread and self.relay.thread.is_alive()
+                and ("Reproducir Archivo" in action or "Locución Horaria" in action
+                     or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF"))):
+            self._dtmf_active = True
+            self.relay.local_break.set()
+            self.audio_engine.master_bus.clear_source("relay")
         self._check_event_recording()
         if not overlay and ev.get("action") != "Detener retransmisión":
             self._finish_event_recording("principal")
@@ -5035,6 +5042,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 elif self._hidden_event_active():
                     owners["principal"] = self._hidden_event_playback
                 self._check_event_recording()
+            if self._dtmf_active and not self._hidden_event_active() and not self.audio_engine.player_principal.is_playing:
+                QTimer.singleShot(0, self._dtmf_next)
 
     def _start_event_recording(self, ev):
         if ev.get("record_event", False) and not self.audio_engine.recorder.is_recording:
@@ -5605,6 +5614,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._dtmf_next()
 
     def _dtmf_next(self):
+        if not self._dtmf_active or self._hidden_event_active():
+            return
         if self._dtmf_events:
             ev = self._dtmf_events.popleft()
             if os.path.isfile(ev["param"]) or ev.get("action") in ("Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF"):
@@ -5612,6 +5623,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 if self.audio_engine.player_principal.is_playing:
                     return
             QTimer.singleShot(0, self._dtmf_next)
+            return
+        if self._pending_scheduled_events and not self._event_lock and not self.audio_engine.scheduler_paused:
+            self._execute_scheduled_event(self._pending_scheduled_events.popleft())
+            if not self._hidden_event_active():
+                QTimer.singleShot(0, self._dtmf_next)
             return
         self._dtmf_active = False
         self.relay.local_break.clear()
@@ -5676,6 +5692,9 @@ class RadioAutomationMainWindow(QMainWindow):
     def _relay_changed(self, state):
         if state == "live" and not self.relay.stop_event.is_set():
             self.relay_live = True
+            if self._dtmf_active:
+                self.relay.ready.set()
+                return
             self._silence_timer.stop()
             self.audio_engine.stop_principal()
             self.audio_engine.player_sintonias.stop()
@@ -5685,6 +5704,9 @@ class RadioAutomationMainWindow(QMainWindow):
         elif state in ("backup", "silence", "stopped"):
             if state == "stopped":
                 self._finish_event_recording("relay")
+            if self._dtmf_active:
+                self.relay_live = False
+                return
             was_live = self.relay_live
             self.relay_live = False
             if state in ("backup", "silence") and not self.relay.stop_event.is_set() and self.list_tracks.count() and (was_live or (not self.audio_engine.player_principal.is_playing and not self._silence_timer.isActive())):
