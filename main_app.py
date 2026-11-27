@@ -1146,6 +1146,21 @@ class MultiDeckAudioEngine:
                 continue
         return max(matches,key=lambda item:item[0])[1] if matches else None
 
+    def track_type(self, path):
+        if not path or path.startswith("[") or path.lower().endswith(".rot") or os.path.isdir(path):
+            return "Otros contenidos"
+        if os.path.basename(os.path.dirname(path)).lower() == "tonos_dtmf":
+            return "Otros contenidos"
+        if self.time_announcement_folder:
+            try:
+                root = os.path.normcase(os.path.abspath(self.time_announcement_folder))
+                if os.path.commonpath([root,os.path.normcase(os.path.abspath(path))]) == root:
+                    return "Otros contenidos"
+            except ValueError:
+                pass
+        rule = self.folder_rule(path)
+        return rule["type"] if rule else "Música"
+
     def fades_for(self, path):
         if os.path.basename(path).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(path)) == "tonos_dtmf":
             return {"enabled":False,"in":0,"out":0,"overlap":0}
@@ -3565,7 +3580,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
             dur_str = format_duration(dur_sec)
             play_time_str = t_cursor.strftime("%H:%M:%S")
-            display = f"{clean_name} | {dur_str} | Hora: {play_time_str} | {kind_label}"
+            track_type = self.audio_engine.track_type(self.list_tracks.get_item_path(item))
+            display = f"{clean_name} | {dur_str} | Hora: {play_time_str} | {kind_label} | Tipo de pista: {track_type}"
             if item.text() != display:
                 item.setText(display)
 
@@ -3955,6 +3971,8 @@ class RadioAutomationMainWindow(QMainWindow):
             fade_out=fades["out"] if fades["enabled"] else 0,
             overlap=fades["overlap"] if fades["enabled"] else 0,
         )
+        if e.track_type(track_text) == "Música":
+            encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
         self._schedule_intro(track_text)
         self._refresh_playlist_schedule()
 
