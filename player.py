@@ -222,7 +222,8 @@ class AudioPlayerDeck:
                     device=target_dev,
                     channels=channels,
                     blocksize=1024,
-                    dtype='float32'
+                    dtype='float32',
+                    latency='high'
                 )
                 with self._stream_lock:
                     if my_token != self._play_token or self.stop_requested.is_set():
@@ -237,7 +238,8 @@ class AudioPlayerDeck:
                 pos = 0
                 block_size = 1024
                 duck_factor = 1.0
-                deadline = time.perf_counter()
+                reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
+                deadline = time.perf_counter() - reserve
                 transition_sent = False
 
                 while pos < len(data) and my_token == self._play_token and not self.stop_requested.is_set():
@@ -287,10 +289,12 @@ class AudioPlayerDeck:
                         self.stop_requested.wait(max(0.0, deadline - time.perf_counter()))
                     pos += len(chunk)
                     self.position_seconds = pos / samplerate
-                    if effective_overlap > 0 and not transition_sent and len(data) - pos <= effective_overlap * samplerate and self.signal_bridge is not None:
+                    if effective_overlap > 0 and not transition_sent and len(data) - pos <= max(0.0, effective_overlap - reserve) * samplerate and self.signal_bridge is not None:
                         transition_sent = True
                         self.signal_bridge.transition_ready.emit(self.deck_num)
 
+                if reserve and my_token == self._play_token:
+                    self.stop_requested.wait(max(0.0, deadline + reserve - time.perf_counter()))
                 if not self.stop_requested.is_set():
                     completed_normally = True
 
