@@ -150,7 +150,7 @@ class ServerPortInstance:
         self._running = False
         self._server_socket = None
         self._accept_thread = None
-        self.tls_socket = None
+        self.tls_context = None
         self.tls_port = None
         self.last_error = ""
 
@@ -221,39 +221,31 @@ class ServerPortInstance:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cfg["cert"], cfg["key"])
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            listener.bind((self.bind_host, int(cfg["port"])))
-            listener.listen(64)
-            listener.settimeout(1)
-        except Exception:
-            listener.close()
-            raise
-        self.tls_socket = listener
-        self.tls_port = int(cfg["port"])
-        def accept_loop():
-            while self._running and self.tls_socket is listener:
-                try:
-                    conn, addr = listener.accept()
-                except socket.timeout:
-                    continue
-                except OSError:
-                    break
-                def handle(conn=conn, addr=addr):
-                    try:
-                        conn.settimeout(10)
-                        secure = context.wrap_socket(conn, server_side=True)
-                        self._handle_client(secure, addr, listeners_only=True)
-                    except Exception:
-                        conn.close()
-                threading.Thread(target=handle, daemon=True).start()
-        threading.Thread(target=accept_loop, daemon=True).start()
+        self.tls_context = context
+        self.tls_port = self.port
 
     def stop_tls(self):
-        listener, self.tls_socket = self.tls_socket, None
+        self.tls_context = None
         self.tls_port = None
-        if listener:
-            listener.close()
+
+    def _dispatch_client(self, conn, addr):
+        try:
+            conn.settimeout(10)
+            first = conn.recv(1, socket.MSG_PEEK)
+            if not first:
+                conn.close()
+                return
+            if first == b"\x16":
+                context = self.tls_context
+                if context is None:
+                    conn.close()
+                    return
+                conn = context.wrap_socket(conn, server_side=True)
+                self._handle_client(conn, addr, listeners_only=True)
+            else:
+                self._handle_client(conn, addr)
+        except Exception:
+            conn.close()
 
     def stop(self):
         self.stop_tls()
@@ -274,7 +266,7 @@ class ServerPortInstance:
         while self._running and self._server_socket is not None:
             try:
                 conn, addr = self._server_socket.accept()
-                threading.Thread(target=self._handle_client, args=(conn, addr), daemon=True).start()
+                threading.Thread(target=self._dispatch_client, args=(conn, addr), daemon=True).start()
             except socket.timeout:
                 continue
             except OSError:
@@ -678,7 +670,7 @@ class IntegratedRadioServerManager:
             if not ok:
                 return ok, msg
         tls = self.tls_configs.get(str(port), {})
-        if tls.get("enabled") and srv.tls_socket is None:
+        if tls.get("enabled") and srv.tls_context is None:
             try:
                 srv.start_tls(tls)
             except Exception as exc:
@@ -772,7 +764,8 @@ class IntegratedRadioServerManager:
                     "port": srv.port,
                     "running": srv.is_running,
                     "mount": m.mount,
-                    "url": f"https://127.0.0.1:{srv.tls_port}{m.mount}" if srv.tls_port else f"http://127.0.0.1:{srv.port}{m.mount}",
+                    "url": f"http://127.0.0.1:{srv.port}{m.mount}",
+                    "https_url": f"https://127.0.0.1:{srv.port}{m.mount}" if srv.tls_context else "",
                     "name": m.name,
                     "listeners": m.listener_count(),
                     "max_listeners": m.max_listeners,
@@ -840,7 +833,8 @@ class IntegratedServerDialog(QDialog):
         form.addRow(enabled)
         port = QSpinBox()
         port.setRange(1,65535)
-        form.addRow("Puerto HTTPS:",port)
+        port.setEnabled(False)
+        form.addRow("Puerto compartido HTTP y HTTPS:",port)
         cert = QLineEdit()
         key = QLineEdit()
         for label,field in (("Certificado PEM",cert),("Clave privada PEM",key)):
@@ -863,7 +857,7 @@ class IntegratedServerDialog(QDialog):
         def load():
             cfg = self.mgr.tls_configs.get(source.currentText(),{})
             enabled.setChecked(cfg.get("enabled",False))
-            port.setValue(cfg.get("port",8443))
+            port.setValue(int(source.currentText()))
             cert.setText(cfg.get("cert",""))
             key.setText(cfg.get("key",""))
         source.currentIndexChanged.connect(load)
@@ -906,8 +900,6 @@ class IntegratedServerDialog(QDialog):
             cfg = dict(enabled=enabled.isChecked(),port=port.value(),cert=cert.text().strip(),key=key.text().strip())
             try:
                 if cfg["enabled"]:
-                    if cfg["port"] == int(source.currentText()):
-                        raise ValueError("HTTPS necesita un puerto distinto del HTTP.")
                     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                     ctx.load_cert_chain(cfg["cert"],cfg["key"])
                 srv = self.mgr._port_servers.get(int(source.currentText()))
@@ -942,7 +934,7 @@ class IntegratedServerDialog(QDialog):
             fuente = "Emitiendo" if r["source_connected"] else "Esperando fuente"
             auth = f"HTTP Auth: SÍ ({r['users_count']} usuarios)" if r["http_auth"] else "Pública"
             self.list_mounts.addItem(
-                f"[{estado}] {r['url']} | {r['name']} | {fuente} | "
+                f"[{estado}] {r['url']} | {r.get('https_url') or 'HTTPS desactivado'} | {r['name']} | {fuente} | "
                 f"Oyentes: {r['listeners']}/{r['max_listeners']} | {auth}"
             )
         if 0 <= curr < self.list_mounts.count():
