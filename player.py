@@ -135,6 +135,7 @@ class AudioPlayerDeck:
         self.signal_bridge = signal_bridge
         self.position_seconds = 0.0
         self.duration_seconds = 0.0
+        self.fade_parameters = (0.0, 0.0, 0.0)
 
     def stop(self):
         self.stop_requested.set()
@@ -164,6 +165,7 @@ class AudioPlayerDeck:
             engine.master_bus.clear_source(self.source_id)
         self.stop_requested.clear()
         self.volume_pct = volume_pct
+        self.fade_parameters = (float(fade_in), float(fade_out), float(overlap))
         self.is_playing = True
         self.current_track = file_path
         self.position_seconds = 0.0
@@ -218,7 +220,6 @@ class AudioPlayerDeck:
                 duck_factor = 1.0
                 deadline = time.perf_counter()
                 transition_sent = False
-                effective_overlap = min(float(overlap), len(data) / samplerate / 2)
 
                 while pos < len(data) and my_token == self._play_token and not self.stop_requested.is_set():
                     if engine and engine.is_ducking_needed() and send_to_broadcast:
@@ -231,6 +232,8 @@ class AudioPlayerDeck:
                     vol = (self.volume_pct / 100.0)
                     chunk = data[pos:pos + block_size] * (duck_factor * vol)
 
+                    fade_in, fade_out, overlap = self.fade_parameters
+                    effective_overlap = min(max(0.0, overlap), len(data) / samplerate / 2)
                     indices = np.arange(pos, pos + len(chunk), dtype=np.float32)
                     envelope = np.ones(len(chunk), dtype=np.float32)
                     if fade_in > 0:
