@@ -209,17 +209,13 @@ class AudioDevicesConfig:
             setattr(self, f"mic{i}_device_id", -1)
             setattr(self, f"mic{i}_volume", 100)
             setattr(self, f"mic{i}_use_dsp", True)
-            setattr(self, f"mic{i}_agc", False)
-            setattr(self, f"mic{i}_agc_target", -18.0)
-            setattr(self, f"mic{i}_agc_max", 18.0)
+            setattr(self, f"mic{i}_preamp_db", 0)
 
             setattr(self, f"line{i}_active", False)
             setattr(self, f"line{i}_device_id", -1)
             setattr(self, f"line{i}_volume", 100)
             setattr(self, f"line{i}_use_dsp", True)
-            setattr(self, f"line{i}_agc", False)
-            setattr(self, f"line{i}_agc_target", -18.0)
-            setattr(self, f"line{i}_agc_max", 18.0)
+            setattr(self, f"line{i}_preamp_db", 0)
 
     def output_device(self, name):
         return getattr(self, name + '_device_id') if getattr(self, name + '_enabled', False) else -2
@@ -834,29 +830,9 @@ class RealtimeHardwarePassThrough:
         self.in_dev_id = -1
         self.out_dev_id = -1
 
-    def _auto_preamp(self, raw):
-        prefix = f'{self.kind}{self.index}_agc'
-        if not getattr(audio_config, prefix, False):
-            self._agc_gain_db = 0.0
-            self._agc_rms = 0.0
-            return raw
-        dt = len(raw) / max(1, self._in_sr)
-        rms = float(np.sqrt(np.mean(np.square(raw), dtype=np.float64)))
-        peak = float(np.max(np.abs(raw)))
-        alpha = 1.0 - np.exp(-dt / 0.25)
-        self._agc_rms += alpha * (rms - self._agc_rms)
-        level = 20.0 * np.log10(max(self._agc_rms, 1e-8))
-        if rms < 0.00316:
-            desired = min(0.0, self._agc_gain_db)
-        else:
-            desired = float(np.clip(getattr(audio_config, prefix + '_target', -18.0) - level, -24.0, getattr(audio_config, prefix + '_max', 18.0)))
-        tau = 0.08 if desired < self._agc_gain_db else 2.0
-        previous = self._agc_gain_db
-        self._agc_gain_db += (1.0 - np.exp(-dt / tau)) * (desired - previous)
-        gain = np.power(10.0, np.linspace(previous, self._agc_gain_db, len(raw), dtype=np.float32) / 20.0)
-        if peak > 0:
-            gain = np.minimum(gain, 0.89 / peak)
-        return raw * gain[:, None]
+    def _manual_preamp(self, raw):
+        db = getattr(audio_config, f"{self.kind}{self.index}_preamp_db", 0)
+        return raw * (10.0 ** (db / 20.0))
 
     def _process_worker(self):
         while not self._worker_stop.is_set():
@@ -870,8 +846,8 @@ class RealtimeHardwarePassThrough:
                     raw_block = self._in_queue.popleft()
 
                 vol = self.live_volume / 100.0
-                flat = ensure_stereo_float32(raw_block) * vol
-                audio = self._auto_preamp(ensure_stereo_float32(raw_block)) * vol
+                flat = self._manual_preamp(ensure_stereo_float32(raw_block)) * vol
+                audio = flat.copy()
 
                 variants = {"none": audio, "delay": audio, "reverb": audio}
                 if self.dsp_processor and self.use_dsp and self.dsp_processor.enabled:
@@ -1240,9 +1216,7 @@ class ConfigManager:
                         "device_id": getattr(audio_config, f"mic{i}_device_id", -1),
                         "volume": getattr(audio_config, f"mic{i}_volume", 100),
                         "use_dsp": getattr(audio_config, f"mic{i}_use_dsp", True),
-                        "agc": getattr(audio_config, f"mic{i}_agc", False),
-                        "agc_target": getattr(audio_config, f"mic{i}_agc_target", -18.0),
-                        "agc_max": getattr(audio_config, f"mic{i}_agc_max", 18.0),
+                        "preamp_db": getattr(audio_config, f"mic{i}_preamp_db", 0),
                     }
                     for i in range(1, 4)
                 },
@@ -1251,9 +1225,7 @@ class ConfigManager:
                         "device_id": getattr(audio_config, f"line{i}_device_id", -1),
                         "volume": getattr(audio_config, f"line{i}_volume", 100),
                         "use_dsp": getattr(audio_config, f"line{i}_use_dsp", True),
-                        "agc": getattr(audio_config, f"line{i}_agc", False),
-                        "agc_target": getattr(audio_config, f"line{i}_agc_target", -18.0),
-                        "agc_max": getattr(audio_config, f"line{i}_agc_max", 18.0),
+                        "preamp_db": getattr(audio_config, f"line{i}_preamp_db", 0),
                     }
                     for i in range(1, 4)
                 },
@@ -1376,9 +1348,7 @@ class ConfigManager:
             setattr(audio_config, f"mic{i}_device_id", m.get("device_id", -1))
             setattr(audio_config, f"mic{i}_volume", int(m.get("volume", 100)))
             setattr(audio_config, f"mic{i}_use_dsp", bool(m.get("use_dsp", True)))
-            setattr(audio_config, f"mic{i}_agc", bool(m.get("agc", False)))
-            setattr(audio_config, f"mic{i}_agc_target", max(-30.0, min(-12.0, float(m.get("agc_target", -18.0)))))
-            setattr(audio_config, f"mic{i}_agc_max", max(0.0, min(24.0, float(m.get("agc_max", 18.0)))))
+            setattr(audio_config, f"mic{i}_preamp_db", max(-24, min(24, int(m.get("preamp_db", 0)))))
 
         lines = audio.get("lines", {})
         for i in range(1, 4):
@@ -1386,9 +1356,7 @@ class ConfigManager:
             setattr(audio_config, f"line{i}_device_id", ln.get("device_id", -1))
             setattr(audio_config, f"line{i}_volume", int(ln.get("volume", 100)))
             setattr(audio_config, f"line{i}_use_dsp", bool(ln.get("use_dsp", True)))
-            setattr(audio_config, f"line{i}_agc", bool(ln.get("agc", False)))
-            setattr(audio_config, f"line{i}_agc_target", max(-30.0, min(-12.0, float(ln.get("agc_target", -18.0)))))
-            setattr(audio_config, f"line{i}_agc_max", max(0.0, min(24.0, float(ln.get("agc_max", 18.0)))))
+            setattr(audio_config, f"line{i}_preamp_db", max(-24, min(24, int(ln.get("preamp_db", 0)))))
 
         dsp = data.get("dsp", {})
         audio_engine.dsp.enabled = bool(dsp.get("enabled", True))
@@ -1969,25 +1937,15 @@ class AudioSettingsDialog(QDialog):
             g_layout.addRow(QLabel("Entrada de Audio:"), combo_mic_dev)
             g_layout.addRow(QLabel("Ganancia (%):"), slider_mic_vol)
             g_layout.addRow(chk_mic_dsp)
-            agc = QCheckBox("Activar preamplificación automática")
-            agc.setChecked(getattr(audio_config, f"mic{i}_agc"))
-            target = QSpinBox()
-            target.setRange(-30, -12)
-            target.setSuffix(" dBFS")
-            target.setValue(int(getattr(audio_config, f"mic{i}_agc_target")))
-            target.setAccessibleName("Nivel objetivo de preamplificación")
-            maximum = QSpinBox()
-            maximum.setRange(0, 24)
-            maximum.setSuffix(" dB")
-            maximum.setValue(int(getattr(audio_config, f"mic{i}_agc_max")))
-            maximum.setAccessibleName("Ganancia máxima de preamplificación")
-            g_layout.addRow(agc)
-            g_layout.addRow("Nivel objetivo:", target)
-            g_layout.addRow("Ganancia máxima:", maximum)
+            preamp = QSlider(Qt.Horizontal)
+            preamp.setRange(-24, 24)
+            preamp.setValue(getattr(audio_config, f"mic{i}_preamp_db"))
+            preamp.setAccessibleName("Preamplificación micrófono " + str(i) + " en decibelios")
+            g_layout.addRow("Preamplificación (dB):", preamp)
             g_layout.addRow("Efectos dedicados:", h_fx)
 
             mics_tabs.addTab(group_mic, f"Micrófono {i}")
-            self.mic_configs.append({"device": combo_mic_dev, "volume": slider_mic_vol, "use_dsp": chk_mic_dsp, "agc": agc, "agc_target": target, "agc_max": maximum})
+            self.mic_configs.append({"device": combo_mic_dev, "volume": slider_mic_vol, "use_dsp": chk_mic_dsp, "preamp": preamp})
 
         scroll_mics.setWidget(container_mics)
         l_mics_main.addWidget(scroll_mics)
@@ -2040,25 +1998,15 @@ class AudioSettingsDialog(QDialog):
             g_layout.addRow(QLabel("Entrada de Audio:"), combo_line_dev)
             g_layout.addRow(QLabel("Ganancia (%):"), slider_line_vol)
             g_layout.addRow(chk_line_dsp)
-            agc = QCheckBox("Activar preamplificación automática")
-            agc.setChecked(getattr(audio_config, f"line{i}_agc"))
-            target = QSpinBox()
-            target.setRange(-30, -12)
-            target.setSuffix(" dBFS")
-            target.setValue(int(getattr(audio_config, f"line{i}_agc_target")))
-            target.setAccessibleName("Nivel objetivo de preamplificación")
-            maximum = QSpinBox()
-            maximum.setRange(0, 24)
-            maximum.setSuffix(" dB")
-            maximum.setValue(int(getattr(audio_config, f"line{i}_agc_max")))
-            maximum.setAccessibleName("Ganancia máxima de preamplificación")
-            g_layout.addRow(agc)
-            g_layout.addRow("Nivel objetivo:", target)
-            g_layout.addRow("Ganancia máxima:", maximum)
+            preamp = QSlider(Qt.Horizontal)
+            preamp.setRange(-24, 24)
+            preamp.setValue(getattr(audio_config, f"line{i}_preamp_db"))
+            preamp.setAccessibleName("Preamplificación línea " + str(i) + " en decibelios")
+            g_layout.addRow("Preamplificación (dB):", preamp)
             g_layout.addRow("Efectos dedicados:", h_line_fx)
 
             lines_tabs.addTab(group_line, f"Línea {i}")
-            self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "agc": agc, "agc_target": target, "agc_max": maximum})
+            self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "preamp": preamp})
 
         scroll_lines.setWidget(container_lines)
         l_lines_main.addWidget(scroll_lines)
@@ -2557,9 +2505,7 @@ class AudioSettingsDialog(QDialog):
             setattr(audio_config, f"mic{idx}_device_id", dev_id)
             setattr(audio_config, f"mic{idx}_volume", vol)
             setattr(audio_config, f"mic{idx}_use_dsp", use_dsp)
-            setattr(audio_config, f"mic{idx}_agc_target", cfg["agc_target"].value())
-            setattr(audio_config, f"mic{idx}_agc_max", cfg["agc_max"].value())
-            setattr(audio_config, f"mic{idx}_agc", cfg["agc"].isChecked())
+            setattr(audio_config, f"mic{idx}_preamp_db", cfg["preamp"].value())
 
             mic_stream = audio_engine.mic_streams[idx]
             mic_stream.set_volume(vol)
@@ -2577,9 +2523,7 @@ class AudioSettingsDialog(QDialog):
             setattr(audio_config, f"line{idx}_device_id", dev_id)
             setattr(audio_config, f"line{idx}_volume", vol)
             setattr(audio_config, f"line{idx}_use_dsp", use_dsp)
-            setattr(audio_config, f"line{idx}_agc_target", cfg["agc_target"].value())
-            setattr(audio_config, f"line{idx}_agc_max", cfg["agc_max"].value())
-            setattr(audio_config, f"line{idx}_agc", cfg["agc"].isChecked())
+            setattr(audio_config, f"line{idx}_preamp_db", cfg["preamp"].value())
 
             line_stream = audio_engine.line_streams[idx]
             line_stream.set_volume(vol)
