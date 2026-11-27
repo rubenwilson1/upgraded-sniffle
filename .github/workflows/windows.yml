@@ -104,7 +104,8 @@ jobs:
         shell: pwsh
         run: |
           $version = '1.0.${{ github.run_number }}'
-          if ('${{ github.ref_name }}' -match '^desarrollo-(\d+\.\d+)
+          if ('${{ github.ref_name }}' -match '^desarrollo-(\d+\.\d+)$') { $version = "$($Matches[1]).${{ github.run_number }}-dev" }
+          elseif ('${{ github.ref_name }}' -like 'desarrollo-*') { $version += '-dev' }
           Set-Content -Encoding ascii dist/ServiciosRadioBroadcaster/version.txt $version
           "SRB_VERSION=$version" >> $env:GITHUB_ENV
           @{version=$version; branch="${{ github.ref_name }}"; commit="${{ github.sha }}"} | ConvertTo-Json | Set-Content -Encoding utf8 dist/ServiciosRadioBroadcaster/build_info.json
