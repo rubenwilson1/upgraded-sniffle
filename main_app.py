@@ -5012,6 +5012,15 @@ class RadioAutomationMainWindow(QMainWindow):
             else:
                 self._play_deck(1)
 
+    def _show_build_info(self):
+        try:
+            with open(os.path.join(BASE_DIR, "build_info.json"), encoding="utf-8-sig") as f:
+                info = json.load(f)
+            message = "Versión: " + info["version"] + "\nRama: " + info["branch"] + "\nRevisión: " + info["commit"]
+        except (OSError, ValueError, KeyError):
+            message = "Compilación sin información de rama y revisión."
+        QMessageBox.information(self, "Acerca de Servicios Radio Broadcaster", message)
+
     def _check_updates(self, manual=True):
         if getattr(self, "_checking_updates", False) or getattr(self, "_downloading_update", False) or getattr(self, "_update_prompt_open", False):
             return
@@ -5068,7 +5077,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _download_update(self, assets):
         if getattr(self, "_downloading_update", False):
             return
-        asset = next((x for x in assets if x.get("name") == "ServiciosRadioBroadcaster_Setup.exe"), None)
+        asset = next((x for x in assets if x.get("name") in ("ServiciosRadioBroadcaster_Setup.exe", "ServiciosRadioBroadcaster_Setup_DEV.exe")), None)
         if not asset or not asset.get("digest", "").startswith("sha256:"):
             QMessageBox.warning(self, "Actualizaciones", "No hay un instalador con suma SHA-256 verificable.")
             return
@@ -5470,6 +5479,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools.addAction(QAction("Servidores Integrados y Oyentes...", self, triggered=lambda: IntegratedServerDialog(encoder_manager, self).exec()))
 
         menu_help = menu_bar.addMenu("&Ayuda")
+        menu_help.addAction(QAction("Acerca de...", self, triggered=self._show_build_info))
         menu_help.addAction(QAction("Buscar actualizaciones...", self, triggered=lambda: self._check_updates(True)))
         menu_help.addAction(QAction("Manual de ayuda...", self, triggered=self._show_help_manual))
         menu_help.addAction(QAction("Historial de cambios...", self, triggered=self._show_change_history))
