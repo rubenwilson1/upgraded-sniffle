@@ -23,7 +23,6 @@ class PersistentURLStreamManager:
         self.silence_enabled = False
         self.silence_threshold = -45
         self.silence_seconds = 5
-        self.recovery_seconds = 2
 
     def start_stream(self, url, device):
         if self.thread and self.thread.is_alive():
@@ -83,7 +82,7 @@ class PersistentURLStreamManager:
                 if self.stop_event.is_set():
                     break
                 silent = False
-                quiet_frames = sound_frames = 0
+                quiet_frames = 0
                 self.ready.clear()
                 if not waiting:
                     self.state_callback("live")
@@ -116,12 +115,10 @@ class PersistentURLStreamManager:
                                 quiet_frames = quiet_frames + len(audio) if power < threshold else 0
                                 if quiet_frames >= self.silence_seconds * 44100:
                                     silent = True
-                                    sound_frames = 0
                                     self.bus.clear_source("relay")
                                     self.state_callback("silence")
                             else:
-                                sound_frames = sound_frames + len(audio) if power >= threshold * 2 else 0
-                                if sound_frames >= self.recovery_seconds * 44100:
+                                if power >= threshold:
                                     silent = False
                                     quiet_frames = 0
                                     self.ready.clear()
