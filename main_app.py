@@ -5430,20 +5430,25 @@ class RadioAutomationMainWindow(QMainWindow):
             self.relay.detector = DTMFDetector(value) if enabled.isChecked() else None
 
     def _dtmf_break(self):
-        if self._event_lock or not self.relay_live or self._dtmf_active or self.audio_engine.scheduler_paused or self.relay.detector is None:
+        if (self._event_lock and self._event_lock[0] != "relay") or not self.relay_live or self._dtmf_active or self.audio_engine.scheduler_paused or self.relay.detector is None:
             return
         ready = []
-        for ev in list(self._pending_scheduled_events):
-            if "Reproducir Archivo" not in ev.get("action", ""):
+        for ev in list(self._pending_scheduled_events) + list(self._blocked_events):
+            if not ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")):
                 continue
-            path, _, error = self._resolve_playable_path(ev.get("param", ""))
-            if path and not error and os.path.isfile(path):
+            path = ev.get("param", "")
+            if os.path.isfile(path) or ev.get("action") in ("Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF"):
                 ready.append((ev, path))
         if not ready:
-            accessibility.speak_player("DTMF recibido, no hay eventos de audio pendientes", interrupt=False)
+            accessibility.speak_player("Tono de desconexión recibido, no hay eventos de audio pendientes", interrupt=False)
             return
+        if self._event_lock and self._event_lock[0] == "relay":
+            self._event_lock = None
         for ev, path in ready:
-            self._pending_scheduled_events.remove(ev)
+            if ev in self._pending_scheduled_events:
+                self._pending_scheduled_events.remove(ev)
+            elif ev in self._blocked_events:
+                self._blocked_events.remove(ev)
             self._dtmf_events.append(dict(ev, param=path))
         self._dtmf_active = True
         self.relay.local_break.set()
@@ -5453,7 +5458,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _dtmf_next(self):
         if self._dtmf_events:
             ev = self._dtmf_events.popleft()
-            if os.path.isfile(ev["param"]):
+            if os.path.isfile(ev["param"]) or ev.get("action") in ("Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF"):
                 self._execute_scheduled_event(ev)
                 if self.audio_engine.player_principal.is_playing:
                     return
