@@ -1242,7 +1242,11 @@ class MultiDeckAudioEngine:
         self.scheduled_events = []
 
     def folder_rule(self, path):
-        folder = os.path.normcase(os.path.abspath(os.path.dirname(path)))
+        if path.startswith("[ALEATORIA]"):
+            folder_path = path[len("[ALEATORIA]"):].strip()
+        else:
+            folder_path = path if os.path.isdir(path) else os.path.dirname(path)
+        folder = os.path.normcase(os.path.abspath(folder_path))
         matches = []
         for rule in self.folder_fades:
             root = os.path.normcase(os.path.abspath(rule["folder"]))
@@ -1254,7 +1258,12 @@ class MultiDeckAudioEngine:
         return max(matches,key=lambda item:item[0])[1] if matches else None
 
     def track_type(self, path):
-        if not path or path.startswith("[") or path.lower().endswith(".rot") or os.path.isdir(path):
+        if not path:
+            return "Otros contenidos"
+        if is_random_track_entry(path):
+            rule = self.folder_rule(path)
+            return rule["type"] if rule else "Música"
+        if path.startswith("["):
             return "Otros contenidos"
         if os.path.basename(os.path.dirname(path)).lower() in ("tonos_dtmf", "silencios"):
             return "Otros contenidos"
@@ -3927,6 +3936,11 @@ class RadioAutomationMainWindow(QMainWindow):
             display_path = self.audio_engine.player_principal.current_track if playing and is_random_track_entry(raw_path) else (preload or raw_path)
             clean_name = format_track_display(display_path)
             is_rand = is_random_track_entry(raw_path)
+            if raw_path.startswith("[ALEATORIA]"):
+                folder = raw_path[len("[ALEATORIA]"):].strip()
+                clean_name = f"Aleatoria ({os.path.normpath(folder)})"
+                if display_path != raw_path:
+                    clean_name += f" - {format_track_display(display_path)}"
             kind_label = "Pista aleatoria" if is_rand else "Pista"
 
             if offset == 0 and self.audio_engine.player_principal.is_playing and self._playing_duration_sec > 0:
