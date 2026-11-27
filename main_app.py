@@ -879,9 +879,9 @@ class BroadcastMasterBus:
         if existing is None:
             if time.monotonic() < self._output_retry.get((name, device), 0):
                 return
-            q = queue.Queue(maxsize=16)
+            q = queue.Queue(maxsize=24)
             # Reserva inicial para absorber pausas breves de planificación de Windows.
-            for _ in range(4):
+            for _ in range(8):
                 q.put_nowait(np.zeros((self.block_size, 2), dtype=np.float32))
             pending = np.empty((0, 2), dtype=np.float32)
             def callback(outdata, frames, time_info, status):
@@ -1588,9 +1588,9 @@ class ConfigManager:
             audio_config.output_routes[name].update(audio.get("output_routes", {}).get(name, {}))
             audio_config.output_processed[name] = bool(audio.get("output_processed", {}).get(name, True))
             audio_config.output_effects[name].update(audio.get("output_effects", {}).get(name, {}))
-        audio_config.principal_volume = int(audio.get("principal_volume", 100))
-        audio_config.sintonias_volume = int(audio.get("sintonias_volume", 100))
-        audio_config.auxiliar_volume = int(audio.get("auxiliar_volume", 100))
+        audio_config.principal_volume = 100
+        audio_config.sintonias_volume = 100
+        audio_config.auxiliar_volume = 100
         audio_config.emision_use_dsp = bool(audio.get("emision_use_dsp", True))
         audio_config.ducking_active = bool(audio.get("ducking_active", True))
         audio_config.ducking_attenuation_pct = int(audio.get("ducking_attenuation_pct", 30))
@@ -2587,18 +2587,6 @@ class AudioSettingsDialog(QDialog):
             if dev_id == curr_m_id:
                 self.combo_monitor.setCurrentIndex(self.combo_monitor.count() - 1)
 
-        self.slider_vol_principal = QSlider(Qt.Horizontal)
-        self.slider_vol_principal.setRange(0, 100)
-        self.slider_vol_principal.setValue(getattr(audio_config, 'principal_volume', 100))
-
-        self.slider_vol_sintonias = QSlider(Qt.Horizontal)
-        self.slider_vol_sintonias.setRange(0, 100)
-        self.slider_vol_sintonias.setValue(getattr(audio_config, 'sintonias_volume', 100))
-
-        self.slider_vol_auxiliar = QSlider(Qt.Horizontal)
-        self.slider_vol_auxiliar.setRange(0, 100)
-        self.slider_vol_auxiliar.setValue(getattr(audio_config, 'auxiliar_volume', 100))
-
         self.chk_emision_dsp = QCheckBox("Aplicar Procesador DSP a la Emisión (todos los reproductores)")
         self.chk_emision_dsp.setChecked(getattr(audio_config, 'emision_use_dsp', True))
 
@@ -2639,10 +2627,6 @@ class AudioSettingsDialog(QDialog):
                 self.mute_on_mic_checks[name] = mute
                 form.addRow(mute)
             l_out.addRow(group)
-        l_out.addRow(QLabel("<hr><b>Niveles de Reproductores:</b>"))
-        l_out.addRow("Volumen Emisión Principal (%):", self.slider_vol_principal)
-        l_out.addRow("Volumen Sintonías (%):", self.slider_vol_sintonias)
-        l_out.addRow("Volumen Auxiliar (%):", self.slider_vol_auxiliar)
         l_out.addRow(self.chk_emision_dsp)
 
         self.tabs.addTab(tab_outputs, "Salidas")
@@ -3208,7 +3192,7 @@ class AudioSettingsDialog(QDialog):
             setattr(self, "fade_fields" if title == "Fundidos" else "intro_fields", fields)
             self.tabs.addTab(tab, title)
 
-        self._section_tab(tab_outputs, l_out, [(0, "Master 1"), (1, "Master 2"), (2, "Monitor 1"), (3, "Monitor 2"), (4, "Niveles de reproductores")])
+        self._section_tab(tab_outputs, l_out, [(0, "Master 1"), (1, "Master 2"), (2, "Monitor 1"), (3, "Monitor 2"), (4, "Procesamiento DSP")])
         self._section_tab(tab_dsp, l_dsp, [(0, "Ecualización"), (5, "Compresión y AGC")])
         self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "División de archivos")])
         system_tab = QWidget()
@@ -3258,16 +3242,6 @@ class AudioSettingsDialog(QDialog):
                 if name == "preview":
                     self.engine.player_preview.volume_pct = value
             bind_volume(slider, apply_output)
-        for name, slider, decks in (
-            ("principal", self.slider_vol_principal, self.engine.principal_decks),
-            ("sintonias", self.slider_vol_sintonias, [self.engine.player_sintonias]),
-            ("auxiliar", self.slider_vol_auxiliar, [self.engine.player_auxiliar]),
-        ):
-            def apply_deck(value, name=name, decks=decks):
-                setattr(audio_config, name + "_volume", value)
-                for deck in decks:
-                    deck.volume_pct = value
-            bind_volume(slider, apply_deck)
         for kind, configs, streams in (("mic", self.mic_configs, self.engine.mic_streams), ("line", self.line_configs, self.engine.line_streams)):
             for idx, cfg in enumerate(configs, 1):
                 def apply_input(value, kind=kind, idx=idx, streams=streams):
@@ -3595,9 +3569,9 @@ class AudioSettingsDialog(QDialog):
             audio_config.output_volumes[name] = slider.value()
         audio_config.mute_on_mic = {name: check.isChecked() for name, check in self.mute_on_mic_checks.items()}
         audio_config.preview_enabled = self.preview_enabled.isChecked()
-        audio_config.principal_volume = self.slider_vol_principal.value()
-        audio_config.sintonias_volume = self.slider_vol_sintonias.value()
-        audio_config.auxiliar_volume = self.slider_vol_auxiliar.value()
+        audio_config.principal_volume = 100
+        audio_config.sintonias_volume = 100
+        audio_config.auxiliar_volume = 100
         audio_config.emision_use_dsp = self.chk_emision_dsp.isChecked()
 
         new_principal_dev = -2
