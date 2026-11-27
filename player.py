@@ -368,7 +368,11 @@ class DeckListWidget(QListWidget):
     def _speak_if_focused(self):
         if accessibility is not None and (self.hasFocus() or self.viewport().hasFocus()):
             item = self.currentItem()
-            msg = (item.text().replace(" | ", ", ") + (", seleccionada" if item.data(Qt.UserRole + 1) else ", no seleccionada")) if item else "Sin pistas"
+            msg = "Sin pistas"
+            if item:
+                label, sep, track_type = item.text().rpartition(" | Tipo de pista: ")
+                state = ", seleccionada" if item.data(Qt.UserRole + 1) else ", no seleccionada"
+                msg = (label.replace(" | ", ", ") + state + ", Tipo de pista: " + track_type) if sep else item.text().replace(" | ", ", ") + state
             accessibility.speak_player(f"{self.deck_title}, {msg}", interrupt=True)
 
     def focusInEvent(self, event):
