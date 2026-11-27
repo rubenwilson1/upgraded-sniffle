@@ -1170,7 +1170,7 @@ class MultiDeckAudioEngine:
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
         self.event_categories = ["General"]
-        self.system_settings = {"tray": False, "autostart": False}
+        self.system_settings = {"tray": False, "autostart": False, "development_updates": False}
         self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_enabled = True
@@ -2765,6 +2765,10 @@ class AudioSettingsDialog(QDialog):
         self.system_autostart.setEnabled(sys.platform == "win32")
         system_form.addRow(self.system_tray)
         system_form.addRow(self.system_autostart)
+        self.system_development = QCheckBox("Activar canal de desarrollo (usuarios avanzados)")
+        self.system_development.setChecked(self.engine.system_settings.get("development_updates", False))
+        self.system_development.setAccessibleDescription("Recibir versiones experimentales que pueden contener errores")
+        system_form.addRow(self.system_development)
         self.tabs.addTab(system_tab, "Sistema")
         self.tabs.setAccessibleName("Categorías de configuración")
         for index in range(self.tabs.count()):
@@ -3165,6 +3169,7 @@ class AudioSettingsDialog(QDialog):
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.value()
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
+        audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
         if sys.platform == "win32":
             try:
                 import winreg
@@ -4787,6 +4792,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if getattr(self, "_checking_updates", False) or getattr(self, "_downloading_update", False) or getattr(self, "_update_prompt_open", False):
             return
         self._checking_updates = True
+        development = self.audio_engine.system_settings.get("development_updates", False)
         def worker():
             try:
                 path = os.path.join(BASE_DIR, "version.txt")
@@ -4795,8 +4801,20 @@ class RadioAutomationMainWindow(QMainWindow):
                 req = urllib.request.Request("https://api.github.com/repos/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/latest", headers={"User-Agent": "ServiciosRadioBroadcaster", "Accept": "application/vnd.github+json"})
                 with urllib.request.urlopen(req, timeout=12) as response:
                     release = json.load(response)
+                def version_key(value):
+                    import re
+                    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(-dev)?", value)
+                    if not match:
+                        return (-1, -1, -1, -1)
+                    return tuple(int(match.group(i)) for i in (1,2,3)) + (0 if match.group(4) else 1,)
+                if development:
+                    req = urllib.request.Request("https://api.github.com/repos/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases?per_page=100", headers={"User-Agent": "ServiciosRadioBroadcaster", "Accept": "application/vnd.github+json"})
+                    with urllib.request.urlopen(req, timeout=12) as response:
+                        releases = json.load(response)
+                    candidates = [release] + [x for x in releases if x.get("prerelease") and not x.get("draft") and x.get("tag_name","").endswith("-dev") and version_key(x["tag_name"])[0] >= 0]
+                    release = max(candidates, key=lambda x: version_key(x["tag_name"]))
                 latest = release["tag_name"].lstrip("v")
-                newer = tuple(map(int, latest.split("."))) > tuple(map(int, current.split(".")))
+                newer = version_key(latest) > version_key(current) or (not development and current.endswith("-dev") and not latest.endswith("-dev"))
                 self.update_result.emit((manual, newer, latest, None, release.get("assets", [])))
             except Exception as exc:
                 self.update_result.emit((manual, False, "", str(exc), []))
@@ -4815,7 +4833,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._last_update_notice = latest
             self._update_prompt_open = True
             try:
-                answer = QMessageBox.question(self, "Actualización disponible", f"Versión {latest} disponible. ¿Descargar la actualización? No se instalará hasta que usted lo confirme.", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+                answer = QMessageBox.question(self, "Actualización disponible", f"Versión {latest} ({'desarrollo experimental' if latest.endswith('-dev') else 'estable'}) disponible. ¿Descargar la actualización? No se instalará hasta que usted lo confirme.", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
                 if answer == QMessageBox.Yes:
                     self._download_update(assets)
             finally:
