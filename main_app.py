@@ -5597,6 +5597,24 @@ class RadioAutomationMainWindow(QMainWindow):
         url = QLineEdit(getattr(self, "_relay_url", ""))
         url.setAccessibleName("URL de retransmisión")
         layout.addRow("URL de retransmisión", url)
+        silence_enabled = QCheckBox("Activar detector de silencio en retransmisión")
+        silence_enabled.setChecked(getattr(self, "_manual_relay_silence_enabled", False))
+        layout.addRow(silence_enabled)
+        threshold = QSpinBox()
+        threshold.setRange(-80, -10)
+        threshold.setValue(getattr(self, "_manual_relay_silence_threshold", -45))
+        threshold.setAccessibleName("Umbral de silencio en dBFS")
+        layout.addRow("Umbral de silencio (dBFS)", threshold)
+        seconds = QSpinBox()
+        seconds.setRange(1, 300)
+        seconds.setValue(getattr(self, "_manual_relay_silence_seconds", 5))
+        seconds.setAccessibleName("Tiempo de silencio en segundos")
+        layout.addRow("Tiempo de silencio (segundos)", seconds)
+        def refresh_silence():
+            threshold.setEnabled(silence_enabled.isChecked())
+            seconds.setEnabled(silence_enabled.isChecked())
+        silence_enabled.toggled.connect(refresh_silence)
+        refresh_silence()
         start = QPushButton("Iniciar retransmisión")
         stop = QPushButton("Detener retransmisión")
         close = QPushButton("Cerrar")
@@ -5610,9 +5628,14 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             if not (self.relay.thread and self.relay.thread.is_alive()):
                 self.relay.connection_detector = None
-                self.relay.silence_enabled = False
+                self.relay.silence_enabled = silence_enabled.isChecked()
+                self.relay.silence_threshold = threshold.value()
+                self.relay.silence_seconds = seconds.value()
             if self.relay.start_stream(value, -2):
                 self._relay_url = value
+                self._manual_relay_silence_enabled = silence_enabled.isChecked()
+                self._manual_relay_silence_threshold = threshold.value()
+                self._manual_relay_silence_seconds = seconds.value()
                 dialog.accept()
             else:
                 QMessageBox.information(dialog, "Retransmisión", "Ya existe una retransmisión activa.")
