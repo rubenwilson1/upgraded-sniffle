@@ -35,3 +35,65 @@ class MFDetector:
                 matched = True
             self.latched = valid
         return matched
+
+
+def parse_low_mf(code):
+    values = tuple(float(v.strip().replace(",", ".")) for v in code.split(";"))
+    if not 1 <= len(values) <= 16 or any(not 5 <= v <= 100 for v in values):
+        raise ValueError("Frecuencias MF: 5 a 100 Hz, separadas por punto y coma")
+    return values
+
+class LowMFSequenceDetector:
+    def __init__(self, frequencies, duration=2.0, gap=5.0, sample_rate=44100, threshold=-40):
+        self.freqs = tuple(frequencies)
+        self.sr = sample_rate
+        self.n = int(sample_rate * min(duration, max(1.0, 5/min(self.freqs))))
+        self.hop = max(1, sample_rate//10)
+        self.duration = max(duration, self.n/sample_rate)
+        self.gap = gap
+        self.threshold = 10**(threshold/10)
+        self.window = np.hanning(self.n)
+        self.bank = np.exp(-2j*np.pi*np.array(self.freqs)[:,None]*np.arange(self.n)/sample_rate)
+        self.reset()
+    def reset(self):
+        self.buffer = np.empty(0)
+        self.index = 0
+        self.held = 0.
+        self.wait = 0.
+        self.latched = False
+        self.previous = None
+    def process_chunk(self, chunk):
+        a = np.asarray(chunk,dtype=float)
+        if a.ndim == 2:
+            a = a.mean(axis=1)
+        self.buffer = np.concatenate((self.buffer,a))
+        matched = False
+        dt = self.hop/self.sr
+        while len(self.buffer)>=self.n:
+            x = self.buffer[:self.n]
+            self.buffer = self.buffer[self.hop:]
+            x = x-x.mean()
+            w = x*self.window
+            total = np.dot(w,w)*self.n
+            p = abs(self.bank @ w)**2
+            key = None
+            if total>0 and np.mean(x*x)>=self.threshold and max(p)>.25*total:
+                key = self.freqs[int(np.argmax(p))]
+            if key != self.previous:
+                self.held = 0.
+                self.latched = False
+                self.previous = key
+            if self.index:
+                self.wait += dt
+                if self.wait>self.gap+self.duration:
+                    self.index=0
+            if key == self.freqs[self.index] and not self.latched:
+                self.held += dt
+                if self.held >= max(dt,self.duration-self.n/self.sr+dt):
+                    self.latched=True
+                    self.index+=1
+                    self.wait=0.
+                    if self.index==len(self.freqs):
+                        matched=True
+                        self.index=0
+        return matched
