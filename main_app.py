@@ -3042,6 +3042,10 @@ class RadioAutomationMainWindow(QMainWindow):
         self._create_menu_bar()
         self.update_result.connect(self._show_update_result)
         self.update_downloaded.connect(self._finish_update_download)
+        self._update_timer = QTimer(self)
+        self._update_timer.setInterval(60000)
+        self._update_timer.timeout.connect(lambda: self._check_updates(False))
+        self._update_timer.start()
         QTimer.singleShot(4000, lambda: self._check_updates(False))
 
         central_widget = QWidget()
@@ -4374,7 +4378,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._play_deck(1)
 
     def _check_updates(self, manual=True):
-        if getattr(self, "_checking_updates", False):
+        if getattr(self, "_checking_updates", False) or getattr(self, "_downloading_update", False) or getattr(self, "_update_prompt_open", False):
             return
         self._checking_updates = True
         def worker():
@@ -4400,9 +4404,16 @@ class RadioAutomationMainWindow(QMainWindow):
                 QMessageBox.warning(self, "Actualizaciones", error)
             return
         if newer:
-            answer = QMessageBox.question(self, "Actualización disponible", f"Versión {latest} disponible. ¿Descargar la actualización? No se instalará hasta que usted lo confirme.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-            if answer == QMessageBox.Yes:
-                self._download_update(assets)
+            if not manual and getattr(self, "_last_update_notice", None) == latest:
+                return
+            self._last_update_notice = latest
+            self._update_prompt_open = True
+            try:
+                answer = QMessageBox.question(self, "Actualización disponible", f"Versión {latest} disponible. ¿Descargar la actualización? No se instalará hasta que usted lo confirme.", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+                if answer == QMessageBox.Yes:
+                    self._download_update(assets)
+            finally:
+                self._update_prompt_open = False
         elif manual:
             QMessageBox.information(self, "Actualizaciones", "No hay una versión más reciente.")
 
@@ -4446,7 +4457,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if error:
             QMessageBox.warning(self, "Error de actualización", error)
             return
-        answer = QMessageBox.question(self, "Instalador descargado", "La descarga está verificada. Instalar cerrará el programa e interrumpirá la emisión. ¿Desea instalar ahora?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        self._update_prompt_open = True
+        try:
+            answer = QMessageBox.question(self, "Instalador descargado", "Instalar cerrará el programa e interrumpirá la emisión. ¿Desea instalar ahora?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        finally:
+            self._update_prompt_open = False
         if answer != QMessageBox.Yes:
             shutil.rmtree(os.path.dirname(path), ignore_errors=True)
             return
