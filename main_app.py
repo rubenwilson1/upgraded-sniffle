@@ -4262,7 +4262,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         e = self.audio_engine
         fades = e.fades_for(track_text)
-        self._current_track_fades = fades
+        self._current_track_fades = dict(fades)
         if self._crossfading:
             e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
         else:
@@ -6262,6 +6262,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         dialog = AudioSettingsDialog(self)
         if dialog.exec() == QDialog.Accepted:
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
+            deck = self.audio_engine.player_principal
+            if deck.is_playing and not self._hidden_event_active() and not self.relay_live:
+                fades = self.audio_engine.fades_for(deck.current_track)
+                self._current_track_fades = dict(fades)
+                deck.fade_parameters = tuple(float(fades[k]) if fades["enabled"] else 0.0 for k in ("in", "out", "overlap"))
 
     def _setup_system_tray(self):
         icon = self.windowIcon()
