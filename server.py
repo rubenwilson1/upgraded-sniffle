@@ -867,10 +867,15 @@ class IntegratedServerDialog(QDialog):
                 le_exe.setText(p)
         le_browse.clicked.connect(browse_acme)
         form.addRow(le_browse)
+        le_method = QComboBox()
+        le_method.addItems(["HTTP-01 (puerto 80)", "DNS-01 (Cloudflare)"])
+        form.addRow("Método de validación del dominio:", le_method)
         le_token = QLineEdit()
         le_token.setEchoMode(QLineEdit.Password)
         form.addRow("Token API DNS Cloudflare:", le_token)
-        le_status = QLabel("Validación DNS-01 mediante Cloudflare")
+        le_method.currentIndexChanged.connect(lambda index: le_token.setEnabled(index == 1))
+        le_token.setEnabled(False)
+        le_status = QLabel("HTTP-01 requiere acceso público TCP al puerto 80")
         form.addRow(le_status)
         le_button = QPushButton("Solicitar o renovar certificado Let's Encrypt")
         form.addRow(le_button)
@@ -881,20 +886,31 @@ class IntegratedServerDialog(QDialog):
             email = le_email.text().strip()
             exe = le_exe.text().strip()
             token = le_token.text().strip()
-            if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host) or not email or not os.path.isfile(exe) or not token:
-                QMessageBox.warning(dlg, "Let's Encrypt", "Indique dominio DNS, correo, cliente lego.exe y token Cloudflare.")
+            use_dns = le_method.currentIndex() == 1
+            if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host) or not email or not os.path.isfile(exe) or (use_dns and not token):
+                QMessageBox.warning(dlg, "Let's Encrypt", "Indique dominio, correo, cliente lego.exe y token Cloudflare si utiliza DNS-01.")
                 return
-            if QMessageBox.question(dlg, "Let's Encrypt", "¿Acepta los términos del servicio de Let's Encrypt y autoriza la validación DNS?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            if QMessageBox.question(dlg, "Let's Encrypt", "¿Acepta los términos del servicio de Let's Encrypt y autoriza la validación del dominio?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
             folder = os.path.join(os.path.dirname(SERVER_CONFIG_PATH), "acme", str(port.value()), host)
             os.makedirs(folder, exist_ok=True)
             crt = os.path.join(folder, "certificates", host + ".crt")
             private = os.path.join(folder, "certificates", host + ".key")
-            args = [exe, "--path", folder, "--email", email, "--domains", host, "--dns", "cloudflare", "--accept-tos"]
+            args = [exe, "--path", folder, "--email", email, "--domains", host, "--accept-tos"]
+            args += ["--dns", "cloudflare"] if use_dns else ["--http", "--http.port", ":80"]
             args += ["renew", "--days", "30"] if os.path.isfile(crt) else ["run"]
-            env = dict(os.environ, CF_DNS_API_TOKEN=token)
+            env = dict(os.environ)
+            if use_dns:
+                env["CF_DNS_API_TOKEN"] = token
+            else:
+                try:
+                    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                        probe.bind(("0.0.0.0", 80))
+                except OSError as exc:
+                    QMessageBox.warning(dlg, "Puerto 80", "No se puede utilizar el puerto 80: " + str(exc))
+                    return
             le_button.setEnabled(False)
-            le_status.setText("Validando DNS y solicitando certificado...")
+            le_status.setText("Validando dominio y solicitando certificado...")
             result = queue.Queue()
             def worker():
                 try:
@@ -930,6 +946,7 @@ class IntegratedServerDialog(QDialog):
             domain.setText(cfg.get("domain", "localhost"))
             le_email.setText(cfg.get("acme_email", ""))
             le_exe.setText(cfg.get("acme_exe", ""))
+            le_method.setCurrentIndex(1 if cfg.get("acme_method") == "dns" else 0)
         source.currentIndexChanged.connect(load)
         load()
         def create():
@@ -967,7 +984,7 @@ class IntegratedServerDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
         form.addRow(buttons)
         def save():
-            cfg = dict(enabled=enabled.isChecked(),port=port.value(),cert=cert.text().strip(),key=key.text().strip(),domain=domain.text().strip(),acme_email=le_email.text().strip(),acme_exe=le_exe.text().strip())
+            cfg = dict(enabled=enabled.isChecked(),port=port.value(),cert=cert.text().strip(),key=key.text().strip(),domain=domain.text().strip(),acme_email=le_email.text().strip(),acme_exe=le_exe.text().strip(),acme_method="dns" if le_method.currentIndex() == 1 else "http")
             try:
                 if cfg["enabled"]:
                     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
