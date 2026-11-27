@@ -5363,32 +5363,86 @@ class RadioAutomationMainWindow(QMainWindow):
         manual.setReadOnly(True)
         manual.setAccessibleName("Manual de ayuda")
         manual.setPlainText("""SERVICIOS RADIO BROADCASTER
+MANUAL DE USUARIO Y COMANDOS DE TECLADO
 
-1. Reproducción
-Tab permite recorrer los controles. Selecciona una pista en Principal, Sintonías o Auxiliar. P reproduce y S detiene el reproductor enfocado. N avanza en Principal. Suprimir elimina la pista seleccionada de la lista, no del disco.
-Ctrl+A añade archivos; Ctrl+L añade una pista aleatoria de una carpeta. Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
+1. Navegación y accesibilidad
+Tab y Mayús+Tab: recorrer los controles.
+Flechas: desplazarse por las listas.
+Inicio y Fin: primera y última pista.
+Re Pág y Av Pág: desplazamiento por páginas.
+Espacio: marcar o desmarcar una pista.
+Intro: reproducir la selección en los reproductores que admiten esta acción.
+Alt+L: menú Lista.
+Alt+C: menú Configuración.
+Alt+H: menú Herramientas.
+Alt+A: menú Ayuda.
+NVDA anuncia la pista bajo el cursor y su estado de selección. Los comandos de una sola tecla de reproducción no se ejecutan mientras se escribe en un campo ni durante un diálogo modal.
 
-2. Listas
-Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta y nombre. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal. Auxiliar y Sintonías conservan sus listas independientes.
+2. Referencia rápida de comandos
+P: reproducir en el reproductor enfocado.
+S: detener. En Auxiliar detiene solo Auxiliar; fuera de Auxiliar detiene Principal, Sintonías, Auxiliar, retransmisión y locuciones activas.
+N: siguiente pista de Principal.
+Ctrl+A: añadir archivos de audio.
+Ctrl+L: insertar pista aleatoria desde una carpeta.
+Suprimir: quitar la pista seleccionada de la lista, sin borrar el archivo del disco.
+Espacio: marcar o desmarcar pistas.
+Q: añadir pistas marcadas a la cola de prioridad de Principal o Sintonías.
+Mayús+Q: retirar pistas marcadas de la cola de prioridad.
+Mayús+P: iniciar o detener la preescucha de un archivo de Principal.
+Ctrl+Mayús+P: ejecutar el primer evento pendiente, con el foco en la lista Principal.
+H: reproducir locución horaria en segundo plano.
+R: iniciar o detener grabación local.
+M: activar o desactivar atenuación manual.
+Ctrl+O: abrir ajustes de audio, dispositivos y codificadores.
+F2: abrir el planificador de eventos.
+F3: pausar o reanudar el planificador.
+F4: abrir el generador de tonos DTMF y MF.
+Ctrl+Mayús+1: activar o desactivar micrófono 1.
+Ctrl+Mayús+2: activar o desactivar micrófono 2.
+Ctrl+Mayús+3: activar o desactivar micrófono 3.
+Ctrl+Mayús+4: activar o desactivar línea de entrada 1.
+Ctrl+Mayús+5: activar o desactivar línea de entrada 2.
+Ctrl+Mayús+6: activar o desactivar línea de entrada 3.
 
-Herramientas > Guardar rotaciones permite guardar las pistas de audio de Principal en un archivo ROT, sin cambiar la lista M3U. Las entradas especiales y archivos no disponibles se omiten previa confirmación.
+3. Listas y reproducción
+Principal, Sintonías y Auxiliar tienen listas independientes. Selecciona la pista y pulsa P. Usa Espacio y Q para preparar la cola de prioridad de Principal o Sintonías.
+Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta y nombre. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal.
+Ctrl+L permite seleccionar una carpeta aleatoria. Cada entrada conserva su carpeta de origen; la selección del archivo se realiza al reproducirla. El tipo predeterminado es Música, salvo reglas específicas de carpeta.
+Lista permite también insertar silencios y locuciones horarias.
+Herramientas > Guardar rotaciones guarda las pistas de audio de Principal en formato ROT. Las entradas especiales y archivos no disponibles se omiten previa confirmación. Herramientas > Reproducir Archivo de Rotación permite cargar una rotación.
+Para preescuchar con Mayús+P, configura una salida independiente de las salidas de emisión y monitorización, y selecciona un archivo de audio existente en Principal. La preescucha no se envía a emisión.
 
-3. Audio
-Ctrl+O abre Configuración. Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha según tus necesidades. Ajusta sus volúmenes independientes. En Enrutamiento selecciona las entradas y efectos de cada salida.
-Cada micrófono y línea dispone de volumen y preamplificación manual en dB. Ctrl+Mayús+1 a 3 activa o desactiva micrófonos; Ctrl+Mayús+4 a 6 controla líneas. M alterna la atenuación manual.
+4. Audio y procesamiento
+Ctrl+O abre Configuración. Selecciona los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha, y ajusta sus volúmenes independientes. En Enrutamiento selecciona las entradas y efectos de cada salida.
+Cada micrófono y línea dispone de volumen y preamplificación manual en dB. Utiliza los seis atajos Ctrl+Mayús indicados en la sección 2.
+M alterna la atenuación manual.
+Configura el DSP general y los efectos de entrada. En VST añade plugins compatibles y activa el procesamiento. Selecciona VST por salida en Enrutamiento. Evita ganancias excesivas.
+Las reglas de carpeta permiten elegir Música, Indicativo, Promo, Publicidad u Otros contenidos y configurar fundidos específicos.
 
-4. Emisión y grabación
-En Configuración, Encoders, crea o edita una conexión y establece servidor, puerto, credenciales, códec y bitrate. Elige si recibe procesamiento DSP y VST. R inicia o detiene la grabación local.
+5. Codificadores, servidores y grabación
+En Configuración > Encoders crea o edita una conexión y establece servidor, puerto, credenciales, códec y bitrate. Elige si recibe procesamiento DSP y VST.
+Herramientas > Servidores Integrados y Oyentes permite gestionar los servidores y consultar los oyentes.
+El servidor integrado admite puntos de montaje y metadatos ICY. Los títulos musicales se obtienen del nombre del archivo sin extensión. Los contenidos clasificados como no musicales no sustituyen el último título musical. Al reconectar el codificador integrado se recupera el último título disponible.
+R inicia o detiene la grabación local.
 
-5. Procesamiento
-Configura el DSP general y los efectos de entrada. En VST añade plugins compatibles y activa el procesamiento. Selecciona VST por salida en Enrutamiento. Evita ganancias excesivas que produzcan saturación.
+6. Planificador y eventos
+F2 abre el planificador. Crea o edita eventos con nombre, categoría, días de la semana y una o varias horas. La casilla Activar evento determina si se ejecuta.
+Los eventos pueden ser normales o superpuestos cuando la acción admite reproducción superpuesta. Configura volumen superpuesto, bloqueo de otros eventos normales y duración máxima del bloqueo según corresponda.
+Configura el tiempo de espera en minutos y segundos y la acción al vencer: descartar o reproducir inmediatamente, según las opciones del diálogo.
+Acciones: reproducir archivo de audio, insertar o reproducir locución horaria, iniciar reproducción de Principal, eliminar pista seleccionada, emitir secuencia DTMF, iniciar o detener retransmisión, activar o desactivar línea de entrada, insertar pista aleatoria, insertar rotación y reproducir rotación.
+Para activar o desactivar una línea selecciona la línea 1, 2 o 3. La acción establece el estado solicitado, sin invertirlo si ya coincide.
+F3 pausa o reanuda el planificador. Ctrl+Mayús+P ejecuta el primer evento pendiente con el foco en Principal. También puedes ejecutar manualmente un evento desde el planificador.
 
-6. Automatización
-F2 abre el planificador. Añade eventos con hora, acción y categoría; selecciona Reproducir rotación para emitir la siguiente pista de un archivo ROT; edita o ejecuta manualmente un evento seleccionado. F3 alterna la pausa del planificador. H reproduce una locución horaria en segundo plano.
-Herramientas > Retransmisión automática permite introducir una URL y conectar o detener. Los eventos de retransmisión admiten detección de tonos DTMF o MF. F4 abre el generador DTMF.
+7. Retransmisión y tonos
+Herramientas > Retransmisión automática permite introducir una URL y conectar o detener. Los eventos de retransmisión admiten detección de tonos DTMF o MF. El sistema puede recurrir a Principal como respaldo cuando la retransmisión no está disponible.
+F4 abre el generador DTMF y MF. En Herramientas también están Detector DTMF y Detector DTMF y MF de entrada.
+H reproduce una locución horaria en segundo plano.
 
-7. Ayuda
-Consulta el historial de cambios, busca actualizaciones o contacta con radio@serviciosderadio.com.
+8. Ayuda y actualizaciones
+Ayuda > Manual de ayuda abre este documento de solo lectura.
+Ayuda > Historial de cambios muestra las novedades.
+Ayuda > Buscar actualizaciones consulta nuevas versiones.
+Contacto: radio@serviciosderadio.com.
 """)
         layout.addWidget(manual)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
