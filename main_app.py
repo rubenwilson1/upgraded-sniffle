@@ -1121,6 +1121,7 @@ class MultiDeckAudioEngine:
         self._vst_config_lock = threading.Lock()
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
         self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0}
+        self.folder_fades = []
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
         self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6)
@@ -1132,6 +1133,24 @@ class MultiDeckAudioEngine:
         self.time_announcement_folder = ""
         self.time_announcement_enabled = True
         self.scheduled_events = []
+
+    def folder_rule(self, path):
+        folder = os.path.normcase(os.path.abspath(os.path.dirname(path)))
+        matches = []
+        for rule in self.folder_fades:
+            root = os.path.normcase(os.path.abspath(rule["folder"]))
+            try:
+                if folder == root or (rule["recursive"] and os.path.commonpath([folder,root]) == root):
+                    matches.append((len(root),rule))
+            except ValueError:
+                continue
+        return max(matches,key=lambda item:item[0])[1] if matches else None
+
+    def fades_for(self, path):
+        if os.path.basename(path).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(path)) == "tonos_dtmf":
+            return {"enabled":False,"in":0,"out":0,"overlap":0}
+        rule = self.folder_rule(path)
+        return rule if rule and rule["enabled"] else self.fade_settings
 
     def is_ducking_needed(self):
         return getattr(self, 'manual_ducking', False)
@@ -1371,6 +1390,7 @@ class ConfigManager:
             "event_categories": audio_engine.event_categories,
             "system": audio_engine.system_settings,
             "fades": audio_engine.fade_settings,
+            "folder_fades": audio_engine.folder_fades,
             "autointros": audio_engine.intro_settings,
             "time_announcement": {
                 "folder": audio_engine.time_announcement_folder,
@@ -1501,6 +1521,7 @@ class ConfigManager:
         audio_engine.event_categories = sorted({"General"} | set(data.get("event_categories", [])))
         audio_engine.system_settings.update(data.get("system", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
+        audio_engine.folder_fades = data.get("folder_fades", [])
         audio_engine.intro_settings.update(data.get("autointros", {}))
         ta = data.get("time_announcement", {})
         audio_engine.toks_settings.update(ta.get("toks", {}))
@@ -2666,6 +2687,11 @@ class AudioSettingsDialog(QDialog):
                 spin.setAccessibleName(label)
                 fields[key] = spin
                 form.addRow(label, spin)
+            if title == "Fundidos":
+                self.folder_fade_rules = [dict(rule) for rule in self.engine.folder_fades]
+                button = QPushButton("Fundidos personalizados por carpetas...")
+                button.clicked.connect(self._folder_fades_dialog)
+                form.addRow(button)
             setattr(self, "fade_fields" if title == "Fundidos" else "intro_fields", fields)
             self.tabs.addTab(tab, title)
 
@@ -2794,6 +2820,94 @@ class AudioSettingsDialog(QDialog):
         form.addRow(status)
         tabs.addTab(bridge, "Puente VST")
         self.tabs.addTab(tabs, "Plugins VST")
+
+    def _folder_fades_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Fundidos personalizados por carpetas")
+        layout = QVBoxLayout(dlg)
+        rules = [dict(r) for r in self.folder_fade_rules]
+        listing = QListWidget()
+        listing.setAccessibleName("Carpetas con configuración personalizada")
+        layout.addWidget(listing)
+        def refresh():
+            listing.clear()
+            for rule in rules:
+                listing.addItem(rule["name"]+" - "+rule["folder"]+" - "+rule["type"])
+        def edit(index=-1):
+            old = rules[index] if index>=0 else {}
+            sub = QDialog(dlg)
+            sub.setWindowTitle("Configuración de carpeta")
+            form = QFormLayout(sub)
+            name = QLineEdit(old.get("name",""))
+            folder = QLineEdit(old.get("folder",""))
+            name.setAccessibleName("Nombre")
+            folder.setAccessibleName("Ruta de carpeta")
+            form.addRow("Nombre:",name)
+            form.addRow("Ruta de carpeta:",folder)
+            browse = QPushButton("Examinar carpeta")
+            def choose():
+                path = QFileDialog.getExistingDirectory(sub,"Seleccionar carpeta",folder.text())
+                if path:
+                    folder.setText(path)
+            browse.clicked.connect(choose)
+            form.addRow(browse)
+            recursive = QCheckBox("Incluir subcarpetas")
+            recursive.setChecked(old.get("recursive",True))
+            form.addRow(recursive)
+            enabled = QCheckBox("Activar fundidos personalizados")
+            enabled.setChecked(old.get("enabled",True))
+            form.addRow(enabled)
+            fields = {}
+            for key,label in (("in","Fundido de entrada (segundos)"),("out","Fundido de salida (segundos)"),("overlap","Fundido cruzado (segundos)")):
+                spin = QDoubleSpinBox()
+                spin.setRange(0,30)
+                spin.setDecimals(2)
+                spin.setValue(old.get(key,self.engine.fade_settings[key]))
+                spin.setAccessibleName(label)
+                form.addRow(label,spin)
+                fields[key]=spin
+            kind = QComboBox()
+            kind.addItems(["Música","Indicativo","Promo","Publicidad","Otros contenidos"])
+            kind.setCurrentText(old.get("type","Música"))
+            kind.setAccessibleName("Tipo de pista")
+            form.addRow("Tipo de pista:",kind)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
+            def accept():
+                path = folder.text().strip()
+                if not name.text().strip() or not os.path.isdir(path):
+                    QMessageBox.warning(sub,"Carpeta","Introduzca un nombre y una carpeta válida.")
+                    return
+                if any(i!=index and os.path.normcase(os.path.abspath(r["folder"]))==os.path.normcase(os.path.abspath(path)) for i,r in enumerate(rules)):
+                    QMessageBox.warning(sub,"Carpeta","La carpeta ya está configurada.")
+                    return
+                sub.accept()
+            buttons.accepted.connect(accept)
+            buttons.rejected.connect(sub.reject)
+            form.addRow(buttons)
+            if sub.exec()!=QDialog.Accepted:
+                return
+            rule=dict(name=name.text().strip(),folder=os.path.abspath(folder.text().strip()),recursive=recursive.isChecked(),enabled=enabled.isChecked(),type=kind.currentText(),**{k:v.value() for k,v in fields.items()})
+            if index<0:
+                rules.append(rule)
+            else:
+                rules[index]=rule
+            refresh()
+        def remove():
+            i=listing.currentRow()
+            if i>=0 and QMessageBox.question(dlg,"Eliminar carpeta","¿Eliminar únicamente esta configuración?",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
+                rules.pop(i)
+                refresh()
+        for label,cb in (("Añadir carpeta",lambda:edit()),("Editar carpeta",lambda:edit(listing.currentRow()) if listing.currentRow()>=0 else None),("Eliminar carpeta",remove)):
+            button=QPushButton(label)
+            button.clicked.connect(cb)
+            layout.addWidget(button)
+        refresh()
+        buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        if dlg.exec()==QDialog.Accepted:
+            self.folder_fade_rules=rules
 
     def _section_tab(self, page, form, sections):
         index = self.tabs.indexOf(page)
@@ -2992,6 +3106,7 @@ class AudioSettingsDialog(QDialog):
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.value()
+        audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
         if sys.platform == "win32":
             try:
@@ -3641,7 +3756,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _transition_ready(self, deck_num):
         e = self.audio_engine
-        if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not e.fade_settings["enabled"] or self.list_tracks.count() < 2:
+        if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not getattr(self, "_current_track_fades", e.fade_settings)["enabled"] or self.list_tracks.count() < 2:
             return
         row = (self._playing_row + 1) % self.list_tracks.count()
         queue = getattr(self, "_priority_queue", [])
@@ -3822,9 +3937,8 @@ class RadioAutomationMainWindow(QMainWindow):
         )
 
         e = self.audio_engine
-        fades = e.fade_settings
-        if os.path.basename(track_text).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(track_text)) == "tonos_dtmf":
-            fades = {"enabled": False, "in": 0, "out": 0, "overlap": 0}
+        fades = e.fades_for(track_text)
+        self._current_track_fades = fades
         if self._crossfading:
             e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
         else:
