@@ -14,6 +14,7 @@ class PersistentURLStreamManager:
         self.stop_event = threading.Event()
         self.thread = None
         self.process = None
+        self.stream_title = ""
         self.ready = threading.Event()
         self.detector = None
         self.tone_callback = None
@@ -56,8 +57,17 @@ class PersistentURLStreamManager:
             self.state_callback("backup")
             proc = None
             try:
-                proc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "error", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                proc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
+                def read_metadata(p=proc):
+                    for raw in iter(p.stderr.readline, b""):
+                        line = raw.decode("utf-8", errors="replace").strip()
+                        if self.process is p and "StreamTitle=" in line:
+                            title = line.split("StreamTitle=", 1)[1].strip()
+                            self.stream_title = title.strip("\"\'; ")
+                        elif self.process is p and "icy-title" in line.lower() and ":" in line:
+                            self.stream_title = line.split(":", 1)[1].strip()
+                threading.Thread(target=read_metadata, daemon=True).start()
                 if self.detector:
                     self.detector.reset()
                 if waiting and self.connection_detector:
