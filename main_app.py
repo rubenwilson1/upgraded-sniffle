@@ -3414,6 +3414,7 @@ class RadioAutomationMainWindow(QMainWindow):
         for key, callback in (("R", self._toggle_recording),
                               ("M", self._toggle_manual_ducking),
                               ("P", self._play_focused_deck),
+                              ("Ctrl+Shift+P", self._run_first_pending),
                               ("S", self._stop_focused_deck),
                               ("H", self._play_hour_background),
                               ("N", lambda: self._next_track_deck(1)),
@@ -3424,6 +3425,24 @@ class RadioAutomationMainWindow(QMainWindow):
             sc.setContext(Qt.ApplicationShortcut)
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
             self._shortcuts.append(sc)
+
+    def _run_first_pending(self):
+        if not self.list_tracks.hasFocus():
+            return
+        queues = (self._blocked_events, self._pending_scheduled_events, self._dtmf_events)
+        candidates = [(ev.get("_queued_at", float("inf")), i, ev) for i, q in enumerate(queues) for ev in q if not ev.get("disabled", False)]
+        if not candidates:
+            accessibility.speak_player("No hay eventos pendientes", interrupt=True)
+            return
+        _, index, ev = min(candidates, key=lambda item: (item[0], item[1]))
+        queues[index].remove(ev)
+        self._event_lock = None
+        if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
+            self._dtmf_active = True
+            self.relay.local_break.set()
+            self.audio_engine.master_bus.clear_source("relay")
+        self._execute_scheduled_event(ev)
+        accessibility.speak_player("Ejecutando evento pendiente: " + ev.get("name", ""), interrupt=True)
 
     def _toggle_manual_ducking(self):
         self.audio_engine.manual_ducking = not self.audio_engine.is_ducking_needed()
