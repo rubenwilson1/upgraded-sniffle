@@ -4658,8 +4658,14 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _next_track_deck(self, deck_num, auto_advance: bool = False):
         # No consumir la cola mientras una retransmisión impide reproducir Principal.
-        if self.relay_live or self._hidden_event_active():
+        if self.relay_live or self._hidden_event_active() or self._automatic_time_is_playing():
             return
+        if auto_advance and deck_num == 1:
+            if self._event_lock or self._dtmf_active:
+                return
+            if self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
+                self._execute_scheduled_event(self._pending_scheduled_events.popleft())
+                return
         count = self.list_tracks.count()
         if count == 0 and not getattr(self, "_priority_queue", []):
             return
