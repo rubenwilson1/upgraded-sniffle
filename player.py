@@ -163,6 +163,7 @@ class AudioPlayerDeck:
         if engine and engine.master_bus and send_to_broadcast:
             engine.master_bus.clear_source(self.source_id)
         self.stop_requested.clear()
+        self.volume_pct = volume_pct
         self.is_playing = True
         self.current_track = file_path
         self.position_seconds = 0.0
@@ -227,7 +228,7 @@ class AudioPlayerDeck:
                         target_duck = 1.0
 
                     duck_factor += (target_duck - duck_factor) * 0.15
-                    vol = (volume_pct / 100.0)
+                    vol = (self.volume_pct / 100.0)
                     chunk = data[pos:pos + block_size] * (duck_factor * vol)
 
                     indices = np.arange(pos, pos + len(chunk), dtype=np.float32)
