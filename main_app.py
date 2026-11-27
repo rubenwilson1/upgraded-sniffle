@@ -1225,7 +1225,9 @@ class MultiDeckAudioEngine:
     def track_type(self, path):
         if not path or path.startswith("[") or path.lower().endswith(".rot") or os.path.isdir(path):
             return "Otros contenidos"
-        if os.path.basename(os.path.dirname(path)).lower() == "tonos_dtmf":
+        if os.path.basename(os.path.dirname(path)).lower() in ("tonos_dtmf", "silencios"):
+            return "Otros contenidos"
+        if os.path.basename(path).startswith("SILENCIO_ZERO_"):
             return "Otros contenidos"
         if self.time_announcement_folder:
             try:
@@ -1238,6 +1240,8 @@ class MultiDeckAudioEngine:
         return rule["type"] if rule else "Música"
 
     def fades_for(self, path):
+        if path.startswith("[SILENCIO: ") or os.path.basename(path).startswith("SILENCIO_ZERO_"):
+            return {"enabled":False,"in":0,"out":0,"overlap":0}
         if os.path.basename(path).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(path)) == "tonos_dtmf":
             return {"enabled":False,"in":0,"out":0,"overlap":0}
         rule = self.folder_rule(path)
@@ -3857,7 +3861,7 @@ class RadioAutomationMainWindow(QMainWindow):
         row = (self._playing_row + 1) % self.list_tracks.count()
         queue = getattr(self, "_priority_queue", [])
         raw = queue[0] if queue else self.list_tracks.get_item_path(self.list_tracks.item(row))
-        if not raw or raw.startswith("["):
+        if not raw or raw.startswith("[") or os.path.basename(raw).startswith("SILENCIO_ZERO_"):
             return
         self._crossfading = True
         try:
@@ -3966,6 +3970,9 @@ class RadioAutomationMainWindow(QMainWindow):
         play_time_str = now.strftime("%H:%M:%S")
 
         if raw_entry.startswith("[SILENCIO: ") and raw_entry.endswith("]"):
+            self._intro_timer.stop()
+            self.audio_engine.player_intro.stop()
+            self._current_track_fades = self.audio_engine.fades_for(raw_entry)
             self.audio_engine.stop_principal()
             duration = int(raw_entry[11:-1])
             self._playing_row = curr_row
@@ -4053,7 +4060,11 @@ class RadioAutomationMainWindow(QMainWindow):
         )
         if e.track_type(track_text) == "Música":
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
-        self._schedule_intro(track_text)
+        if os.path.basename(track_text).startswith("SILENCIO_ZERO_"):
+            self._intro_timer.stop()
+            e.player_intro.stop()
+        else:
+            self._schedule_intro(track_text)
         self._refresh_playlist_schedule()
 
     def _handle_auto_track_failure(self, count: int, auto_advance: bool):
@@ -5493,25 +5504,51 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _insert_silence(self):
         dialog = QDialog(self)
-        dialog.setWindowTitle("Insertar silencio")
+        dialog.setWindowTitle("Generador de silencio")
         layout = QFormLayout(dialog)
-        minutes, seconds = QSpinBox(), QSpinBox()
-        minutes.setRange(0, 1440)
-        seconds.setRange(0, 59)
-        seconds.setValue(10)
-        minutes.setAccessibleName("Minutos")
-        seconds.setAccessibleName("Segundos")
-        layout.addRow("Minutos:", minutes)
-        layout.addRow("Segundos:", seconds)
+        seconds = QLineEdit("10")
+        seconds.setAccessibleName("Duración en segundos")
+        layout.addRow("Duración en segundos:", seconds)
+        mode = QComboBox()
+        mode.addItems(["Insertar pista de silencio", "Insertar archivo WAV de silencio"])
+        layout.addRow("Modo de inserción:", mode)
+        layout.addRow(QLabel("Sin fundidos ni solapamientos"))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
+        def accept():
+            try:
+                duration = int(seconds.text().strip())
+                if not 1 <= duration <= 86400:
+                    raise ValueError()
+            except ValueError:
+                QMessageBox.warning(dialog, "Duración", "Introduzca entre 1 y 86400 segundos.")
+                return
+            dialog.accept()
+        buttons.accepted.connect(accept)
         buttons.rejected.connect(dialog.reject)
         layout.addRow(buttons)
         if dialog.exec() == QDialog.Accepted:
-            duration = minutes.value() * 60 + seconds.value()
-            if duration > 0:
-                self.list_tracks.add_track_path(f"[SILENCIO: {duration}]", insert_row=self.list_tracks.currentRow() + 1)
-                self._refresh_playlist_schedule()
+            duration = int(seconds.text().strip())
+            entry = f"[SILENCIO: {duration}]"
+            if mode.currentIndex() == 1:
+                try:
+                    folder = os.path.join(BASE_DIR, "silencios")
+                    os.makedirs(folder, exist_ok=True)
+                    entry = os.path.join(folder, f"SILENCIO_ZERO_{duration}s_{uuid.uuid4().hex[:8]}.wav")
+                    with wave.open(entry, "wb") as wav:
+                        wav.setnchannels(1)
+                        wav.setsampwidth(2)
+                        wav.setframerate(8000)
+                        block = bytes(16000)
+                        for _ in range(duration):
+                            wav.writeframesraw(block)
+                except Exception as exc:
+                    QMessageBox.warning(self, "Silencio", str(exc))
+                    return
+            row = self.list_tracks.currentRow() + 1
+            self.list_tracks.add_track_path(entry, insert_row=row)
+            self.list_tracks.setCurrentRow(row)
+            self._refresh_playlist_schedule()
+            accessibility.speak_player(f"Silencio de {duration} segundos insertado, sin fundidos", interrupt=True)
 
     def _menu_insert_time_announcement(self):
         row = self.list_tracks.currentRow()
