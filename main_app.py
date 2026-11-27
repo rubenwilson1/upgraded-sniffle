@@ -1502,6 +1502,10 @@ class RadioScheduler(QDialog):
             display_str = f"{ev['time']} - {ev['name']} [{ev['action']}]"
             if ev.get("param"):
                 display_str += f" ({os.path.basename(ev['param'])})"
+            day_names = ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
+            display_str += " - " + ev.get("kind", "Normal") + " - " + ", ".join(day_names[d] for d in ev.get("days", range(7)) if d in range(7))
+            if ev.get("block"):
+                display_str += " - Bloqueo " + (str(ev["block_minutes"]) + " min" if ev.get("block_minutes") else "infinito")
             self.list_events.addItem(ev.get("category", "General") + " - " + display_str)
 
     def _selected_index(self):
@@ -1526,7 +1530,14 @@ class RadioScheduler(QDialog):
         old = self.audio_engine.scheduled_events[index] if index is not None else {}
         diag = QDialog(self)
         diag.setWindowTitle("Editar evento" if old else "Nuevo Evento Programado")
-        d_layout = QFormLayout(diag)
+        outer = QVBoxLayout(diag)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        page = QWidget()
+        d_layout = QFormLayout(page)
+        scroll.setWidget(page)
+        outer.addWidget(scroll)
+        diag.resize(640, 560)
 
         te = QTimeEdit(QTime.currentTime())
         te.setDisplayFormat("HH:mm")
@@ -1574,6 +1585,36 @@ class RadioScheduler(QDialog):
         d_layout.addRow("Hora de ejecución:", te)
         d_layout.addRow("Nombre del evento:", txt_name)
         d_layout.addRow("Categoría:", category)
+        days = []
+        for i, name in enumerate(("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")):
+            check = QCheckBox(name)
+            check.setChecked(i in old.get("days", list(range(7))))
+            days.append(check)
+            d_layout.addRow(check)
+        kind = QComboBox()
+        kind.addItems(["Normal", "Superpuesto"])
+        kind.setCurrentText(old.get("kind", "Normal"))
+        d_layout.addRow("Tipo de evento:", kind)
+        overlay_volume = QSpinBox()
+        overlay_volume.setRange(0, 100)
+        overlay_volume.setValue(old.get("overlay_volume", 80))
+        d_layout.addRow("Volumen superpuesto (%):", overlay_volume)
+        block = QCheckBox("Bloquear otros eventos normales")
+        block.setChecked(old.get("block", False))
+        d_layout.addRow(block)
+        minutes = QSpinBox()
+        minutes.setRange(0, 525600)
+        minutes.setSpecialValueText("Infinito")
+        minutes.setValue(old.get("block_minutes", 0))
+        d_layout.addRow("Duración máxima del bloqueo (minutos):", minutes)
+        def refresh_kind(*args):
+            overlay = kind.currentText() == "Superpuesto"
+            overlay_volume.setEnabled(overlay)
+            block.setEnabled(not overlay)
+            minutes.setEnabled(not overlay and block.isChecked())
+        kind.currentTextChanged.connect(refresh_kind)
+        block.toggled.connect(refresh_kind)
+        refresh_kind()
         d_layout.addRow("Acción a realizar:", combo_action)
         d_layout.addRow("Parámetro de la acción:", h_f)
         dtmf_enabled = QCheckBox("Activar detector DTMF durante la retransmisión")
@@ -1657,13 +1698,23 @@ class RadioScheduler(QDialog):
                 valid = os.path.isdir(p)
             elif action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)"):
                 valid = os.path.isfile(p) and p.lower().endswith(".rot")
+            if not any(c.isChecked() for c in days):
+                QMessageBox.warning(diag, "Días", "Seleccione al menos un día.")
+                return
+            playable = action.startswith("Reproducir Archivo") or action in ("Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")
+            if kind.currentText() == "Superpuesto" and not playable:
+                QMessageBox.warning(diag, "Superpuesto", "Seleccione una acción de audio que no interrumpa Principal.")
+                return
+            if kind.currentText() == "Normal" and block.isChecked() and not (playable or action == "Iniciar retransmisión"):
+                QMessageBox.warning(diag, "Bloqueo", "Seleccione un evento de audio o retransmisión con final detectable.")
+                return
             if valid:
                 diag.accept()
             else:
                 QMessageBox.warning(diag, "Parámetro inválido", "Revise el parámetro de la acción seleccionada.")
         btn_box.accepted.connect(validate_event)
         btn_box.rejected.connect(diag.reject)
-        d_layout.addRow(btn_box)
+        outer.addWidget(btn_box)
 
         if diag.exec() == QDialog.Accepted:
             t = te.time().toString("HH:mm")
@@ -1672,6 +1723,10 @@ class RadioScheduler(QDialog):
             p = txt_file.text().strip()
             event = {"time": t, "name": n, "action": act, "param": p}
             event["category"] = category.currentText().strip() or "General"
+            event.update(days=[i for i,c in enumerate(days) if c.isChecked()],
+                         kind=kind.currentText(), overlay_volume=overlay_volume.value(),
+                         block=block.isChecked() and kind.currentText() == "Normal",
+                         block_minutes=minutes.value())
             if act == "Iniciar retransmisión":
                 event["tone_type"] = tone_type.currentText()
                 event.update({key:spin.value() for key,spin in mf_fields})
@@ -2746,6 +2801,10 @@ class RadioAutomationMainWindow(QMainWindow):
         self._playing_duration_sec = 0.0
         self._consecutive_auto_failures = 0
         self._pending_scheduled_events = deque()
+        self._event_lock = None
+        self._blocked_events = deque()
+        self._overlay_decks = []
+        self._overlay_serial = 100
         self._shortcuts = []
 
         saved_playlist = ConfigManager.load(self.audio_engine)
@@ -3127,7 +3186,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _transition_ready(self, deck_num):
         e = self.audio_engine
-        if deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not e.fade_settings["enabled"] or self.list_tracks.count() < 2:
+        if self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not e.fade_settings["enabled"] or self.list_tracks.count() < 2:
             return
         row = (self._playing_row + 1) % self.list_tracks.count()
         queue = getattr(self, "_priority_queue", [])
@@ -3167,10 +3226,13 @@ class RadioAutomationMainWindow(QMainWindow):
         if deck_num in (1, 5):
             if deck_num != self.audio_engine.player_principal.deck_num:
                 return
+            if self._check_event_lock():
+                return
             if self._dtmf_active:
                 self._dtmf_next()
                 return
             if self.relay_live:
+                self._protect_event(ev, self.audio_engine.player_principal)
                 return
             if self._pending_scheduled_events:
                 next_ev = self._pending_scheduled_events.popleft()
@@ -3349,7 +3411,13 @@ class RadioAutomationMainWindow(QMainWindow):
         self._intro_timer.stop()
         self._silence_timer.stop()
         self._consecutive_auto_failures = 0
+        self._event_lock = None
+        self._blocked_events.clear()
         self._pending_scheduled_events.clear()
+        for deck in self._overlay_decks:
+            deck.stop()
+            self.audio_engine.master_bus.clear_source(deck.source_id)
+        self._overlay_decks.clear()
         self.audio_engine.stop_principal()
         self._playing_row = -1
         self._playing_start_dt = None
@@ -3734,6 +3802,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 when = now.replace(hour=h, minute=m, second=0, microsecond=0)
                 if when <= now:
                     when += datetime.timedelta(days=1)
+                days = ev.get("days", range(7))
+                if not days:
+                    continue
+                for _ in range(7):
+                    if when.weekday() in days:
+                        break
+                    when += datetime.timedelta(days=1)
                 candidates.append((when, ev.get("name") or ev.get("action") or "Evento"))
             except (ValueError, KeyError, TypeError):
                 continue
@@ -3757,6 +3832,8 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player(f"Próximo evento: {names}, en {duration}", interrupt=False)
 
     def _on_clock_tick(self):
+        self._check_event_lock()
+        self._overlay_decks = [d for d in self._overlay_decks if d.is_playing]
         self._check_next_event_warning()
         self._check_end_warning()
         self._check_ad_warnings()
@@ -3770,14 +3847,21 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
 
         time_ann_started = False
-        if self.audio_engine.time_announcement_enabled and now.minute == 0 and not (self.relay_live and self.relay.detector is not None):
+        if self.audio_engine.time_announcement_enabled and now.minute == 0 and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             time_ann_started = self._play_time_announcement_action()
 
         if not self.audio_engine.scheduler_paused:
             matching_events = [
                 ev for ev in self.audio_engine.scheduled_events
-                if ev.get("time") == current_hm
+                if ev.get("time") == current_hm and now.weekday() in ev.get("days", range(7))
             ]
+            for ev in matching_events[:]:
+                if ev.get("kind") == "Superpuesto":
+                    self._execute_scheduled_event(ev)
+                    matching_events.remove(ev)
+            if self._event_lock:
+                self._blocked_events.extend(matching_events)
+                return
             if matching_events:
                 if self.relay_live and self.relay.detector is not None:
                     self._pending_scheduled_events.extend(matching_events)
@@ -3789,7 +3873,81 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._pending_scheduled_events.extend(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
 
+    def _check_event_lock(self):
+        lock = self._event_lock
+        if lock:
+            owner, token, deadline = lock
+            alive = (self.relay.thread is not None and self.relay.thread.is_alive() and not self.relay.stop_event.is_set()) if owner == "relay" else (owner.is_playing and owner._play_token == token)
+            if not alive or (deadline is not None and time.monotonic() >= deadline):
+                self._event_lock = None
+                accessibility.speak_player("Bloqueo de eventos finalizado", interrupt=False)
+        if not self._event_lock and self._blocked_events and not self.audio_engine.scheduler_paused:
+            if self.relay_live and self.relay.detector is not None:
+                self._pending_scheduled_events.extend(self._blocked_events)
+                self._blocked_events.clear()
+            else:
+                ev = self._blocked_events.popleft()
+                self._pending_scheduled_events.extend(self._blocked_events)
+                self._blocked_events.clear()
+                self._execute_scheduled_event(ev)
+                return True
+        return False
+
+    def _play_overlay_event(self, ev):
+        action, param = ev.get("action", ""), ev.get("param", "")
+        try:
+            if action == "Insertar / Reproducir Locución Horaria":
+                now = datetime.datetime.now()
+                param = os.path.join(self.audio_engine.time_announcement_folder, f"h{now.hour:02d}m{now.minute:02d}.mp3")
+            elif action == "Emitir secuencia DTMF":
+                gen = DTMFGenerator()
+                sequence = param.strip().upper()
+                if not sequence or len(sequence) > 128 or any(c not in gen.key_mapping for c in sequence):
+                    raise ValueError("Secuencia DTMF inválida")
+                parts = []
+                for c in sequence:
+                    if parts:
+                        parts.append(np.zeros(int(gen.sample_rate * .1), dtype=np.float32))
+                    parts.append(gen.generate_tone(c))
+                folder = os.path.join(BASE_DIR, "tonos_dtmf")
+                os.makedirs(folder, exist_ok=True)
+                param = os.path.join(folder, "evento_" + uuid.uuid5(uuid.NAMESPACE_OID, sequence).hex + ".wav")
+                with wave.open(param, "wb") as wav:
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(gen.sample_rate)
+                    wav.writeframes((np.clip(np.concatenate(parts), -1, 1)*32767).astype("<i2").tobytes())
+            elif not (action.startswith("Reproducir Archivo") or action == "Reproducir rotación (.rot)"):
+                raise ValueError("Acción no compatible con superposición")
+            path, _, error = self._resolve_playable_path(param)
+            if error or not path or not os.path.isfile(path):
+                raise ValueError(error or "Archivo no disponible")
+            self._overlay_serial += 1
+            deck = AudioPlayerDeck("Superpuesto", deck_num=self._overlay_serial)
+            self._overlay_decks.append(deck)
+            deck.play_track(path, -2, int(ev.get("overlay_volume", 80)), engine=self.audio_engine,
+                            use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+            accessibility.speak_player("Evento superpuesto: " + ev.get("name", ""), interrupt=False)
+        except Exception as exc:
+            accessibility.speak_player(f"Error en evento superpuesto: {exc}", interrupt=True)
+
     def _execute_scheduled_event(self, ev):
+        if ev.get("kind") == "Superpuesto":
+            self._play_overlay_event(ev)
+            return
+        if self._event_lock:
+            self._blocked_events.append(dict(ev))
+            return
+        self._execute_event_action(ev)
+
+    def _protect_event(self, ev, owner):
+        if ev.get("block"):
+            minutes = int(ev.get("block_minutes", 0))
+            self._event_lock = (owner, None if owner == "relay" else owner._play_token,
+                                time.monotonic() + minutes * 60 if minutes else None)
+            accessibility.speak_player("Bloqueo de eventos activado", interrupt=False)
+
+    def _execute_event_action(self, ev):
         action = ev.get("action", "")
         param = ev.get("param", "")
         accessibility.speak_player(f"Ejecutando evento: {ev.get('name', '')}", interrupt=True)
@@ -3817,7 +3975,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._silence_timer.stop()
                     self._intro_timer.stop()
                     self.audio_engine.stop_principal()
-                    self._execute_scheduled_event({"action": "Reproducir Archivo de Audio...", "param": path, "name": "DTMF " + sequence})
+                    self._execute_scheduled_event(dict(ev, action="Reproducir Archivo de Audio...", param=path, name="DTMF " + sequence))
                     return
                 elif action == "Iniciar retransmisión":
                     if not param.lower().startswith(("http://", "https://")) or (self.relay.thread and self.relay.thread.is_alive()):
@@ -3835,6 +3993,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     if not self.relay.start_stream(param, -2):
                         raise ValueError("No se pudo iniciar la retransmisión")
                     self._relay_url = param
+                    self._protect_event(ev, "relay")
                 elif action == "Detener retransmisión":
                     self.relay.stop_stream()
                     self.relay_live = False
@@ -3865,6 +4024,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.audio_engine.player_sintonias.stop()
                     self._set_deck_status(2, "Detenido")
 
+                self._silence_timer.stop()
+                self._intro_timer.stop()
+                self.audio_engine.stop_principal()
                 self._playing_row = -1
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
@@ -3883,6 +4045,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._execute_scheduled_event(next_ev)
         elif "Locución Horaria" in action:
             played = self._play_time_announcement_action()
+            if played:
+                self._protect_event(ev, self.audio_engine.player_principal)
             if not played and self._pending_scheduled_events:
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)
@@ -4009,7 +4173,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self.relay.detector = DTMFDetector(value) if enabled.isChecked() else None
 
     def _dtmf_break(self):
-        if not self.relay_live or self._dtmf_active or self.audio_engine.scheduler_paused or self.relay.detector is None:
+        if self._event_lock or not self.relay_live or self._dtmf_active or self.audio_engine.scheduler_paused or self.relay.detector is None:
             return
         ready = []
         for ev in list(self._pending_scheduled_events):
@@ -4406,6 +4570,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
 
     def closeEvent(self, event):
+        for deck in self._overlay_decks:
+            deck.stop()
         self.relay.stop_stream()
         self.clock_timer.stop()
         self._duration_stop.set()
