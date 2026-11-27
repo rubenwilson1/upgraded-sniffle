@@ -42,10 +42,25 @@ class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
             self.label_forms(obj)
+        if isinstance(obj, QCheckBox) and event.type() in (QEvent.Type.Show, QEvent.Type.FocusIn):
+            self.connect_checkbox(obj)
         if isinstance(obj, QComboBox) and event.type() == QEvent.Type.FocusIn:
             self.connect_combo(obj)
             self.announce_combo(obj, obj.currentIndex())
         return False
+
+    def connect_checkbox(self, checkbox):
+        if checkbox.property("srbAccessibleCheckbox"):
+            return
+        checkbox.setProperty("srbAccessibleCheckbox", True)
+        def changed(*args):
+            if not checkbox.isVisible():
+                return
+            state = checkbox.checkState()
+            status = "marcada" if state == Qt.CheckState.Checked else "parcialmente marcada" if state == Qt.CheckState.PartiallyChecked else "desmarcada"
+            name = checkbox.accessibleName() or checkbox.text().replace("&", "") or "Casilla de verificación"
+            accessibility.speak_player(f"{name}, {status}", interrupt=True)
+        checkbox.stateChanged.connect(changed)
 
     def announce_combo(self, combo, index):
         if index < 0 or index >= combo.count():
@@ -97,6 +112,7 @@ class AccessibleForms(QObject):
         for combo in root.findChildren(QComboBox):
             self.connect_combo(combo)
         for control in root.findChildren(QCheckBox):
+            self.connect_checkbox(control)
             if not control.accessibleName():
                 control.setAccessibleName(control.text().replace("&", ""))
         for control in root.findChildren(QPushButton):
