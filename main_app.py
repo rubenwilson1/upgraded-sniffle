@@ -4395,12 +4395,22 @@ class RadioAutomationMainWindow(QMainWindow):
         self._secondary_playing_rows.pop(number,None)
         return False
 
-    def _load_sintonias_file(self):
+    def _load_sintonias_file(self, checked=False, *, append=False):
         files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.m3u)")
-        self._sintonias_m3u = any(f.lower().endswith(".m3u") for f in files) if files else getattr(self,"_sintonias_m3u",False)
+        if files:
+            self._sintonias_m3u = any(f.lower().endswith(".m3u") for f in files) or (append and getattr(self, "_sintonias_m3u", False))
         files = self._expand_m3u_files(files)
         if files:
             entries = [(f, format_track_display(f) + " | " + format_duration(self._get_cached_duration(f, sync=True))) for f in files]
+            if append:
+                widget = self.deck_sintonias_list
+                previous_count = widget.count()
+                entries = [(widget.item(i).data(Qt.UserRole), widget.item(i).text()) for i in range(previous_count)] + entries
+                widget.set_tracks(entries)
+                widget.setCurrentRow(previous_count)
+                widget.setFocus()
+                accessibility.speak_player(f"{len(files)} pistas añadidas al Reproductor Sintonías", interrupt=True)
+                return
             self.deck_sintonias_list.set_tracks(entries)
             f = self.deck_sintonias_list.currentItem().data(Qt.UserRole)
             self.current_sintonias_file = f
@@ -5689,7 +5699,7 @@ class RadioAutomationMainWindow(QMainWindow):
             files_menu.addAction(QAction(label, self, triggered=callback))
         menu_lista.addSeparator()
 
-        menu_lista.addAction(QAction("1. Añadir Archivos de Audio a la Lista Principal...", self, shortcut=QKeySequence("Ctrl+A"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_files))
+        menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("Ctrl+A"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_files))
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
         menu_lista.addAction(QAction("Insertar silencio...", self, triggered=self._insert_silence))
         menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada", self, triggered=self._menu_remove_item))
@@ -6130,6 +6140,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         accessibility.speak_player("Lista Principal vaciada", interrupt=True)
 
     def _menu_add_files(self):
+        if self.deck_sintonias_list.hasFocus():
+            self._load_sintonias_file(append=True)
+            return
         if self.deck_auxiliar_list.hasFocus():
             self._load_auxiliar_files()
             return
