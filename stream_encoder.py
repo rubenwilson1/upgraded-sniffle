@@ -484,6 +484,10 @@ class EncoderManager:
                 if not enc.is_connected:
                     continue
                 try:
+                    if enc.server_type == "Servidor Integrado":
+                        from server import integrated_server
+                        integrated_server.update_metadata(enc, title)
+                        continue
                     if enc.server_type == "Icecast Externo":
                         query = urllib.parse.urlencode({"mount":enc.mount,"mode":"updinfo","song":title})
                         req = urllib.request.Request(f"http://{enc.host}:{enc.port}/admin/metadata?{query}")
