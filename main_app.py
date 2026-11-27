@@ -1797,8 +1797,7 @@ class RadioScheduler(QDialog):
             if ev.get("category", "General") != self.category_filter.currentText():
                 continue
             self.visible_indices.append(i)
-            hours = ", ".join(ev.get("times", [ev["time"]]))
-            display_str = f"{ev['name']} - {hours} [{ev['action']}]"
+            display_str = f"{ev['name']} [{ev['action']}]"
             if ev.get("disabled", False):
                 display_str += " - Desactivado"
             if ev.get("param"):
