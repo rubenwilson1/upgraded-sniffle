@@ -1053,6 +1053,7 @@ class MultiDeckAudioEngine:
         self.player_auxiliar = AudioPlayerDeck("Auxiliar", deck_num=3, signal_bridge=self.signal_bridge)
         self.player_hora = AudioPlayerDeck("Hora", deck_num=4)
         self.player_toks = AudioPlayerDeck("Toks", deck_num=90)
+        self.player_preview = AudioPlayerDeck("Preescucha", deck_num=91)
         self.toks_settings = {"half": True, "hour": True, "file": "", "volume": 100}
 
         self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, 4)}
@@ -1153,6 +1154,7 @@ class MultiDeckAudioEngine:
         self.player_auxiliar.stop()
         self.player_hora.stop()
         self.player_toks.stop()
+        self.player_preview.stop()
         for m in self.mic_streams.values():
             m.stop()
         for l in self.line_streams.values():
@@ -3472,6 +3474,7 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("M", self._toggle_manual_ducking),
                               ("P", self._play_focused_deck),
                               ("Ctrl+Shift+P", self._run_first_pending),
+                              ("Shift+P", self._toggle_playlist_preview),
                               ("S", self._stop_focused_deck),
                               ("H", self._play_hour_background),
                               ("N", lambda: self._next_track_deck(1)),
@@ -3482,6 +3485,29 @@ class RadioAutomationMainWindow(QMainWindow):
             sc.setContext(Qt.ApplicationShortcut)
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
             self._shortcuts.append(sc)
+
+    def _toggle_playlist_preview(self):
+        deck = self.audio_engine.player_preview
+        if deck.is_playing:
+            deck.stop()
+            accessibility.speak_player("Preescucha detenida", interrupt=True)
+            return
+        if not self.list_tracks.hasFocus():
+            return
+        device = audio_config.preview_device_id
+        occupied = {audio_config.output_device(name) for name in ("principal", "master2", "monitor", "monitor2")}
+        if -1 in occupied:
+            occupied.add(sd.default.device[1])
+        if not audio_config.preview_enabled or device in occupied or device is None or device < 0:
+            accessibility.speak_player("Configure un dispositivo independiente de preescucha", interrupt=True)
+            return
+        item = self.list_tracks.currentItem()
+        path = self.list_tracks.get_item_path(item) if item else ""
+        if not path or not os.path.isfile(path):
+            accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
+            return
+        deck.play_track(path, device, audio_config.output_volumes["preview"], engine=None, use_dsp=False, send_to_broadcast=False)
+        accessibility.speak_player("Preescucha: " + os.path.basename(path), interrupt=True)
 
     def _run_first_pending(self):
         if not self.list_tracks.hasFocus():
