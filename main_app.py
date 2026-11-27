@@ -4126,7 +4126,7 @@ class RadioAutomationMainWindow(QMainWindow):
             is_rand = is_random_track_entry(raw_path)
             if raw_path.startswith("[ALEATORIA]"):
                 folder = raw_path[len("[ALEATORIA]"):].strip()
-                clean_name = f"Aleatoria ({os.path.normpath(folder)})"
+                clean_name = f"Aleatoria ({os.path.basename(os.path.normpath(folder)) or os.path.splitdrive(folder)[0] or \"Carpeta\"})"
                 if display_path != raw_path:
                     clean_name += f" - {format_track_display(display_path)}"
             kind_label = "Pista aleatoria" if is_rand else "Pista"
