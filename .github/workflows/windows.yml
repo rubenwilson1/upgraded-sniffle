@@ -39,6 +39,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -68,6 +70,10 @@ jobs:
           foreach ($bits in 32,64) {
             if (!(Test-Path "dist/ServiciosRadioBroadcaster/VSTBridge$bits.exe")) { throw "Falta puente $bits" }
           }
+      - name: Generar historial de cambios
+        shell: pwsh
+        run: |
+          git log -n 100 --no-merges --date=short --format="%ad - %s" | Set-Content -Encoding utf8 dist/ServiciosRadioBroadcaster/historial_cambios.txt
       - uses: actions/upload-artifact@v4
         with:
           name: ServiciosRadioBroadcaster-Windows-x64
