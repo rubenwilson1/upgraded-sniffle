@@ -5242,8 +5242,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if now.second == 55 and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
             matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", [])]
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
-            if not disabled and os.path.isfile(toks["file"]):
-                overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
+            overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
+            if not disabled and (overlay or not self._event_lock) and os.path.isfile(toks["file"]):
                 if overlay:
                     deck = self.audio_engine.player_toks
                 else:
