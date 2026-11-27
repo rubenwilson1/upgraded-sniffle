@@ -1854,7 +1854,7 @@ class RadioScheduler(QDialog):
             if action == "Insertar pista aleatoria":
                 f = QFileDialog.getExistingDirectory(diag, "Carpeta musical")
             else:
-                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Audio, rotaciones y listas (*.mp3 *.wav *.ogg *.flac *.rot *.m3u *.m3u8)")
+                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Audio, rotaciones y listas (*.mp3 *.wav *.ogg *.flac *.rot *.m3u)")
             if f:
                 txt_file.setText(f)
         btn_browse.clicked.connect(_browse)
@@ -2189,7 +2189,7 @@ class RadioScheduler(QDialog):
                 QMessageBox.warning(diag, "Días", "Seleccione al menos un día.")
                 return
             playable = action.startswith("Reproducir Archivo") or action in ("Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")
-            if kind.currentText() == "Superpuesto" and p.lower().endswith((".m3u", ".m3u8")):
+            if kind.currentText() == "Superpuesto" and p.lower().endswith(".m3u"):
                 QMessageBox.warning(diag, "Superpuesto", "Las listas M3U requieren un evento normal.")
                 return
             if kind.currentText() == "Superpuesto" and not playable:
@@ -4285,7 +4285,7 @@ class RadioAutomationMainWindow(QMainWindow):
         active = set() if active is None else active
         result = []
         for path in files:
-            if not path.lower().endswith((".m3u", ".m3u8")):
+            if not path.lower().endswith(".m3u"):
                 result.append(path)
                 continue
             key = os.path.normcase(os.path.abspath(path))
@@ -4329,7 +4329,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return False
 
     def _load_sintonias_file(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.m3u *.m3u8)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.m3u)")
         self._sintonias_m3u = any(f.lower().endswith(".m3u") for f in files) if files else getattr(self,"_sintonias_m3u",False)
         files = self._expand_m3u_files(files)
         if files:
@@ -4879,7 +4879,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     wav.writeframes((np.clip(np.concatenate(parts), -1, 1)*32767).astype("<i2").tobytes())
             elif not (action.startswith("Reproducir Archivo") or action == "Reproducir rotación (.rot)"):
                 raise ValueError("Acción no compatible con superposición")
-            if param.lower().endswith((".m3u", ".m3u8")):
+            if param.lower().endswith(".m3u"):
                 raise ValueError("Las listas M3U requieren un evento normal")
             path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
             if error or not path or not os.path.isfile(path):
@@ -5025,7 +5025,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:
             self._event_m3u_remaining = deque()
-            if param.lower().endswith((".m3u", ".m3u8")):
+            if param.lower().endswith(".m3u"):
                 entries = self._expand_m3u_files([param])
                 while entries:
                     resolved_path, is_random, err_msg = self._resolve_playable_path(entries.pop(0))
@@ -5827,7 +5827,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return
         files, _ = QFileDialog.getOpenFileNames(
             self, "Añadir Archivos de Audio a la Lista Principal", "",
-            "Archivos de Audio (*.mp3 *.wav *.aac *.flac *.ogg *.rot *.m3u *.m3u8);;Todos los archivos (*.*)"
+            "Archivos de Audio (*.mp3 *.wav *.aac *.flac *.ogg *.rot *.m3u);;Todos los archivos (*.*)"
         )
         files = self._expand_m3u_files(files)
         if files:
