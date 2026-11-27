@@ -1052,6 +1052,8 @@ class MultiDeckAudioEngine:
         self.player_sintonias = AudioPlayerDeck("Sintonías", deck_num=2, signal_bridge=self.signal_bridge)
         self.player_auxiliar = AudioPlayerDeck("Auxiliar", deck_num=3, signal_bridge=self.signal_bridge)
         self.player_hora = AudioPlayerDeck("Hora", deck_num=4)
+        self.player_toks = AudioPlayerDeck("Toks", deck_num=90)
+        self.toks_settings = {"half": True, "hour": True, "file": "", "volume": 100}
 
         self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, 4)}
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, 4)}
@@ -1147,6 +1149,7 @@ class MultiDeckAudioEngine:
         self.player_sintonias.stop()
         self.player_auxiliar.stop()
         self.player_hora.stop()
+        self.player_toks.stop()
         for m in self.mic_streams.values():
             m.stop()
         for l in self.line_streams.values():
@@ -1304,6 +1307,7 @@ class ConfigManager:
             "autointros": audio_engine.intro_settings,
             "time_announcement": {
                 "folder": audio_engine.time_announcement_folder,
+                "toks": audio_engine.toks_settings,
                 "enabled": audio_engine.time_announcement_enabled,
             },
             "scheduler": {
@@ -1425,6 +1429,7 @@ class ConfigManager:
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.intro_settings.update(data.get("autointros", {}))
         ta = data.get("time_announcement", {})
+        audio_engine.toks_settings.update(ta.get("toks", {}))
         audio_engine.time_announcement_folder = ta.get("folder", "")
         audio_engine.time_announcement_enabled = bool(ta.get("enabled", True))
 
@@ -2378,6 +2383,30 @@ class AudioSettingsDialog(QDialog):
 
         l_time_ann.addRow(QLabel("Carpeta de Locuciones (hXXmYY.mp3):"), hb_time_dir)
         l_time_ann.addRow(self.chk_time_ann_enabled)
+        toks = parent.audio_engine.toks_settings
+        self.toks_half = QCheckBox("Emitir toks a los 29:55")
+        self.toks_half.setChecked(toks["half"])
+        self.toks_hour = QCheckBox("Emitir toks a los 59:55")
+        self.toks_hour.setChecked(toks["hour"])
+        self.toks_file = QLineEdit(toks["file"])
+        self.toks_file.setAccessibleName("Archivo de toks horarios")
+        toks_browse = QPushButton("Examinar archivo de toks")
+        def browse_toks():
+            path, _ = QFileDialog.getOpenFileName(self, "Archivo de toks horarios", "", "Audio (*.mp3 *.wav)")
+            if path:
+                self.toks_file.setText(path)
+        toks_browse.clicked.connect(browse_toks)
+        toks_row = QHBoxLayout()
+        toks_row.addWidget(self.toks_file)
+        toks_row.addWidget(toks_browse)
+        self.toks_volume = QSpinBox()
+        self.toks_volume.setRange(0, 100)
+        self.toks_volume.setValue(toks["volume"])
+        self.toks_volume.setAccessibleName("Volumen de toks en porcentaje")
+        l_time_ann.addRow(self.toks_half)
+        l_time_ann.addRow(self.toks_hour)
+        l_time_ann.addRow("Archivo de toks horarios:", toks_row)
+        l_time_ann.addRow("Volumen de toks (%):", self.toks_volume)
         self.tabs.addTab(tab_time_ann, "Locuciones Horarias")
         access_tab = QWidget()
         access_form = QFormLayout(access_tab)
@@ -2794,6 +2823,7 @@ class AudioSettingsDialog(QDialog):
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.value()
         audio_engine.time_announcement_folder = self.txt_time_ann_dir.text().strip()
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
+        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value()}
 
         ConfigManager.save(audio_engine, playlist_items=playlist_items)
         accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
@@ -3309,6 +3339,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._stop_sintonias()
         self._stop_auxiliar()
         self.audio_engine.player_hora.stop()
+        self.audio_engine.player_toks.stop()
         self._stop_deck(1)
 
     def _setup_global_actions(self):
@@ -4040,6 +4071,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if second_key == getattr(self, "_last_event_second", None):
             return
         self._last_event_second = second_key
+        toks = self.audio_engine.toks_settings
+        if now.second == 55 and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
+            if os.path.isfile(toks["file"]):
+                self.audio_engine.player_toks.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
         new_minute = current_hm != self._last_clock_minute
         self._last_clock_minute = current_hm
 
