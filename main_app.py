@@ -2005,6 +2005,9 @@ class RadioScheduler(QDialog):
         enabled.setChecked(not old.get("disabled", False))
         main_form.addRow("Nombre del evento:", txt_name)
         main_form.addRow(enabled)
+        immediate = QCheckBox("Ejecutar evento inmediatamente")
+        immediate.setChecked(old.get("immediate", False))
+        main_form.addRow(immediate)
         main_form.addRow("Categoría:", category)
         settings_button = QPushButton("Configuración del evento...")
         main_form.addRow(settings_button)
@@ -2121,6 +2124,10 @@ class RadioScheduler(QDialog):
         d_layout.addRow("Espera máxima en minutos:", connection_wait)
         connection_enabled.toggled.connect(lambda checked: (connection_code.setEnabled(checked), connection_wait.setEnabled(checked)))
         d_layout.addRow(dtmf_enabled)
+        tone_action = QComboBox()
+        tone_action.addItems(["Ejecutar todos los eventos pendientes", "Ejecutar primer evento pendiente", "Detener retransmisión", "Sin acción"])
+        tone_action.setCurrentText(old.get("tone_action", "Ejecutar todos los eventos pendientes"))
+        d_layout.addRow("Acción del tono de desconexión:", tone_action)
         d_layout.addRow("Secuencia DTMF:", dtmf_code)
         dtmf_enabled.toggled.connect(lambda checked: dtmf_code.setEnabled(checked and combo_action.currentText() == "Iniciar retransmisión"))
         def refresh_action(*args):
@@ -2136,6 +2143,7 @@ class RadioScheduler(QDialog):
             connection_code.setEnabled(relay_action and connection_enabled.isChecked() and not connection_mf)
             connection_wait.setEnabled(relay_action and connection_enabled.isChecked())
             dtmf_enabled.setEnabled(relay_action)
+            tone_action.setEnabled(relay_action and dtmf_enabled.isChecked())
             dtmf_code.setEnabled(relay_action and dtmf_enabled.isChecked() and not mf)
             labels = {"Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
@@ -2214,13 +2222,14 @@ class RadioScheduler(QDialog):
             event = {"time": t, "name": n, "action": act, "param": p}
             event["category"] = category.currentText().strip() or "General"
             event.update(days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
-                         kind=kind.currentText(), overlay_volume=overlay_volume.value(),
+                         kind=kind.currentText(), immediate=immediate.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=bypass_lock.isChecked())
             if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
                 event["rot_position"] = rot_position.value() if rot_mode.currentText() == "En orden" else 0
                 event["rot_mode"] = rot_mode.currentText()
             if act == "Iniciar retransmisión":
+                event["tone_action"] = tone_action.currentText()
                 event["tone_type"] = tone_type.currentText()
                 event["connection_type"] = connection_type.currentText()
                 event.update({key:spin.value() for key,spin in mf_fields})
@@ -4785,8 +4794,14 @@ class RadioAutomationMainWindow(QMainWindow):
                 if ev.get("kind") == "Superpuesto":
                     self._execute_scheduled_event(ev)
                     matching_events.remove(ev)
+            immediate_events = [ev for ev in matching_events if ev.get("immediate")]
+            if immediate_events:
+                first = immediate_events[0]
+                self._pending_scheduled_events.extend(ev for ev in matching_events if ev is not first)
+                self._execute_immediate_event(first)
+                return
             if self._event_lock:
-                self._blocked_events.extend(matching_events)
+                self._blocked_events.extend(matching_events
                 return
             if matching_events:
                 if self.relay_live and self.relay.detector is not None:
@@ -4982,6 +4997,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     if ev.get("dtmf_enabled", False) and ev.get("tone_type", "DTMF") == "DTMF" and (not code or any(c not in "0123456789ABCD*#" for c in code)):
                         raise ValueError("Secuencia DTMF inválida")
                     mf = ev.get("tone_type") == "MF"
+                    self.relay.tone_action = ev.get("tone_action", "Ejecutar todos los eventos pendientes")
                     self.relay.detector = (LowMFSequenceDetector([ev.get("mf_d_hz",50)],ev.get("mf_d_seconds",2)) if mf else DTMFDetector(code)) if ev.get("dtmf_enabled", False) else None
                     connect_code = ev.get("connection_code", "#").upper()
                     connection_mf = ev.get("connection_type", ev.get("tone_type", "DTMF")) == "MF"
@@ -5408,29 +5424,57 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _dtmf_dialog(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle("Detector DTMF de retransmisión")
+        dlg.setWindowTitle("Detector DTMF y MF de retransmisión URL")
         layout = QFormLayout(dlg)
-        enabled = QCheckBox("Activar detector DTMF")
+        enabled = QCheckBox("Activar detector")
         enabled.setChecked(self.relay.detector is not None)
-        code = QLineEdit(getattr(self.relay.detector, "target_code", "*"))
-        code.setAccessibleName("Secuencia de desconexión DTMF")
-        code.setMaxLength(16)
+        kind = QComboBox()
+        kind.addItems(["DTMF", "MF"])
+        detector = self.relay.detector
+        kind.setCurrentText("MF" if isinstance(detector, LowMFSequenceDetector) else "DTMF")
+        code = QLineEdit(";".join(format(f, "g") for f in detector.freqs) if isinstance(detector, LowMFSequenceDetector) else getattr(detector, "target_code", "*"))
+        duration = QDoubleSpinBox()
+        duration.setRange(2, 60)
+        duration.setValue(getattr(detector, "duration", 2))
+        action = QComboBox()
+        action.addItems(["Ejecutar todos los eventos pendientes", "Ejecutar primer evento pendiente", "Detener retransmisión", "Sin acción"])
+        action.setCurrentText(getattr(self.relay, "tone_action", "Ejecutar todos los eventos pendientes"))
         layout.addRow(enabled)
-        layout.addRow("Secuencia de desconexión", code)
-        layout.addRow(QLabel("Solo reproduce eventos de audio pendientes. Si no hay, continúa la retransmisión."))
+        layout.addRow("Sistema:", kind)
+        layout.addRow("Secuencia DTMF o frecuencias MF (Hz, separadas por punto y coma):", code)
+        layout.addRow("Duración MF (segundos):", duration)
+        layout.addRow("Acción:", action)
+        duration.setEnabled(kind.currentText() == "MF")
+        kind.currentTextChanged.connect(lambda value: duration.setEnabled(value == "MF"))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         layout.addRow(buttons)
         if dlg.exec() == QDialog.Accepted:
             value = code.text().strip().upper()
-            if enabled.isChecked() and (not value or any(c not in "0123456789ABCD*#" for c in value)):
-                QMessageBox.warning(self, "DTMF", "Secuencia inválida")
-                return
-            self.relay.detector = DTMFDetector(value) if enabled.isChecked() else None
+            try:
+                new_detector = None
+                if enabled.isChecked():
+                    if kind.currentText() == "MF":
+                        new_detector = LowMFSequenceDetector(parse_low_mf(value), duration.value())
+                    else:
+                        if not value or any(c not in "0123456789ABCD*#" for c in value):
+                            raise ValueError("Secuencia DTMF inválida")
+                        new_detector = DTMFDetector(value)
+                self.relay.tone_action = action.currentText()
+                self.relay.detector = new_detector
+            except ValueError as exc:
+                QMessageBox.warning(self, "Detector", str(exc))
 
     def _dtmf_break(self):
         if (self._event_lock and self._event_lock[0] != "relay") or not self.relay_live or self._dtmf_active or self.audio_engine.scheduler_paused or self.relay.detector is None:
+            return
+        action = getattr(self.relay, "tone_action", "Ejecutar todos los eventos pendientes")
+        if action == "Sin acción":
+            return
+        if action == "Detener retransmisión":
+            self._event_lock = None
+            self._execute_event_action({"action": "Detener retransmisión"})
             return
         ready = []
         for ev in list(self._pending_scheduled_events) + list(self._blocked_events):
@@ -5439,6 +5483,8 @@ class RadioAutomationMainWindow(QMainWindow):
             path = ev.get("param", "")
             if os.path.isfile(path) or ev.get("action") in ("Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF"):
                 ready.append((ev, path))
+        if action == "Ejecutar primer evento pendiente":
+            ready = ready[:1]
         if not ready:
             accessibility.speak_player("Tono de desconexión recibido, no hay eventos de audio pendientes", interrupt=False)
             return
@@ -5550,7 +5596,7 @@ class RadioAutomationMainWindow(QMainWindow):
         act_dtmf.setShortcut(QKeySequence("F4"))
         act_dtmf.setShortcutContext(Qt.ApplicationShortcut)
         menu_tools.addAction(act_dtmf)
-        menu_tools.addAction(QAction("Detector DTMF...", self, triggered=self._dtmf_dialog))
+        menu_tools.addAction(QAction("Detector DTMF y MF de retransmisión URL...", self, triggered=self._dtmf_dialog))
         menu_tools.addAction(QAction("Detector DTMF y MF de entrada...", self, triggered=self._tone_detector_dialog))
 
         act_sched = QAction("Planificador de Eventos...", self, triggered=self._toggle_scheduler)
