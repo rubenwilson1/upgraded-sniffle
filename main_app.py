@@ -5240,6 +5240,25 @@ class RadioAutomationMainWindow(QMainWindow):
                 self.update_result.emit((manual, False, "", str(exc), []))
         threading.Thread(target=worker, daemon=True).start()
 
+    def _confirm_update_es(self, title, message):
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Question)
+        box.setText(message)
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        yes = box.button(QMessageBox.Yes)
+        no = box.button(QMessageBox.No)
+        yes.setText("&Sí")
+        no.setText("&No")
+        box.setDefaultButton(yes)
+        box.setEscapeButton(no)
+        for key, button in (("S", yes), ("N", no)):
+            shortcut = QShortcut(QKeySequence(key), box)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(button.click)
+        box.exec()
+        return QMessageBox.Yes if box.clickedButton() is yes else QMessageBox.No
+
     def _show_update_result(self, result):
         self._checking_updates = False
         manual, newer, latest, error, assets = result
@@ -5253,7 +5272,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._last_update_notice = latest
             self._update_prompt_open = True
             try:
-                answer = QMessageBox.question(self, "Actualización disponible", f"Versión {latest} ({'desarrollo experimental' if latest.endswith('-dev') else 'estable'}) disponible. ¿Descargar la actualización? No se instalará hasta que usted lo confirme.", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+                answer = self._confirm_update_es("Actualización disponible", f"Versión {latest} ({'desarrollo experimental' if latest.endswith('-dev') else 'estable'}) disponible. ¿Descargar la actualización? No se instalará hasta que usted lo confirme.")
                 if answer == QMessageBox.Yes:
                     self._download_update(assets)
             finally:
@@ -5303,7 +5322,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         self._update_prompt_open = True
         try:
-            answer = QMessageBox.question(self, "Instalador descargado", "Instalar cerrará el programa e interrumpirá la emisión. ¿Desea instalar ahora?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+            answer = self._confirm_update_es("Instalador descargado", "Instalar cerrará el programa e interrumpirá la emisión. ¿Desea instalar ahora?")
         finally:
             self._update_prompt_open = False
         if answer != QMessageBox.Yes:
