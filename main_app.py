@@ -1501,6 +1501,8 @@ class RadioScheduler(QDialog):
             self.visible_indices.append(i)
             hours = ", ".join(ev.get("times", [ev["time"]]))
             display_str = f"{hours} - {ev['name']} [{ev['action']}]"
+            if ev.get("disabled", False):
+                display_str = "Desactivado - " + display_str
             if ev.get("param"):
                 display_str += f" ({os.path.basename(ev['param'])})"
             day_names = ("Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom")
@@ -1522,6 +1524,9 @@ class RadioScheduler(QDialog):
         idx = self._selected_index()
         if idx >= 0:
             ev = self.audio_engine.scheduled_events[idx]
+            if ev.get("disabled", False):
+                QMessageBox.information(self, "Evento desactivado", "Active el evento antes de ejecutarlo.")
+                return
             if QMessageBox.question(self, "Ejecutar evento", "¿Ejecutar ahora " + ev["name"] + "?") == QMessageBox.Yes:
                 self.parent()._execute_scheduled_event(dict(ev))
 
@@ -1667,7 +1672,10 @@ class RadioScheduler(QDialog):
         day_button.clicked.connect(edit_days)
         time_button.clicked.connect(edit_times)
         refresh_schedule_buttons()
+        disabled = QCheckBox("Desactivar evento")
+        disabled.setChecked(old.get("disabled", False))
         d_layout.addRow("Nombre del evento:", txt_name)
+        d_layout.addRow(disabled)
         d_layout.addRow("Categoría:", category)
         d_layout.addRow(day_button)
         d_layout.addRow(time_button)
@@ -1803,7 +1811,7 @@ class RadioScheduler(QDialog):
             p = txt_file.text().strip()
             event = {"time": t, "name": n, "action": act, "param": p}
             event["category"] = category.currentText().strip() or "General"
-            event.update(days=list(selected_days), times=list(selected_times),
+            event.update(days=list(selected_days), times=list(selected_times), disabled=disabled.isChecked(),
                          kind=kind.currentText(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_minutes=minutes.value())
@@ -1819,6 +1827,14 @@ class RadioScheduler(QDialog):
                 self.audio_engine.scheduled_events.append(event)
             else:
                 self.audio_engine.scheduled_events[index] = event
+                if event["disabled"]:
+                    parent = self.parent()
+                    for attr in ("_pending_scheduled_events", "_blocked_events", "_dtmf_events"):
+                        queue = getattr(parent, attr, None)
+                        if queue is not None:
+                            kept = [e for e in queue if e != old and not (e.get("name") == old.get("name") and e.get("time") == old.get("time") and e.get("action") == old.get("action") and e.get("category", "General") == old.get("category", "General"))]
+                            queue.clear()
+                            queue.extend(kept)
             self._refresh_list()
             ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
             accessibility.speak_player(f"Evento añadido para las {t}", interrupt=True)
@@ -3877,6 +3893,8 @@ class RadioAutomationMainWindow(QMainWindow):
         now = datetime.datetime.now()
         candidates = []
         for ev in e.scheduled_events:
+            if ev.get("disabled", False):
+                continue
             try:
                 days = ev.get("days", range(7))
                 if not days:
@@ -3934,7 +3952,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not self.audio_engine.scheduler_paused:
             matching_events = [
                 ev for ev in self.audio_engine.scheduled_events
-                if current_hm in ev.get("times", [ev.get("time")]) and now.weekday() in ev.get("days", range(7))
+                if not ev.get("disabled", False) and current_hm in ev.get("times", [ev.get("time")]) and now.weekday() in ev.get("days", range(7))
             ]
             for ev in matching_events[:]:
                 if ev.get("kind") == "Superpuesto":
@@ -4013,6 +4031,8 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player(f"Error en evento superpuesto: {exc}", interrupt=True)
 
     def _execute_scheduled_event(self, ev):
+        if ev.get("disabled", False):
+            return
         if ev.get("kind") == "Superpuesto":
             self._play_overlay_event(ev)
             return
