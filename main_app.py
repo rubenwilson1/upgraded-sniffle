@@ -877,7 +877,10 @@ class BroadcastMasterBus:
         if existing is None:
             if time.monotonic() < self._output_retry.get((name, device), 0):
                 return
-            q = queue.Queue(maxsize=8)
+            q = queue.Queue(maxsize=16)
+            # Reserva inicial para absorber pausas breves de planificación de Windows.
+            for _ in range(4):
+                q.put_nowait(np.zeros((self.block_size, 2), dtype=np.float32))
             pending = np.empty((0, 2), dtype=np.float32)
             def callback(outdata, frames, time_info, status):
                 nonlocal pending
@@ -894,7 +897,7 @@ class BroadcastMasterBus:
                     pending = pending[n:]
                     pos += n
             try:
-                stream = sd.OutputStream(device=None if device < 0 else device, samplerate=self.sample_rate, channels=2, blocksize=self.block_size, dtype="float32", callback=callback)
+                stream = sd.OutputStream(device=None if device < 0 else device, samplerate=self.sample_rate, channels=2, blocksize=self.block_size, dtype="float32", latency="high", callback=callback)
                 stream.start()
                 existing = (device, stream, q)
                 self._outputs[name] = existing
@@ -2311,10 +2314,12 @@ class AudioSettingsDialog(QDialog):
         self.tabs = QTabWidget()
 
         # Reutilizar una sola enumeración de dispositivos durante todo el diálogo.
-        try:
-            devices = list(sd.query_devices())
-        except Exception:
-            devices = []
+        devices = getattr(parent, "_settings_audio_devices", None)
+        if devices is None:
+            try:
+                devices = list(sd.query_devices())
+            except Exception:
+                devices = []
         out_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in enumerate(devices) if dev["max_output_channels"] > 0]
         in_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in enumerate(devices) if dev["max_input_channels"] > 0]
 
@@ -6308,6 +6313,27 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         dlg.exec()
 
     def _open_settings(self):
+        if getattr(self, "_settings_opening", False):
+            return
+        self._settings_opening = True
+        def enumerate_devices():
+            try:
+                self._settings_audio_devices = list(sd.query_devices())
+            except Exception:
+                self._settings_audio_devices = []
+        worker = threading.Thread(target=enumerate_devices, daemon=True)
+        worker.start()
+        def ready():
+            if worker.is_alive():
+                QTimer.singleShot(30, ready)
+                return
+            try:
+                self._show_settings_dialog()
+            finally:
+                self._settings_opening = False
+        QTimer.singleShot(30, ready)
+
+    def _show_settings_dialog(self):
         dialog = AudioSettingsDialog(self)
         if dialog.exec() == QDialog.Accepted:
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
