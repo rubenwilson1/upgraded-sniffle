@@ -1238,6 +1238,8 @@ class MultiDeckAudioEngine:
         self.system_settings = {"tray": False, "tray_on_close": False, "playlist_autoplay": False, "autostart": False, "development_updates": False}
         self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
+        self.manual_time_folder = ""
+        self.automatic_time_minutes = [0]
         self.time_announcement_enabled = True
         self.scheduled_events = []
 
@@ -1529,6 +1531,8 @@ class ConfigManager:
             "autointros": audio_engine.intro_settings,
             "time_announcement": {
                 "folder": audio_engine.time_announcement_folder,
+                "manual_folder": audio_engine.manual_time_folder,
+                "minutes": audio_engine.automatic_time_minutes,
                 "toks": audio_engine.toks_settings,
                 "fades": audio_engine.time_fades,
                 "enabled": audio_engine.time_announcement_enabled,
@@ -1662,6 +1666,8 @@ class ConfigManager:
         audio_engine.toks_settings.update(ta.get("toks", {}))
         audio_engine.time_fades.update(ta.get("fades", {}))
         audio_engine.time_announcement_folder = ta.get("folder", "")
+        audio_engine.manual_time_folder = ta.get("manual_folder", audio_engine.time_announcement_folder)
+        audio_engine.automatic_time_minutes = ta.get("minutes", [0])
         audio_engine.time_announcement_enabled = bool(ta.get("enabled", True))
 
         sched = data.get("scheduler", {})
@@ -2880,11 +2886,53 @@ class AudioSettingsDialog(QDialog):
         hb_time_dir.addWidget(btn_browse_time)
 
         curr_enabled = getattr(parent.audio_engine if parent else None, 'time_announcement_enabled', True)
-        self.chk_time_ann_enabled = QCheckBox("Activar locución horaria automática a cada hora en punto (XX:00)")
+        self.chk_time_ann_enabled = QCheckBox("Activar locuciones horarias automáticas")
         self.chk_time_ann_enabled.setChecked(curr_enabled)
 
         l_time_ann.addRow(QLabel("Carpeta de Locuciones (hXXmYY.mp3):"), hb_time_dir)
         l_time_ann.addRow(self.chk_time_ann_enabled)
+        self.manual_time_dir = QLineEdit(parent.audio_engine.manual_time_folder)
+        self.manual_time_dir.setAccessibleName("Carpeta de locuciones manuales H")
+        manual_browse = QPushButton("Examinar locuciones manuales")
+        def browse_manual():
+            folder = QFileDialog.getExistingDirectory(self, "Carpeta de locuciones manuales")
+            if folder:
+                self.manual_time_dir.setText(folder)
+        manual_browse.clicked.connect(browse_manual)
+        manual_row = QHBoxLayout()
+        manual_row.addWidget(self.manual_time_dir)
+        manual_row.addWidget(manual_browse)
+        l_time_ann.addRow("Carpeta de locuciones manuales H:", manual_row)
+        self.auto_minutes = list(parent.audio_engine.automatic_time_minutes)
+        minute_button = QPushButton("Configurar minutos de locuciones automáticas")
+        def choose_minutes():
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Minutos de locuciones automáticas")
+            layout = QVBoxLayout(dialog)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            page = QWidget()
+            checks_layout = QVBoxLayout(page)
+            checks = []
+            for minute in range(60):
+                check = QCheckBox(f"Minuto {minute:02d}")
+                check.setChecked(minute in self.auto_minutes)
+                checks_layout.addWidget(check)
+                checks.append(check)
+            scroll.setWidget(page)
+            layout.addWidget(scroll)
+            for label, state in (("Marcar todos", True), ("Desmarcar todos", False)):
+                button = QPushButton(label)
+                button.clicked.connect(lambda checked=False, value=state: [c.setChecked(value) for c in checks])
+                layout.addWidget(button)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            if dialog.exec() == QDialog.Accepted:
+                self.auto_minutes = [i for i, check in enumerate(checks) if check.isChecked()]
+        minute_button.clicked.connect(choose_minutes)
+        l_time_ann.addRow(minute_button)
         self.time_fade_enabled = QCheckBox("Activar fundidos de locución horaria")
         self.time_fade_enabled.setChecked(parent.audio_engine.time_fades["enabled"])
         l_time_ann.addRow(self.time_fade_enabled)
@@ -3529,6 +3577,8 @@ class AudioSettingsDialog(QDialog):
             except OSError as exc:
                 QMessageBox.warning(self, "Inicio con Windows", str(exc))
         audio_engine.time_announcement_folder = self.txt_time_ann_dir.text().strip()
+        audio_engine.manual_time_folder = self.manual_time_dir.text().strip()
+        audio_engine.automatic_time_minutes = list(self.auto_minutes)
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
         audio_engine.time_fades = {"enabled": self.time_fade_enabled.isChecked(), **{key: field.value() for key, field in self.time_fade_fields.items()}}
         audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value()}
@@ -4911,7 +4961,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _play_hour_background(self):
         now = datetime.datetime.now()
-        path = os.path.join(self.audio_engine.time_announcement_folder, f"h{now.hour:02d}m{now.minute:02d}.mp3")
+        path = os.path.join(self.audio_engine.manual_time_folder, f"h{now.hour:02d}m{now.minute:02d}.mp3")
         if not os.path.isfile(path):
             accessibility.speak_player("Locución horaria no encontrada", interrupt=True)
             return
@@ -5086,7 +5136,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
 
         time_ann_started = False
-        if new_minute and self.audio_engine.time_announcement_enabled and now.minute == 0 and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
+        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             time_ann_started = self._play_time_announcement_action(hidden=True)
 
         if not self.audio_engine.scheduler_paused:
