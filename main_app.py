@@ -9,6 +9,8 @@ import threading
 import traceback
 import wave
 import uuid
+import xml.etree.ElementTree as ET
+import urllib.parse
 import random
 import urllib.request
 import urllib.error
@@ -1909,6 +1911,7 @@ class RadioScheduler(QDialog):
         combo_action = QComboBox()
         combo_action.addItems([
             "Reproducir Archivo de Audio...",
+            "Reproducir podcast (RSS)",
             "Insertar / Reproducir Locución Horaria",
             "Iniciar Reproducción en Lista Principal",
             "Eliminar Pista Seleccionada",
@@ -2320,7 +2323,7 @@ class RadioScheduler(QDialog):
             close_line.setEnabled(relay_action and dtmf_enabled.isChecked())
             tone_line.setEnabled(close_line.isEnabled() and close_line.isChecked())
             dtmf_code.setEnabled(relay_action and dtmf_enabled.isChecked() and not mf)
-            labels = {"Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
+            labels = {"Reproducir podcast (RSS)": "URL del feed RSS", "Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
             txt_file.setEnabled(browse or action in labels)
             btn_browse.setEnabled(browse)
@@ -2348,6 +2351,8 @@ class RadioScheduler(QDialog):
             valid = True
             if action == "Emitir secuencia DTMF":
                 valid = 0 < len(p) <= 128 and all(c in "0123456789ABCD*#" for c in p.upper())
+            elif action == "Reproducir podcast (RSS)":
+                valid = p.lower().startswith(("http://", "https://")) and bool(urllib.parse.urlsplit(p).netloc)
             elif action == "Iniciar retransmisión":
                 valid = p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0
                 values = [spin.value() for _,spin in mf_fields]
@@ -2375,7 +2380,7 @@ class RadioScheduler(QDialog):
             if not selected_days or not selected_times:
                 QMessageBox.warning(diag, "Días", "Seleccione al menos un día.")
                 return
-            playable = action.startswith("Reproducir Archivo") or action in ("Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")
+            playable = action.startswith("Reproducir Archivo") or action in ("Reproducir podcast (RSS)", "Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")
             if kind.currentText() == "Superpuesto" and p.lower().endswith(".m3u"):
                 QMessageBox.warning(diag, "Superpuesto", "Las listas M3U requieren un evento normal.")
                 return
@@ -3836,6 +3841,7 @@ class RadioAutomationMainWindow(QMainWindow):
     connection_tone_detected = Signal()
     update_result = Signal(object)
     update_downloaded = Signal(object)
+    podcast_ready = Signal(object)
 
     def __init__(self):
         super().__init__()
@@ -3901,6 +3907,7 @@ class RadioAutomationMainWindow(QMainWindow):
         QTimer.singleShot(1000, self._start_tone_detector)
         self.update_result.connect(self._show_update_result)
         self.update_downloaded.connect(self._finish_update_download)
+        self.podcast_ready.connect(self._finish_podcast_download)
         self._update_timer = QTimer(self)
         self._update_timer.timeout.connect(lambda: self._check_updates(False))
         self._configure_update_timer()
@@ -5434,8 +5441,82 @@ class RadioAutomationMainWindow(QMainWindow):
                 self.audio_engine.master_bus.clear_source("relay")
         self._execute_scheduled_event(ev)
 
+    def _download_podcast_event(self, ev):
+        def worker():
+            temp_path = None
+            try:
+                request = urllib.request.Request(ev["param"], headers={"User-Agent": "Servicios Radio Broadcaster"})
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    feed_url = response.geturl()
+                    data = response.read(8 * 1024 * 1024 + 1)
+                if len(data) > 8 * 1024 * 1024:
+                    raise ValueError("RSS demasiado grande")
+                root = ET.fromstring(data)
+                url = ""
+                for item in root.findall(".//item"):
+                    for enclosure in item.findall("enclosure"):
+                        candidate = enclosure.get("url", "")
+                        mime = enclosure.get("type", "").lower()
+                        if candidate and (mime.startswith("audio/") or not mime):
+                            url = urllib.parse.urljoin(feed_url, candidate)
+                            break
+                    if url:
+                        break
+                if not url.lower().startswith(("http://", "https://")):
+                    raise ValueError("RSS sin episodio de audio disponible")
+                folder = os.path.join(DATA_DIR, "podcasts")
+                os.makedirs(folder, exist_ok=True)
+                ext = os.path.splitext(urllib.parse.urlsplit(url).path)[1].lower()
+                if ext not in VALID_AUDIO_EXTENSIONS or ext == ".rot":
+                    ext = ".mp3"
+                path = os.path.join(folder, hashlib.sha256(url.encode()).hexdigest() + ext)
+                if not os.path.isfile(path):
+                    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+                        temp_path = out.name
+                        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Servicios Radio Broadcaster"}), timeout=30) as response:
+                            size = 0
+                            while True:
+                                chunk = response.read(65536)
+                                if not chunk:
+                                    break
+                                size += len(chunk)
+                                if size > 1024 * 1024 * 1024:
+                                    raise ValueError("Episodio demasiado grande")
+                                out.write(chunk)
+                        if not size:
+                            raise ValueError("Episodio vacío")
+                    os.replace(temp_path, path)
+                    temp_path = None
+                self.podcast_ready.emit((ev, path, ""))
+            except Exception as exc:
+                self.podcast_ready.emit((ev, "", str(exc)))
+            finally:
+                if temp_path:
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        pass
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_podcast_download(self, result):
+        ev, path, error = result
+        if error:
+            accessibility.speak_player("Error en podcast: " + error, interrupt=True)
+            return
+        ready = dict(ev, action="Reproducir Archivo de Audio...", param=path)
+        if ready.get("kind") != "Superpuesto" and (self._automatic_time_is_playing() or self._hidden_event_active()):
+            self._pending_scheduled_events.append(ready)
+        else:
+            self._execute_scheduled_event(ready)
+
     def _execute_scheduled_event(self, ev):
         if ev.get("disabled", False):
+            return
+        if ev.get("action") == "Reproducir podcast (RSS)":
+            if self._event_lock and ev.get("kind") != "Superpuesto":
+                self._blocked_events.append(ev)
+            else:
+                self._download_podcast_event(dict(ev))
             return
         overlay = ev.get("kind") == "Superpuesto"
         if not overlay and self._event_lock:
