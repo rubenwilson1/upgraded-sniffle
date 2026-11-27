@@ -169,7 +169,7 @@ from vst_chain import VSTChain
 from accessibility_manager import accessibility
 from stream_manager import PersistentURLStreamManager
 from dtmf_detector import DTMFDetector
-from mf_detector import MFDetector, generate_mf
+from mf_detector import MFDetector, generate_mf, LowMFSequenceDetector, parse_low_mf
 from stream_encoder import encoder_manager, Encoder, EncoderEditDialog
 from server import integrated_server, IntegratedServerDialog
 from local_recorder import LocalRecorder
@@ -2052,9 +2052,10 @@ class RadioScheduler(QDialog):
         connection_type.setCurrentText(old.get("connection_type", old.get("tone_type", "DTMF")))
         d_layout.addRow("Sistema de conexión:", connection_type)
         mf_fields = []
-        for key, label, default in [("mf_c1","MF conexión frecuencia 1",700),("mf_c2","MF conexión frecuencia 2",900),("mf_d1","MF desconexión frecuencia 1",1100),("mf_d2","MF desconexión frecuencia 2",1300)]:
-            spin = QSpinBox()
-            spin.setRange(10,20000)
+        for key, label, default in [("mf_c_hz","MF conexión frecuencia (Hz)",25),("mf_c_seconds","MF conexión duración (segundos)",2),("mf_d_hz","MF desconexión frecuencia (Hz)",50),("mf_d_seconds","MF desconexión duración (segundos)",2)]:
+            spin = QDoubleSpinBox()
+            spin.setDecimals(2)
+            spin.setRange(2,60) if key.endswith("seconds") else spin.setRange(5,100)
             spin.setValue(old.get(key,default))
             spin.setAccessibleName(label)
             d_layout.addRow(label,spin)
@@ -2072,7 +2073,7 @@ class RadioScheduler(QDialog):
             relay_action = action == "Iniciar retransmisión"
             mf = tone_type.currentText() == "MF"
             tone_type.setEnabled(relay_action)
-            connection_type.setEnabled(relay_action and connection_enabled.isChecked())
+            connection_type.setEnabled(relay_action)
             connection_mf = connection_type.currentText() == "MF"
             for key, spin in mf_fields:
                 spin.setEnabled(relay_action and (connection_enabled.isChecked() and connection_mf if key.startswith("mf_c") else dtmf_enabled.isChecked() and mf))
@@ -2105,9 +2106,9 @@ class RadioScheduler(QDialog):
                 valid = p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0
                 values = [spin.value() for _,spin in mf_fields]
                 if connection_enabled.isChecked() and connection_type.currentText() == "MF":
-                    valid = valid and values[0] != values[1]
+                    valid = valid and 5 <= values[0] <= 100
                 if dtmf_enabled.isChecked() and tone_type.currentText() == "MF":
-                    valid = valid and values[2] != values[3]
+                    valid = valid and 5 <= values[2] <= 100
                 if connection_enabled.isChecked() and connection_type.currentText() == "DTMF":
                     code = connection_code.text().strip().upper()
                     valid = valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
@@ -4735,12 +4736,12 @@ class RadioAutomationMainWindow(QMainWindow):
                     if ev.get("dtmf_enabled", False) and ev.get("tone_type", "DTMF") == "DTMF" and (not code or any(c not in "0123456789ABCD*#" for c in code)):
                         raise ValueError("Secuencia DTMF inválida")
                     mf = ev.get("tone_type") == "MF"
-                    self.relay.detector = (MFDetector(ev.get("mf_d1",1100),ev.get("mf_d2",1300)) if mf else DTMFDetector(code)) if ev.get("dtmf_enabled", False) else None
+                    self.relay.detector = (LowMFSequenceDetector([ev.get("mf_d_hz",50)],ev.get("mf_d_seconds",2)) if mf else DTMFDetector(code)) if ev.get("dtmf_enabled", False) else None
                     connect_code = ev.get("connection_code", "#").upper()
                     connection_mf = ev.get("connection_type", ev.get("tone_type", "DTMF")) == "MF"
                     if ev.get("connection_enabled", False) and not connection_mf and (not connect_code or any(c not in "0123456789ABCD*#" for c in connect_code)):
                         raise ValueError("Secuencia de conexión inválida")
-                    self.relay.connection_detector = (MFDetector(ev.get("mf_c1",700),ev.get("mf_c2",900)) if connection_mf else DTMFDetector(connect_code)) if ev.get("connection_enabled", False) else None
+                    self.relay.connection_detector = (LowMFSequenceDetector([ev.get("mf_c_hz",25)],ev.get("mf_c_seconds",2)) if connection_mf else DTMFDetector(connect_code)) if ev.get("connection_enabled", False) else None
                     self.relay.connection_timeout = max(1, min(1440, int(ev.get("connection_wait", 5)))) * 60
                     if not self.relay.start_stream(param, -2):
                         raise ValueError("No se pudo iniciar la retransmisión")
@@ -4955,10 +4956,23 @@ class RadioAutomationMainWindow(QMainWindow):
         window = np.hanning(n)
         states = {k: [None,0,None,"",0.] for k in ("DTMF","MF")}
         rules = sorted(cfg["rules"], key=lambda r: -len(r["code"]))
+        low_detectors = []
+        for rule in rules:
+            if rule["kind"] == "MF":
+                try:
+                    low_detectors.append((rule, LowMFSequenceDetector(parse_low_mf(rule["code"]), cfg.get("mf_duration",2.0), cfg.get("mf_gap",5.0), sr, cfg["threshold"])))
+                except ValueError:
+                    continue
         def callback(indata, frames, timing, status):
             if frames != n:
                 return
             x = indata[:,0].astype(float)*cfg["gain"]/100
+            for rule, detector in low_detectors:
+                if detector.process_chunk(x):
+                    try:
+                        self._tone_messages.put_nowait(rule)
+                    except queue.Full:
+                        pass
             x -= x.mean()
             w = x*window
             p = abs(bank @ w)**2
@@ -4974,6 +4988,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     keys["MF"]=next((k for k,v in DTMFGeneratorDialog.MF.items() if v==pair),None)
             now=time.monotonic()
             for kind,key in keys.items():
+                if kind == "MF":
+                    continue
                 st=states[kind]
                 if now-st[4]>cfg["gap"]/1000:
                     st[3]=""
@@ -5039,6 +5055,13 @@ class RadioAutomationMainWindow(QMainWindow):
             field.setAccessibleName(label)
             form.addRow(label,field)
             fields[key]=field
+        for key,label,default,minimum in (("mf_duration","Duración mínima MF (segundos)",2.0,2.0),("mf_gap","Intervalo máximo MF (segundos)",5.0,0.0)):
+            field=QDoubleSpinBox()
+            field.setRange(minimum,60.0)
+            field.setDecimals(2)
+            field.setValue(cfg.get(key,default))
+            form.addRow(label,field)
+            fields[key]=field
         rules=[dict(r) for r in cfg["rules"]]
         listing=QListWidget()
         listing.setAccessibleName("Secuencias y acciones")
@@ -5056,7 +5079,8 @@ class RadioAutomationMainWindow(QMainWindow):
             kind.addItems(["DTMF","MF"])
             kind.setCurrentText(old.get("kind","DTMF"))
             code=QLineEdit(old.get("code",""))
-            code.setMaxLength(32)
+            code.setMaxLength(128)
+            code.setPlaceholderText("MF: 10;25;50 (Hz)")
             action=QComboBox()
             action.addItems(["Ejecutar primer evento pendiente","Abrir línea","Cerrar línea","Alternar línea","Sin acción"])
             action.setCurrentText(old.get("action","Ejecutar primer evento pendiente"))
@@ -5073,8 +5097,14 @@ class RadioAutomationMainWindow(QMainWindow):
             if sub.exec()!=QDialog.Accepted:
                 return
             value=code.text().strip().upper()
-            valid="0123456789ABCD*#" if kind.currentText()=="DTMF" else "0123456789KS"
-            if not value or any(c not in valid for c in value) or any(i!=index and r["kind"]==kind.currentText() and (r["code"].startswith(value) or value.startswith(r["code"])) for i,r in enumerate(rules)):
+            try:
+                if kind.currentText()=="MF":
+                    value=";".join(format(f,"g") for f in parse_low_mf(value))
+                elif not value or any(c not in "0123456789ABCD*#" for c in value):
+                    raise ValueError()
+                if any(i!=index and r["kind"]==kind.currentText() and r["code"]==value for i,r in enumerate(rules)):
+                    raise ValueError()
+            except ValueError:
                 QMessageBox.warning(dlg,"Detector","Secuencia inválida, duplicada o con prefijo ambiguo.")
                 return
             rule=dict(kind=kind.currentText(),code=value,action=action.currentText(),line=line.value())
