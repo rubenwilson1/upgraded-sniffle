@@ -1,6 +1,7 @@
 """Cadena experimental VST. La configuración debe ejecutarse fuera del hilo DSP."""
 import threading
 import os
+import time
 from vst_bridge import VSTBridge, bridge_path
 
 class VSTChain:
@@ -24,15 +25,22 @@ class VSTChain:
                 exe = bridge_path(base, int(entry["bits"]))
                 if not os.path.isfile(exe) or not os.path.exists(path):
                     raise FileNotFoundError("Plugin o puente no disponible")
-                bridge = VSTBridge(exe, path, rate, timeout=15.0)
-                bridge.start()
-                # Calentar y validar antes de incorporar a la cadena.
                 import numpy as np
-                bridge.process_block(np.zeros((1024, 2), dtype=np.float32))
-                if bridge.failed:
-                    raise RuntimeError("El anfitrión no respondió")
-                bridge.timeout = 0.040
-                new.append(bridge)
+                for attempt in range(3):
+                    bridge = VSTBridge(exe, path, rate, timeout=25.0)
+                    try:
+                        bridge.start()
+                        bridge.process_block(np.zeros((1024, 2), dtype=np.float32))
+                        if bridge.failed:
+                            raise RuntimeError(bridge.last_error or "El anfitrión no respondió")
+                        bridge.timeout = 0.040
+                        new.append(bridge)
+                        break
+                    except Exception:
+                        bridge.close()
+                        if attempt == 2:
+                            raise
+                        time.sleep(attempt + 1)
             except Exception as exc:
                 if bridge is not None:
                     bridge.close()
