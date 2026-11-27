@@ -5,3 +5,5 @@ numpy>=1.24.0
 scipy>=1.10
 accessible-output2; platform_system == "Windows"
 pywin32; platform_system == "Windows"
+
+cryptography>=42.0

@@ -8,6 +8,8 @@ import subprocess
 import threading
 import queue
 import uuid
+import urllib.request
+import urllib.parse
 import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
@@ -399,6 +401,9 @@ class EncoderManager:
     """Gestiona múltiples encoders simultáneos e indefinidos con persistencia JSON y autoconexión."""
     def __init__(self):
         self.encoders = []
+        self.last_music_title = ""
+        self._metadata_queue = queue.Queue(maxsize=1)
+        threading.Thread(target=self._metadata_loop, daemon=True).start()
         self._auto_stop_event = threading.Event()
         self._auto_thread = None
 
@@ -457,6 +462,46 @@ class EncoderManager:
             except Exception:
                 pass
             self.save()
+
+    def update_music_metadata(self, title):
+        title = str(title).strip()
+        if not title or title == self.last_music_title:
+            return
+        self.last_music_title = title
+        try:
+            self._metadata_queue.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            self._metadata_queue.put_nowait(title)
+        except queue.Full:
+            pass
+
+    def _metadata_loop(self):
+        while True:
+            title = self._metadata_queue.get()
+            for enc in list(self.encoders):
+                if not enc.is_connected:
+                    continue
+                try:
+                    if enc.server_type == "Servidor Integrado":
+                        from server import integrated_server
+                        integrated_server.update_metadata(enc, title)
+                        continue
+                    if enc.server_type == "Icecast Externo":
+                        query = urllib.parse.urlencode({"mount":enc.mount,"mode":"updinfo","song":title})
+                        req = urllib.request.Request(f"http://{enc.host}:{enc.port}/admin/metadata?{query}")
+                        auth = base64.b64encode(f"{enc.user}:{enc.password}".encode()).decode()
+                        req.add_header("Authorization","Basic "+auth)
+                    elif enc.server_type == "Shoutcast v1":
+                        query = urllib.parse.urlencode({"pass":enc.password,"mode":"updinfo","song":title})
+                        req = urllib.request.Request(f"http://{enc.host}:{enc.port}/admin.cgi?{query}",headers={"User-Agent":"Mozilla/5.0"})
+                    else:
+                        continue
+                    with urllib.request.urlopen(req,timeout=4) as response:
+                        response.read(1024)
+                except Exception:
+                    print("No se pudieron actualizar los metadatos de un encoder")
 
     def send_audio(self, audio_chunk, dry=None):
         for enc in list(self.encoders):
