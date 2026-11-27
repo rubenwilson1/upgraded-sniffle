@@ -165,6 +165,23 @@ class AccessibleForms(QObject):
                 control.setAccessibleName(control.placeholderText())
 
 # Módulos desacoplados
+# Resolver el perfil antes de importar módulos con configuración persistente.
+import re
+from PySide6.QtCore import QLockFile
+_INSTALL_DIR = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
+PROFILES_ROOT = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ServiciosRadioBroadcaster", "perfiles")
+PROFILE_NAME = None
+os.environ.pop("SRB_PROFILE_DIR", None)
+if "--profile" in sys.argv:
+    pos = sys.argv.index("--profile")
+    PROFILE_NAME = sys.argv[pos + 1]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,47}", PROFILE_NAME) or PROFILE_NAME.rstrip() != PROFILE_NAME or PROFILE_NAME.upper().split(".")[0] in {"CON","PRN","AUX","NUL", *("COM"+str(n) for n in range(1,10)), *("LPT"+str(n) for n in range(1,10))}:
+        raise ValueError("Nombre de perfil inválido")
+    del sys.argv[pos:pos+2]
+    profile_dir = os.path.join(PROFILES_ROOT, PROFILE_NAME)
+    os.makedirs(profile_dir, exist_ok=True)
+    os.environ["SRB_PROFILE_DIR"] = profile_dir
+
 from vst_chain import VSTChain
 from accessibility_manager import accessibility
 from stream_manager import PersistentURLStreamManager
@@ -205,8 +222,9 @@ if getattr(sys, "_MEIPASS", None):
     _path_parts.insert(0, sys._MEIPASS)
 os.environ["PATH"] = os.pathsep.join(_path_parts) + os.pathsep + os.environ.get("PATH", "")
 
-CONFIG_JSON_PATH = os.path.join(BASE_DIR, "radio_config.json")
-ERROR_LOG_PATH = os.path.join(BASE_DIR, "error_inicio.txt")
+DATA_DIR = os.environ.get("SRB_PROFILE_DIR", BASE_DIR)
+CONFIG_JSON_PATH = os.path.join(DATA_DIR, "radio_config.json")
+ERROR_LOG_PATH = os.path.join(DATA_DIR, "error_inicio.txt")
 VALID_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".rot"}
 
 
@@ -725,7 +743,7 @@ class DTMFGeneratorDialog(QDialog):
         if audio is None:
             return
         try:
-            folder = os.path.join(BASE_DIR, "tonos_dtmf")
+            folder = os.path.join(DATA_DIR, "tonos_dtmf")
             os.makedirs(folder, exist_ok=True)
             safe = sequence.replace("*", "asterisco").replace("#", "almohadilla")
             mode = "ZERO" if self.zero_fade.isChecked() else "FADE"
@@ -3279,7 +3297,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
-        if sys.platform == "win32":
+        if sys.platform == "win32" and PROFILE_NAME is None:
             try:
                 import winreg
                 with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as key:
@@ -3449,7 +3467,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Servicios Radio Broadcaster - Automatización de Emisión Profesional")
+        self.setWindowTitle("Servicios Radio Broadcaster - Perfil: " + (PROFILE_NAME or "Principal"))
         self.resize(1180, 800)
         self.audio_engine = MultiDeckAudioEngine()
         self.audio_engine.signal_bridge.track_finished.connect(self._on_deck_track_finished)
@@ -4844,7 +4862,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     if parts:
                         parts.append(np.zeros(int(gen.sample_rate * .1), dtype=np.float32))
                     parts.append(gen.generate_tone(c))
-                folder = os.path.join(BASE_DIR, "tonos_dtmf")
+                folder = os.path.join(DATA_DIR, "tonos_dtmf")
                 os.makedirs(folder, exist_ok=True)
                 param = os.path.join(folder, "evento_" + uuid.uuid5(uuid.NAMESPACE_OID, sequence).hex + ".wav")
                 with wave.open(param, "wb") as wav:
@@ -4921,7 +4939,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         if parts:
                             parts.append(np.zeros(int(gen.sample_rate * .1), dtype=np.float32))
                         parts.append(gen.generate_tone(c))
-                    folder = os.path.join(BASE_DIR, "tonos_dtmf")
+                    folder = os.path.join(DATA_DIR, "tonos_dtmf")
                     os.makedirs(folder, exist_ok=True)
                     path = os.path.join(folder, "evento_" + uuid.uuid5(uuid.NAMESPACE_OID, sequence).hex + ".wav")
                     with wave.open(path, "wb") as wav:
@@ -5042,6 +5060,10 @@ class RadioAutomationMainWindow(QMainWindow):
         QMessageBox.information(self, "Acerca de Servicios Radio Broadcaster", message)
 
     def _check_updates(self, manual=True):
+        if PROFILE_NAME is not None:
+            if manual:
+                QMessageBox.information(self, "Actualizaciones", "Actualice desde el perfil principal con los demás perfiles cerrados.")
+            return
         if getattr(self, "_checking_updates", False) or getattr(self, "_downloading_update", False) or getattr(self, "_update_prompt_open", False):
             return
         self._checking_updates = True
@@ -5477,6 +5499,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_lista.addAction(QAction("5. Insertar Pista Aleatoria (Carpeta)...", self, shortcut=QKeySequence("Ctrl+L"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_random_folder))
 
         menu_config = menu_bar.addMenu("&Configuración")
+        menu_config.addAction(QAction("Gestionar perfiles...", self, shortcut=QKeySequence("Ctrl+N"), triggered=self._manage_profiles))
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
@@ -5779,6 +5802,48 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._refresh_playlist_schedule()
             accessibility.speak_player(f"{len(files)} pistas añadidas a la Lista Principal", interrupt=True)
 
+    def _manage_profiles(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Gestión de perfiles")
+        layout = QVBoxLayout(dlg)
+        os.makedirs(PROFILES_ROOT, exist_ok=True)
+        listing = QListWidget()
+        listing.setAccessibleName("Perfiles existentes")
+        listing.addItems(sorted(n for n in os.listdir(PROFILES_ROOT) if os.path.isdir(os.path.join(PROFILES_ROOT, n))))
+        layout.addWidget(listing)
+        def launch(name):
+            args = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, os.path.abspath(__file__)]
+            env = dict(os.environ)
+            env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+            try:
+                subprocess.Popen(args + ["--profile", name], cwd=os.path.join(PROFILES_ROOT, name), env=env)
+                dlg.accept()
+            except OSError as exc:
+                QMessageBox.warning(dlg, "Perfil", str(exc))
+        def create():
+            name, ok = QInputDialog.getText(dlg, "Nuevo perfil", "Nombre del perfil:")
+            if not ok:
+                return
+            name = name.strip()
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,47}", name) or name.upper() in {"CON","PRN","AUX","NUL", *("COM"+str(n) for n in range(1,10)), *("LPT"+str(n) for n in range(1,10))}:
+                QMessageBox.warning(dlg, "Perfil", "Use letras sin acentos, números, espacios, guiones o guiones bajos.")
+                return
+            try:
+                os.mkdir(os.path.join(PROFILES_ROOT, name))
+            except OSError as exc:
+                QMessageBox.warning(dlg, "Perfil", str(exc))
+                return
+            launch(name)
+        def open_existing():
+            item = listing.currentItem()
+            if item:
+                launch(item.text())
+        for label, callback in (("Crear perfil limpio", create), ("Abrir perfil seleccionado", open_existing), ("Cerrar", dlg.reject)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        dlg.exec()
+
     def _open_settings(self):
         dialog = AudioSettingsDialog(self)
         if dialog.exec() == QDialog.Accepted:
@@ -5840,6 +5905,10 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 # -------------------------------------------------------------
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    profile_lock = QLockFile(os.path.join(DATA_DIR, "instance.lock"))
+    if not profile_lock.tryLock(0):
+        QMessageBox.warning(None, "Perfil en uso", "Este perfil ya está abierto o no se puede bloquear.")
+        sys.exit(1)
     accessibility_forms = AccessibleForms(app)
     app.installEventFilter(accessibility_forms)
     window = RadioAutomationMainWindow()
