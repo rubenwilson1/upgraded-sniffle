@@ -67,6 +67,15 @@ jobs:
         run: |
           python -m compileall -q .
           python -m PyInstaller --noconfirm --clean ServiciosRadioBroadcaster.spec
+      - name: Incorporar cliente ACME lego
+        shell: pwsh
+        run: |
+          choco install lego -y --no-progress
+          $lego = Get-ChildItem C:\ProgramData\chocolatey\lib\lego -Recurse -Filter lego.exe | Select-Object -First 1
+          if (!$lego) { throw "No se encontró lego.exe" }
+          Copy-Item $lego.FullName dist/ServiciosRadioBroadcaster/lego.exe
+          & dist/ServiciosRadioBroadcaster/lego.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "Cliente ACME inválido" }
       - name: Incorporar puentes VST
         uses: actions/download-artifact@v4
         with:
