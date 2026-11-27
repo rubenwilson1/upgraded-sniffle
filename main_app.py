@@ -1745,15 +1745,29 @@ class RadioScheduler(QDialog):
         d_layout.addRow("Duración máxima del bloqueo (minutos):", minutes)
         wait_minutes = QSpinBox()
         wait_minutes.setRange(0, 10080)
-        wait_minutes.setSpecialValueText("Sin límite")
+        wait_minutes.setSpecialValueText("0")
         wait_minutes.setValue(old.get("wait_minutes", 0))
+        wait_seconds = QSpinBox()
+        wait_seconds.setRange(0, 59)
+        wait_seconds.setValue(old.get("wait_seconds", 0))
+        bypass_lock = QCheckBox("Excluir del bloqueo al vencer la espera")
+        bypass_lock.setChecked(old.get("expiry_bypass_lock", True))
         expiry = QComboBox()
         expiry.addItems(["Descartar evento", "Reproducir inmediatamente"])
         expiry.setCurrentText(old.get("expiry_action", "Descartar evento"))
-        expiry.setEnabled(wait_minutes.value() > 0)
-        wait_minutes.valueChanged.connect(lambda value: expiry.setEnabled(value > 0))
-        d_layout.addRow("Tiempo máximo de espera (minutos):", wait_minutes)
+        def refresh_expiry(*args):
+            active = wait_minutes.value() > 0 or wait_seconds.value() > 0
+            expiry.setEnabled(active)
+            bypass_lock.setEnabled(active and expiry.currentText() == "Reproducir inmediatamente")
+        wait_minutes.valueChanged.connect(refresh_expiry)
+        wait_seconds.valueChanged.connect(refresh_expiry)
+        expiry.currentTextChanged.connect(refresh_expiry)
+        refresh_expiry()
+        d_layout.addRow("Tiempo máximo de espera, minutos:", wait_minutes)
+        d_layout.addRow("Tiempo máximo de espera, segundos:", wait_seconds)
+        d_layout.addRow(QLabel("0 minutos y 0 segundos: sin límite"))
         d_layout.addRow("Al superar el tiempo de espera:", expiry)
+        d_layout.addRow(bypass_lock)
         def refresh_kind(*args):
             overlay = kind.currentText() == "Superpuesto"
             overlay_volume.setEnabled(overlay)
@@ -1873,7 +1887,7 @@ class RadioScheduler(QDialog):
             event.update(days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
                          kind=kind.currentText(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
-                         block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), expiry_action=expiry.currentText())
+                         block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=bypass_lock.isChecked())
             if act == "Iniciar retransmisión":
                 event["tone_type"] = tone_type.currentText()
                 event.update({key:spin.value() for key,spin in mf_fields})
@@ -4064,11 +4078,14 @@ class RadioAutomationMainWindow(QMainWindow):
         for queue in (self._blocked_events, self._pending_scheduled_events, self._dtmf_events):
             kept = []
             for ev in queue:
-                limit = int(ev.get("wait_minutes", 0))
+                limit = int(ev.get("wait_minutes", 0)) * 60 + int(ev.get("wait_seconds", 0))
                 started = ev.setdefault("_queued_at", now)
-                if limit and now - started >= limit * 60:
+                if limit and now - started >= limit:
                     if not ev.get("disabled", False) and ev.get("expiry_action") == "Reproducir inmediatamente":
-                        forced.append(ev)
+                        if self._event_lock and not ev.get("expiry_bypass_lock", True):
+                            kept.append(ev)
+                        else:
+                            forced.append(ev)
                 else:
                     kept.append(ev)
             queue.clear()
