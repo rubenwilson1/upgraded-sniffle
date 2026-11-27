@@ -5509,9 +5509,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         seconds = QLineEdit("10")
         seconds.setAccessibleName("Duración en segundos")
         layout.addRow("Duración en segundos:", seconds)
-        mode = QComboBox()
-        mode.addItems(["Insertar pista de silencio", "Insertar archivo WAV de silencio"])
-        layout.addRow("Modo de inserción:", mode)
         layout.addRow(QLabel("Sin fundidos ni solapamientos"))
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         def accept():
@@ -5529,21 +5526,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if dialog.exec() == QDialog.Accepted:
             duration = int(seconds.text().strip())
             entry = f"[SILENCIO: {duration}]"
-            if mode.currentIndex() == 1:
-                try:
-                    folder = os.path.join(BASE_DIR, "silencios")
-                    os.makedirs(folder, exist_ok=True)
-                    entry = os.path.join(folder, f"SILENCIO_ZERO_{duration}s_{uuid.uuid4().hex[:8]}.wav")
-                    with wave.open(entry, "wb") as wav:
-                        wav.setnchannels(1)
-                        wav.setsampwidth(2)
-                        wav.setframerate(8000)
-                        block = bytes(16000)
-                        for _ in range(duration):
-                            wav.writeframesraw(block)
-                except Exception as exc:
-                    QMessageBox.warning(self, "Silencio", str(exc))
-                    return
             row = self.list_tracks.currentRow() + 1
             self.list_tracks.add_track_path(entry, insert_row=row)
             self.list_tracks.setCurrentRow(row)
