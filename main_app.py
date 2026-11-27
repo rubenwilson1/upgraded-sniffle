@@ -1623,43 +1623,50 @@ class RadioScheduler(QDialog):
         def edit_times():
             child = QDialog(diag)
             child.setWindowTitle("Seleccionar horas de ejecución")
-            child.resize(420, 350)
+            child.resize(460, 420)
             layout = QVBoxLayout(child)
-            hours = QListWidget()
-            hours.setAccessibleName("Horas de ejecución seleccionadas")
-            hours.addItems(selected_times)
-            hours.setSortingEnabled(True)
-            layout.addWidget(hours)
-            field = QTimeEdit(QTime.currentTime())
-            field.setDisplayFormat("HH:mm")
-            field.setAccessibleName("Hora y minuto para añadir")
-            layout.addWidget(field)
-            add = QPushButton("Añadir hora")
-            remove = QPushButton("Eliminar hora seleccionada")
-            def add_hour():
-                value = field.time().toString("HH:mm")
-                for i in range(hours.count()):
-                    if hours.item(i).text() == value:
-                        hours.setCurrentRow(i)
-                        accessibility.speak_player("Hora ya seleccionada", interrupt=True)
-                        return
-                hours.addItem(value)
-                for i in range(hours.count()):
-                    if hours.item(i).text() == value:
-                        hours.setCurrentRow(i)
-                        break
-                accessibility.speak_player("Hora añadida: " + value, interrupt=True)
-            def remove_hour():
-                if hours.currentRow() >= 0:
-                    hours.takeItem(hours.currentRow())
-                    accessibility.speak_player("Hora eliminada", interrupt=True)
-            add.clicked.connect(add_hour)
-            remove.clicked.connect(remove_hour)
-            layout.addWidget(add)
-            layout.addWidget(remove)
+            hour = QComboBox()
+            hour.setAccessibleName("Hora del día, de 00 a 23")
+            hour.addItems([f"{h:02d}" for h in range(24)])
+            hour.setCurrentIndex(int(selected_times[0][:2]) if selected_times else 0)
+            layout.addWidget(QLabel("Seleccione la hora del día y marque los minutos deseados."))
+            layout.addWidget(hour)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            page = QWidget()
+            form = QVBoxLayout(page)
+            chosen = set(selected_times)
+            checks = []
+            for minute in range(60):
+                check = QCheckBox()
+                checks.append(check)
+                form.addWidget(check)
+                def change(checked, m=minute):
+                    value = f"{hour.currentIndex():02d}:{m:02d}"
+                    if checked:
+                        chosen.add(value)
+                    else:
+                        chosen.discard(value)
+                    summary.setText(f"{len(chosen)} horarios seleccionados")
+                check.toggled.connect(change)
+            scroll.setWidget(page)
+            layout.addWidget(scroll)
+            summary = QLabel()
+            layout.addWidget(summary)
+            def refresh_hours(*args):
+                for m, check in enumerate(checks):
+                    value = f"{hour.currentIndex():02d}:{m:02d}"
+                    check.blockSignals(True)
+                    check.setText(value)
+                    check.setAccessibleName(value)
+                    check.setChecked(value in chosen)
+                    check.blockSignals(False)
+                summary.setText(f"{len(chosen)} horarios seleccionados")
+            hour.currentIndexChanged.connect(refresh_hours)
+            refresh_hours()
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             def accept_hours():
-                if not hours.count():
+                if not chosen:
                     QMessageBox.warning(child, "Horas", "Seleccione al menos una hora.")
                     return
                 child.accept()
@@ -1667,7 +1674,7 @@ class RadioScheduler(QDialog):
             buttons.rejected.connect(child.reject)
             layout.addWidget(buttons)
             if child.exec() == QDialog.Accepted:
-                selected_times[:] = sorted(hours.item(i).text() for i in range(hours.count()))
+                selected_times[:] = sorted(chosen)
                 refresh_schedule_buttons()
         day_button.clicked.connect(edit_days)
         time_button.clicked.connect(edit_times)
