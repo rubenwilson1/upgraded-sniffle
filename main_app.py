@@ -3026,6 +3026,13 @@ class AudioSettingsDialog(QDialog):
         self.system_development.setChecked(self.engine.system_settings.get("development_updates", False))
         self.system_development.setAccessibleDescription("Recibir versiones experimentales que pueden contener errores")
         system_form.addRow(self.system_development)
+        self.system_update_interval = QComboBox()
+        for minutes in (5, 10, 15, 20, 25, 30, 60, 0):
+            self.system_update_interval.addItem("Nunca" if not minutes else "Cada hora" if minutes == 60 else f"Cada {minutes} minutos", minutes)
+        self.system_update_interval.setAccessibleName("Intervalo de búsqueda de actualizaciones")
+        index = self.system_update_interval.findData(self.engine.system_settings.get("update_interval", 5))
+        self.system_update_interval.setCurrentIndex(max(0, index))
+        system_form.addRow("Intervalo de búsqueda de actualizaciones:", self.system_update_interval)
         self.tabs.addTab(system_tab, "Sistema")
         self.tabs.setAccessibleName("Categorías de configuración")
         self.tabs.setCurrentIndex(0)
@@ -3462,6 +3469,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
+        audio_engine.system_settings["update_interval"] = self.system_update_interval.currentData()
         if (sys.platform == "win32" and PROFILE_NAME is None
                 and self.system_autostart.isChecked() != audio_engine.system_settings.get("autostart", False)):
             try:
@@ -3697,9 +3705,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self.update_result.connect(self._show_update_result)
         self.update_downloaded.connect(self._finish_update_download)
         self._update_timer = QTimer(self)
-        self._update_timer.setInterval(60000)
         self._update_timer.timeout.connect(lambda: self._check_updates(False))
-        self._update_timer.start()
+        self._configure_update_timer()
         QTimer.singleShot(4000, lambda: self._check_updates(False))
 
         central_widget = QWidget()
@@ -5376,7 +5383,15 @@ class RadioAutomationMainWindow(QMainWindow):
             message = "Compilación sin información de rama y revisión."
         QMessageBox.information(self, "Acerca de Servicios Radio Broadcaster", message)
 
+    def _configure_update_timer(self):
+        minutes = self.audio_engine.system_settings.get("update_interval", 5)
+        self._update_timer.stop()
+        if minutes in (5, 10, 15, 20, 25, 30, 60):
+            self._update_timer.start(minutes * 60000)
+
     def _check_updates(self, manual=True):
+        if not manual and self.audio_engine.system_settings.get("update_interval", 5) == 0:
+            return
         if PROFILE_NAME is not None:
             if manual:
                 QMessageBox.information(self, "Actualizaciones", "Actualice desde el perfil principal con los demás perfiles cerrados.")
@@ -6212,7 +6227,11 @@ Configura el DSP general y los efectos de entrada. En VST añade plugins compati
 F2 abre el planificador. Añade eventos con hora, acción y categoría; selecciona Reproducir Archivo de Audio para emitir audio, ROT o listas M3U; edita o ejecuta manualmente un evento seleccionado. F3 alterna la pausa del planificador. H reproduce una locución horaria en segundo plano.
 Herramientas > Retransmisión automática permite introducir una URL y conectar o detener. Los eventos de retransmisión admiten detección de tonos DTMF o MF. F4 abre el generador DTMF.
 
-7. Ayuda
+7. Comandos adicionales
+Mayús+P: preescucha. Ctrl+Mayús+P: ejecutar evento pendiente. Mayús+T: anunciar pista actual. Números 1 a 0: reproducir pisadores; Ctrl+1 a Ctrl+0: cambiar página de pisadores.
+Configuración > Sistema: intervalo de búsqueda de actualizaciones de 5, 10, 15, 20, 25, 30 o 60 minutos, o Nunca. La búsqueda manual sigue disponible.
+
+8. Ayuda
 Consulta el historial de cambios, busca actualizaciones o contacta con radio@serviciosderadio.com.
 """)
         layout.addWidget(manual)
@@ -6445,6 +6464,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         dialog = AudioSettingsDialog(self)
         if dialog.exec() == QDialog.Accepted:
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
+            self._configure_update_timer()
             deck = self.audio_engine.player_principal
             if deck.is_playing and not self._hidden_event_active() and not self.relay_live:
                 fades = self.audio_engine.fades_for(deck.current_track)
