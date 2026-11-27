@@ -54,23 +54,50 @@ jobs:
         with:
           python-version: '3.11'
           architecture: x64
+          cache: pip
+          cache-dependency-path: requirements.txt
       - name: Dependencias
         run: python -m pip install -r requirements.txt pyinstaller
+      - name: Recuperar FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg.exe
+          key: ffmpeg-windows-x64-v1
       - name: FFmpeg
         shell: pwsh
         run: |
-          choco install ffmpeg -y --no-progress
-          $ff = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-          if (!$ff) { throw 'FFmpeg no encontrado' }
-          Copy-Item $ff.FullName ffmpeg.exe
+          if (!(Test-Path ffmpeg.exe)) {
+            $existing = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+            if ($existing -and $existing.Source -notlike '*chocolatey*') {
+              Copy-Item $existing.Source ffmpeg.exe
+            } else {
+              choco install ffmpeg -y --no-progress
+              $ff = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (!$ff) {
+                Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile ffmpeg.zip
+                Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-dist -Force
+                $ff = Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+              }
+              if (!$ff) { throw 'FFmpeg no encontrado' }
+              Copy-Item $ff.FullName ffmpeg.exe
+            }
+          }
+          & .\ffmpeg.exe -version
+          if ($LASTEXITCODE -ne 0) { throw 'FFmpeg inválido' }
       - name: Compilar
         run: |
           python -m compileall -q .
           if ($LASTEXITCODE -ne 0) { throw 'Error de sintaxis Python' }
           python -m PyInstaller --noconfirm --clean ServiciosRadioBroadcaster.spec
+      - name: Recuperar cliente ACME lego
+        uses: actions/cache@v4
+        with:
+          path: lego-cache
+          key: lego-windows-x64-v1
       - name: Incorporar cliente ACME lego
         shell: pwsh
         run: |
+          if (!(Test-Path lego-cache/lego.exe)) {
           $release = Invoke-RestMethod https://api.github.com/repos/go-acme/lego/releases/latest
           $asset = $release.assets | Where-Object { $_.name -match 'windows_amd64\.zip$' } | Select-Object -First 1
           if (!$asset) { throw "No se encontró el paquete oficial Windows x64 de lego" }
@@ -81,7 +108,10 @@ jobs:
           Expand-Archive lego.zip -DestinationPath lego-dist -Force
           $lego = Get-ChildItem lego-dist -Recurse -Filter lego.exe | Select-Object -First 1
           if (!$lego) { throw "No se encontró lego.exe" }
-          Copy-Item $lego.FullName dist/ServiciosRadioBroadcaster/lego.exe
+          New-Item -ItemType Directory -Force lego-cache | Out-Null
+          Copy-Item $lego.FullName lego-cache/lego.exe
+          }
+          Copy-Item lego-cache/lego.exe dist/ServiciosRadioBroadcaster/lego.exe
           & dist/ServiciosRadioBroadcaster/lego.exe --version
           if ($LASTEXITCODE -ne 0) { throw "Cliente ACME inválido" }
       - name: Incorporar puentes VST
