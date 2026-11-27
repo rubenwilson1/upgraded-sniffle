@@ -5243,7 +5243,20 @@ class RadioAutomationMainWindow(QMainWindow):
             matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", [])]
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             if not disabled and os.path.isfile(toks["file"]):
-                self.audio_engine.player_toks.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=0, fade_out=0, overlap=0)
+                overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
+                if overlay:
+                    deck = self.audio_engine.player_toks
+                else:
+                    self._silence_timer.stop()
+                    self._intro_timer.stop()
+                    self.audio_engine.stop_principal()
+                    self.audio_engine.player_sintonias.stop()
+                    self._event_m3u_remaining = deque()
+                    deck = self.audio_engine.player_principal
+                deck.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=0, fade_out=0, overlap=0)
+                if not overlay:
+                    self._mark_hidden_event()
+                    self._automatic_time_playback = (deck, deck._play_token)
         new_minute = current_hm != self._last_clock_minute
         self._last_clock_minute = current_hm
 
