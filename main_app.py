@@ -2170,6 +2170,9 @@ class RadioScheduler(QDialog):
         record_event = QCheckBox("Iniciar grabación al ejecutar el evento")
         record_event.setChecked(old.get("record_event", False))
         record_form.addRow(record_event)
+        event_metadata = QCheckBox("Enviar el nombre del evento a los metadatos del encoder")
+        event_metadata.setChecked(old.get("event_metadata", False))
+        kind_form.addRow(event_metadata)
         overlay_volume = QSpinBox()
         overlay_volume.setRange(0, 100)
         overlay_volume.setValue(old.get("overlay_volume", 80))
@@ -2418,7 +2421,7 @@ class RadioScheduler(QDialog):
             if event["category"] not in self.audio_engine.event_categories:
                 self.audio_engine.event_categories.append(event["category"])
             event.update(days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
-                         kind=kind.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), overlay_volume=overlay_volume.value(),
+                         kind=kind.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=bypass_lock.isChecked())
             if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
@@ -5368,6 +5371,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 return True
         return False
 
+    def _send_event_metadata(self, ev):
+        if ev.get("event_metadata", False):
+            encoder_manager.update_music_metadata(ev.get("name", "Evento"))
+
     def _play_overlay_event(self, ev):
         action, param = ev.get("action", ""), ev.get("param", "")
         try:
@@ -5404,6 +5411,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._overlay_decks.append(deck)
             deck.play_track(path, -2, int(ev.get("overlay_volume", 80)), engine=self.audio_engine,
                             use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+            self._send_event_metadata(ev)
         except Exception as exc:
             accessibility.speak_player(f"Error en evento superpuesto: {exc}", interrupt=True)
 
@@ -5620,7 +5628,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._silence_timer.stop()
                     self._intro_timer.stop()
                     self.audio_engine.stop_principal()
-                    self._execute_scheduled_event(dict(ev, action="Reproducir Archivo de Audio...", param=path, name="DTMF " + sequence))
+                    self._execute_scheduled_event(dict(ev, action="Reproducir Archivo de Audio...", param=path))
                     return
                 elif action == "Iniciar retransmisión":
                     if not param.lower().startswith(("http://", "https://")) or not urllib.parse.urlsplit(param).netloc:
@@ -5652,6 +5660,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     if not self.relay.start_stream(param, -2):
                         raise ValueError("No se pudo iniciar la retransmisión")
                     self._relay_url = param
+                    self._relay_metadata_event = dict(ev)
+                    self._send_event_metadata(ev)
                     self._protect_event(ev, "relay")
                 elif action == "Detener retransmisión":
                     self.relay.stop_stream()
@@ -5716,6 +5726,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     send_to_broadcast=True, config=audio_config,
                 )
                 self._mark_hidden_event()
+                self._send_event_metadata(ev)
                 self._protect_event(ev, self.audio_engine.player_principal)
                 return
             if self._pending_scheduled_events:
@@ -5724,6 +5735,7 @@ class RadioAutomationMainWindow(QMainWindow):
         elif "Locución Horaria" in action:
             played = self._play_time_announcement_action(hidden=True)
             if played:
+                self._send_event_metadata(ev)
                 self._protect_event(ev, self.audio_engine.player_principal)
             if not played and self._pending_scheduled_events:
                 next_ev = self._pending_scheduled_events.popleft()
@@ -6178,6 +6190,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self.relay.local_break.clear()
         if self.relay_live:
             self._set_deck_status(1, "Retransmisión", "En emisión")
+            self._send_event_metadata(getattr(self, "_relay_metadata_event", {}))
             accessibility.speak_player("Retransmisión recuperada", interrupt=False)
         elif not self.audio_engine.player_principal.is_playing and not self._silence_timer.isActive():
             self._next_track_deck(1, auto_advance=True)
@@ -6250,6 +6263,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self.relay.ready.set()
         elif state in ("backup", "silence", "stopped"):
             if state == "stopped":
+                self._relay_metadata_event = {}
                 self._finish_event_recording("relay")
             if self._dtmf_active:
                 self.relay_live = False
