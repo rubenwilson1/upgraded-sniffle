@@ -534,64 +534,115 @@ class DTMFGenerator:
 
 
 class DTMFGeneratorDialog(QDialog):
+    MF = {"1": (700,900), "2": (700,1100), "3": (900,1100), "4": (700,1300), "5": (900,1300), "6": (1100,1300), "7": (700,1500), "8": (900,1500), "9": (1100,1500), "0": (1300,1500), "K": (1100,1700), "S": (1500,1700)}
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Generador de Tonos DTMF")
+        self.setWindowTitle("Generador de tonos DTMF y MF")
         self.dtmf = DTMFGenerator()
-        layout = QVBoxLayout(self)
-        label = QLabel("Secuencia de tonos DTMF (0-9, A-D, * y #):")
-        self.sequence = QLineEdit()
-        self.sequence.setAccessibleName("Secuencia de tonos DTMF")
-        self.sequence.setMaxLength(128)
-        label.setBuddy(self.sequence)
-        layout.addWidget(label)
-        layout.addWidget(self.sequence)
-        preview = QPushButton("Preescuchar secuencia")
-        preview.clicked.connect(self._preview)
-        layout.addWidget(preview)
-        insert = QPushButton("Insertar en la Lista Principal")
-        insert.clicked.connect(self._insert)
-        layout.addWidget(insert)
-        close = QPushButton("Cerrar")
-        close.clicked.connect(self.reject)
-        layout.addWidget(close)
-        for button in (preview, insert, close):
+        self.stop_tones = threading.Event()
+        self.worker = None
+        self.settings = parent.audio_engine.tone_generator_settings
+        layout = QFormLayout(self)
+        self.kind = QComboBox()
+        self.kind.addItems(["DTMF", "MF"])
+        self.kind.setCurrentText(self.settings.get("kind", "DTMF"))
+        layout.addRow("Sistema de tonos:", self.kind)
+        self.sequence = QLineEdit(self.settings.get("dtmf", ""))
+        self.mf_sequence = QLineEdit(self.settings.get("mf", ""))
+        for label, field in (("Secuencia DTMF (0-9, A-D, * y #)", self.sequence), ("Secuencia MF (0-9, K inicio, S fin)", self.mf_sequence)):
+            field.setMaxLength(128)
+            field.setAccessibleName(label)
+            layout.addRow(label, field)
+        self.kind.currentTextChanged.connect(self._select_kind)
+        self._select_kind(self.kind.currentText())
+        for attr, label, low, high, default in (("duration", "Duración de tono (ms)", 20, 5000, 250), ("pause", "Pausa entre tonos (ms)", 0, 5000, 100), ("volume", "Volumen (%)", 0, 100, 100)):
+            field = QSpinBox()
+            field.setRange(low, high)
+            field.setValue(self.settings.get(attr, default))
+            field.setAccessibleName(label)
+            setattr(self, attr, field)
+            layout.addRow(label, field)
+        self.device = QComboBox()
+        self.device.addItem("Dispositivo de preescucha configurado", -2)
+        for i, dev in enumerate(sd.query_devices()):
+            if dev["max_output_channels"] > 0:
+                self.device.addItem(dev["name"], i)
+        self.device.setCurrentIndex(max(0, self.device.findData(self.settings.get("device", -2))))
+        layout.addRow("Dispositivo de salida:", self.device)
+        self.zero_fade = QCheckBox("Excluir fundidos (fundido 0)")
+        self.zero_fade.setChecked(self.settings.get("zero_fade", True))
+        layout.addRow(self.zero_fade)
+        for label, callback in (("Generar tonos", self._preview), ("Detener tonos", self._stop), ("Insertar en la Lista Principal", self._insert), ("Guardar configuración", self._save), ("Cerrar", self.reject)):
+            button = QPushButton(label)
             button.setAutoDefault(False)
-        self.sequence.setFocus()
+            button.clicked.connect(callback)
+            layout.addRow(button)
+        self.finished.connect(lambda _: self._stop())
+
+    def _select_kind(self, kind):
+        self.sequence.setEnabled(kind == "DTMF")
+        self.mf_sequence.setEnabled(kind == "MF")
+
+    def _save(self):
+        self.settings.update(kind=self.kind.currentText(), dtmf=self.sequence.text(), mf=self.mf_sequence.text(), duration=self.duration.value(), pause=self.pause.value(), volume=self.volume.value(), device=self.device.currentData(), zero_fade=self.zero_fade.isChecked())
+        ConfigManager.save(self.parent().audio_engine, playlist_items=self.parent()._get_playlist_items())
+        accessibility.speak_player("Configuración de tonos guardada", interrupt=True)
 
     def _audio(self):
-        sequence = self.sequence.text().strip().upper()
-        if not sequence or any(key not in self.dtmf.key_mapping for key in sequence):
-            QMessageBox.warning(self, "Secuencia inválida", "Escriba una secuencia válida de tonos DTMF.")
+        mf = self.kind.currentText() == "MF"
+        sequence = (self.mf_sequence if mf else self.sequence).text().strip().upper()
+        mapping = self.MF if mf else self.dtmf.key_mapping
+        if not sequence or any(key not in mapping for key in sequence):
+            QMessageBox.warning(self, "Secuencia inválida", "Escriba una secuencia válida para el sistema seleccionado.")
             return None, None
-        silence = np.zeros(int(self.dtmf.sample_rate * 0.1), dtype=np.float32)
+        sr = self.dtmf.sample_rate
+        t = np.arange(int(sr * self.duration.value() / 1000)) / sr
+        silence = np.zeros(int(sr * self.pause.value() / 1000), dtype=np.float32)
         parts = []
         for key in sequence:
             if parts:
                 parts.append(silence)
-            parts.append(self.dtmf.generate_tone(key))
-        return sequence, np.concatenate(parts)
+            if mf:
+                f1, f2 = mapping[key]
+            else:
+                row, col = mapping[key]
+                f1, f2 = self.dtmf.row_frequencies[row], self.dtmf.col_frequencies[col]
+            tone = (0.5 * np.sin(2 * np.pi * f1 * t) + 0.5 * np.sin(2 * np.pi * f2 * t)).astype(np.float32)
+            if not self.zero_fade.isChecked():
+                n = min(len(tone)//2, int(sr * .01))
+                if n:
+                    tone[:n] *= np.linspace(0, 1, n)
+                    tone[-n:] *= np.linspace(1, 0, n)
+            parts.append(tone)
+        return sequence, np.concatenate(parts) * (self.volume.value() / 100)
+
+    def _stop(self):
+        self.stop_tones.set()
 
     def _preview(self):
+        if self.worker and self.worker.is_alive():
+            return
         sequence, audio = self._audio()
         if audio is None:
             return
-        device = audio_config.preview_device_id if audio_config.preview_enabled else -2
-        occupied = {audio_config.output_device(name) for name in ("principal", "master2", "monitor", "monitor2")}
-        if -1 in occupied:
-            occupied.add(sd.default.device[1])
-        devices = {device} - ({-2, -1} | occupied)
-        if not devices:
-            QMessageBox.warning(self, "Preescucha", "Active y seleccione un dispositivo de preescucha distinto de los masters y monitores activos.")
+        device = self.device.currentData()
+        if device == -2:
+            device = audio_config.preview_device_id if audio_config.preview_enabled else -2
+        if device < 0:
+            QMessageBox.warning(self, "Tonos", "Seleccione un dispositivo de salida.")
             return
-        def play(device):
+        self.stop_tones.clear()
+        def play():
             try:
                 with sd.OutputStream(device=device, samplerate=self.dtmf.sample_rate, channels=1, dtype="float32") as stream:
-                    stream.write(audio[:, np.newaxis] * (audio_config.output_volumes["preview"] / 100.0))
+                    for offset in range(0, len(audio), 1024):
+                        if self.stop_tones.is_set():
+                            break
+                        stream.write(audio[offset:offset+1024, np.newaxis])
             except Exception as exc:
-                print(f"Error de preescucha DTMF: {exc}")
-        for device in devices:
-            threading.Thread(target=play, args=(device,), daemon=True).start()
+                print(f"Error de tonos: {exc}")
+        self.worker = threading.Thread(target=play, daemon=True)
+        self.worker.start()
 
     def _insert(self):
         sequence, audio = self._audio()
@@ -601,7 +652,8 @@ class DTMFGeneratorDialog(QDialog):
             folder = os.path.join(BASE_DIR, "tonos_dtmf")
             os.makedirs(folder, exist_ok=True)
             safe = sequence.replace("*", "asterisco").replace("#", "almohadilla")
-            path = os.path.join(folder, f"DTMF_{safe[:60]}_{uuid.uuid4().hex[:8]}.wav")
+            mode = "ZERO" if self.zero_fade.isChecked() else "FADE"
+            path = os.path.join(folder, f"{self.kind.currentText()}_{mode}_{safe[:60]}_{uuid.uuid4().hex[:8]}.wav")
             with wave.open(path, "wb") as wav:
                 wav.setnchannels(1)
                 wav.setsampwidth(2)
@@ -609,7 +661,7 @@ class DTMFGeneratorDialog(QDialog):
                 wav.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
             self.parent().list_tracks.add_track_path(path)
             self.parent()._refresh_playlist_schedule()
-            accessibility.speak_player(f"Secuencia DTMF {sequence} insertada en la Lista Principal", interrupt=True)
+            self._save()
             self.accept()
         except Exception as exc:
             QMessageBox.warning(self, "Error al insertar", str(exc))
@@ -1072,6 +1124,7 @@ class MultiDeckAudioEngine:
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
         self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6)
+        self.tone_generator_settings = {}
         self.event_categories = ["General"]
         self.system_settings = {"tray": False, "autostart": False}
         self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
@@ -1312,6 +1365,7 @@ class ConfigManager:
             "ad_warnings": audio_engine.ad_warnings,
             "vst": audio_engine.vst_settings,
             "end_warning": audio_engine.end_warning,
+            "tone_generator": audio_engine.tone_generator_settings,
             "event_categories": audio_engine.event_categories,
             "system": audio_engine.system_settings,
             "fades": audio_engine.fade_settings,
@@ -1440,6 +1494,7 @@ class ConfigManager:
         audio_engine.ad_warnings.update(data.get("ad_warnings", {}))
         audio_engine.vst_settings.update(data.get("vst", {}))
         audio_engine.end_warning.update(data.get("end_warning", {}))
+        audio_engine.tone_generator_settings.update(data.get("tone_generator", {}))
         audio_engine.event_categories = sorted({"General"} | set(data.get("event_categories", [])))
         audio_engine.system_settings.update(data.get("system", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
@@ -3749,6 +3804,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
         e = self.audio_engine
         fades = e.fade_settings
+        if os.path.basename(track_text).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(track_text)) == "tonos_dtmf":
+            fades = {"enabled": False, "in": 0, "out": 0, "overlap": 0}
         if self._crossfading:
             e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
         else:
@@ -4755,7 +4812,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools.addAction(QAction("Reproducir Archivo de Rotación (.rot)...", self, triggered=self._play_rot_file))
         menu_tools.addAction(QAction("Guardar rotaciones...", self, triggered=self._save_rotation))
 
-        act_dtmf = QAction("Generador de Tonos DTMF...", self, triggered=self._open_dtmf_generator)
+        act_dtmf = QAction("Generador de tonos DTMF y MF...", self, triggered=self._open_dtmf_generator)
         act_dtmf.setShortcut(QKeySequence("F4"))
         act_dtmf.setShortcutContext(Qt.ApplicationShortcut)
         menu_tools.addAction(act_dtmf)
