@@ -2623,9 +2623,6 @@ class AudioSettingsDialog(QDialog):
         hb_enc_actions.addWidget(btn_view_srv)
         l_encs.addLayout(hb_enc_actions)
 
-        btn_ssl = QPushButton("Configuración SSL / TLS (HTTPS)...")
-        btn_ssl.clicked.connect(self._open_ssl_settings)
-        l_encs.addWidget(btn_ssl)
         self.tabs.addTab(tab_encs, "Encoders")
 
         # 7. Grabador Local
@@ -3122,11 +3119,6 @@ class AudioSettingsDialog(QDialog):
             elif a is not None or b is not None:
                 current.addRow(a if a is not None else b)
             row += 1
-
-    def _open_ssl_settings(self):
-        dialog = IntegratedServerDialog(encoder_manager, self)
-        dialog._timer.stop()
-        dialog._configure_tls()
 
     def _refresh_encoders_list(self):
         self.list_encoders.clear()
@@ -5507,7 +5499,6 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_lista.addAction(QAction("5. Insertar Pista Aleatoria (Carpeta)...", self, shortcut=QKeySequence("Ctrl+L"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_random_folder))
 
         menu_config = menu_bar.addMenu("&Configuración")
-        menu_config.addAction(QAction("Configuración SSL / TLS (HTTPS)...", self, triggered=self._open_ssl_settings))
         menu_config.addAction(QAction("Gestionar perfiles...", self, shortcut=QKeySequence("Ctrl+N"), triggered=self._manage_profiles))
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
@@ -5811,11 +5802,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._refresh_playlist_schedule()
             accessibility.speak_player(f"{len(files)} pistas añadidas a la Lista Principal", interrupt=True)
 
-    def _open_ssl_settings(self):
-        dialog = IntegratedServerDialog(encoder_manager, self)
-        dialog._timer.stop()
-        dialog._configure_tls()
-
     def _manage_profiles(self):
         dlg = QDialog(self)
         dlg.setWindowTitle("Gestión de perfiles")
@@ -5957,4 +5943,5 @@ if __name__ == "__main__":
     app.installEventFilter(accessibility_forms)
     window = RadioAutomationMainWindow()
     window.show()
+    integrated_server.start_acme_renewal(window)
     sys.exit(app.exec())
