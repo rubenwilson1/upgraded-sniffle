@@ -282,6 +282,11 @@ class Encoder:
                         break
 
                 self.is_connected = True
+                if self.server_type == "Servidor Integrado":
+                    from server import integrated_server
+                    title = getattr(encoder_manager, "last_music_title", "")
+                    if title:
+                        integrated_server.update_metadata(self, title)
                 self._feeder_thread = threading.Thread(target=self._feeder_loop, daemon=True)
                 self._sender_thread = threading.Thread(target=self._sender_loop, daemon=True)
                 self._feeder_thread.start()
