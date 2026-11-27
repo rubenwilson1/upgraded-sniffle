@@ -1783,13 +1783,20 @@ class RadioScheduler(QDialog):
         diag = QDialog(self)
         diag.setWindowTitle("Editar evento" if old else "Nuevo Evento Programado")
         outer = QVBoxLayout(diag)
+        main_form = QFormLayout()
+        outer.addLayout(main_form)
+        diag.resize(460, 190)
+        settings_dialog = QDialog(diag)
+        settings_dialog.setWindowTitle("Configuración del evento")
+        settings_dialog.resize(640, 560)
+        settings_layout = QVBoxLayout(settings_dialog)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFocusPolicy(Qt.NoFocus)
         page = QWidget()
         d_layout = QFormLayout(page)
         scroll.setWidget(page)
-        outer.addWidget(scroll)
-        diag.resize(640, 560)
+        settings_layout.addWidget(scroll)
 
         selected_times = sorted(set(old.get("times", [old.get("time", QTime.currentTime().toString("HH:mm"))])))
         selected_times = sorted({v + ":00" if len(v) == 5 else v for v in selected_times})
@@ -1838,7 +1845,8 @@ class RadioScheduler(QDialog):
         time_button = QPushButton()
         def refresh_schedule_buttons():
             day_summary = "Todos los días" if len(selected_days) == 7 else ", ".join(day_names[i] for i in selected_days)
-            time_summary = ", ".join(selected_times) if len(selected_times) <= 3 else f"{len(selected_times)} horas seleccionadas"
+            hour_count = len({v[:2] for v in selected_times})
+            time_summary = ", ".join(selected_times) if len(selected_times) <= 3 else f"{hour_count} horas seleccionadas ({len(selected_times)} horarios)"
             day_button.setText("Seleccionar días... (" + day_summary + ")")
             time_button.setText("Seleccionar horas... (" + time_summary + ")")
         def edit_days():
@@ -1931,6 +1939,7 @@ class RadioScheduler(QDialog):
                 if value is None:
                     QMessageBox.warning(child, "Horas", "Introduzca minutos y segundos válidos.")
                     return
+                chosen.clear()
                 chosen.update(f"{h:02d}:{value}" for h in range(24))
                 refresh()
                 accessibility.speak_player("Todas las horas marcadas para " + value, interrupt=True)
@@ -1939,7 +1948,7 @@ class RadioScheduler(QDialog):
                 if value is None:
                     QMessageBox.warning(child, "Horas", "Introduzca minutos y segundos válidos.")
                     return
-                chosen.difference_update(f"{h:02d}:{value}" for h in range(24))
+                chosen.clear()
                 refresh()
                 accessibility.speak_player("Todas las horas desmarcadas para " + value, interrupt=True)
             select_all = QPushButton("Marcar todas las horas")
@@ -1968,9 +1977,11 @@ class RadioScheduler(QDialog):
         refresh_schedule_buttons()
         enabled = QCheckBox("Activar evento")
         enabled.setChecked(not old.get("disabled", False))
-        d_layout.addRow("Nombre del evento:", txt_name)
-        d_layout.addRow(enabled)
-        d_layout.addRow("Categoría:", category)
+        main_form.addRow("Nombre del evento:", txt_name)
+        main_form.addRow(enabled)
+        main_form.addRow("Categoría:", category)
+        settings_button = QPushButton("Configuración del evento...")
+        main_form.addRow(settings_button)
         d_layout.addRow(day_button)
         d_layout.addRow(time_button)
         kind = QComboBox()
@@ -2095,6 +2106,10 @@ class RadioScheduler(QDialog):
         combo_action.currentTextChanged.connect(refresh_action)
         refresh_action()
 
+        settings_done = QPushButton("Aceptar configuración")
+        settings_done.clicked.connect(settings_dialog.accept)
+        settings_layout.addWidget(settings_done)
+        settings_button.clicked.connect(settings_dialog.exec)
         btn_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, diag)
         def validate_event():
             action = combo_action.currentText()
