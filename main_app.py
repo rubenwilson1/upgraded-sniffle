@@ -5823,7 +5823,7 @@ class RadioAutomationMainWindow(QMainWindow):
         bus = self.audio_engine.master_bus
         bus.pisador_gain = slot["music"] / 100
         bus.pisador_source = self._pisador_deck
-        self._pisador_deck.play_track(path, -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+        self._pisador_deck.play_track(path, -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, trim_silence=self.audio_engine.fade_settings.get("trim_silence", True), silence_db=self.audio_engine.fade_settings.get("silence_db", -50))
         accessibility.speak_player(slot["name"] or os.path.basename(slot["path"]), interrupt=True)
 
     def _manage_pisadores(self):
