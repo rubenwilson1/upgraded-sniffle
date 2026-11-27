@@ -729,7 +729,7 @@ class IntegratedRadioServerManager:
                         with open(expected, "rb") as f:
                             certificate = x509.load_pem_x509_certificate(f.read())
                         if certificate.not_valid_after_utc - datetime.datetime.now(datetime.timezone.utc) <= datetime.timedelta(days=30):
-                            subprocess.run([c["acme_exe"], "--path", folder, "--email", c["acme_email"], "--domains", host, "--http", "--http.port", ":80", "--accept-tos", "renew", "--days", "30"], check=True, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                            subprocess.run([c["acme_exe"], "--path", folder, "--email", c["acme_email"], "--domains", host, "--http", "--accept-tos", "renew", "--days", "30"], check=True, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                     except Exception as exc:
                         error = str(exc)
                     self._acme_results.put((p,c,error))
@@ -967,7 +967,7 @@ class IntegratedServerDialog(QDialog):
             crt = os.path.join(folder, "certificates", host + ".crt")
             private = os.path.join(folder, "certificates", host + ".key")
             args = [exe, "--path", folder, "--email", email, "--domains", host, "--accept-tos"]
-            args += ["--dns", "cloudflare"] if use_dns else ["--http", "--http.port", ":80"]
+            args += ["--dns", "cloudflare"] if use_dns else ["--http"]
             args += ["renew", "--days", "30"] if os.path.isfile(crt) else ["run"]
             env = dict(os.environ)
             if use_dns:
@@ -984,7 +984,10 @@ class IntegratedServerDialog(QDialog):
             result = queue.Queue()
             def worker():
                 try:
-                    subprocess.run(args, env=env, check=True, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    completed = subprocess.run(args, env=env, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    if completed.returncode:
+                        details = completed.stdout.decode("utf-8", errors="replace").strip()
+                        raise RuntimeError(f"Let's Encrypt (código {completed.returncode}): {details or 'Sin detalles del cliente ACME'}")
                     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                     ctx.load_cert_chain(crt, private)
                     result.put((True, "Certificado disponible"))
@@ -999,7 +1002,9 @@ class IntegratedServerDialog(QDialog):
                     return
                 timer.stop()
                 le_button.setEnabled(True)
-                le_status.setText(msg)
+                le_status.setText(msg if ok else "No se pudo obtener el certificado")
+                if not ok:
+                    QMessageBox.warning(dlg, "Error de Let\'s Encrypt", msg)
                 if ok:
                     cert.setText(crt)
                     key.setText(private)
