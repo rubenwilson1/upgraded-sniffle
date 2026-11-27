@@ -3682,14 +3682,17 @@ class RadioAutomationMainWindow(QMainWindow):
             idx = (anchor + offset) % count
             item = self.list_tracks.item(idx)
             raw_path = self.list_tracks.get_item_path(item)
-            clean_name = format_track_display(raw_path)
+            playing = idx == self._playing_row and self.audio_engine.player_principal.is_playing
+            preload = None if playing else self._preload_playlist_item(item, raw_path) if offset <= 1 or idx == self.list_tracks.currentRow() else None
+            display_path = self.audio_engine.player_principal.current_track if playing and is_random_track_entry(raw_path) else (preload or raw_path)
+            clean_name = format_track_display(display_path)
             is_rand = is_random_track_entry(raw_path)
             kind_label = "Pista aleatoria" if is_rand else "Pista"
 
             if offset == 0 and self.audio_engine.player_principal.is_playing and self._playing_duration_sec > 0:
                 dur_sec = self._playing_duration_sec
             else:
-                dur_sec = self._get_cached_duration(raw_path, sync=False)
+                dur_sec = self._get_cached_duration(display_path, sync=False)
 
             dur_str = format_duration(dur_sec)
             play_time_str = t_cursor.strftime("%H:%M:%S")
@@ -3807,6 +3810,7 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("P", self._play_focused_deck),
                               ("Ctrl+Shift+P", self._run_first_pending),
                               ("Shift+P", self._toggle_playlist_preview),
+                              ("Shift+T", self._announce_current_track),
                               ("S", self._stop_focused_deck),
                               ("H", self._play_hour_background),
                               ("N", lambda: self._next_track_deck(1)),
@@ -3817,6 +3821,36 @@ class RadioAutomationMainWindow(QMainWindow):
             sc.setContext(Qt.ApplicationShortcut)
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
             self._shortcuts.append(sc)
+
+    def _announce_current_track(self):
+        e = self.audio_engine
+        if self.relay_live:
+            message = "Retransmisión en directo"
+        elif self._silence_timer.isActive():
+            message = "Silencio en emisión"
+        else:
+            decks = [(e.player_principal, "Principal"), (e.player_sintonias, "Sintonías"), (e.player_auxiliar, "Auxiliar")]
+            active = [f"{name}: {format_track_display(deck.current_track)}" for deck,name in decks if deck.is_playing]
+            message = "; ".join(active) or "No hay pistas en emisión"
+        accessibility.speak_player(message, interrupt=True)
+
+    def _preload_playlist_item(self, item, raw):
+        if not (is_random_track_entry(raw) or raw.lower().endswith(".rot") or os.path.isdir(raw)):
+            return None
+        cached = item.data(Qt.UserRole + 1)
+        if cached and cached[0] == raw and os.path.isfile(cached[1]):
+            return cached[1]
+        manager = self.audio_engine.rot_manager
+        indices = dict(manager.rot_indices)
+        try:
+            path, _, error = self._resolve_playable_path(raw)
+        finally:
+            manager.rot_indices.clear()
+            manager.rot_indices.update(indices)
+        if path and not error and os.path.isfile(path):
+            item.setData(Qt.UserRole + 1, [raw, path])
+            return path
+        return None
 
     def _toggle_playlist_preview(self):
         deck = self.audio_engine.player_preview
@@ -4045,7 +4079,14 @@ class RadioAutomationMainWindow(QMainWindow):
             QTimer.singleShot(500, lambda: self._on_deck_track_finished(1))
             return
 
-        track_text, is_random, err_msg = self._resolve_playable_path(raw_entry)
+        cached = selected.data(Qt.UserRole + 1) if selected else None
+        if cached and cached[0] == raw_entry and os.path.isfile(cached[1]):
+            track_text, is_random, err_msg = cached[1], True, ""
+            selected.setData(Qt.UserRole + 1, None)
+            if raw_entry.lower().endswith(".rot"):
+                self.audio_engine.rot_manager.get_next_track_from_rot(raw_entry)
+        else:
+            track_text, is_random, err_msg = self._resolve_playable_path(raw_entry)
         if err_msg or not track_text:
             accessibility.speak_player(err_msg or "Elemento de audio inválido", interrupt=True)
             self._handle_auto_track_failure(count, auto_advance)
