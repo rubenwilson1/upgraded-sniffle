@@ -2204,15 +2204,26 @@ class RadioScheduler(QDialog):
         connection_enabled.toggled.connect(lambda checked: (connection_code.setEnabled(checked), connection_wait.setEnabled(checked)))
         disconnect_form.addRow(dtmf_enabled)
         tone_action = QComboBox()
-        tone_action.addItems(["Ejecutar eventos pendientes", "Activar línea de entrada", "Desactivar línea de entrada", "Sin acción"])
-        tone_action.setCurrentText("Sin acción" if old.get("tone_action") == "Detener retransmisión" else old.get("tone_action") if old.get("tone_action") in ("Activar línea de entrada", "Desactivar línea de entrada", "Sin acción") else "Ejecutar eventos pendientes")
+        tone_action.addItems(["Ejecutar eventos pendientes", "Sin acción"])
+        tone_action.setCurrentText("Sin acción" if old.get("tone_action") in ("Detener retransmisión", "Sin acción", "Activar línea de entrada", "Desactivar línea de entrada") else "Ejecutar eventos pendientes")
         disconnect_form.addRow("Acción al detectar tono DTMF o MF de desconexión:", tone_action)
+        open_line = QCheckBox("Activar línea de entrada al detectar conexión")
+        close_line = QCheckBox("Desactivar línea de entrada al detectar desconexión")
+        open_line.setChecked(old.get("connection_open_line", old.get("tone_action") == "Activar línea de entrada"))
+        close_line.setChecked(old.get("disconnect_close_line", old.get("tone_action") == "Desactivar línea de entrada"))
+        connection_line = QComboBox()
         tone_line = QComboBox()
         for number in range(1, 4):
+            connection_line.addItem(f"Línea de entrada {number}", number)
             tone_line.addItem(f"Línea de entrada {number}", number)
-        tone_line.setAccessibleName("Línea de entrada a controlar al detectar el tono")
+        connection_line.setAccessibleName("Línea de entrada a activar")
+        tone_line.setAccessibleName("Línea de entrada a desactivar")
+        connection_line.setCurrentIndex(max(0, min(2, int(old.get("connection_line", old.get("tone_line", 1))) - 1)))
         tone_line.setCurrentIndex(max(0, min(2, int(old.get("tone_line", 1)) - 1)))
-        disconnect_form.addRow("Línea de entrada:", tone_line)
+        connect_form.addRow(open_line)
+        connect_form.addRow("Línea de entrada a activar:", connection_line)
+        disconnect_form.addRow(close_line)
+        disconnect_form.addRow("Línea de entrada a desactivar:", tone_line)
         disconnect_form.addRow("Secuencia DTMF:", dtmf_code)
         def refresh_action(*args):
             action = combo_action.currentText()
@@ -2241,7 +2252,10 @@ class RadioScheduler(QDialog):
                 field.setEnabled(relay_action and silence_enabled.isChecked())
             dtmf_enabled.setEnabled(relay_action)
             tone_action.setEnabled(relay_action and dtmf_enabled.isChecked())
-            tone_line.setEnabled(relay_action and dtmf_enabled.isChecked() and tone_action.currentText() in ("Activar línea de entrada", "Desactivar línea de entrada"))
+            open_line.setEnabled(relay_action and connection_enabled.isChecked())
+            connection_line.setEnabled(open_line.isEnabled() and open_line.isChecked())
+            close_line.setEnabled(relay_action and dtmf_enabled.isChecked())
+            tone_line.setEnabled(close_line.isEnabled() and close_line.isChecked())
             dtmf_code.setEnabled(relay_action and dtmf_enabled.isChecked() and not mf)
             labels = {"Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
@@ -2249,6 +2263,8 @@ class RadioScheduler(QDialog):
             btn_browse.setEnabled(browse)
             txt_file.setAccessibleName(labels.get(action, "Archivo de audio"))
             txt_file.setPlaceholderText(labels.get(action, ""))
+        open_line.toggled.connect(refresh_action)
+        close_line.toggled.connect(refresh_action)
         tone_action.currentTextChanged.connect(refresh_action)
         tone_type.currentTextChanged.connect(refresh_action)
         connection_type.currentTextChanged.connect(refresh_action)
@@ -2333,6 +2349,9 @@ class RadioScheduler(QDialog):
                 event.update({key: field.value() for key, field in silence_fields.items()})
                 event["tone_action"] = tone_action.currentText()
                 event["tone_line"] = tone_line.currentData()
+                event["connection_open_line"] = open_line.isChecked()
+                event["connection_line"] = connection_line.currentData()
+                event["disconnect_close_line"] = close_line.isChecked()
                 event["tone_type"] = tone_type.currentText()
                 event["connection_type"] = connection_type.currentText()
                 event.update({key:spin.value() for key,spin in mf_fields})
@@ -5240,7 +5259,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.relay.silence_threshold = max(-80, min(-10, int(ev.get("silence_threshold", -45))))
                     self.relay.silence_seconds = max(1, min(300, int(ev.get("silence_seconds", 5))))
                     self.relay.tone_action = ev.get("tone_action", "Ejecutar eventos pendientes")
-                    if self.relay.tone_action == "Detener retransmisión":
+                    self.relay.connection_open_line = ev.get("connection_open_line", self.relay.tone_action == "Activar línea de entrada")
+                    self.relay.disconnect_close_line = ev.get("disconnect_close_line", self.relay.tone_action == "Desactivar línea de entrada")
+                    self.relay.connection_line = max(1, min(3, int(ev.get("connection_line", ev.get("tone_line", 1)))))
+                    if self.relay.tone_action in ("Detener retransmisión", "Activar línea de entrada", "Desactivar línea de entrada"):
                         self.relay.tone_action = "Sin acción"
                     self.relay.tone_line = max(1, min(3, int(ev.get("tone_line", 1))))
                     self.relay.detector = (LowMFSequenceDetector([ev.get("mf_d_hz",50)],ev.get("mf_d_seconds",2)) if mf else DTMFDetector(code)) if ev.get("dtmf_enabled", False) else None
@@ -5708,23 +5730,25 @@ class RadioAutomationMainWindow(QMainWindow):
     def _announce_connection_tone(self):
         kind = "MF" if isinstance(self.relay.connection_detector, LowMFSequenceDetector) else "DTMF"
         accessibility.speak_player(f"Tono {kind} de conexión detectado", interrupt=False)
+        if getattr(self.relay, "connection_open_line", False):
+            self._set_tone_line(getattr(self.relay, "connection_line", 1), True)
+
+    def _set_tone_line(self, line, desired):
+        if self.audio_engine.line_streams[line].is_active != desired:
+            self.audio_engine.toggle_line(line)
+        active = self.audio_engine.line_streams[line].is_active
+        verb = "activar" if desired else "desactivar"
+        accessibility.speak_player(f"Línea de entrada {line} {'activada' if active else 'desactivada'}" if active == desired else f"No se pudo {verb} la línea de entrada {line}", interrupt=False)
 
     def _dtmf_break(self):
         kind = "MF" if isinstance(self.relay.detector, LowMFSequenceDetector) else "DTMF"
         accessibility.speak_player(f"Tono {kind} de desconexión detectado", interrupt=False)
+        if getattr(self.relay, "disconnect_close_line", False):
+            self._set_tone_line(getattr(self.relay, "tone_line", 1), False)
         if (self._event_lock and self._event_lock[0] != "relay") or not self.relay_live or self._dtmf_active or self.audio_engine.scheduler_paused or self.relay.detector is None:
             return
         action = getattr(self.relay, "tone_action", "Ejecutar eventos pendientes")
         if action == "Sin acción":
-            return
-        if action in ("Activar línea de entrada", "Desactivar línea de entrada"):
-            line = getattr(self.relay, "tone_line", 1)
-            desired = action == "Activar línea de entrada"
-            if self.audio_engine.line_streams[line].is_active != desired:
-                self.audio_engine.toggle_line(line)
-            active = self.audio_engine.line_streams[line].is_active
-            verb = "activar" if desired else "desactivar"
-            accessibility.speak_player(f"Línea de entrada {line} {'activada' if active else 'desactivada'}" if active == desired else f"No se pudo {verb} la línea de entrada {line}", interrupt=False)
             return
         ready = []
         for ev in list(self._pending_scheduled_events) + list(self._blocked_events):
