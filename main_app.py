@@ -1672,10 +1672,10 @@ class RadioScheduler(QDialog):
         day_button.clicked.connect(edit_days)
         time_button.clicked.connect(edit_times)
         refresh_schedule_buttons()
-        disabled = QCheckBox("Desactivar evento")
-        disabled.setChecked(old.get("disabled", False))
+        enabled = QCheckBox("Activar evento")
+        enabled.setChecked(not old.get("disabled", False))
         d_layout.addRow("Nombre del evento:", txt_name)
-        d_layout.addRow(disabled)
+        d_layout.addRow(enabled)
         d_layout.addRow("Categoría:", category)
         d_layout.addRow(day_button)
         d_layout.addRow(time_button)
@@ -1811,7 +1811,7 @@ class RadioScheduler(QDialog):
             p = txt_file.text().strip()
             event = {"time": t, "name": n, "action": act, "param": p}
             event["category"] = category.currentText().strip() or "General"
-            event.update(days=list(selected_days), times=list(selected_times), disabled=disabled.isChecked(),
+            event.update(days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
                          kind=kind.currentText(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_minutes=minutes.value())
