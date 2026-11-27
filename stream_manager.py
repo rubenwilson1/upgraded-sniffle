@@ -17,6 +17,7 @@ class PersistentURLStreamManager:
         self.ready = threading.Event()
         self.detector = None
         self.tone_callback = None
+        self.connection_callback = None
         self.local_break = threading.Event()
         self.connection_detector = None
         self.connection_timeout = 300
@@ -102,6 +103,8 @@ class PersistentURLStreamManager:
                                 self.stop_event.wait(max(0, tick-time.monotonic()))
                                 continue
                             waiting = False
+                            if self.connection_callback:
+                                self.connection_callback()
                             self.ready.clear()
                             self.state_callback("live")
                             if not self.ready.wait(5):
