@@ -43,6 +43,16 @@ from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont
 
 class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
+        # Entrar directamente en las subpestañas de la página activa.
+        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key_Tab and event.modifiers() == Qt.NoModifier:
+            tabs = obj.parentWidget() if isinstance(obj, QWidget) else None
+            if isinstance(tabs, QTabWidget) and obj is tabs.tabBar() and tabs.property("srbNestedTabNavigation"):
+                page = tabs.currentWidget()
+                if page is not None:
+                    for nested in page.findChildren(QTabWidget):
+                        if nested.isVisible() and nested.isEnabled() and nested.tabBar().isEnabled():
+                            nested.tabBar().setFocus(Qt.TabFocusReason)
+                            return True
         if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
             self.label_forms(obj)
             if isinstance(obj, QDialog):
@@ -3243,6 +3253,8 @@ class AudioSettingsDialog(QDialog):
         self.rejected.connect(self._restore_live_volumes)
         for tabs in [self.tabs] + self.tabs.findChildren(QTabWidget):
             tabs.setTabPosition(QTabWidget.TabPosition.North)
+            tabs.setProperty("srbNestedTabNavigation", True)
+            tabs.tabBar().setFocusPolicy(Qt.StrongFocus)
             tabs.setUsesScrollButtons(False)
             tabs.tabBar().setElideMode(Qt.ElideRight)
         dialog_layout.addWidget(self.tabs)
