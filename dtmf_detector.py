@@ -7,6 +7,7 @@ class DTMFDetector:
         self.target_code = target_code.upper()
         self.sample_rate = sample_rate
         self.n = int(sample_rate * .04)
+        self.hop = self.n // 2
         t = np.arange(self.n) / sample_rate
         self.window = np.hanning(self.n)
         self.bank = np.exp(-2j*np.pi*np.array([697,770,852,941,1209,1336,1477,1633])[:,None]*t)
@@ -21,11 +22,11 @@ class DTMFDetector:
     def process_chunk(self, chunk):
         a = np.asarray(chunk, dtype=float)
         if a.ndim == 2:
-            a = a.mean(axis=1)
+            a = a[:, int(np.argmax(np.mean(a*a, axis=0)))]
         self.buffer = np.concatenate((self.buffer, a))
         matched = False
         while len(self.buffer) >= self.n:
-            x, self.buffer = self.buffer[:self.n], self.buffer[self.n:]
+            x, self.buffer = self.buffer[:self.n], self.buffer[self.hop:]
             x = x - x.mean()
             w = x*self.window
             p = abs(self.bank @ w)**2
@@ -40,7 +41,7 @@ class DTMFDetector:
             else:
                 self.candidate, self.count = key, 1
             self.gap += 1
-            if self.gap > 50:
+            if self.gap > 100:
                 self.sequence = ""
             if self.count >= 2 and key != self.latched:
                 self.latched = key
