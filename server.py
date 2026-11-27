@@ -4,6 +4,9 @@ import json
 import time
 import base64
 import socket
+import ssl
+import datetime
+import ipaddress
 import queue
 import threading
 from collections import deque
@@ -11,7 +14,7 @@ from collections import deque
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QDialogButtonBox, QListWidget
+    QLabel, QPushButton, QDialogButtonBox, QListWidget, QFormLayout, QCheckBox, QLineEdit, QSpinBox, QFileDialog, QMessageBox, QComboBox
 )
 
 try:
@@ -147,6 +150,8 @@ class ServerPortInstance:
         self._running = False
         self._server_socket = None
         self._accept_thread = None
+        self.tls_socket = None
+        self.tls_port = None
         self.last_error = ""
 
     @property
@@ -212,7 +217,46 @@ class ServerPortInstance:
         self._accept_thread.start()
         return True, f"Servidor escuchando en {self.bind_host}:{self.port}"
 
+    def start_tls(self, cfg):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(cfg["cert"], cfg["key"])
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.bind((self.bind_host, int(cfg["port"])))
+            listener.listen(64)
+            listener.settimeout(1)
+        except Exception:
+            listener.close()
+            raise
+        self.tls_socket = listener
+        self.tls_port = int(cfg["port"])
+        def accept_loop():
+            while self._running and self.tls_socket is listener:
+                try:
+                    conn, addr = listener.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                def handle(conn=conn, addr=addr):
+                    try:
+                        conn.settimeout(10)
+                        secure = context.wrap_socket(conn, server_side=True)
+                        self._handle_client(secure, addr, listeners_only=True)
+                    except Exception:
+                        conn.close()
+                threading.Thread(target=handle, daemon=True).start()
+        threading.Thread(target=accept_loop, daemon=True).start()
+
+    def stop_tls(self):
+        listener, self.tls_socket = self.tls_socket, None
+        self.tls_port = None
+        if listener:
+            listener.close()
+
     def stop(self):
+        self.stop_tls()
         with self._lock:
             self._running = False
             srv = self._server_socket
@@ -256,7 +300,7 @@ class ServerPortInstance:
             return buf.split(b"\n\n", 1)
         return buf, b""
 
-    def _handle_client(self, conn: socket.socket, addr):
+    def _handle_client(self, conn: socket.socket, addr, listeners_only=False):
         try:
             head, leftover = self._read_header_block(conn)
             if not head:
@@ -271,6 +315,9 @@ class ServerPortInstance:
 
             parts = lines[0].split(" ")
             if len(parts) == 1:
+                if listeners_only:
+                    conn.close()
+                    return
                 mounts = self.get_mounts()
                 mount_state = mounts[0] if mounts else self.register_mount({"mount": "/stream"})
                 self._handle_shoutcast_source(conn, mount_state, leftover)
@@ -285,6 +332,9 @@ class ServerPortInstance:
                     k, v = ln.split(":", 1)
                     headers[k.strip().lower()] = v.strip()
 
+            if listeners_only and method not in ("GET", "HEAD"):
+                conn.close()
+                return
             if method in ("SOURCE", "PUT"):
                 self._handle_icecast_source(conn, method, path, headers, leftover)
             elif method in ("GET", "HEAD"):
@@ -497,6 +547,7 @@ class IntegratedRadioServerManager:
         self._active_bindings = {}
         self.default_bind_host = "0.0.0.0"
         self.default_max_listeners = 100
+        self.tls_configs = {}
         self.last_error = ""
         self.load_config()
 
@@ -580,6 +631,7 @@ class IntegratedRadioServerManager:
                 data = json.load(f)
             self.default_bind_host = str(data.get("default_bind_host", "0.0.0.0"))
             self.default_max_listeners = max(1, int(data.get("default_max_listeners", 100)))
+            self.tls_configs = data.get("tls", {})
             if isinstance(data.get("encoders"), dict):
                 self._encoder_configs = data["encoders"]
         except Exception as e:
@@ -590,6 +642,7 @@ class IntegratedRadioServerManager:
             "default_bind_host": self.default_bind_host,
             "default_max_listeners": self.default_max_listeners,
             "encoders": self._encoder_configs,
+            "tls": self.tls_configs,
         }
         try:
             tmp = path + ".tmp"
@@ -622,7 +675,15 @@ class IntegratedRadioServerManager:
             ok, msg = srv.start()
             if not ok:
                 self.last_error = msg
-            return ok, msg
+            if not ok:
+                return ok, msg
+        tls = self.tls_configs.get(str(port), {})
+        if tls.get("enabled") and srv.tls_socket is None:
+            try:
+                srv.start_tls(tls)
+            except Exception as exc:
+                self.last_error = f"HTTPS: {exc}"
+                return False, self.last_error
         return True, f"Punto de montaje {mount} activo en puerto {port}"
 
     def update_metadata(self, enc, title):
@@ -711,7 +772,7 @@ class IntegratedRadioServerManager:
                     "port": srv.port,
                     "running": srv.is_running,
                     "mount": m.mount,
-                    "url": f"http://127.0.0.1:{srv.port}{m.mount}",
+                    "url": f"https://127.0.0.1:{srv.tls_port}{m.mount}" if srv.tls_port else f"http://127.0.0.1:{srv.port}{m.mount}",
                     "name": m.name,
                     "listeners": m.listener_count(),
                     "max_listeners": m.max_listeners,
@@ -749,6 +810,9 @@ class IntegratedServerDialog(QDialog):
         hb.addWidget(btn_start)
         hb.addWidget(btn_stop)
         hb.addWidget(btn_copy)
+        tls_button = QPushButton("Configuración SSL / TLS")
+        tls_button.clicked.connect(self._configure_tls)
+        layout.addWidget(tls_button)
         layout.addLayout(hb)
 
         btns = QDialogButtonBox(QDialogButtonBox.Close, Qt.Horizontal, self)
@@ -760,6 +824,111 @@ class IntegratedServerDialog(QDialog):
         self._timer.timeout.connect(self._refresh_status)
         self._timer.start()
         self._refresh_status()
+
+    def _configure_tls(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Configuración SSL / TLS")
+        form = QFormLayout(dlg)
+        source = QComboBox()
+        ports = sorted({int(e.port) for e in self.enc_manager.encoders if e.server_type == "Servidor Integrado"}) if self.enc_manager else []
+        if not ports:
+            QMessageBox.warning(self,"SSL / TLS","Configure primero un encoder integrado.")
+            return
+        source.addItems([str(p) for p in ports])
+        form.addRow("Puerto HTTP del servidor:",source)
+        enabled = QCheckBox("Activar HTTPS")
+        form.addRow(enabled)
+        port = QSpinBox()
+        port.setRange(1,65535)
+        form.addRow("Puerto HTTPS:",port)
+        cert = QLineEdit()
+        key = QLineEdit()
+        for label,field in (("Certificado PEM",cert),("Clave privada PEM",key)):
+            form.addRow(label+":",field)
+            browse = QPushButton("Examinar "+label)
+            def choose(checked=False, field=field):
+                path,_ = QFileDialog.getOpenFileName(dlg,"Seleccionar archivo PEM","","Archivos PEM (*.pem *.crt *.key);;Todos (*)")
+                if path:
+                    field.setText(path)
+            browse.clicked.connect(choose)
+            form.addRow(browse)
+        domain = QLineEdit("localhost")
+        form.addRow("Dominio o dirección IP del certificado:",domain)
+        days = QSpinBox()
+        days.setRange(1,825)
+        days.setValue(365)
+        form.addRow("Validez en días:",days)
+        generate = QPushButton("Generar certificado autofirmado")
+        form.addRow(generate)
+        def load():
+            cfg = self.mgr.tls_configs.get(source.currentText(),{})
+            enabled.setChecked(cfg.get("enabled",False))
+            port.setValue(cfg.get("port",8443))
+            cert.setText(cfg.get("cert",""))
+            key.setText(cfg.get("key",""))
+        source.currentIndexChanged.connect(load)
+        load()
+        def create():
+            try:
+                from cryptography import x509
+                from cryptography.x509.oid import NameOID
+                from cryptography.hazmat.primitives import hashes, serialization
+                from cryptography.hazmat.primitives.asymmetric import rsa
+                host = domain.text().strip()
+                if not host:
+                    raise ValueError("Introduzca un dominio o IP")
+                folder = QFileDialog.getExistingDirectory(dlg,"Carpeta para guardar certificado y clave")
+                if not folder:
+                    return
+                private = rsa.generate_private_key(public_exponent=65537,key_size=2048)
+                name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,host)])
+                try:
+                    san = x509.IPAddress(ipaddress.ip_address(host))
+                except ValueError:
+                    san = x509.DNSName(host.encode("idna").decode("ascii"))
+                now = datetime.datetime.now(datetime.timezone.utc)
+                certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(private.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=5)).not_valid_after(now+datetime.timedelta(days=days.value())).add_extension(x509.SubjectAlternativeName([san]),critical=False).add_extension(x509.BasicConstraints(ca=False,path_length=None),critical=True).sign(private,hashes.SHA256()))
+                import uuid
+                stem = os.path.join(folder,"radio-"+uuid.uuid4().hex)
+                with os.fdopen(os.open(stem+".key",os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"wb") as f:
+                    f.write(private.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+                with open(stem+".crt","xb") as f:
+                    f.write(certificate.public_bytes(serialization.Encoding.PEM))
+                cert.setText(stem+".crt")
+                key.setText(stem+".key")
+                QMessageBox.information(dlg,"Certificado","Certificado autofirmado generado. Proteja la clave privada. Los clientes deberán confiar expresamente en el certificado.")
+            except Exception as exc:
+                QMessageBox.warning(dlg,"Certificado",str(exc))
+        generate.clicked.connect(create)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
+        form.addRow(buttons)
+        def save():
+            cfg = dict(enabled=enabled.isChecked(),port=port.value(),cert=cert.text().strip(),key=key.text().strip())
+            try:
+                if cfg["enabled"]:
+                    if cfg["port"] == int(source.currentText()):
+                        raise ValueError("HTTPS necesita un puerto distinto del HTTP.")
+                    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    ctx.load_cert_chain(cfg["cert"],cfg["key"])
+                srv = self.mgr._port_servers.get(int(source.currentText()))
+                if srv and srv.is_running:
+                    old = self.mgr.tls_configs.get(source.currentText(),{})
+                    srv.stop_tls()
+                    try:
+                        if cfg["enabled"]:
+                            srv.start_tls(cfg)
+                    except Exception:
+                        if old.get("enabled"):
+                            srv.start_tls(old)
+                        raise
+                self.mgr.tls_configs[source.currentText()] = cfg
+                self.mgr.save_config()
+                dlg.accept()
+            except Exception as exc:
+                QMessageBox.warning(dlg,"SSL / TLS",str(exc))
+        buttons.accepted.connect(save)
+        buttons.rejected.connect(dlg.reject)
+        dlg.exec()
 
     def _refresh_status(self):
         curr = self.list_mounts.currentRow()
