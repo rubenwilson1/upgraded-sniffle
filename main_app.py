@@ -3992,6 +3992,8 @@ class RadioAutomationMainWindow(QMainWindow):
     def _toggle_recording(self):
         recorder = self.audio_engine.recorder
         if recorder.is_recording:
+            self._event_recording_owned = False
+            self._event_recording_owners = {}
             saved = recorder.stop_recording()
             accessibility.speak_player(f"Grabación local guardada: {os.path.basename(saved) if saved else ''}", interrupt=True)
         else:
@@ -4046,6 +4048,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if self._hidden_event_playback and getattr(self, "_event_m3u_remaining", None):
                 if self._continue_event_m3u():
                     return
+            self._finish_event_recording("principal")
             self._event_m3u_remaining = deque()
             self._hidden_event_playback = None
             if self._check_event_lock():
@@ -4098,6 +4101,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return track_text, is_random, ""
 
     def _play_deck(self, deck_num, auto_advance: bool = False):
+        self._finish_event_recording("principal")
         self._hidden_event_playback = None
         self._silence_timer.stop()
         if getattr(self, 'relay_live', False):
@@ -4251,6 +4255,9 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("No se pudieron reproducir las pistas de la Lista Principal", interrupt=True)
 
     def _stop_deck(self, deck_num):
+        self._finish_event_recording("principal")
+        for deck in self._overlay_decks:
+            self._finish_event_recording(id(deck))
         self._hidden_event_playback = None
         self._intro_timer.stop()
         self._silence_timer.stop()
@@ -4760,6 +4767,7 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player(f"Próximo evento: {names}, en {duration}", interrupt=False)
 
     def _on_clock_tick(self):
+        self._check_event_recording()
         self._check_pending_expiry()
         self._check_event_lock()
         self._overlay_decks = [d for d in self._overlay_decks if d.is_playing]
@@ -4935,19 +4943,60 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_scheduled_event(self, ev):
         if ev.get("disabled", False):
             return
-        if ev.get("kind") == "Superpuesto":
-            self._start_event_recording(ev)
-            self._play_overlay_event(ev)
-            return
-        if self._event_lock:
+        overlay = ev.get("kind") == "Superpuesto"
+        if not overlay and self._event_lock:
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             return
+        self._check_event_recording()
+        if not overlay and ev.get("action") != "Detener retransmisión":
+            self._finish_event_recording("principal")
+        before = set(id(d) for d in self._overlay_decks)
         self._start_event_recording(ev)
-        self._execute_event_action(ev)
+        try:
+            if overlay:
+                self._play_overlay_event(ev)
+            else:
+                self._execute_event_action(ev)
+        finally:
+            if ev.get("record_event") and getattr(self, "_event_recording_owned", False):
+                owners = self._event_recording_owners
+                if overlay:
+                    for deck in self._overlay_decks:
+                        if id(deck) not in before and deck.is_playing:
+                            owners[id(deck)] = (deck, deck._play_token)
+                elif ev.get("action") == "Iniciar retransmisión":
+                    if self.relay.thread and self.relay.thread.is_alive():
+                        owners["relay"] = self.relay.thread
+                elif self._hidden_event_active():
+                    owners["principal"] = self._hidden_event_playback
+                self._check_event_recording()
 
     def _start_event_recording(self, ev):
         if ev.get("record_event", False) and not self.audio_engine.recorder.is_recording:
             self._toggle_recording()
+            self._event_recording_owned = self.audio_engine.recorder.is_recording
+            self._event_recording_owners = {}
+
+    def _finish_event_recording(self, key):
+        getattr(self, "_event_recording_owners", {}).pop(key, None)
+        self._check_event_recording()
+
+    def _check_event_recording(self):
+        if not getattr(self, "_event_recording_owned", False):
+            return
+        owners = self._event_recording_owners
+        for key, state in list(owners.items()):
+            if key == "relay":
+                alive = state is self.relay.thread and state.is_alive() and not self.relay.stop_event.is_set()
+            else:
+                deck, token = state
+                alive = deck.is_playing and deck._play_token == token
+            if not alive:
+                owners.pop(key, None)
+        if not owners:
+            self._event_recording_owned = False
+            if self.audio_engine.recorder.is_recording:
+                self._toggle_recording()
 
     def _protect_event(self, ev, owner):
         if ev.get("block"):
@@ -4965,6 +5014,8 @@ class RadioAutomationMainWindow(QMainWindow):
             deck = self.audio_engine.player_principal
             deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
             self._mark_hidden_event()
+            if "principal" in getattr(self, "_event_recording_owners", {}):
+                self._event_recording_owners["principal"] = self._hidden_event_playback
             if self._event_lock and self._event_lock[0] is deck:
                 self._event_lock = (deck, deck._play_token, self._event_lock[2])
             return True
@@ -5521,6 +5572,8 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Retransmisión recuperada", interrupt=True)
             self.relay.ready.set()
         elif state in ("backup", "stopped"):
+            if state == "stopped":
+                self._finish_event_recording("relay")
             was_live = self.relay_live
             self.relay_live = False
             if state == "backup" and not self.relay.stop_event.is_set() and self.list_tracks.count() and (was_live or (not self.audio_engine.player_principal.is_playing and not self._silence_timer.isActive())):
