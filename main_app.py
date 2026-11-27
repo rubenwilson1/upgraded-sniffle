@@ -4034,7 +4034,15 @@ class RadioAutomationMainWindow(QMainWindow):
     def _open_dtmf_generator(self):
         if QApplication.activeModalWidget() is not None:
             return
-        DTMFGeneratorDialog(self).exec()
+        self._stop_tone_detector()
+        dialog = DTMFGeneratorDialog(self)
+        try:
+            dialog.exec()
+        finally:
+            dialog._stop()
+            if dialog.worker and dialog.worker.is_alive():
+                dialog.worker.join(timeout=1)
+            QTimer.singleShot(500, self._start_tone_detector)
 
     def _toggle_scheduler(self):
         if QApplication.activeModalWidget() is not None:
