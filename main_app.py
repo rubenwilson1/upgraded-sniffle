@@ -2031,6 +2031,17 @@ class RadioScheduler(QDialog):
         d_layout.addRow(immediate_settings)
         d_layout.addRow("Acción a realizar:", combo_action)
         d_layout.addRow("Parámetro de la acción:", h_f)
+        silence_enabled = QCheckBox("Activar detector de silencio en retransmisión")
+        silence_enabled.setChecked(old.get("silence_enabled", False))
+        d_layout.addRow(silence_enabled)
+        silence_fields = {}
+        for key, label, low, high, default in (("silence_threshold", "Umbral de silencio (dBFS)", -80, -10, -45), ("silence_seconds", "Tiempo de silencio (segundos)", 1, 300, 5)):
+            field = QSpinBox()
+            field.setRange(low, high)
+            field.setValue(old.get(key, default))
+            field.setAccessibleName(label)
+            d_layout.addRow(label, field)
+            silence_fields[key] = field
         kind = QComboBox()
         kind.addItems(["Normal", "Superpuesto"])
         kind.setCurrentText(old.get("kind", "Normal"))
@@ -2105,17 +2116,6 @@ class RadioScheduler(QDialog):
         combo_action.currentTextChanged.connect(refresh_rot_position)
         txt_file.textChanged.connect(refresh_rot_position)
         refresh_rot_position()
-        silence_enabled = QCheckBox("Activar detector de silencio en retransmisión")
-        silence_enabled.setChecked(old.get("silence_enabled", False))
-        d_layout.addRow(silence_enabled)
-        silence_fields = {}
-        for key, label, low, high, default in (("silence_threshold", "Umbral de silencio (dBFS)", -80, -10, -45), ("silence_seconds", "Tiempo de silencio (segundos)", 1, 300, 5)):
-            field = QSpinBox()
-            field.setRange(low, high)
-            field.setValue(old.get(key, default))
-            field.setAccessibleName(label)
-            d_layout.addRow(label, field)
-            silence_fields[key] = field
         dtmf_enabled = QCheckBox("Activar detector de tonos DTMF o MF de desconexión durante la retransmisión")
         dtmf_code = QLineEdit("*")
         dtmf_code.setAccessibleName("Secuencia DTMF de desconexión")
@@ -2171,8 +2171,13 @@ class RadioScheduler(QDialog):
             connection_enabled.setEnabled(relay_action)
             connection_code.setEnabled(relay_action and connection_enabled.isChecked() and not connection_mf)
             connection_wait.setEnabled(relay_action and connection_enabled.isChecked())
+            silence_enabled.setVisible(relay_action)
             silence_enabled.setEnabled(relay_action)
             for field in silence_fields.values():
+                field.setVisible(relay_action)
+                label = d_layout.labelForField(field)
+                if label is not None:
+                    label.setVisible(relay_action)
                 field.setEnabled(relay_action and silence_enabled.isChecked())
             dtmf_enabled.setEnabled(relay_action)
             tone_action.setEnabled(relay_action and dtmf_enabled.isChecked())
