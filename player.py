@@ -77,6 +77,34 @@ def ensure_stereo_float32(audio_data) -> np.ndarray:
     return data
 
 
+class _StreamingResampler:
+    """Sequential bounded-memory interpolation over a trimmed SoundFile."""
+    def __init__(self, source, first, last, target_rate):
+        self.source = source
+        self.first = first
+        self.frames = last - first
+        self.total = max(1, round(self.frames * target_rate / source.samplerate))
+        self.scale = (self.frames - 1) / max(1, self.total - 1)
+        self.start = 0
+        self.cache = np.empty((0, 2), dtype=np.float32)
+
+    def read(self, pos, count):
+        positions = np.arange(pos, pos + count, dtype=np.float64) * self.scale
+        left = np.minimum(positions.astype(np.int64), self.frames - 1)
+        right = np.minimum(left + 1, self.frames - 1)
+        lo, hi = int(left[0]), int(right[-1]) + 1
+        if lo < self.start or hi > self.start + len(self.cache):
+            self.source.seek(self.first + lo)
+            self.cache = ensure_stereo_float32(self.source.read(min(self.frames - lo, max(16384, hi - lo)), dtype="float32", always_2d=True))
+            self.start = lo
+        if hi > self.start + len(self.cache):
+            raise RuntimeError("Lectura incompleta durante el remuestreo")
+        a = self.cache[left - self.start]
+        b = self.cache[right - self.start]
+        fraction = (positions - left).astype(np.float32)[:, None]
+        return a + (b - a) * fraction
+
+
 def is_random_track_entry(track_path: str) -> bool:
     """Determina si una entrada corresponde a pista aleatoria (.rot o carpeta aleatoria)."""
     if not track_path:
@@ -378,6 +406,7 @@ class AudioPlayerDeck:
         def _run():
             local_stream = None
             file_stream = None
+            stream_resampler = None
             completed_normally = False
             mmcss = None
             underflows = 0
@@ -398,9 +427,9 @@ class AudioPlayerDeck:
                 total_frames = 0
                 try:
                     candidate = sf.SoundFile(file_path)
-                    if candidate.samplerate == native_sr and candidate.frames * candidate.channels * 4 > 32 * 1024 * 1024:
+                    if candidate.frames * candidate.channels * 4 > 32 * 1024 * 1024:
                         file_stream = candidate
-                        samplerate = native_sr
+                        samplerate = candidate.samplerate
                         first_frame, last_frame = 0, candidate.frames
                         if trim_silence:
                             window = max(1, int(samplerate * .01))
@@ -425,12 +454,17 @@ class AudioPlayerDeck:
                                 last_frame = min(last_frame, last + window + margin)
                         candidate.seek(first_frame)
                         total_frames = last_frame - first_frame
+                        if samplerate != native_sr and total_frames:
+                            stream_resampler = _StreamingResampler(candidate, first_frame, last_frame, native_sr)
+                            total_frames = stream_resampler.total
+                            samplerate = native_sr
                     else:
                         candidate.close()
                 except Exception:
                     if file_stream is not None:
                         file_stream.close()
                         file_stream = None
+                        stream_resampler = None
                 if file_stream is None:
                     data, samplerate = read_audio_file(file_path)
                     data = ensure_stereo_float32(data)
@@ -507,7 +541,12 @@ class AudioPlayerDeck:
 
                     duck_factor += (target_duck - duck_factor) * 0.15
                     vol = (self.volume_pct / 100.0)
-                    raw = ensure_stereo_float32(file_stream.read(min(block_size, total_frames - pos), dtype='float32', always_2d=True)) if file_stream is not None else data[pos:pos + block_size]
+                    if stream_resampler is not None:
+                        raw = stream_resampler.read(pos, min(block_size, total_frames - pos))
+                    elif file_stream is not None:
+                        raw = ensure_stereo_float32(file_stream.read(min(block_size, total_frames - pos), dtype='float32', always_2d=True))
+                    else:
+                        raw = data[pos:pos + block_size]
                     if not len(raw):
                         break
                     chunk = raw * (duck_factor * vol)
