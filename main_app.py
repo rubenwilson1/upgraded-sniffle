@@ -5211,6 +5211,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     if not line or line.startswith("#"):
                         continue
                     line = line.strip('"')
+                    if line.lower().startswith("randomdir://"):
+                        folder = line[len("randomdir://"):].split("?", 1)[0].strip()
+                        line = "[ALEATORIA]" + folder
                     if line.upper().startswith("[ALEATORIA]"):
                         folder = line[len("[ALEATORIA]"):].strip().strip('"')
                         folder = os.path.expanduser(os.path.expandvars(folder))
