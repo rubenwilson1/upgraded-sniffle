@@ -250,6 +250,7 @@ from player import (
     format_duration,
     get_audio_duration_seconds,
     preload_audio_file,
+    _enter_audio_mmcss,
     pick_random_audio_from_folder,
     DeckSignalBridge,
     AudioPlayerDeck,
@@ -871,6 +872,8 @@ class BroadcastMasterBus:
         self._variants = {key: {} for key in ("none", "delay", "reverb")}
         self._outputs = {}
         self._output_retry = {}
+        self._output_stats = {}
+        self._output_buffer_settings = {}
         self.vst_chain = VSTChain()
         self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
@@ -924,7 +927,8 @@ class BroadcastMasterBus:
     def _output(self, name, mix):
         device = audio_config.output_device(name)
         existing = self._outputs.get(name)
-        if existing and existing[0] != device:
+        buffer_ms = audio_config.audio_buffer_ms
+        if existing and (existing[0] != device or device == -2 or self._output_buffer_settings.get(name) != buffer_ms):
             try:
                 existing[1].close()
             except Exception:
@@ -936,13 +940,18 @@ class BroadcastMasterBus:
         if existing is None:
             if time.monotonic() < self._output_retry.get((name, device), 0):
                 return
-            q = queue.Queue(maxsize=24)
-            # Reserva inicial para absorber pausas breves de planificación de Windows.
-            for _ in range(8):
+            reserve_blocks = max(2, int(np.ceil(buffer_ms * self.sample_rate / (1000 * self.block_size))))
+            q = queue.Queue(maxsize=reserve_blocks * 2 + 4)
+            stats = {'underflow': 0, 'overflow': 0, 'driver': 0}
+            self._output_stats[name] = stats
+            self._output_buffer_settings[name] = buffer_ms
+            for _ in range(reserve_blocks):
                 q.put_nowait(np.zeros((self.block_size, 2), dtype=np.float32))
             pending = np.empty((0, 2), dtype=np.float32)
             def callback(outdata, frames, time_info, status):
                 nonlocal pending
+                if status.output_underflow:
+                    stats['driver'] += 1
                 outdata.fill(0)
                 pos = 0
                 while pos < frames:
@@ -950,6 +959,7 @@ class BroadcastMasterBus:
                         try:
                             pending = q.get_nowait()
                         except queue.Empty:
+                            stats['underflow'] += 1
                             break
                     n = min(frames-pos, len(pending))
                     outdata[pos:pos+n] = pending[:n]
@@ -967,12 +977,26 @@ class BroadcastMasterBus:
         try:
             existing[2].put_nowait(mix)
         except queue.Full:
-            pass
+            self._output_stats[name]['overflow'] += 1
 
     def _mix_loop(self):
+        mmcss = _enter_audio_mmcss() if audio_config.audio_mmcss_enabled else None
+        try:
+            self._mix_loop_impl()
+        finally:
+            if mmcss:
+                mmcss[0].AvRevertMmThreadCharacteristics(mmcss[1])
+
+    def _mix_loop_impl(self):
         interval = self.block_size / self.sample_rate
         tick = time.perf_counter()
+        next_report = tick + 10
         while not self._stop_event.is_set():
+            if time.perf_counter() >= next_report:
+                for name, stats in self._output_stats.items():
+                    if any(stats.values()):
+                        print(f'Audio {name}: incidencias acumuladas {stats}')
+                next_report = time.perf_counter() + 10
             if self._stop_event.wait(max(0, tick - time.perf_counter())):
                 break
             tick += interval
