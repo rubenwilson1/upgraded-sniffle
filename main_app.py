@@ -3715,7 +3715,7 @@ class AudioSettingsDialog(QDialog):
         encoder_source.addItems([enc.name for enc in monitored_encoders])
         encoder_form.addRow("Encoder", encoder_source)
         encoder_fields = []
-        for label in ("Ruta de audio", "Pico PCM antes de codificar", "Pico máximo PCM", "Bloques saturados"):
+        for label in ("Ruta de audio", "Pico PCM antes de codificar", "Pico del audio transmitido decodificado", "Pico máximo transmitido", "Bloques decodificados saturados"):
             field = QLineEdit()
             field.setReadOnly(True)
             field.setAccessibleName(label)
@@ -3727,11 +3727,13 @@ class AudioSettingsDialog(QDialog):
         def update_encoder_levels():
             enc = selected_encoder()
             if enc is None:
-                values = ["Sin encoder", "Sin señal", "Silencio", "0"]
+                values = ["Sin encoder", "Sin señal", "Sin señal", "Silencio", "0"]
             else:
                 _, peak, maximum, clips = enc.peak_levels
                 active = enc.is_connected and time.monotonic() - enc.peak_time < 1.0
-                values = ["Procesada" if enc.processed else "Sin procesar", db(peak) if active else "Sin señal activa", db(maximum), str(clips)]
+                _, decoded, decoded_max, decoded_clips = enc.decoded_peak_levels
+                decoded_active = enc.is_connected and time.monotonic() - enc.decoded_peak_time < 2.0
+                values = ["Procesada" if enc.processed else "Sin procesar", db(peak) if active else "Sin señal activa", db(decoded) if decoded_active else "Sin medición decodificada activa", db(decoded_max), str(decoded_clips)]
             for field, value in zip(encoder_fields, values):
                 if field.text() != value:
                     field.setText(value)
