@@ -503,6 +503,8 @@ class CustomDSPProcessor:
         self.master_agc_target_db = -12.0
         self._smooth_rms = 0.05
         self._comp_env = 0.0
+        self._comp_coeff_key = None
+        self._comp_coeffs = (0.0, 0.0)
 
         self.eq_enabled = True
         self.eq_low_gain_db = 0.0
@@ -557,10 +559,14 @@ class CustomDSPProcessor:
             if self.master_compressor_enabled and data.size > 0:
                 threshold = 0.70
                 ratio = max(1.0, float(self.master_comp_ratio))
-                block_peak = float(np.max(np.abs(data)))
-                block_dur = len(data) / float(max(1, sr))
-                att_coeff = 1.0 - float(np.exp(-block_dur / 0.005))
-                rel_coeff = 1.0 - float(np.exp(-block_dur / 0.080))
+                block_peak = max(float(np.max(data)), -float(np.min(data)))
+                coeff_key = (len(data), sr)
+                if self._comp_coeff_key != coeff_key:
+                    block_dur = len(data) / float(max(1, sr))
+                    self._comp_coeffs = (1.0 - float(np.exp(-block_dur / 0.005)),
+                                         1.0 - float(np.exp(-block_dur / 0.080)))
+                    self._comp_coeff_key = coeff_key
+                att_coeff, rel_coeff = self._comp_coeffs
                 coeff = att_coeff if block_peak > self._comp_env else rel_coeff
                 self._comp_env += (block_peak - self._comp_env) * coeff
 
