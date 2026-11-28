@@ -336,6 +336,8 @@ class AudioDevicesConfig:
         self.emision_use_dsp = True
 
         self.ducking_active = True
+        self.audio_buffer_ms = 500
+        self.audio_mmcss_enabled = True
         self.ducking_attenuation_pct = 30
 
         for i in range(1, 4):
@@ -1510,6 +1512,8 @@ class ConfigManager:
                 "auxiliar_volume": audio_config.auxiliar_volume,
                 "emision_use_dsp": audio_config.emision_use_dsp,
                 "ducking_active": audio_config.ducking_active,
+                "audio_buffer_ms": audio_config.audio_buffer_ms,
+                "audio_mmcss_enabled": audio_config.audio_mmcss_enabled,
                 "ducking_attenuation_pct": audio_config.ducking_attenuation_pct,
                 "mics": {
                     str(i): {
@@ -1653,6 +1657,10 @@ class ConfigManager:
         audio_config.auxiliar_volume = 100
         audio_config.emision_use_dsp = bool(audio.get("emision_use_dsp", True))
         audio_config.ducking_active = bool(audio.get("ducking_active", True))
+        audio_config.audio_buffer_ms = audio.get("audio_buffer_ms", 500)
+        if audio_config.audio_buffer_ms not in (100, 250, 500, 1000, 2000):
+            audio_config.audio_buffer_ms = 500
+        audio_config.audio_mmcss_enabled = bool(audio.get("audio_mmcss_enabled", True))
         audio_config.ducking_attenuation_pct = int(audio.get("ducking_attenuation_pct", 30))
 
         mics = audio.get("mics", {})
@@ -3015,6 +3023,19 @@ class AudioSettingsDialog(QDialog):
         l_lines_main.addWidget(refresh_devices)
         self.tabs.addTab(tab_lines, "Líneas de Entrada")
 
+        tab_performance = QWidget()
+        performance_layout = QFormLayout(tab_performance)
+        self.combo_audio_buffer = QComboBox()
+        self.combo_audio_buffer.setAccessibleName("Búfer de reproducción local")
+        for ms in (100, 250, 500, 1000, 2000):
+            self.combo_audio_buffer.addItem(f"{ms} milisegundos", ms)
+        self.combo_audio_buffer.setCurrentIndex(max(0, self.combo_audio_buffer.findData(audio_config.audio_buffer_ms)))
+        performance_layout.addRow("Búfer de reproducción local:", self.combo_audio_buffer)
+        self.chk_audio_mmcss = QCheckBox("Activar prioridad multimedia en Windows")
+        self.chk_audio_mmcss.setChecked(audio_config.audio_mmcss_enabled)
+        performance_layout.addRow(self.chk_audio_mmcss)
+        self.tabs.addTab(tab_performance, "Rendimiento y estabilidad")
+
         # 5. Ducking
         tab_att = QWidget()
         l_att = QFormLayout(tab_att)
@@ -3788,6 +3809,8 @@ class AudioSettingsDialog(QDialog):
         audio_engine.dsp.output_gain_pct = self.spin_out_gain.value()
 
         audio_config.ducking_active = self.chk_ducking.isChecked()
+        audio_config.audio_buffer_ms = self.combo_audio_buffer.currentData()
+        audio_config.audio_mmcss_enabled = self.chk_audio_mmcss.isChecked()
         audio_config.ducking_attenuation_pct = self.spin_duck_val.value()
 
         for idx, cfg in enumerate(self.mic_configs, start=1):
