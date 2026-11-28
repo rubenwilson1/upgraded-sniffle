@@ -5879,8 +5879,14 @@ class RadioAutomationMainWindow(QMainWindow):
                 elif action == "Iniciar retransmisión":
                     if not param.lower().startswith(("http://", "https://")) or not urllib.parse.urlsplit(param).netloc:
                         raise ValueError("No se pudo iniciar la retransmisión")
-                    if self.relay.thread and self.relay.thread.is_alive():
-                        self.relay.stop_stream()
+                    keep_relay = (self.relay_live and self.relay.thread is not None
+                                  and self.relay.thread.is_alive()
+                                  and not self.relay.stop_event.is_set()
+                                  and getattr(self, "_relay_url", "") == param)
+                    if not keep_relay and self.relay.thread and self.relay.thread.is_alive():
+                        self.relay.shutdown()
+                        if self.relay.thread.is_alive():
+                            raise ValueError("La retransmisión anterior todavía se está cerrando")
                         self.relay_live = False
                     code = ev.get("dtmf_code", "*").upper()
                     if ev.get("dtmf_enabled", False) and ev.get("tone_type", "DTMF") == "DTMF" and (not code or any(c not in "0123456789ABCD*#" for c in code)):
@@ -5904,7 +5910,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         raise ValueError("Secuencia de conexión inválida")
                     self.relay.connection_detector = (LowMFSequenceDetector([ev.get("mf_c_hz",25)],ev.get("mf_c_seconds",2)) if connection_mf else DTMFDetector(connect_code)) if ev.get("connection_enabled", False) else None
                     self.relay.connection_timeout = max(1, min(1440, int(ev.get("connection_wait", 5)))) * 60
-                    if not self.relay.start_stream(param, -2):
+                    if not keep_relay and not self.relay.start_stream(param, -2):
                         raise ValueError("No se pudo iniciar la retransmisión")
                     self._relay_url = param
                     self._relay_metadata_event = dict(ev)
