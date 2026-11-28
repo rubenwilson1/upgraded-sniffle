@@ -3964,6 +3964,11 @@ class RadioAutomationMainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Servicios Radio Broadcaster - Perfil: " + (PROFILE_NAME or "Principal"))
         self.resize(1180, 800)
+        # Enumerar antes de iniciar los flujos de audio.
+        try:
+            self._settings_audio_devices = list(sd.query_devices())
+        except Exception:
+            self._settings_audio_devices = []
         self.audio_engine = MultiDeckAudioEngine()
         self.audio_engine.signal_bridge.track_finished.connect(self._on_deck_track_finished)
         self.audio_engine.signal_bridge.transition_ready.connect(self._transition_ready)
@@ -7035,22 +7040,10 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if getattr(self, "_settings_opening", False):
             return
         self._settings_opening = True
-        def enumerate_devices():
-            try:
-                self._settings_audio_devices = list(sd.query_devices())
-            except Exception:
-                self._settings_audio_devices = []
-        worker = threading.Thread(target=enumerate_devices, daemon=True)
-        worker.start()
-        def ready():
-            if worker.is_alive():
-                QTimer.singleShot(30, ready)
-                return
-            try:
-                self._show_settings_dialog()
-            finally:
-                self._settings_opening = False
-        QTimer.singleShot(30, ready)
+        try:
+            self._show_settings_dialog()
+        finally:
+            self._settings_opening = False
 
     def _show_settings_dialog(self):
         dialog = AudioSettingsDialog(self)
