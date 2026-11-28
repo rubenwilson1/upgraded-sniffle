@@ -896,12 +896,22 @@ class BroadcastMasterBus:
                     outdata[pos:pos+n] = pending[:n]
                     pending = pending[n:]
                     pos += n
+            stream = None
             try:
-                stream = sd.OutputStream(device=None if device < 0 else device, samplerate=self.sample_rate, channels=2, blocksize=self.block_size, dtype="float32", latency="high", callback=callback)
+                selected = None if device < 0 else device
+                info = sd.query_devices(selected, "output")
+                host = sd.query_hostapis(info["hostapi"])["name"]
+                extra = sd.WasapiSettings(exclusive=False, auto_convert=True) if sys.platform == "win32" and "WASAPI" in host.upper() else None
+                stream = sd.OutputStream(device=selected, samplerate=self.sample_rate, channels=2, blocksize=self.block_size, dtype="float32", latency="high", callback=callback, extra_settings=extra)
                 stream.start()
                 existing = (device, stream, q)
                 self._outputs[name] = existing
             except Exception as exc:
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
                 self._output_retry[(name, device)] = time.monotonic() + 5
                 print(f"Salida {name}: {exc}")
                 return
