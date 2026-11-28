@@ -624,6 +624,8 @@ class AudioPlayerDeck:
                             np.sin(envelope * (np.pi / 2), out=envelope)
                         elif curve == 'log':
                             np.log10(1 + 9 * envelope, out=envelope)
+                        elif curve == 'fast':
+                            np.square(envelope, out=envelope)
                         elif curve == 'smooth':
                             envelope = envelope * envelope * (3 - 2 * envelope)
                         chunk *= envelope[:, None]
