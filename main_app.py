@@ -3465,11 +3465,23 @@ class AudioSettingsDialog(QDialog):
         layout.addWidget(self.vst_list)
         def refresh():
             row = self.vst_list.currentRow()
-            self.vst_list.clear()
-            for p in self.vst_entries:
-                self.vst_list.addItem(f"{os.path.basename(p['path'])}, {p['bits']} bits, {'activación solicitada' if p.get('enabled') else 'desactivado'}, experimental")
-            if self.vst_entries:
-                self.vst_list.setCurrentRow(max(0, min(row, len(self.vst_entries)-1)))
+            blocked = self.vst_list.blockSignals(True)
+            try:
+                self.vst_list.clear()
+                for p in self.vst_entries:
+                    item = QListWidgetItem(f"{os.path.basename(p['path'])}, {p['bits']} bits")
+                    item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                    item.setCheckState(Qt.Checked if p.get("enabled", False) else Qt.Unchecked)
+                    self.vst_list.addItem(item)
+                if self.vst_entries:
+                    self.vst_list.setCurrentRow(max(0, min(row, len(self.vst_entries)-1)))
+            finally:
+                self.vst_list.blockSignals(blocked)
+        def plugin_checked(item):
+            i = self.vst_list.row(item)
+            if 0 <= i < len(self.vst_entries):
+                self.vst_entries[i]["enabled"] = item.checkState() == Qt.Checked
+        self.vst_list.itemChanged.connect(plugin_checked)
         def add():
             path, _ = QFileDialog.getOpenFileName(self, "Seleccionar plugin VST", "", "Plugins (*.dll *.vst3)")
             if not path:
@@ -3499,8 +3511,6 @@ class AudioSettingsDialog(QDialog):
                 return
             if action == "remove":
                 self.vst_entries.pop(i)
-            elif action == "toggle":
-                self.vst_entries[i]["enabled"] = not self.vst_entries[i].get("enabled", False)
             else:
                 j = i + action
                 if 0 <= j < len(self.vst_entries):
@@ -3509,7 +3519,7 @@ class AudioSettingsDialog(QDialog):
                     self.vst_list.setCurrentRow(j)
                     return
             refresh()
-        for title, callback in (("Añadir plugin", add), ("Eliminar plugin", lambda: change("remove")), ("Cambiar activación solicitada", lambda: change("toggle")), ("Subir plugin", lambda: change(-1)), ("Bajar plugin", lambda: change(1))):
+        for title, callback in (("Añadir plugin", add), ("Eliminar plugin", lambda: change("remove")), ("Subir plugin", lambda: change(-1)), ("Bajar plugin", lambda: change(1))):
             button = QPushButton(title)
             button.clicked.connect(callback)
             layout.addWidget(button)
