@@ -5211,6 +5211,14 @@ class RadioAutomationMainWindow(QMainWindow):
                     if not line or line.startswith("#"):
                         continue
                     line = line.strip('"')
+                    if line.upper().startswith("[ALEATORIA]"):
+                        folder = line[len("[ALEATORIA]"):].strip().strip('"')
+                        folder = os.path.expanduser(os.path.expandvars(folder))
+                        if os.sep == "/":
+                            folder = folder.replace("\\", "/")
+                        if not os.path.isabs(folder):
+                            folder = os.path.join(os.path.dirname(os.path.abspath(path)), folder)
+                        line = RANDOM_PREFIX + os.path.normpath(folder)
                     if line.lower().startswith("file://"):
                         uri = urllib.parse.urlsplit(line)
                         line = urllib.request.url2pathname(uri.path)
