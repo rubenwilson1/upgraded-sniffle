@@ -5645,7 +5645,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _time_announcement_filename(self, now):
         hour = now.hour
         if self.audio_engine.time_announcement_format == 12:
-            hour = hour % 12 or 12
+            hour = hour % 12
         return f"h{hour:02d}m{now.minute:02d}.mp3"
 
     def _play_hour_background(self):
