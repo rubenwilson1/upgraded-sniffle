@@ -1066,7 +1066,13 @@ class BroadcastMasterBus:
                 except Exception as exc:
                     print(exc)
             try:
-                encoder_manager.send_audio(mix, dry=np.clip(mix_sources(dry), -1, 1))
+                connected = [enc for enc in encoder_manager.encoders if enc.is_connected]
+                if connected:
+                    dry_mix = None
+                    if any(not enc.processed for enc in connected):
+                        dry_mix = mix_sources(dry)
+                        np.clip(dry_mix, -1, 1, out=dry_mix)
+                    encoder_manager.send_audio(mix, dry=dry_mix)
             except Exception as exc:
                 print(exc)
 
