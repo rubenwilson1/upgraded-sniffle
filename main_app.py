@@ -878,6 +878,8 @@ class BroadcastMasterBus:
         self.pisador_source = None
         self.pisador_gain = 1.0
         self.pisador_duck = 1.0
+        self.toks_fade_deadline = 0.0
+        self.toks_intro_source = None
         self._dry = {}
         self._variants = {key: {} for key in ("none", "delay", "reverb")}
         self._outputs = {}
@@ -1030,6 +1032,8 @@ class BroadcastMasterBus:
             self.pisador_duck += (target - self.pisador_duck) * .35
             manual_target = audio_config.ducking_attenuation_pct / 100.0 if getattr(self, "manual_ducking", False) else 1.0
             self.manual_duck_gain = getattr(self, "manual_duck_gain", 1.0) + (manual_target - getattr(self, "manual_duck_gain", 1.0)) * .35
+            toks_deadline = self.toks_fade_deadline
+            toks_gain = max(0.0, min(1.0, (toks_deadline - time.monotonic()) / 5.0)) if toks_deadline else 1.0
             def mix_sources(blocks, routes=None, preview=False):
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
                 for sid, block in blocks.items():
@@ -1039,6 +1043,8 @@ class BroadcastMasterBus:
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
                         if sid == "relay":
                             gain *= self.manual_duck_gain
+                        if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") or sid == self.toks_intro_source:
+                            gain *= toks_gain
                         if gain == 1.0:
                             mix += block
                         elif gain != 0.0:
@@ -1345,7 +1351,7 @@ class MultiDeckAudioEngine:
         self.player_hora = AudioPlayerDeck("Hora", deck_num=4)
         self.player_toks = AudioPlayerDeck("Toks", deck_num=90)
         self.player_preview = AudioPlayerDeck("Preescucha", deck_num=91)
-        self.toks_settings = {"half": True, "hour": True, "file": "", "volume": 100}
+        self.toks_settings = {"half": True, "hour": True, "file": "", "volume": 100, "fade_stop": False}
 
         self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, 4)}
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, 4)}
@@ -3322,6 +3328,9 @@ class AudioSettingsDialog(QDialog):
         self.toks_volume.setAccessibleName("Volumen de toks en porcentaje")
         l_time_ann.addRow(self.toks_half)
         l_time_ann.addRow(self.toks_hour)
+        self.toks_fade_stop = QCheckBox("Desvanecer y detener la reproducción en 5 segundos antes de los toks")
+        self.toks_fade_stop.setChecked(bool(toks.get("fade_stop", False)))
+        l_time_ann.addRow(self.toks_fade_stop)
         l_time_ann.addRow("Archivo de toks horarios:", toks_row)
         l_time_ann.addRow("Volumen de toks (%):", self.toks_volume)
         self.toks_exclusions = json.loads(json.dumps(toks.get("exclusions", [])))
@@ -3978,7 +3987,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.automatic_time_exclusions = self.auto_exclusions
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
         audio_engine.time_fades = {"enabled": self.time_fade_enabled.isChecked(), **{key: field.value() for key, field in self.time_fade_fields.items()}}
-        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value(), "exclusions": self.toks_exclusions}
+        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value(), "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked()}
 
         ConfigManager.save(audio_engine, playlist_items=playlist_items)
         accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
@@ -5580,6 +5589,14 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         self._last_event_second = second_key
         toks = self.audio_engine.toks_settings
+        bus = self.audio_engine.master_bus
+        if now.second == 50 and toks.get("fade_stop", False) and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
+            rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", [])]
+            if not self._event_lock and not self.relay_live and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
+                bus.toks_intro_source = self.audio_engine.player_intro.source_id
+                bus.toks_fade_deadline = time.monotonic() + 5.0
+        if bus.toks_fade_deadline and (now.second >= 56 or now.second < 50 or now.minute not in (29, 59)):
+            bus.toks_fade_deadline = 0.0
         if now.second == 55 and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
             matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", [])]
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
@@ -5594,10 +5611,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.audio_engine.player_sintonias.stop()
                     self._event_m3u_remaining = deque()
                     deck = self.audio_engine.player_principal
+                bus.toks_fade_deadline = 0.0
                 deck.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=0, fade_out=0, overlap=0)
                 if not overlay:
                     self._mark_hidden_event()
                     self._automatic_time_playback = (deck, deck._play_token)
+        if now.second == 55:
+            bus.toks_fade_deadline = 0.0
         new_minute = current_hm != self._last_clock_minute
         self._last_clock_minute = current_hm
 
