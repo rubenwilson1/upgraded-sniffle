@@ -48,8 +48,59 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QLineEdit, QSpinBox, QTabWidget, QFileDialog,
     QDoubleSpinBox, QMessageBox, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle, QInputDialog
 )
-from PySide6.QtCore import QTimer, Qt, QTime, QObject, Signal, QEvent
-from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont
+from PySide6.QtCore import QTimer, Qt, QTime, QObject, Signal, QEvent, QRect, QSize
+from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter
+from PySide6.QtWidgets import QStyleOptionButton
+
+class EventClipboardVisualButtons(QWidget):
+    """Mouse-only painted controls; keyboard commands remain separate QShortcuts."""
+    actions = (("Copiar eventos", "copy"), ("Cortar eventos", "cut"), ("Pegar eventos", "paste"))
+
+    def __init__(self, callback, parent=None):
+        super().__init__(parent)
+        self.callback = callback
+        self.pressed = -1
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setMinimumSize(self.sizeHint())
+
+    def sizeHint(self):
+        fm = self.fontMetrics()
+        return QSize(sum(fm.horizontalAdvance(label) + 30 for label, _ in self.actions) + 12, max(28, fm.height() + 14))
+
+    def button_rect(self, index):
+        width = (self.width() - 12) // 3
+        return QRect(index * (width + 6), 0, width, self.height())
+
+    def hit(self, pos):
+        return next((i for i in range(3) if self.button_rect(i).contains(pos)), -1)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        for i, (label, _) in enumerate(self.actions):
+            option = QStyleOptionButton()
+            option.initFrom(self)
+            option.rect = self.button_rect(i)
+            option.text = label
+            if i == self.pressed:
+                option.state |= QStyle.State_Sunken
+            else:
+                option.state |= QStyle.State_Raised
+            self.style().drawControl(QStyle.CE_PushButton, option, painter, self)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.pressed = self.hit(event.position().toPoint())
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            index = self.hit(event.position().toPoint())
+            pressed = self.pressed
+            self.pressed = -1
+            self.update()
+            if index >= 0 and index == pressed:
+                self.callback(self.actions[index][1])
+
 
 class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
@@ -1809,12 +1860,7 @@ class RadioScheduler(QDialog):
         btn_layout.addWidget(run)
         btn_layout.addWidget(self.btn_remove)
         layout.addLayout(btn_layout)
-        clipboard_layout = QHBoxLayout()
-        for label, mode in (("Copiar eventos", "copy"), ("Cortar eventos", "cut"), ("Pegar eventos", "paste")):
-            button = QPushButton(label)
-            button.clicked.connect(lambda checked=False, m=mode: self._event_clipboard(m))
-            clipboard_layout.addWidget(button)
-        layout.addLayout(clipboard_layout)
+        layout.addWidget(EventClipboardVisualButtons(self._event_clipboard, self))
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close, Qt.Horizontal, self)
         buttons.rejected.connect(self.accept)
