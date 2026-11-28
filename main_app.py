@@ -1709,7 +1709,7 @@ class ConfigManager:
         for name in ("principal", "monitor", "master2", "monitor2"):
             setattr(audio_config, name + "_enabled", bool(audio.get(name + "_enabled", False)))
             audio_config.output_routes[name].update(audio.get("output_routes", {}).get(name, {}))
-            audio_config.output_processed[name] = bool(audio.get("output_processed", {}).get(name, True))
+            audio_config.output_processed[name] = True
             audio_config.output_effects[name].update(audio.get("output_effects", {}).get(name, {}))
         audio_config.principal_volume = 100
         audio_config.sintonias_volume = 100
@@ -2887,7 +2887,6 @@ class AudioSettingsDialog(QDialog):
         route_tabs.setAccessibleName("Apartados de enrutamiento")
         route_layout.addWidget(route_tabs)
         self.route_checks = {}
-        self.process_checks = {}
         self.effect_checks = {}
         for name, label in (("principal", "Master 1"), ("master2", "Master 2"), ("monitor", "Monitor 1"), ("monitor2", "Monitor 2")):
             group = QGroupBox(label)
@@ -2900,10 +2899,6 @@ class AudioSettingsDialog(QDialog):
                     check.setChecked(audio_config.output_routes[name][sid])
                     self.route_checks[name][sid] = check
                     form.addRow(check)
-            check = QCheckBox(f"Sonido procesado en {label} (desmarcado: plano)")
-            check.setChecked(audio_config.output_processed[name])
-            self.process_checks[name] = check
-            form.addRow(check)
             self.effect_checks[name] = {}
             for effect, title in (("delay", "Delay"), ("reverb", "Reverb"), ("vst", "VST")):
                 fx = QCheckBox(f"Incluir {title} en {label}")
@@ -3966,7 +3961,7 @@ class AudioSettingsDialog(QDialog):
             setattr(audio_config, name + "_enabled", getattr(self, "chk_output_" + name).isChecked())
         for name, checks in self.route_checks.items():
             audio_config.output_routes[name] = {sid: check.isChecked() for sid, check in checks.items()}
-            audio_config.output_processed[name] = self.process_checks[name].isChecked()
+            audio_config.output_processed[name] = True
             audio_config.output_effects[name] = {effect: check.isChecked() for effect, check in self.effect_checks[name].items()}
         audio_config.master2_device_id = self.combo_master2_device_id.currentData()
         audio_config.monitor2_device_id = self.combo_monitor2_device_id.currentData()
