@@ -1462,6 +1462,10 @@ class MultiDeckAudioEngine:
                 if self.master_bus._stop_event.is_set():
                     return
                 for label, chain in [("Emisión", self.master_bus.vst_chain), ("Grabación", self.master_bus.vst_recording), *self.master_bus.vst_outputs.items()]:
+                    opts = settings.get("peak_options", {}).get(str(label), {})
+                    chain.protect_peaks = bool(opts.get("protect", False))
+                    chain.warn_peaks = bool(opts.get("warn", False))
+                    chain.warning_db = float(opts.get("threshold", -1))
                     chain.input_db = float(settings.get("input_db", 0))
                     chain.output_db = float(settings.get("output_db", 0))
                     chain.failure_callback = lambda plugin, label=label: accessibility.speak_player(f"VST {label}: {plugin} ha fallado, audio sin procesar", interrupt=True)
@@ -3634,6 +3638,32 @@ class AudioSettingsDialog(QDialog):
         source.setAccessibleName("Cadena VST a monitorizar")
         source.addItems([str(label) for label, chain in chains])
         levels.addRow("Cadena VST", source)
+        self.vst_peak_options = {str(label): dict(self.engine.vst_settings.get("peak_options", {}).get(str(label), {})) for label, chain in chains}
+        warning = QCheckBox("Avisar de picos mediante NVDA")
+        protection = QCheckBox("Protección automática a -1 dBFS")
+        threshold = QSpinBox()
+        threshold.setRange(-12, 0)
+        threshold.setSuffix(" dBFS")
+        threshold.setAccessibleName("Umbral de aviso")
+        levels.addRow(warning)
+        levels.addRow("Umbral de aviso", threshold)
+        levels.addRow(protection)
+        def load_peak_options():
+            opts = self.vst_peak_options[str(chains[source.currentIndex()][0])]
+            for widget in (warning, protection, threshold):
+                widget.blockSignals(True)
+            warning.setChecked(opts.get("warn", False))
+            protection.setChecked(opts.get("protect", False))
+            threshold.setValue(int(opts.get("threshold", -1)))
+            for widget in (warning, protection, threshold):
+                widget.blockSignals(False)
+        def store_peak_options():
+            self.vst_peak_options[str(chains[source.currentIndex()][0])] = {"warn": warning.isChecked(), "protect": protection.isChecked(), "threshold": threshold.value()}
+        source.currentIndexChanged.connect(load_peak_options)
+        warning.toggled.connect(store_peak_options)
+        protection.toggled.connect(store_peak_options)
+        threshold.valueChanged.connect(store_peak_options)
+        load_peak_options()
         readings = []
         for label in ("Pico de entrada", "Pico de salida", "Pico máximo de salida", "Bloques saturados"):
             field = QLineEdit()
@@ -3940,7 +3970,12 @@ class AudioSettingsDialog(QDialog):
 
         audio_engine.event_warning = {"enabled": self.event_warning_enabled.isChecked(), "lead": self.event_warning_lead.value(), "interval": self.event_warning_interval.value()}
         audio_engine.ad_warnings = {"enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": self.ads_pre.value(), "interval": self.ads_interval.value()}
-        audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value()}
+        audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value(), "peak_options": self.vst_peak_options}
+        for label, chain in [("Emisión", audio_engine.master_bus.vst_chain), ("Grabación", audio_engine.master_bus.vst_recording), *audio_engine.master_bus.vst_outputs.items()]:
+            opts = self.vst_peak_options.get(str(label), {})
+            chain.protect_peaks = bool(opts.get("protect", False))
+            chain.warn_peaks = bool(opts.get("warn", False))
+            chain.warning_db = float(opts.get("threshold", -1))
         current_routes = tuple((audio_config.output_effects[n].get('vst', False), audio_config.output_device(n) != -2) for n in audio_engine.master_bus.vst_outputs)
         keys = ("enabled", "plugins", "bridge32", "bridge64")
         if any(previous_vst.get(k) != audio_engine.vst_settings.get(k) for k in keys) or previous_routes != current_routes:
