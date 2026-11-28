@@ -46,7 +46,7 @@ class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
             self.label_forms(obj)
-            if isinstance(obj, QDialog):
+            if isinstance(obj, QDialog) and not isinstance(obj, AudioSettingsDialog):
                 self.order_dialog(obj)
         if isinstance(obj, QCheckBox) and event.type() in (QEvent.Type.Show, QEvent.Type.FocusIn):
             self.connect_checkbox(obj)
@@ -973,6 +973,8 @@ class BroadcastMasterBus:
             active = self.pisador_source
             target = self.pisador_gain if active and active.is_playing else 1.0
             self.pisador_duck += (target - self.pisador_duck) * .35
+            manual_target = audio_config.ducking_attenuation_pct / 100.0 if getattr(self, "manual_ducking", False) else 1.0
+            self.manual_duck_gain = getattr(self, "manual_duck_gain", 1.0) + (manual_target - getattr(self, "manual_duck_gain", 1.0)) * .35
             def mix_sources(blocks, routes=None, preview=False):
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
                 for sid, block in blocks.items():
@@ -980,6 +982,8 @@ class BroadcastMasterBus:
                         continue
                     if routes is None or routes.get(sid, True):
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
+                        if sid == "relay":
+                            gain *= self.manual_duck_gain
                         mix += block * gain
                 return mix
             mix = mix_sources(wet)
@@ -2509,45 +2513,43 @@ class RadioScheduler(QDialog):
 # 12. DIÁLOGO GENERAL DE CONFIGURACIÓN
 # -------------------------------------------------------------
 class AudioSettingsDialog(QDialog):
-    def focusNextPrevChild(self, forward):
-        # Recorrer únicamente la página activa de cada nivel, en orden visual.
+    def _active_focus_controls(self):
         controls = []
         def add(widget):
+            if widget.isVisible() and widget.isEnabled() and widget.focusPolicy() & Qt.TabFocus and widget not in controls:
+                controls.append(widget)
+        def visit(widget):
             if widget is None or not widget.isVisible() or not widget.isEnabled():
                 return
-            if widget.focusPolicy() & Qt.TabFocus and widget not in controls:
-                controls.append(widget)
+            if isinstance(widget, QTabWidget):
+                add(widget.tabBar())
+                visit(widget.currentWidget())
+            elif isinstance(widget, QScrollArea):
+                visit(widget.widget())
+            elif isinstance(widget, QDialogButtonBox):
+                for button in widget.buttons():
+                    add(button)
+            elif isinstance(widget, (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit, QSlider, QCheckBox, QPushButton, QListWidget, QTextEdit, QPlainTextEdit)):
+                add(widget)
+            elif widget.layout() is not None:
+                walk(widget.layout())
+            else:
+                add(widget)
         def walk(layout):
-            if layout is None:
-                return
             for index in range(layout.count()):
                 item = layout.itemAt(index)
-                widget = item.widget()
-                if widget is None:
+                if item.widget() is not None:
+                    visit(item.widget())
+                elif item.layout() is not None:
                     walk(item.layout())
-                elif not widget.isVisible() or not widget.isEnabled():
-                    continue
-                elif isinstance(widget, QTabWidget):
-                    add(widget.tabBar())
-                    page = widget.currentWidget()
-                    if page is not None:
-                        walk(page.layout())
-                elif isinstance(widget, QScrollArea):
-                    if widget.widget() is not None:
-                        walk(widget.widget().layout())
-                elif isinstance(widget, QDialogButtonBox):
-                    for button in widget.buttons():
-                        add(button)
-                elif isinstance(widget, (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit, QSlider, QCheckBox, QPushButton, QListWidget, QTextEdit, QPlainTextEdit)):
-                    add(widget)
-                elif widget.layout() is not None:
-                    walk(widget.layout())
-                else:
-                    add(widget)
         walk(self.layout())
+        return controls
+
+    def focusNextPrevChild(self, forward):
+        controls = self._active_focus_controls()
         if not controls:
             return super().focusNextPrevChild(forward)
-        focused = self.focusWidget()
+        focused = QApplication.focusWidget()
         current = next((i for i, widget in enumerate(controls)
                         if focused is not None and (widget is focused or widget.isAncestorOf(focused))), None)
         index = (current + (1 if forward else -1)) % len(controls) if current is not None else (0 if forward else len(controls)-1)
@@ -3396,6 +3398,7 @@ class AudioSettingsDialog(QDialog):
             tabs.setTabPosition(QTabWidget.TabPosition.North)
             tabs.setProperty("srbNestedTabNavigation", True)
             tabs.tabBar().setFocusPolicy(Qt.StrongFocus)
+            tabs.tabBar().setAccessibleName(tabs.accessibleName() or "Pestañas de configuración")
             tabs.setUsesScrollButtons(False)
             tabs.tabBar().setElideMode(Qt.ElideRight)
         dialog_layout.addWidget(self.tabs)
@@ -4545,6 +4548,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _toggle_manual_ducking(self):
         self.audio_engine.manual_ducking = not self.audio_engine.is_ducking_needed()
+        self.audio_engine.master_bus.manual_ducking = self.audio_engine.manual_ducking
         accessibility.speak_player('Atenuador activado' if self.audio_engine.manual_ducking else 'Atenuador desactivado', interrupt=True)
 
     def _toggle_mic(self, mic_num):
