@@ -17,6 +17,13 @@ class LocalRecorder:
         self._soundfile = None
         self._lock = threading.Lock()
         self._frames_written = 0
+        self._batch = np.empty((8192, 2), dtype=np.float32)
+        self._batch_frames = 0
+
+    def _flush_batch(self):
+        if self._soundfile is not None and self._batch_frames:
+            self._soundfile.write(self._batch[:self._batch_frames])
+            self._batch_frames = 0
 
     def start_recording(self, rec_format=None, rec_bitrate=None):
         self.stop_recording()
@@ -64,6 +71,7 @@ class LocalRecorder:
 
             self.is_recording = True
             self._frames_written = 0
+            self._batch_frames = 0
             info = f"{self.format} (bitrate automático)" if self.format == "MP3" else "WAV (PCM 16-bit)"
             return True, self.current_file, info
         except Exception as e:
@@ -84,7 +92,14 @@ class LocalRecorder:
 
             with self._lock:
                 if self._soundfile is not None:
-                    self._soundfile.write(data)
+                    pos = 0
+                    while pos < len(data):
+                        n = min(len(data) - pos, len(self._batch) - self._batch_frames)
+                        self._batch[self._batch_frames:self._batch_frames + n] = data[pos:pos + n]
+                        self._batch_frames += n
+                        pos += n
+                        if self._batch_frames == len(self._batch):
+                            self._flush_batch()
                     self._frames_written += len(data)
 
             if self.split_enabled and self._frames_written >= (self.split_interval_minutes * 60 * self.sample_rate):
@@ -99,6 +114,7 @@ class LocalRecorder:
         with self._lock:
             if self._soundfile is not None:
                 try:
+                    self._flush_batch()
                     self._soundfile.flush()
                     self._soundfile.close()
                 except Exception:
