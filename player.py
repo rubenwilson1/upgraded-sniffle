@@ -460,14 +460,15 @@ class AudioPlayerDeck:
 
                     fade_in, fade_out, overlap = self.fade_parameters
                     effective_overlap = min(max(0.0, overlap), len(data) / samplerate / 2)
-                    indices = np.arange(pos, pos + len(chunk), dtype=np.float32)
-                    envelope = np.ones(len(chunk), dtype=np.float32)
-                    if fade_in > 0:
-                        envelope = np.minimum(envelope, indices / (fade_in * samplerate))
-                    if fade_out > 0:
-                        envelope = np.minimum(envelope, (len(data) - 1 - indices) / (fade_out * samplerate))
-                    chunk *= np.clip(envelope, 0, 1)[:, None]
-                    flat = chunk.copy()
+                    if (fade_in > 0 and pos < fade_in * samplerate) or (fade_out > 0 and pos + len(chunk) >= len(data) - fade_out * samplerate):
+                        indices = np.arange(pos, pos + len(chunk), dtype=np.float32)
+                        envelope = np.ones(len(chunk), dtype=np.float32)
+                        if fade_in > 0:
+                            envelope = np.minimum(envelope, indices / (fade_in * samplerate))
+                        if fade_out > 0:
+                            envelope = np.minimum(envelope, (len(data) - 1 - indices) / (fade_out * samplerate))
+                        chunk *= np.clip(envelope, 0, 1)[:, None]
+                    flat = chunk.copy() if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False) else chunk
                     if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False):
                         try:
                             chunk = engine.dsp.process_master(chunk, sample_rate=samplerate)
