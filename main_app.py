@@ -4561,8 +4561,8 @@ class RadioAutomationMainWindow(QMainWindow):
             item = self.list_tracks.item(idx)
             raw_path = self.list_tracks.get_item_path(item)
             playing = idx == self._playing_row and self.audio_engine.player_principal.is_playing
-            preload = None if playing else self._preload_playlist_item(item, raw_path) if offset <= 1 or idx == self.list_tracks.currentRow() else None
-            display_path = self.audio_engine.player_principal.current_track if playing and is_random_track_entry(raw_path) else (preload or raw_path)
+            preload = self._preload_playlist_item(item, raw_path) if offset <= 1 or idx == self.list_tracks.currentRow() else None
+            display_path = preload or raw_path
             clean_name = format_track_display(display_path)
             is_rand = is_random_track_entry(raw_path)
             if raw_path.startswith("[ALEATORIA]"):
@@ -4760,6 +4760,15 @@ class RadioAutomationMainWindow(QMainWindow):
             manager.rot_indices.clear()
             manager.rot_indices.update(indices)
         if path and not error and (os.path.isfile(path) or virtual_spec(path) is not None):
+            if raw.startswith(RANDOM_PREFIX) or os.path.isdir(raw):
+                folder = raw[len(RANDOM_PREFIX):].split("?", 1)[0].strip() if raw.startswith(RANDOM_PREFIX) else raw
+                previous = getattr(self, "_last_random_by_folder", {}).get(os.path.normcase(os.path.abspath(folder)))
+                for _ in range(12):
+                    if path != previous:
+                        break
+                    alternative = pick_random_audio_from_folder(folder)
+                    if alternative:
+                        path = alternative
             item.setData(Qt.UserRole + 1, [raw, path])
             return path
         return None
@@ -5021,7 +5030,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
 
         cached = selected.data(Qt.UserRole + 1) if selected else None
-        if cached and cached[0] == raw_entry and os.path.isfile(cached[1]) and not (raw_entry.startswith(RANDOM_PREFIX) or os.path.isdir(raw_entry)):
+        used_preload = bool(cached and cached[0] == raw_entry and os.path.isfile(cached[1]))
+        if used_preload:
             track_text, is_random, err_msg = cached[1], True, ""
             selected.setData(Qt.UserRole + 1, None)
             if raw_entry.lower().endswith(".rot"):
@@ -5033,7 +5043,7 @@ class RadioAutomationMainWindow(QMainWindow):
             key = os.path.normcase(os.path.abspath(folder))
             history = getattr(self, "_last_random_by_folder", {})
             previous = history.get(key)
-            if previous == track_text:
+            if not used_preload and previous == track_text:
                 for _ in range(12):
                     alternative = pick_random_audio_from_folder(folder)
                     if alternative and alternative != previous:
@@ -5097,7 +5107,8 @@ class RadioAutomationMainWindow(QMainWindow):
             next_path = queue[0]
         elif self.list_tracks.count() > 1:
             next_item = self.list_tracks.item((curr_row + 1) % self.list_tracks.count())
-            next_path = self.list_tracks.get_item_path(next_item)
+            next_raw = self.list_tracks.get_item_path(next_item)
+            next_path = self._preload_playlist_item(next_item, next_raw) or next_raw
         else:
             next_path = None
         if next_path and not next_path.lower().endswith('.rot'):
