@@ -5218,10 +5218,10 @@ class RadioAutomationMainWindow(QMainWindow):
                             line = "//" + uri.netloc + line
                     if not (line.startswith("[") or line.startswith(RANDOM_PREFIX) or "://" in line):
                         line = os.path.expanduser(os.path.expandvars(line))
-                        if not os.path.isabs(line):
-                            line = os.path.normpath(os.path.join(os.path.dirname(path), line))
-                        if not os.path.exists(line) and os.sep == "/":
+                        if os.sep == "/":
                             line = line.replace("\\", "/")
+                        if not os.path.isabs(line):
+                            line = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), line))
                     entries.append(line)
                 result.extend(self._expand_m3u_files(entries,active|{key}))
             except (OSError, UnicodeError) as exc:
@@ -7164,21 +7164,10 @@ class RadioAutomationMainWindow(QMainWindow):
             QMessageBox.warning(self, "Abrir lista", "Selecciona un archivo .m3u.")
             return
         try:
-            with open(path, "rb") as f:
-                raw = f.read()
-            try:
-                content = raw.decode("utf-8-sig")
-            except UnicodeDecodeError:
-                content = raw.decode("cp1252")
-            entries = []
-            for line in content.splitlines():
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if line.startswith("[") or line.startswith(RANDOM_PREFIX) or "://" in line or os.path.isabs(line):
-                    entries.append(line)
-                else:
-                    entries.append(os.path.normpath(os.path.join(os.path.dirname(path), line)))
+            entries = self._expand_m3u_files([path])
+            if not entries:
+                QMessageBox.warning(self, "Abrir lista", "Lista M3U vacía o inaccesible.")
+                return
             self._playlist_replace(entries, path, target)
         except Exception as exc:
             QMessageBox.warning(self, "Abrir lista", str(exc))
