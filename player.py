@@ -111,14 +111,15 @@ _preload_cache = None
 _preload_busy = False
 
 
-def preload_audio_file(path):
+def preload_audio_file(path, max_mb=16):
+    max_bytes = max(1, int(max_mb)) * 1024 * 1024
     global _preload_busy
     try:
-        if not os.path.isfile(path) or os.path.getsize(path) > 20 * 1024 * 1024:
+        if not os.path.isfile(path) or os.path.getsize(path) > min(20 * 1024 * 1024, max_bytes):
             return
         key = (os.path.abspath(path), os.stat(path).st_mtime_ns, os.path.getsize(path))
         info = sf.info(path)
-        if info.frames * info.channels * 4 > 32 * 1024 * 1024:
+        if info.frames * info.channels * 4 > max_bytes:
             return
     except Exception:
         return
@@ -130,7 +131,7 @@ def preload_audio_file(path):
         global _preload_busy, _preload_cache
         try:
             data, rate = sf.read(path, dtype='float32')
-            if data.nbytes <= 32 * 1024 * 1024:
+            if data.nbytes <= max_bytes:
                 with _preload_lock:
                     _preload_cache = (key, data, rate)
         except Exception:
