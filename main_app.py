@@ -26,6 +26,14 @@ from collections import deque
 import numpy as np
 import sounddevice as sd
 
+def _shared_audio_settings(device, kind):
+    import sys
+    if sys.platform != "win32":
+        return None
+    info = sd.query_devices(device, kind)
+    host = sd.query_hostapis(info["hostapi"])["name"]
+    return sd.WasapiSettings(exclusive=False, auto_convert=True) if "WASAPI" in host.upper() else None
+
 try:
     from scipy.signal import lfilter as _scipy_lfilter
     HAS_SCIPY = True
@@ -557,6 +565,7 @@ class DTMFGenerator:
                 stream = sd.OutputStream(
                     samplerate=self.sample_rate,
                     device=target_dev,
+                    extra_settings=_shared_audio_settings(target_dev, 'output'),
                     channels=ch_out,
                     dtype='float32',
                 )
@@ -709,7 +718,7 @@ class DTMFGeneratorDialog(QDialog):
         self.stop_tones.clear()
         def play():
             try:
-                with sd.OutputStream(device=device, samplerate=self.dtmf.sample_rate, channels=1, dtype="float32") as stream:
+                with sd.OutputStream(device=device, samplerate=self.dtmf.sample_rate, channels=1, dtype="float32", extra_settings=_shared_audio_settings(device, "output")) as stream:
                     for offset in range(0, len(audio), 1024):
                         if self.stop_tones.is_set():
                             break
@@ -1204,6 +1213,7 @@ class RealtimeHardwarePassThrough:
                 self._out_stream = None if out_dev_id == -2 else sd.OutputStream(
                     samplerate=out_sr,
                     device=target_out,
+                    extra_settings=_shared_audio_settings(target_out, 'output'),
                     channels=ch_out,
                     dtype='float32',
                     blocksize=512,
@@ -1213,6 +1223,7 @@ class RealtimeHardwarePassThrough:
                 self._in_stream = sd.InputStream(
                     samplerate=in_sr,
                     device=target_in,
+                    extra_settings=_shared_audio_settings(target_in, 'input'),
                     channels=ch_in,
                     dtype='float32',
                     blocksize=512,
@@ -6278,7 +6289,7 @@ class RadioAutomationMainWindow(QMainWindow):
                                 st[3]=""
                                 break
         try:
-            stream=sd.InputStream(device=None if cfg["device"]<0 else cfg["device"],samplerate=sr,blocksize=n,channels=1,dtype="float32",callback=callback)
+            stream=sd.InputStream(device=None if cfg["device"]<0 else cfg["device"],samplerate=sr,blocksize=n,channels=1,dtype="float32",callback=callback,extra_settings=_shared_audio_settings(None if cfg["device"]<0 else cfg["device"], "input"))
             self._tone_input.append(stream)
             stream.start()
         except Exception as exc:
