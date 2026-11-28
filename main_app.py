@@ -335,7 +335,7 @@ class AudioDevicesConfig:
         self.principal_volume = 100
         self.sintonias_volume = 100
         self.auxiliar_volume = 100
-        self.emision_use_dsp = True
+        self.emision_use_dsp = False
 
         self.ducking_active = True
         self.audio_buffer_ms = 500
@@ -490,104 +490,11 @@ class ChannelDSPProcessor:
         return np.ascontiguousarray(data, dtype=np.float32)
 
 
-class CustomDSPProcessor:
+class ChannelEffectsBank:
     def __init__(self, sample_rate=44100):
-        self.sample_rate = int(sample_rate)
-        self.enabled = True
-        self.mic_processors = {i: ChannelDSPProcessor(self.sample_rate) for i in range(1, 4)}
-        self.line_processors = {i: ChannelDSPProcessor(self.sample_rate) for i in range(1, 4)}
-
-        self.master_compressor_enabled = False
-        self.master_agc_enabled = False
-        self.master_comp_ratio = 4.0
-        self.master_agc_target_db = -12.0
-        self._smooth_rms = 0.05
-        self._comp_env = 0.0
-        self._comp_coeff_key = None
-        self._comp_coeffs = (0.0, 0.0)
-
-        self.eq_enabled = True
-        self.eq_low_gain_db = 0.0
-        self.eq_mid_gain_db = 0.0
-        self.eq_high_gain_db = 0.0
-        self.output_gain_pct = 100.0
-
-        self._lp_state = None
-        self._hp_state = None
-        self._cached_sr = None
-        self._alpha_low = 0.0
-        self._alpha_high = 0.0
-        self._lock = threading.Lock()
-
-    def _update_filter_coeffs(self, sr: int):
-        if self._cached_sr == sr:
-            return
-        self._cached_sr = sr
-        dt = 1.0 / float(max(1, sr))
-        rc_low = 1.0 / (2.0 * np.pi * 220.0)
-        rc_high = 1.0 / (2.0 * np.pi * 3800.0)
-        self._alpha_low = dt / (rc_low + dt)
-        self._alpha_high = dt / (rc_high + dt)
-
-    def process_master(self, audio_data, sample_rate=None):
-        if not self.enabled or audio_data is None or len(audio_data) == 0:
-            return audio_data
-
-        sr = int(sample_rate or self.sample_rate)
-        data = ensure_stereo_float32(audio_data)
-
-        with self._lock:
-            if self.eq_enabled and data.size > 0:
-                if (abs(self.eq_low_gain_db) > 0.05 or
-                        abs(self.eq_mid_gain_db) > 0.05 or
-                        abs(self.eq_high_gain_db) > 0.05):
-                    self._update_filter_coeffs(sr)
-                    low_band, self._lp_state = _fast_one_pole_lowpass(data, self._alpha_low, self._lp_state)
-                    hp_lp, self._hp_state = _fast_one_pole_lowpass(data, self._alpha_high, self._hp_state)
-                    g_low = np.float32(10.0 ** (self.eq_low_gain_db / 20.0))
-                    g_mid = np.float32(10.0 ** (self.eq_mid_gain_db / 20.0))
-                    g_high = np.float32(10.0 ** (self.eq_high_gain_db / 20.0))
-
-                    # Equivalent three-band sum without materializing mid/high bands.
-                    result = data * g_high
-                    if g_low != g_mid:
-                        result += low_band * (g_low - g_mid)
-                    if g_mid != g_high:
-                        result += hp_lp * (g_mid - g_high)
-                    data = result
-
-            if self.master_compressor_enabled and data.size > 0:
-                threshold = 0.70
-                ratio = max(1.0, float(self.master_comp_ratio))
-                block_peak = max(float(np.max(data)), -float(np.min(data)))
-                coeff_key = (len(data), sr)
-                if self._comp_coeff_key != coeff_key:
-                    block_dur = len(data) / float(max(1, sr))
-                    self._comp_coeffs = (1.0 - float(np.exp(-block_dur / 0.005)),
-                                         1.0 - float(np.exp(-block_dur / 0.080)))
-                    self._comp_coeff_key = coeff_key
-                att_coeff, rel_coeff = self._comp_coeffs
-                coeff = att_coeff if block_peak > self._comp_env else rel_coeff
-                self._comp_env += (block_peak - self._comp_env) * coeff
-
-                if self._comp_env > threshold:
-                    target_env = threshold + ((self._comp_env - threshold) / ratio)
-                    comp_gain = np.float32(target_env / max(self._comp_env, 1e-9))
-                    data = data * comp_gain
-
-            if self.master_agc_enabled and data.size > 0:
-                current_rms = float(np.sqrt(np.einsum('ij,ij->', data, data) / data.size + 1e-12))
-                self._smooth_rms += (current_rms - self._smooth_rms) * 0.05
-                if self._smooth_rms > 0.005:
-                    target_linear = float(10.0 ** (self.master_agc_target_db / 20.0))
-                    gain = np.float32(np.clip(target_linear / self._smooth_rms, 0.4, 2.5))
-                    data = data * gain
-
-            out_gain = np.float32(self.output_gain_pct / 100.0)
-            if abs(out_gain - 1.0) > 1e-4:
-                data = data * out_gain
-
-        return np.ascontiguousarray(np.clip(data, -1.0, 1.0), dtype=np.float32)
+        self.enabled = False
+        self.mic_processors = {i: ChannelDSPProcessor(sample_rate) for i in range(1, 4)}
+        self.line_processors = {i: ChannelDSPProcessor(sample_rate) for i in range(1, 4)}
 
 
 # -------------------------------------------------------------
@@ -1340,7 +1247,7 @@ class MultiDeckAudioEngine:
     def __init__(self):
         self.rot_manager = RotFileManager()
         self.recorder = LocalRecorder()
-        self.dsp = CustomDSPProcessor()
+        self.dsp = ChannelEffectsBank()
         self.dtmf = DTMFGenerator()
         self.master_bus = BroadcastMasterBus(self.recorder, sample_rate=44100, block_size=1024)
         self.signal_bridge = DeckSignalBridge()
@@ -1609,16 +1516,6 @@ class ConfigManager:
                 },
             },
             "dsp": {
-                "enabled": audio_engine.dsp.enabled,
-                "eq_enabled": audio_engine.dsp.eq_enabled,
-                "eq_low_gain_db": audio_engine.dsp.eq_low_gain_db,
-                "eq_mid_gain_db": audio_engine.dsp.eq_mid_gain_db,
-                "eq_high_gain_db": audio_engine.dsp.eq_high_gain_db,
-                "output_gain_pct": audio_engine.dsp.output_gain_pct,
-                "master_compressor_enabled": audio_engine.dsp.master_compressor_enabled,
-                "master_comp_ratio": audio_engine.dsp.master_comp_ratio,
-                "master_agc_enabled": audio_engine.dsp.master_agc_enabled,
-                "master_agc_target_db": audio_engine.dsp.master_agc_target_db,
                 "mic_gates": {
                     str(i): {
                         "enabled": audio_engine.dsp.mic_processors[i].noise_gate.enabled,
@@ -1729,7 +1626,7 @@ class ConfigManager:
         audio_config.principal_volume = 100
         audio_config.sintonias_volume = 100
         audio_config.auxiliar_volume = 100
-        audio_config.emision_use_dsp = bool(audio.get("emision_use_dsp", True))
+        audio_config.emision_use_dsp = False
         audio_config.ducking_active = bool(audio.get("ducking_active", True))
         audio_config.performance_profile = audio.get("performance_profile", "balanced")
         if audio_config.performance_profile not in ("low", "balanced", "high"):
@@ -1757,16 +1654,6 @@ class ConfigManager:
             setattr(audio_config, f"line{i}_preamp_db", max(-24, min(24, int(ln.get("preamp_db", 0)))))
 
         dsp = data.get("dsp", {})
-        audio_engine.dsp.enabled = bool(dsp.get("enabled", True))
-        audio_engine.dsp.eq_enabled = bool(dsp.get("eq_enabled", True))
-        audio_engine.dsp.eq_low_gain_db = float(dsp.get("eq_low_gain_db", 0.0))
-        audio_engine.dsp.eq_mid_gain_db = float(dsp.get("eq_mid_gain_db", 0.0))
-        audio_engine.dsp.eq_high_gain_db = float(dsp.get("eq_high_gain_db", 0.0))
-        audio_engine.dsp.output_gain_pct = float(dsp.get("output_gain_pct", 100.0))
-        audio_engine.dsp.master_compressor_enabled = bool(dsp.get("master_compressor_enabled", False))
-        audio_engine.dsp.master_comp_ratio = float(dsp.get("master_comp_ratio", 4.0))
-        audio_engine.dsp.master_agc_enabled = bool(dsp.get("master_agc_enabled", False))
-        audio_engine.dsp.master_agc_target_db = float(dsp.get("master_agc_target_db", -12.0))
 
         mic_gates = dsp.get("mic_gates", {})
         mic_delays = dsp.get("mic_delays", {})
@@ -2810,8 +2697,6 @@ class AudioSettingsDialog(QDialog):
             if dev_id == curr_m_id:
                 self.combo_monitor.setCurrentIndex(self.combo_monitor.count() - 1)
 
-        self.chk_emision_dsp = QCheckBox("Aplicar Procesador DSP a la Emisión (todos los reproductores)")
-        self.chk_emision_dsp.setChecked(getattr(audio_config, 'emision_use_dsp', True))
 
         for attr, label in (("master2_device_id", "Master 2"), ("monitor2_device_id", "Monitor 2")):
             combo = QComboBox()
@@ -2850,7 +2735,6 @@ class AudioSettingsDialog(QDialog):
                 self.mute_on_mic_checks[name] = mute
                 form.addRow(mute)
             l_out.addRow(group)
-        l_out.addRow(self.chk_emision_dsp)
         refresh_devices = QPushButton("Actualizar dispositivos de audio")
         refresh_devices.clicked.connect(self._refresh_audio_devices)
         l_out.addRow(refresh_devices)
@@ -2908,71 +2792,6 @@ class AudioSettingsDialog(QDialog):
                 form.addRow(fx)
             route_tabs.addTab(group, label)
         self.tabs.addTab(routing, "Enrutamiento de salidas")
-
-        # 2. DSP Master / EQ
-        tab_dsp = QWidget()
-        l_dsp = QFormLayout(tab_dsp)
-        dsp = self.engine.dsp if self.engine else CustomDSPProcessor()
-
-        self.chk_dsp_master_enabled = QCheckBox("Activar Procesador DSP Maestro")
-        self.chk_dsp_master_enabled.setChecked(dsp.enabled)
-
-        self.chk_eq_enabled = QCheckBox("Activar Ecualizador de 3 Bandas (Graves / Medios / Agudos)")
-        self.chk_eq_enabled.setChecked(dsp.eq_enabled)
-
-        self.spin_eq_low = QDoubleSpinBox()
-        self.spin_eq_low.setRange(-12.0, 12.0)
-        self.spin_eq_low.setSingleStep(0.5)
-        self.spin_eq_low.setSuffix(" dB")
-        self.spin_eq_low.setValue(dsp.eq_low_gain_db)
-
-        self.spin_eq_mid = QDoubleSpinBox()
-        self.spin_eq_mid.setRange(-12.0, 12.0)
-        self.spin_eq_mid.setSingleStep(0.5)
-        self.spin_eq_mid.setSuffix(" dB")
-        self.spin_eq_mid.setValue(dsp.eq_mid_gain_db)
-
-        self.spin_eq_high = QDoubleSpinBox()
-        self.spin_eq_high.setRange(-12.0, 12.0)
-        self.spin_eq_high.setSingleStep(0.5)
-        self.spin_eq_high.setSuffix(" dB")
-        self.spin_eq_high.setValue(dsp.eq_high_gain_db)
-
-        self.chk_comp_enabled = QCheckBox("Activar Compresor / Limitador Maestro")
-        self.chk_comp_enabled.setChecked(dsp.master_compressor_enabled)
-
-        self.spin_comp_ratio = QDoubleSpinBox()
-        self.spin_comp_ratio.setRange(1.0, 20.0)
-        self.spin_comp_ratio.setSingleStep(0.5)
-        self.spin_comp_ratio.setSuffix(":1")
-        self.spin_comp_ratio.setValue(dsp.master_comp_ratio)
-
-        self.chk_agc_enabled = QCheckBox("Activar Control Automático de Ganancia (AGC)")
-        self.chk_agc_enabled.setChecked(dsp.master_agc_enabled)
-
-        self.spin_agc_target = QDoubleSpinBox()
-        self.spin_agc_target.setRange(-24.0, -3.0)
-        self.spin_agc_target.setSingleStep(0.5)
-        self.spin_agc_target.setSuffix(" dBFS")
-        self.spin_agc_target.setValue(dsp.master_agc_target_db)
-
-        self.spin_out_gain = QDoubleSpinBox()
-        self.spin_out_gain.setRange(10.0, 200.0)
-        self.spin_out_gain.setSingleStep(5.0)
-        self.spin_out_gain.setSuffix(" %")
-        self.spin_out_gain.setValue(dsp.output_gain_pct)
-
-        l_dsp.addRow(self.chk_dsp_master_enabled)
-        l_dsp.addRow(self.chk_eq_enabled)
-        l_dsp.addRow("Graves (< 220 Hz):", self.spin_eq_low)
-        l_dsp.addRow("Medios (220 Hz - 3.8 kHz):", self.spin_eq_mid)
-        l_dsp.addRow("Agudos (> 3.8 kHz):", self.spin_eq_high)
-        l_dsp.addRow(self.chk_comp_enabled)
-        l_dsp.addRow("Ratio de Compresión:", self.spin_comp_ratio)
-        l_dsp.addRow(self.chk_agc_enabled)
-        l_dsp.addRow("Nivel objetivo AGC:", self.spin_agc_target)
-        l_dsp.addRow("Ganancia de salida Master:", self.spin_out_gain)
-        self.tabs.addTab(tab_dsp, "DSP Master / EQ")
 
         # 3. Micrófonos
         tab_mics = QWidget()
@@ -3887,19 +3706,8 @@ class AudioSettingsDialog(QDialog):
         audio_config.principal_volume = 100
         audio_config.sintonias_volume = 100
         audio_config.auxiliar_volume = 100
-        audio_config.emision_use_dsp = self.chk_emision_dsp.isChecked()
 
         new_principal_dev = -2
-        audio_engine.dsp.enabled = self.chk_dsp_master_enabled.isChecked()
-        audio_engine.dsp.eq_enabled = self.chk_eq_enabled.isChecked()
-        audio_engine.dsp.eq_low_gain_db = self.spin_eq_low.value()
-        audio_engine.dsp.eq_mid_gain_db = self.spin_eq_mid.value()
-        audio_engine.dsp.eq_high_gain_db = self.spin_eq_high.value()
-        audio_engine.dsp.master_compressor_enabled = self.chk_comp_enabled.isChecked()
-        audio_engine.dsp.master_comp_ratio = self.spin_comp_ratio.value()
-        audio_engine.dsp.master_agc_enabled = self.chk_agc_enabled.isChecked()
-        audio_engine.dsp.master_agc_target_db = self.spin_agc_target.value()
-        audio_engine.dsp.output_gain_pct = self.spin_out_gain.value()
 
         audio_config.ducking_active = self.chk_ducking.isChecked()
         audio_config.performance_profile = self.combo_performance_profile.currentData()
