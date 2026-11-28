@@ -104,8 +104,53 @@ def format_duration(seconds: float) -> str:
     return f"{mins:02d}:{secs:02d}"
 
 
+_preload_lock = threading.Lock()
+_preload_cache = None
+_preload_busy = False
+
+
+def preload_audio_file(path):
+    global _preload_busy
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > 20 * 1024 * 1024:
+            return
+        key = (os.path.abspath(path), os.stat(path).st_mtime_ns, os.path.getsize(path))
+        info = sf.info(path)
+        if info.frames * info.channels * 4 > 32 * 1024 * 1024:
+            return
+    except Exception:
+        return
+    with _preload_lock:
+        if _preload_busy or (_preload_cache and _preload_cache[0] == key):
+            return
+        _preload_busy = True
+    def worker():
+        global _preload_busy, _preload_cache
+        try:
+            data, rate = sf.read(path, dtype='float32')
+            if data.nbytes <= 32 * 1024 * 1024:
+                with _preload_lock:
+                    _preload_cache = (key, data, rate)
+        except Exception:
+            pass
+        finally:
+            with _preload_lock:
+                _preload_busy = False
+    threading.Thread(target=worker, daemon=True).start()
+
+
 def read_audio_file(file_path):
-    """Use libsndfile first, then optional LAME HIP for local MP3 files."""
+    """Use cached audio, libsndfile, then optional LAME HIP."""
+    global _preload_cache
+    try:
+        key = (os.path.abspath(file_path), os.stat(file_path).st_mtime_ns, os.path.getsize(file_path))
+        with _preload_lock:
+            if _preload_cache and _preload_cache[0] == key:
+                _, data, rate = _preload_cache
+                _preload_cache = None
+                return data, rate
+    except OSError:
+        pass
     try:
         return sf.read(file_path, dtype='float32')
     except Exception as original:
