@@ -4993,13 +4993,19 @@ class RadioAutomationMainWindow(QMainWindow):
         self._secondary_playing_rows.pop(number,None)
         return False
 
+    def _secondary_track_label(self, path):
+        name = format_track_display(path)
+        duration = format_duration(self._get_cached_duration(path, sync=True))
+        track_type = self.audio_engine.track_type(path)
+        return f"{name} | {duration} | Tipo de pista: {track_type}"
+
     def _load_sintonias_file(self, checked=False, *, append=False):
         files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.m3u)")
         if files:
             self._sintonias_m3u = any(f.lower().endswith(".m3u") for f in files) or (append and getattr(self, "_sintonias_m3u", False))
         files = self._expand_m3u_files(files)
         if files:
-            entries = [(f, format_track_display(f) + " | " + format_duration(self._get_cached_duration(f, sync=True))) for f in files]
+            entries = [(f, self._secondary_track_label(f)) for f in files]
             if append:
                 widget = self.deck_sintonias_list
                 previous_count = widget.count()
@@ -5088,7 +5094,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         w = self.deck_auxiliar_list
         entries = [(w.item(i).data(Qt.UserRole), w.item(i).text()) for i in range(w.count())]
-        entries.extend((path, format_track_display(path)) for path in files)
+        entries.extend((path, self._secondary_track_label(path)) for path in files)
         w.set_tracks(entries)
         w.setFocus()
 
