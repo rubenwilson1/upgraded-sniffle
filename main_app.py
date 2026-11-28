@@ -50,7 +50,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QTimer, Qt, QTime, QObject, Signal, QEvent, QRect, QSize
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter
-from PySide6.QtWidgets import QStyleOptionButton
+from PySide6.QtWidgets import QStyleOptionButton, QProgressBar
 
 class EventClipboardVisualButtons(QWidget):
     """Mouse-only painted controls; keyboard commands remain separate QShortcuts."""
@@ -3673,11 +3673,24 @@ class AudioSettingsDialog(QDialog):
             readings.append(field)
         def db(value):
             return f"{20 * np.log10(value):.1f} dBFS" if value > 0 else "Silencio"
+        meters = []
+        for label in ("Medidor visual de entrada", "Medidor visual de salida"):
+            meter = QProgressBar()
+            meter.setRange(-60, 0)
+            meter.setValue(-60)
+            meter.setTextVisible(False)
+            meter.setAccessibleName(label)
+            meter.setFocusPolicy(Qt.NoFocus)
+            levels.addRow(label, meter)
+            meters.append(meter)
         def update_levels():
             chain = chains[source.currentIndex()][1]
             a, b, maximum, clips = chain.peak_levels
             active = bus.vst_enabled and chain.has_active() and time.monotonic() - chain.peak_time < 1.0
             values = [db(a), db(b), db(maximum), str(clips)] if active else ["Sin señal activa", "Sin señal activa", db(maximum), str(clips)]
+            for meter, peak in zip(meters, (a, b)):
+                value = max(-60, min(0, int(20 * np.log10(peak)))) if active and np.isfinite(peak) and peak > 0 else -60
+                meter.setValue(value)
             for field, value in zip(readings, values):
                 if field.text() != value:
                     field.setText(value)
@@ -5684,7 +5697,25 @@ class RadioAutomationMainWindow(QMainWindow):
         duration = (f"{minutes} minutos y " if minutes else "") + f"{seconds} segundos"
         accessibility.speak_player(f"Próximo evento: {names}, en {duration}", interrupt=False)
 
+    def _check_vst_peak_warnings(self):
+        bus = self.audio_engine.master_bus
+        if not bus.vst_enabled:
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_last_vst_peak_notice", -100.0) < 10:
+            return
+        notices = []
+        for label, chain in [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), *bus.vst_outputs.items()]:
+            if chain.warn_peaks and chain.last_warning_time > 0 and now - chain.last_warning_time < 1.5 and chain.has_active():
+                peak = chain.last_warning_peak
+                if peak > 0:
+                    notices.append(f"{label}: {20 * np.log10(peak):.1f} dBFS")
+        if notices:
+            self._last_vst_peak_notice = now
+            accessibility.speak_player("Aviso de pico VST. " + "; ".join(notices), interrupt=False)
+
     def _on_clock_tick(self):
+        self._check_vst_peak_warnings()
         self._check_event_recording()
         self._check_pending_expiry()
         self._check_event_lock()
