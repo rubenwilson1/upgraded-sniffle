@@ -2184,6 +2184,13 @@ class RadioScheduler(QDialog):
         relay_url = QLineEdit(txt_file.text())
         relay_url.setAccessibleName("URL de retransmisión")
         relay_form.addRow("URL de retransmisión:", relay_url)
+        latency = QComboBox()
+        for label, ms in (("Baja latencia (300 ms)", 300), ("Equilibrada (600 ms)", 600), ("Alta estabilidad (2 segundos)", 2000)):
+            latency.addItem(label, ms)
+        index = latency.findData(old.get("relay_latency_ms", 600))
+        latency.setCurrentIndex(index if index >= 0 else 1)
+        latency.setAccessibleName("Latencia de retransmisión")
+        relay_form.addRow("Latencia de retransmisión", latency)
         relay_url.textChanged.connect(lambda value: txt_file.setText(value) if combo_action.currentText() == "Iniciar retransmisión" else None)
         relay_done = QPushButton("Aceptar configuración de retransmisión")
         relay_done.clicked.connect(relay_dialog.accept)
@@ -2468,6 +2475,7 @@ class RadioScheduler(QDialog):
                 event["rot_position"] = rot_position.value() if rot_mode.currentText() == "En orden" else 0
                 event["rot_mode"] = rot_mode.currentText()
             if act == "Iniciar retransmisión":
+                event["relay_latency_ms"] = latency.currentData()
                 event["silence_enabled"] = silence_enabled.isChecked()
                 event.update({key: field.value() for key, field in silence_fields.items()})
                 event["tone_action"] = tone_action.currentText()
@@ -5878,6 +5886,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     if ev.get("dtmf_enabled", False) and ev.get("tone_type", "DTMF") == "DTMF" and (not code or any(c not in "0123456789ABCD*#" for c in code)):
                         raise ValueError("Secuencia DTMF inválida")
                     mf = ev.get("tone_type") == "MF"
+                    self.relay.latency_ms = ev.get("relay_latency_ms", 600)
                     self.relay.silence_enabled = ev.get("silence_enabled", False)
                     self.relay.silence_threshold = max(-80, min(-10, int(ev.get("silence_threshold", -45))))
                     self.relay.silence_seconds = max(1, min(300, int(ev.get("silence_seconds", 5))))
@@ -6446,6 +6455,13 @@ class RadioAutomationMainWindow(QMainWindow):
         url = QLineEdit(getattr(self, "_relay_url", ""))
         url.setAccessibleName("URL de retransmisión")
         layout.addRow("URL de retransmisión", url)
+        latency = QComboBox()
+        for label, ms in (("Baja latencia (300 ms)", 300), ("Equilibrada (600 ms)", 600), ("Alta estabilidad (2 segundos)", 2000)):
+            latency.addItem(label, ms)
+        index = latency.findData(getattr(self, "_manual_relay_latency_ms", 600))
+        latency.setCurrentIndex(index if index >= 0 else 1)
+        latency.setAccessibleName("Latencia de retransmisión")
+        layout.addRow("Latencia de retransmisión", latency)
         silence_enabled = QCheckBox("Activar detector de silencio en retransmisión")
         silence_enabled.setChecked(getattr(self, "_manual_relay_silence_enabled", False))
         layout.addRow(silence_enabled)
@@ -6477,11 +6493,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             if not (self.relay.thread and self.relay.thread.is_alive()):
                 self.relay.connection_detector = None
+                self.relay.latency_ms = latency.currentData()
                 self.relay.silence_enabled = silence_enabled.isChecked()
                 self.relay.silence_threshold = threshold.value()
                 self.relay.silence_seconds = seconds.value()
             if self.relay.start_stream(value, -2):
                 self._relay_url = value
+                self._manual_relay_latency_ms = latency.currentData()
                 self._manual_relay_silence_enabled = silence_enabled.isChecked()
                 self._manual_relay_silence_threshold = threshold.value()
                 self._manual_relay_silence_seconds = seconds.value()
