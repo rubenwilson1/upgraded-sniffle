@@ -4903,7 +4903,7 @@ class RadioAutomationMainWindow(QMainWindow):
         else:
             next_path = None
         if next_path and not next_path.lower().endswith('.rot'):
-            threading.Thread(target=preload_audio_file, args=(next_path,), daemon=True).start()
+            preload_audio_file(next_path, {"low": 8, "balanced": 16, "high": 32}[audio_config.performance_profile])
         if e.track_type(track_text) == "Música":
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
         if os.path.basename(track_text).startswith("SILENCIO_ZERO_"):
