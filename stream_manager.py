@@ -4,6 +4,7 @@ import threading
 import time
 import queue
 import logging
+from player import find_ffmpeg
 import numpy as np
 import sounddevice as sd
 
@@ -25,6 +26,7 @@ class PersistentURLStreamManager:
         self.silence_enabled = False
         self.silence_threshold = -45
         self.silence_seconds = 5
+        self.latency_ms = 600
 
     def start_stream(self, url, device):
         if self.thread and self.thread.is_alive():
@@ -47,6 +49,8 @@ class PersistentURLStreamManager:
                 pass
 
     def _run(self, url, device):
+        latency_ms = self.latency_ms if self.latency_ms in (300, 600, 2000) else 600
+        block_bytes = 4410 * 8
         waiting = self.connection_detector is not None
         deadline = time.monotonic() + self.connection_timeout
         if waiting:
@@ -57,7 +61,7 @@ class PersistentURLStreamManager:
             self.state_callback("backup")
             proc = None
             try:
-                proc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
                 def read_metadata(p=proc):
                     for raw in iter(p.stderr.readline, b""):
@@ -72,11 +76,11 @@ class PersistentURLStreamManager:
                     self.detector.reset()
                 if waiting and self.connection_detector:
                     self.connection_detector.reset()
-                blocks = queue.Queue(maxsize=30)
+                blocks = queue.Queue(maxsize=max(20, latency_ms // 100 + 5))
                 def reader(p=proc, q=blocks):
                     while not self.stop_event.is_set():
-                        data = p.stdout.read(35280)
-                        if len(data) != 35280:
+                        data = p.stdout.read(block_bytes)
+                        if len(data) != block_bytes:
                             break
                         while not self.stop_event.is_set() and p.poll() is None:
                             try:
@@ -86,7 +90,7 @@ class PersistentURLStreamManager:
                                 pass
                 threading.Thread(target=reader, daemon=True).start()
                 initial = []
-                for _ in range(20):
+                for _ in range(latency_ms // 100):
                     if self.stop_event.is_set():
                         break
                     initial.append(blocks.get(timeout=5))
@@ -172,5 +176,5 @@ class PersistentURLStreamManager:
                     except Exception:
                         pass
                 self.process = None
-            self.stop_event.wait(3)
+            self.stop_event.wait(1)
         self.state_callback("stopped")
