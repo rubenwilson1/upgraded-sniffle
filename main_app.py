@@ -4699,7 +4699,7 @@ class RadioAutomationMainWindow(QMainWindow):
         row = (self._playing_row + 1) % self.list_tracks.count()
         queue = getattr(self, "_priority_queue", [])
         raw = queue[0] if queue else self.list_tracks.get_item_path(self.list_tracks.item(row))
-        if not raw or (raw.startswith("[") and not raw.startswith(RANDOM_PREFIX)) or os.path.basename(raw).startswith("SILENCIO_ZERO_"):
+        if not raw or (raw.startswith("[") and not raw.startswith(RANDOM_PREFIX) and raw != "[LOCUCIÓN HORARIA]") or os.path.basename(raw).startswith("SILENCIO_ZERO_"):
             return
         self._crossfading = True
         try:
@@ -5394,7 +5394,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _time_fade_args(self):
         f = self.audio_engine.time_fades
-        return {"fade_in": f["in"] if f["enabled"] else 0, "fade_out": f["out"] if f["enabled"] else 0, "overlap": f["overlap"] if f["enabled"] else 0}
+        return {"fade_in": f["in"] if f["enabled"] else 0, "fade_out": f["out"] if f["enabled"] else 0, "overlap": f["overlap"] if f["enabled"] else 0, "trim_silence": self.audio_engine.fade_settings.get("trim_silence", False), "silence_db": self.audio_engine.fade_settings.get("silence_db", -50.0)}
 
     def _time_announcement_filename(self, now):
         hour = now.hour
@@ -5429,6 +5429,15 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._playing_duration_sec = 0.0
 
             dur_sec = self._get_cached_duration(filepath, sync=True)
+            self._current_track_fades = dict(self.audio_engine.time_fades)
+            if from_playlist:
+                self._playing_duration_sec = dur_sec
+                if self._crossfading:
+                    e = self.audio_engine
+                    e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
+                else:
+                    self.audio_engine.stop_principal()
+            self._time_fade_token = None
             if not hidden:
                 self._set_deck_status(1, filename, "En emisión", dur_sec, play_time_str, False)
             self.audio_engine.player_principal.play_track(
@@ -5437,6 +5446,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 send_to_broadcast=True, config=audio_config,
                 **self._time_fade_args(),
             )
+            deck = self.audio_engine.player_principal
+            self._time_fade_token = (deck, deck._play_token)
             if hidden:
                 self._mark_hidden_event()
             return True
@@ -7262,7 +7273,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._configure_update_timer()
             deck = self.audio_engine.player_principal
             if deck.is_playing and not self._hidden_event_active() and not self.relay_live:
-                fades = self.audio_engine.fades_for(deck.current_track)
+                is_time = getattr(self, "_time_fade_token", None) == (deck, deck._play_token)
+                fades = self.audio_engine.time_fades if is_time else self.audio_engine.fades_for(deck.current_track)
                 self._current_track_fades = dict(fades)
                 deck.fade_parameters = tuple(float(fades[k]) if fades["enabled"] else 0.0 for k in ("in", "out", "overlap"))
 
