@@ -39,7 +39,7 @@ except ImportError:
 
 
 RANDOM_PREFIX = "[ALEATORIA]"
-AUDIO_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a")
+AUDIO_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".alac", ".aiff", ".aif", ".wma", ".opus")
 
 
 def resample_stereo(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
@@ -196,6 +196,21 @@ def preload_audio_file(path, max_mb=16):
     threading.Thread(target=worker, daemon=True).start()
 
 
+def find_ffmpeg():
+    roots = (getattr(sys, "_MEIPASS", ""), os.path.dirname(os.path.abspath(__file__)),
+             os.path.dirname(sys.executable),
+             os.path.join(os.path.dirname(sys.executable), "..", "Frameworks"),
+             os.path.join(os.path.dirname(sys.executable), "..", "Resources"))
+    for root in roots:
+        if root:
+            for name in ("ffmpeg", "ffmpeg.exe"):
+                for folder in (root, os.path.join(root, "bin")):
+                    candidate = os.path.abspath(os.path.join(folder, name))
+                    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                        return candidate
+    return shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
+
+
 def read_audio_file(file_path):
     """Use cached audio, libsndfile, then optional LAME HIP."""
     global _preload_cache
@@ -220,7 +235,7 @@ def read_audio_file(file_path):
             except Exception as fallback:
                 errors.append(str(fallback))
         try:
-            exe = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
+            exe = find_ffmpeg()
             if not exe:
                 raise RuntimeError("FFmpeg no disponible")
             result = subprocess.run([exe, "-nostdin", "-v", "error", "-i", file_path,
