@@ -393,19 +393,23 @@ class Encoder:
             proc = self._ffmpeg_proc
             self._ffmpeg_proc = None
             if proc is not None:
-                try:
-                    if proc.stdin:
-                        proc.stdin.close()
-                except Exception:
-                    pass
+                # Stop the child before closing buffered pipes: a feeder may be blocked writing.
                 try:
                     proc.terminate()
                     proc.wait(timeout=1.0)
                 except Exception:
                     try:
                         proc.kill()
+                        proc.wait(timeout=2.0)
                     except Exception:
                         pass
+                if proc.poll() is not None:
+                    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                        if pipe is not None:
+                            try:
+                                pipe.close()
+                            except Exception:
+                                pass
 
             cur = threading.current_thread()
             if self._feeder_thread is not None and self._feeder_thread is not cur:
