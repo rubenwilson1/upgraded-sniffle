@@ -5266,8 +5266,9 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _advance_secondary_playlist(self, number):
         row = getattr(self, "_secondary_playing_rows", {}).get(number, -1)
-        if row < 0:
+        if row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
             return False
+        getattr(self, "_secondary_replaced_playing", set()).discard(number)
         widget = self.deck_sintonias_list if number == 2 else self.deck_auxiliar_list
         for next_row in range(row+1,widget.count()):
             path=widget.item(next_row).data(Qt.UserRole)
@@ -7198,11 +7199,19 @@ class RadioAutomationMainWindow(QMainWindow):
     def _playlist_replace(self, entries, path, target):
         if target is not self.deck_principal_list:
             if target is self.deck_sintonias_list:
-                self._stop_sintonias()
+                if not self.audio_engine.player_sintonias.is_playing:
+                    self._stop_sintonias()
+                self._secondary_playing_rows[2] = -1
+                if self.audio_engine.player_sintonias.is_playing:
+                    self._secondary_replaced_playing = getattr(self, "_secondary_replaced_playing", set()) | {2}
                 self.current_sintonias_file = None
                 self._sintonias_m3u = bool(path)
             else:
-                self._stop_auxiliar()
+                if not self.audio_engine.player_auxiliar.is_playing:
+                    self._stop_auxiliar()
+                self._secondary_playing_rows[3] = -1
+                if self.audio_engine.player_auxiliar.is_playing:
+                    self._secondary_replaced_playing = getattr(self, "_secondary_replaced_playing", set()) | {3}
                 self._auxiliar_m3u = bool(path)
             target.set_tracks([(entry, self._secondary_track_label(entry)) for entry in entries])
             target._saved_entries = tuple(entries)
@@ -7210,10 +7219,10 @@ class RadioAutomationMainWindow(QMainWindow):
             target.setFocus()
             accessibility.speak_player(f"{target.deck_title}, {len(entries)} pistas", interrupt=True)
             return
-        self.audio_engine.stop_principal()
         self._playing_row = -1
-        self._playing_start_dt = None
-        self._playing_duration_sec = 0.0
+        if not self.audio_engine.player_principal.is_playing:
+            self._playing_start_dt = None
+            self._playing_duration_sec = 0.0
         self._priority_queue = []
         self.list_tracks.clear()
         for entry in entries:
