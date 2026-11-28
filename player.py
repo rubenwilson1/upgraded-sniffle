@@ -454,24 +454,36 @@ class AudioPlayerDeck:
                         if trim_silence:
                             window = max(1, int(samplerate * .01))
                             threshold = 10.0 ** (float(silence_db) / 20.0)
-                            def audible_at(frame):
-                                candidate.seek(frame)
-                                block = candidate.read(window, dtype="float32", always_2d=True)
-                                return len(block) and np.max(np.abs(block[:, :2])) >= threshold
-                            first = 0
-                            while first < last_frame and not audible_at(first):
+                            # Scan groups of 10 ms windows with one read per group.
+                            def scan_windows(reverse=False):
+                                count = (last_frame + window - 1) // window
+                                cursor = count if reverse else 0
+                                while (cursor > 0 if reverse else cursor < count):
+                                    if my_token != self._play_token or self.stop_requested.is_set():
+                                        return None
+                                    lo = max(0, cursor - 64) if reverse else cursor
+                                    hi = cursor if reverse else min(count, cursor + 64)
+                                    candidate.seek(lo * window)
+                                    block = candidate.read((hi - lo) * window, dtype="float32", always_2d=True)[:, :2]
+                                    if not len(block):
+                                        return None
+                                    peaks = np.max(np.abs(block), axis=1)
+                                    hits = np.flatnonzero(np.maximum.reduceat(peaks, np.arange(0, len(peaks), window)) >= threshold)
+                                    if len(hits):
+                                        return (lo + int(hits[-1] if reverse else hits[0])) * window
+                                    cursor = lo if reverse else hi
+                                return None
+                            first = scan_windows()
+                            if my_token != self._play_token or self.stop_requested.is_set():
+                                return
+                            if first is not None:
+                                last = scan_windows(True)
                                 if my_token != self._play_token or self.stop_requested.is_set():
                                     return
-                                first += window
-                            if first < last_frame:
-                                last = ((last_frame - 1) // window) * window
-                                while last > first and not audible_at(last):
-                                    if my_token != self._play_token or self.stop_requested.is_set():
-                                        return
-                                    last -= window
-                                margin = int(samplerate * .03)
-                                first_frame = max(0, first - margin)
-                                last_frame = min(last_frame, last + window + margin)
+                                if last is not None:
+                                    margin = int(samplerate * .03)
+                                    first_frame = max(0, first - margin)
+                                    last_frame = min(last_frame, last + window + margin)
                         candidate.seek(first_frame)
                         total_frames = last_frame - first_frame
                         if samplerate != native_sr and total_frames:
