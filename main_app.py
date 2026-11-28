@@ -542,14 +542,17 @@ class CustomDSPProcessor:
                     self._update_filter_coeffs(sr)
                     low_band, self._lp_state = _fast_one_pole_lowpass(data, self._alpha_low, self._lp_state)
                     hp_lp, self._hp_state = _fast_one_pole_lowpass(data, self._alpha_high, self._hp_state)
-                    high_band = data - hp_lp
-                    mid_band = data - low_band - high_band
-
                     g_low = np.float32(10.0 ** (self.eq_low_gain_db / 20.0))
                     g_mid = np.float32(10.0 ** (self.eq_mid_gain_db / 20.0))
                     g_high = np.float32(10.0 ** (self.eq_high_gain_db / 20.0))
 
-                    data = (low_band * g_low) + (mid_band * g_mid) + (high_band * g_high)
+                    # Equivalent three-band sum without materializing mid/high bands.
+                    result = data * g_high
+                    if g_low != g_mid:
+                        result += low_band * (g_low - g_mid)
+                    if g_mid != g_high:
+                        result += hp_lp * (g_mid - g_high)
+                    data = result
 
             if self.master_compressor_enabled and data.size > 0:
                 threshold = 0.70
@@ -567,7 +570,7 @@ class CustomDSPProcessor:
                     data = data * comp_gain
 
             if self.master_agc_enabled and data.size > 0:
-                current_rms = float(np.sqrt(np.mean(data * data) + 1e-12))
+                current_rms = float(np.sqrt(np.einsum('ij,ij->', data, data) / data.size + 1e-12))
                 self._smooth_rms += (current_rms - self._smooth_rms) * 0.05
                 if self._smooth_rms > 0.005:
                     target_linear = float(10.0 ** (self.master_agc_target_db / 20.0))
