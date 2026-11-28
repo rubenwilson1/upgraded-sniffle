@@ -4,6 +4,8 @@ import random
 import threading
 import logging
 import sys
+import subprocess
+import shutil
 
 
 def _enter_audio_mmcss():
@@ -154,12 +156,28 @@ def read_audio_file(file_path):
     try:
         return sf.read(file_path, dtype='float32')
     except Exception as original:
-        if not os.path.isfile(file_path) or not file_path.lower().endswith(".mp3"):
+        if not os.path.isfile(file_path):
             raise
+        errors = [str(original)]
+        if file_path.lower().endswith(".mp3"):
+            try:
+                return _decode_mp3_lame(file_path)
+            except Exception as fallback:
+                errors.append(str(fallback))
         try:
-            return _decode_mp3_lame(file_path)
+            exe = shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
+            if not exe:
+                raise RuntimeError("FFmpeg no disponible")
+            result = subprocess.run([exe, "-nostdin", "-v", "error", "-i", file_path,
+                                     "-vn", "-ac", "2", "-ar", "44100", "-f", "f32le", "pipe:1"],
+                                    capture_output=True, check=True, timeout=120,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            data = np.frombuffer(result.stdout, dtype="<f4").reshape(-1, 2).copy()
+            if not len(data):
+                raise RuntimeError("Archivo sin audio")
+            return data, 44100
         except Exception as fallback:
-            raise RuntimeError(f"SoundFile: {original}; LAME: {fallback}") from fallback
+            raise RuntimeError("; ".join(errors + [str(fallback)])) from fallback
 
 
 def _decode_mp3_lame(file_path):
@@ -333,7 +351,7 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None
     ):
         self.stop()
         if engine and engine.master_bus and send_to_broadcast:
@@ -356,6 +374,8 @@ class AudioPlayerDeck:
             try:
                 data, samplerate = read_audio_file(file_path)
                 data = ensure_stereo_float32(data)
+                if not len(data):
+                    raise RuntimeError('Archivo sin audio')
                 if trim_silence and len(data):
                     # Analizar ventanas de 10 ms, conservando 30 ms de margen.
                     window = max(1, int(samplerate * .01))
@@ -470,6 +490,8 @@ class AudioPlayerDeck:
                         if send_to_broadcast and engine and engine.master_bus:
                             engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
 
+                    if pos == 0 and on_started is not None:
+                        on_started()
                     if local_stream is None:
                         deadline += len(chunk) / samplerate
                         self.stop_requested.wait(max(0.0, deadline - time.perf_counter()))
@@ -486,6 +508,8 @@ class AudioPlayerDeck:
 
             except Exception as e:
                 print(f"Error en reproducción de {file_path}: {e}")
+                if on_error is not None and my_token == self._play_token and not self.stop_requested.is_set():
+                    on_error(str(e))
                 if not self.stop_requested.is_set():
                     completed_normally = True
             finally:
