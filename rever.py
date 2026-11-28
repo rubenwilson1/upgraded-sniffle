@@ -63,6 +63,9 @@ class CombFilter:
         self.buffer = np.zeros(self.delay, dtype=np.float32)
         self.pos = 0
         self.filter_state = 0.0
+        self._damp_cache = None
+        self._coeffs = None
+        self._powers = None
 
     def reset(self):
         self.buffer.fill(0.0)
@@ -70,9 +73,15 @@ class CombFilter:
         self.filter_state = 0.0
 
     def _lowpass_block(self, buf_out, damp):
+        if self._damp_cache != damp:
+            self._damp_cache = damp
+            if _HAS_SCIPY:
+                self._coeffs = (np.array([1.0 - damp], dtype=np.float64),
+                                np.array([1.0, -damp], dtype=np.float64))
+            else:
+                self._powers = damp ** np.arange(64, dtype=np.float64)
         if _HAS_SCIPY:
-            b = np.array([1.0 - damp], dtype=np.float64)
-            a = np.array([1.0, -damp], dtype=np.float64)
+            b, a = self._coeffs
             zi = np.array([damp * self.filter_state], dtype=np.float64)
             filtered, _ = _lfilter(b, a, buf_out.astype(np.float64), zi=zi)
             fs = float(filtered[-1])
@@ -88,7 +97,7 @@ class CombFilter:
         out = np.empty(n, dtype=np.float32)
         sub_size = 64
         y_prev = float(self.filter_state)
-        powers = beta ** np.arange(sub_size, dtype=np.float64)
+        powers = self._powers
 
         for start in range(0, n, sub_size):
             end = min(start + sub_size, n)
@@ -116,7 +125,7 @@ class CombFilter:
             chunk = min(n - idx, delay)
             end_pos = pos + chunk
             if end_pos <= delay:
-                buf_out = buf[pos:end_pos].copy()
+                buf_out = buf[pos:end_pos]
                 out[idx:idx + chunk] = buf_out
                 filtered = self._lowpass_block(buf_out, damp)
                 buf[pos:end_pos] = x[idx:idx + chunk] + filtered * fb
