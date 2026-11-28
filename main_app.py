@@ -19,6 +19,7 @@ import hashlib
 import tempfile
 import subprocess
 import shutil
+import zipfile
 from collections import deque
 
 import numpy as np
@@ -194,6 +195,45 @@ if "--profile" in sys.argv:
     profile_dir = os.path.join(PROFILES_ROOT, PROFILE_NAME)
     os.makedirs(profile_dir, exist_ok=True)
     os.environ["SRB_PROFILE_DIR"] = profile_dir
+
+_backup_data = os.environ.get("SRB_PROFILE_DIR", _INSTALL_DIR)
+_backup_encoder_dir = os.environ.get("SRB_PROFILE_DIR") or os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ServiciosRadioBroadcaster", "encoders")
+_backup_paths = {name: os.path.join(_backup_data, name) for name in ("radio_config.json", "pisadores.json", "server_config.json")}
+_backup_paths["encoders_config.json"] = os.path.join(_backup_encoder_dir, "encoders_config.json")
+_restore_pending = os.path.join(_backup_encoder_dir, "restore_pending.zip")
+
+def _read_backup(path):
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+        if len(names) != len(_backup_paths) or set(names) != set(_backup_paths):
+            raise ValueError("Copia de seguridad incompatible.")
+        result = {}
+        for name in names:
+            if archive.getinfo(name).file_size > 64 * 1024 * 1024:
+                raise ValueError("Archivo demasiado grande.")
+            raw = archive.read(name)
+            if not isinstance(json.loads(raw), list if name == "encoders_config.json" else dict):
+                raise ValueError("Formato inválido: " + name)
+            result[name] = raw
+        return result
+
+def _apply_pending_backup():
+    if not os.path.isfile(_restore_pending):
+        return
+    data = _read_backup(_restore_pending)
+    for name, raw in data.items():
+        dest = _backup_paths[name]
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if os.path.isfile(dest):
+            shutil.copy2(dest, dest + ".prerestore.bak")
+        with open(dest + ".restore.tmp", "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(dest + ".restore.tmp", dest)
+    os.remove(_restore_pending)
+
+_apply_pending_backup()
 
 from vst_chain import VSTChain
 from accessibility_manager import accessibility
@@ -2474,6 +2514,45 @@ class RadioScheduler(QDialog):
 # 12. DIÁLOGO GENERAL DE CONFIGURACIÓN
 # -------------------------------------------------------------
 class AudioSettingsDialog(QDialog):
+    def _create_data_backup(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Crear copia de seguridad", "SRB-copia-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".zip", "Copias ZIP (*.zip)")
+        if not path:
+            return
+        if not path.lower().endswith(".zip"):
+            path += ".zip"
+        try:
+            main = self.parent()
+            if not ConfigManager.save(main.audio_engine, playlist_items=main._get_playlist_items()) or not encoder_manager.save():
+                raise RuntimeError("No se pudo guardar la configuración actual.")
+            main._save_pisadores()
+            with zipfile.ZipFile(path + ".tmp", "w", zipfile.ZIP_DEFLATED) as archive:
+                for name, source in _backup_paths.items():
+                    if os.path.isfile(source):
+                        archive.write(source, name)
+                    else:
+                        archive.writestr(name, "{}")
+            _read_backup(path + ".tmp")
+            os.replace(path + ".tmp", path)
+            QMessageBox.information(self, "Copia de seguridad", "Copia creada correctamente. Contiene contraseñas: guárdela en un lugar seguro.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Error de copia de seguridad", str(exc))
+
+    def _restore_data_backup(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Restaurar copia de seguridad", "", "Copias ZIP (*.zip)")
+        if not path:
+            return
+        try:
+            _read_backup(path)
+            if QMessageBox.question(self, "Restaurar copia", "Se reemplazará la configuración actual al volver a abrir el programa. ¿Continuar?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            os.makedirs(os.path.dirname(_restore_pending), exist_ok=True)
+            shutil.copy2(path, _restore_pending + ".tmp")
+            os.replace(_restore_pending + ".tmp", _restore_pending)
+            QMessageBox.information(self, "Restauración preparada", "Cierre completamente el programa y vuelva a abrirlo para aplicar la copia.")
+            self.reject()
+        except Exception as exc:
+            QMessageBox.warning(self, "Error de restauración", str(exc))
+
     def _manage_time_exclusions(self, rules, toks=False):
         dialog = QDialog(self)
         dialog.setWindowTitle("Exclusiones de toks" if toks else "Exclusiones de locuciones automáticas")
@@ -3231,6 +3310,12 @@ class AudioSettingsDialog(QDialog):
         index = self.system_update_interval.findData(self.engine.system_settings.get("update_interval", 5))
         self.system_update_interval.setCurrentIndex(max(0, index))
         system_form.addRow("Intervalo de búsqueda de actualizaciones:", self.system_update_interval)
+        backup_button = QPushButton("Crear copia de seguridad...")
+        restore_button = QPushButton("Restaurar copia de seguridad...")
+        backup_button.clicked.connect(self._create_data_backup)
+        restore_button.clicked.connect(self._restore_data_backup)
+        system_form.addRow(backup_button)
+        system_form.addRow(restore_button)
         self.tabs.addTab(system_tab, "Sistema")
         self.tabs.setAccessibleName("Categorías de configuración")
         self.tabs.setCurrentIndex(0)
