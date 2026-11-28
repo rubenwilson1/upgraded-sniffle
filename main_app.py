@@ -1298,6 +1298,7 @@ class MultiDeckAudioEngine:
         self.system_settings = {"tray": False, "tray_on_close": False, "playlist_autoplay": False, "autostart": False, "development_updates": False}
         self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
+        self.time_announcement_format = 24
         self.manual_time_folder = ""
         self.automatic_time_minutes = [0]
         self.automatic_time_exclusions = []
@@ -1592,6 +1593,7 @@ class ConfigManager:
             "autointros": audio_engine.intro_settings,
             "time_announcement": {
                 "folder": audio_engine.time_announcement_folder,
+                "format": audio_engine.time_announcement_format,
                 "manual_folder": audio_engine.manual_time_folder,
                 "minutes": audio_engine.automatic_time_minutes,
                 "exclusions": audio_engine.automatic_time_exclusions,
@@ -1728,6 +1730,7 @@ class ConfigManager:
         audio_engine.toks_settings.update(ta.get("toks", {}))
         audio_engine.time_fades.update(ta.get("fades", {}))
         audio_engine.time_announcement_folder = ta.get("folder", "")
+        audio_engine.time_announcement_format = 12 if ta.get("format") == 12 else 24
         audio_engine.manual_time_folder = ta.get("manual_folder", audio_engine.time_announcement_folder)
         audio_engine.automatic_time_minutes = ta.get("minutes", [0])
         audio_engine.automatic_time_exclusions = ta.get("exclusions", [])
@@ -3134,6 +3137,12 @@ class AudioSettingsDialog(QDialog):
 
         l_time_ann.addRow(QLabel("Carpeta de Locuciones (hXXmYY.mp3):"), hb_time_dir)
         l_time_ann.addRow(self.chk_time_ann_enabled)
+        self.time_ann_format = QComboBox()
+        self.time_ann_format.addItem("24 horas", 24)
+        self.time_ann_format.addItem("12 horas", 12)
+        self.time_ann_format.setAccessibleName("Formato de locución horaria")
+        self.time_ann_format.setCurrentIndex(1 if getattr(parent.audio_engine if parent else None, "time_announcement_format", 24) == 12 else 0)
+        l_time_ann.addRow("Formato de locución horaria:", self.time_ann_format)
         self.manual_time_dir = QLineEdit(parent.audio_engine.manual_time_folder)
         self.manual_time_dir.setAccessibleName("Carpeta de locuciones manuales H")
         manual_browse = QPushButton("Examinar locuciones manuales")
@@ -3862,6 +3871,7 @@ class AudioSettingsDialog(QDialog):
             except OSError as exc:
                 QMessageBox.warning(self, "Inicio con Windows", str(exc))
         audio_engine.time_announcement_folder = self.txt_time_ann_dir.text().strip()
+        audio_engine.time_announcement_format = self.time_ann_format.currentData()
         audio_engine.manual_time_folder = self.manual_time_dir.text().strip()
         audio_engine.automatic_time_minutes = list(self.auto_minutes)
         audio_engine.automatic_time_exclusions = self.auto_exclusions
@@ -5274,9 +5284,15 @@ class RadioAutomationMainWindow(QMainWindow):
         f = self.audio_engine.time_fades
         return {"fade_in": f["in"] if f["enabled"] else 0, "fade_out": f["out"] if f["enabled"] else 0, "overlap": f["overlap"] if f["enabled"] else 0}
 
+    def _time_announcement_filename(self, now):
+        hour = now.hour
+        if self.audio_engine.time_announcement_format == 12:
+            hour = hour % 12 or 12
+        return f"h{hour:02d}m{now.minute:02d}.mp3"
+
     def _play_hour_background(self):
         now = datetime.datetime.now()
-        path = os.path.join(self.audio_engine.manual_time_folder, f"h{now.hour:02d}m{now.minute:02d}.mp3")
+        path = os.path.join(self.audio_engine.manual_time_folder, self._time_announcement_filename(now))
         if not os.path.isfile(path):
             accessibility.speak_player("Locución horaria no encontrada", interrupt=True)
             return
@@ -5284,7 +5300,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False, hidden=False):
         now = datetime.datetime.now()
-        filename = f"h{now.hour:02d}m{now.minute:02d}.mp3"
+        filename = self._time_announcement_filename(now)
         play_time_str = now.strftime("%H:%M:%S")
         if not hidden:
             accessibility.speak_player(f"Locución horaria: {now.hour:02d} horas {now.minute:02d} minutos", interrupt=True)
@@ -5584,7 +5600,7 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             if action == "Insertar / Reproducir Locución Horaria":
                 now = datetime.datetime.now()
-                param = os.path.join(self.audio_engine.time_announcement_folder, f"h{now.hour:02d}m{now.minute:02d}.mp3")
+                param = os.path.join(self.audio_engine.time_announcement_folder, self._time_announcement_filename(now))
             elif action == "Emitir secuencia DTMF":
                 gen = DTMFGenerator()
                 sequence = param.strip().upper()
