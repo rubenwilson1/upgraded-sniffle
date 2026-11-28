@@ -428,7 +428,7 @@ class AudioPlayerDeck:
                 transition_sent = False
 
                 while pos < len(data) and my_token == self._play_token and not self.stop_requested.is_set():
-                    if engine and engine.is_ducking_needed() and send_to_broadcast:
+                    if self.deck_num != 92 and engine and engine.is_ducking_needed() and send_to_broadcast:
                         att_pct = getattr(config, 'ducking_attenuation_pct', 30) if config else 30
                         target_duck = att_pct / 100.0
                     else:
