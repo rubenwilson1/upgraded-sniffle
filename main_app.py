@@ -3,6 +3,7 @@ import struct
 import os
 import json
 import time
+_STARTUP_T0 = time.perf_counter()
 import queue
 import datetime
 import threading
@@ -3987,6 +3988,7 @@ class RadioAutomationMainWindow(QMainWindow):
         except Exception:
             self._settings_audio_devices = []
         self.audio_engine = MultiDeckAudioEngine()
+        self._startup_marks = [("Motor de audio y dispositivos", time.perf_counter() - _STARTUP_T0)]
         self.audio_engine.signal_bridge.track_finished.connect(self._on_deck_track_finished)
         self.audio_engine.signal_bridge.transition_ready.connect(self._transition_ready)
         self._crossfading = False
@@ -4024,7 +4026,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         saved_playlist = ConfigManager.load(self.audio_engine)
         self.audio_engine.configure_vst()
-        integrated_server.auto_start_from_encoders(encoder_manager)
+        self._startup_marks.append(("Configuración y solicitud VST", time.perf_counter() - _STARTUP_T0))
 
         self.relay_live = False
         self.relay = PersistentURLStreamManager(self.audio_engine.master_bus, self.relay_state.emit)
@@ -4156,8 +4158,12 @@ class RadioAutomationMainWindow(QMainWindow):
         self.list_tracks = RadioPlaylistWidget()
         self.list_tracks.setAccessibleName("Principal")
         self.list_tracks.itemActivated.connect(lambda: self._play_manual_principal())
-        for item_text in saved_playlist:
-            self.list_tracks.add_track_path(item_text)
+        self.list_tracks.setUpdatesEnabled(False)
+        try:
+            for item_text in saved_playlist:
+                self.list_tracks.add_track_path(item_text)
+        finally:
+            self.list_tracks.setUpdatesEnabled(True)
         self._playlist_saved = tuple(self._get_playlist_items())
         layout_playlist.addWidget(self.list_tracks)
 
@@ -4204,7 +4210,20 @@ class RadioAutomationMainWindow(QMainWindow):
 
         # Enfocar el Reproductor Principal al iniciar y arrancar autoconexión
         QTimer.singleShot(80, self.deck_principal_list.setFocus)
+        self._startup_marks.append(("Interfaz y lista principal", time.perf_counter() - _STARTUP_T0))
+        QTimer.singleShot(0, self._startup_services)
+
+    def _startup_services(self):
+        self._startup_marks.append(("Ventana mostrada", time.perf_counter() - _STARTUP_T0))
+        integrated_server.auto_start_from_encoders(encoder_manager)
+        self._startup_marks.append(("Servidor integrado", time.perf_counter() - _STARTUP_T0))
         QTimer.singleShot(500, encoder_manager.start_auto_connect)
+        try:
+            with open(os.path.join(DATA_DIR, "tiempos_arranque.txt"), "w", encoding="utf-8") as f:
+                for name, elapsed in self._startup_marks:
+                    f.write(f"{name}: {elapsed:.3f} s\n")
+        except OSError:
+            pass
 
     def _duration_worker_loop(self):
         while not self._duration_stop.is_set():
