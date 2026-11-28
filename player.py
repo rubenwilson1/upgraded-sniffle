@@ -220,8 +220,69 @@ def find_ffmpeg():
     return shutil.which("ffmpeg") or shutil.which("ffmpeg.exe")
 
 
+def virtual_spec(path):
+    import json
+    if path.startswith("[SILENCIO: ") and path.endswith("]"):
+        duration = int(path[11:-1])
+        if not 1 <= duration <= 86400:
+            raise ValueError("Silencio inválido")
+        return {"kind":"silence","duration":duration,"zero":True}
+    if not path.startswith("[SRB-TONE:") or not path.endswith("]"):
+        return None
+    spec = json.loads(path[10:-1])
+    kind = spec["kind"]
+    duration, pause, volume = (float(spec[k]) for k in ("duration","pause","volume"))
+    if kind not in ("MF","DTMF") or not .001 <= duration <= 60 or not 0 <= pause <= 60 or not 0 <= volume <= 100:
+        raise ValueError("Tono inválido")
+    seq = str(spec["sequence"]).upper()
+    keys = seq.split(";") if kind == "MF" else list(seq)
+    if not keys or len(keys)>128:
+        raise ValueError("Secuencia inválida")
+    if kind == "MF":
+        freqs = [(float(k.strip().replace(",",".")),) for k in keys]
+        if any(not 5 <= f[0] <= 100 for f in freqs):
+            raise ValueError("Frecuencia inválida")
+    else:
+        grid = ("123A","456B","789C","*0#D")
+        mapping = {k:(r,c) for r,row in zip((697,770,852,941),grid) for c,k in zip((1209,1336,1477,1633),row)}
+        freqs = [mapping[k] for k in keys]
+    return dict(spec, duration=duration, pause=pause, volume=volume, freqs=freqs)
+
+
+class VirtualAudio:
+    def __init__(self, spec, rate):
+        self.spec, self.rate = spec, rate
+        self.tone = round(spec["duration"]*rate)
+        self.pause = round(spec.get("pause",0)*rate)
+        self.freqs = spec.get("freqs",[])
+        self.total = self.tone if not self.freqs else len(self.freqs)*self.tone+(len(self.freqs)-1)*self.pause
+
+    def read(self, pos, count):
+        count = min(count,self.total-pos)
+        out = np.zeros(count,dtype=np.float32)
+        if self.freqs:
+            idx = np.arange(pos,pos+count)
+            segment, offset = np.divmod(idx,self.tone+self.pause)
+            for k in np.unique(segment):
+                mask = (segment==k)&(offset<self.tone)
+                t = offset[mask]/self.rate
+                freqs = self.freqs[k]
+                values = sum(np.sin(2*np.pi*f*t) for f in freqs)/len(freqs)
+                if not self.spec.get("zero",True):
+                    n = max(1,min(self.tone//2,round(self.rate*.01)))
+                    values *= np.clip(np.minimum(offset[mask],self.tone-1-offset[mask])/n,0,1)
+                out[mask] = values*self.spec["volume"]/100
+        return np.repeat(out[:,None],2,axis=1)
+
+
 def read_audio_file(file_path):
     """Use cached audio, libsndfile, then optional LAME HIP."""
+    spec = virtual_spec(file_path)
+    if spec is not None:
+        source = VirtualAudio(spec, 44100)
+        if source.total > 44100*300:
+            raise ValueError("Use reproducción por bloques para pistas virtuales largas")
+        return source.read(0,source.total),44100
     global _preload_cache
     try:
         key = (os.path.abspath(file_path), os.stat(file_path).st_mtime_ns, os.path.getsize(file_path))
@@ -358,6 +419,9 @@ def _decode_mp3_lame(file_path):
 
 
 def get_audio_duration_seconds(file_path: str) -> float:
+    spec = virtual_spec(file_path or "")
+    if spec is not None:
+        return VirtualAudio(spec, 44100).total/44100
     if not file_path or file_path.startswith("[") or file_path.lower().endswith(".rot"):
         return 0.0
     if not os.path.isfile(file_path):
@@ -470,7 +534,13 @@ class AudioPlayerDeck:
 
                 # Stream native-rate long files without allocating the complete recording.
                 total_frames = 0
+                spec = virtual_spec(file_path)
+                virtual = VirtualAudio(spec, native_sr) if spec is not None else None
+                if virtual is not None and spec.get("zero", True):
+                    self.fade_parameters = (0.,0.,0.)
                 try:
+                    if virtual is not None:
+                        raise LookupError("Pista virtual")
                     candidate = sf.SoundFile(file_path)
                     if candidate.frames * candidate.channels * 4 > 32 * 1024 * 1024:
                         file_stream = candidate
@@ -522,7 +592,10 @@ class AudioPlayerDeck:
                         file_stream.close()
                         file_stream = None
                         stream_resampler = None
-                if file_stream is None:
+                if virtual is not None:
+                    samplerate = native_sr
+                    total_frames = virtual.total
+                elif file_stream is None:
                     data, samplerate = read_audio_file(file_path)
                     data = ensure_stereo_float32(data)
                     if not len(data):
@@ -599,7 +672,9 @@ class AudioPlayerDeck:
 
                     duck_factor += (target_duck - duck_factor) * 0.15
                     vol = (self.volume_pct / 100.0)
-                    if stream_resampler is not None:
+                    if virtual is not None:
+                        raw = virtual.read(pos, block_size)
+                    elif stream_resampler is not None:
                         raw = stream_resampler.read(pos, min(block_size, total_frames - pos))
                     elif file_stream is not None:
                         raw = ensure_stereo_float32(file_stream.read(min(block_size, total_frames - pos), dtype='float32', always_2d=True))
