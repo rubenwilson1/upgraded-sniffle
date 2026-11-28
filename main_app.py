@@ -1165,12 +1165,12 @@ class RealtimeHardwarePassThrough:
                 if self.engine and self.engine.master_bus:
                     self.engine.master_bus.submit_audio(self.source_id, audio, self._in_sr, dry=flat, variants=variants)
 
-                monitor_audio = resample_stereo(audio, self._in_sr, self._out_sr) if self._in_sr != self._out_sr else audio
-
-                with self._buf_lock:
-                    self._out_queue.append(monitor_audio)
-                    while len(self._out_queue) > 8:
-                        self._out_queue.popleft()
+                if self.out_dev_id != -2:
+                    monitor_audio = resample_stereo(audio, self._in_sr, self._out_sr) if self._in_sr != self._out_sr else audio
+                    with self._buf_lock:
+                        self._out_queue.append(monitor_audio)
+                        while len(self._out_queue) > 8:
+                            self._out_queue.popleft()
 
     def start(self, in_dev_id, out_dev_id, volume_pct=100, use_dsp=False, dsp_processor=None):
         self.stop()
@@ -1231,7 +1231,8 @@ class RealtimeHardwarePassThrough:
                     return
 
                 needed = frames
-                out_buf = np.zeros((needed, 2), dtype=np.float32)
+                outdata.fill(0)
+                out_buf = outdata if ch_out == 2 else np.zeros((needed, 2), dtype=np.float32)
                 filled = 0
                 with self._buf_lock:
                     while self._out_queue and filled < needed:
@@ -1247,7 +1248,7 @@ class RealtimeHardwarePassThrough:
                 if ch_out == 1:
                     outdata[:, 0] = 0.5 * (out_buf[:, 0] + out_buf[:, 1])
                 elif ch_out == 2:
-                    outdata[:, :2] = out_buf
+                    pass  # Stereo data was written directly to the device buffer.
                 else:
                     outdata.fill(0)
                     outdata[:, :2] = out_buf
