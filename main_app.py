@@ -925,7 +925,8 @@ class BroadcastMasterBus:
         if existing is None:
             if time.monotonic() < self._output_retry.get((name, device), 0):
                 return
-            reserve_blocks = max(2, int(np.ceil(buffer_ms * self.sample_rate / (1000 * self.block_size))))
+            reserve_ms = max(250, buffer_ms) if sys.platform == 'win32' else buffer_ms
+            reserve_blocks = max(2, int(np.ceil(reserve_ms * self.sample_rate / (1000 * self.block_size))))
             q = queue.Queue(maxsize=reserve_blocks * 2 + 4)
             stats = {'underflow': 0, 'overflow': 0, 'driver': 0}
             self._output_stats[name] = stats
@@ -956,7 +957,7 @@ class BroadcastMasterBus:
                 info = sd.query_devices(selected, "output")
                 host = sd.query_hostapis(info["hostapi"])["name"]
                 extra = sd.WasapiSettings(exclusive=False, auto_convert=True) if sys.platform == "win32" and "WASAPI" in host.upper() else None
-                stream = sd.OutputStream(device=selected, samplerate=self.sample_rate, channels=2, blocksize=self.block_size, dtype="float32", latency="high", callback=callback, extra_settings=extra)
+                stream = sd.OutputStream(device=selected, samplerate=self.sample_rate, channels=2, blocksize=0 if extra is not None else self.block_size, dtype="float32", latency=max(0.1, float(info["default_high_output_latency"])) if extra is not None else "high", callback=callback, extra_settings=extra)
                 stream.start()
                 existing = (device, stream, q)
                 self._outputs[name] = existing
@@ -986,18 +987,22 @@ class BroadcastMasterBus:
         interval = self.block_size / self.sample_rate
         tick = time.perf_counter()
         next_report = tick + 10
+        reported = {}
         gain_scratch = np.empty((self.block_size, 2), dtype=np.float32)
         while not self._stop_event.is_set():
             if time.perf_counter() >= next_report:
                 for name, stats in self._output_stats.items():
-                    if any(stats.values()):
-                        print(f'Audio {name}: incidencias acumuladas {stats}')
+                    snapshot = dict(stats)
+                    previous = reported.get(name, {})
+                    if snapshot != previous and any(snapshot.values()):
+                        print(f'Audio {name}: incidencias acumuladas {snapshot}')
+                    reported[name] = snapshot
                 next_report = time.perf_counter() + 10
             if self._stop_event.wait(max(0, tick - time.perf_counter())):
                 break
             tick += interval
-            if tick < time.perf_counter() - interval * 4:
-                tick = time.perf_counter() + interval
+            if tick < time.perf_counter() - interval * 12:
+                tick = time.perf_counter() - interval * 4
             with self._lock:
                 wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items() if buf}
                 dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf}
