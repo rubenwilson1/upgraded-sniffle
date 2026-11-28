@@ -377,34 +377,11 @@ class AudioPlayerDeck:
 
         def _run():
             local_stream = None
+            file_stream = None
             completed_normally = False
             mmcss = None
             underflows = 0
             try:
-                data, samplerate = read_audio_file(file_path)
-                data = ensure_stereo_float32(data)
-                if not len(data):
-                    raise RuntimeError('Archivo sin audio')
-                if trim_silence and len(data):
-                    # Analizar ventanas de 10 ms, conservando 30 ms de margen.
-                    window = max(1, int(samplerate * .01))
-                    threshold = 10.0 ** (float(silence_db) / 20.0)
-                    def audible(start):
-                        return np.max(np.abs(data[start:start + window])) >= threshold
-                    first = 0
-                    while first < len(data) and not audible(first):
-                        if my_token != self._play_token or self.stop_requested.is_set():
-                            return
-                        first += window
-                    if first < len(data):
-                        last = ((len(data) - 1) // window) * window
-                        while last > first and not audible(last):
-                            if my_token != self._play_token or self.stop_requested.is_set():
-                                return
-                            last -= window
-                        margin = int(samplerate * .03)
-                        data = data[max(0, first - margin):min(len(data), last + window + margin)]
-
                 target_dev = device_id if (device_id is not None and device_id >= 0) else None
 
                 try:
@@ -417,9 +394,74 @@ class AudioPlayerDeck:
                     native_sr = engine.master_bus.sample_rate if device_id == -2 and engine and engine.master_bus else 44100
                     max_ch = 2
 
-                if samplerate != native_sr:
-                    data = resample_stereo(data, samplerate, native_sr)
-                    samplerate = native_sr
+                # Stream native-rate long files without allocating the complete recording.
+                total_frames = 0
+                try:
+                    candidate = sf.SoundFile(file_path)
+                    if candidate.samplerate == native_sr and candidate.frames * candidate.channels * 4 > 32 * 1024 * 1024:
+                        file_stream = candidate
+                        samplerate = native_sr
+                        first_frame, last_frame = 0, candidate.frames
+                        if trim_silence:
+                            window = max(1, int(samplerate * .01))
+                            threshold = 10.0 ** (float(silence_db) / 20.0)
+                            def audible_at(frame):
+                                candidate.seek(frame)
+                                block = candidate.read(window, dtype="float32", always_2d=True)
+                                return len(block) and np.max(np.abs(block[:, :2])) >= threshold
+                            first = 0
+                            while first < last_frame and not audible_at(first):
+                                if my_token != self._play_token or self.stop_requested.is_set():
+                                    return
+                                first += window
+                            if first < last_frame:
+                                last = ((last_frame - 1) // window) * window
+                                while last > first and not audible_at(last):
+                                    if my_token != self._play_token or self.stop_requested.is_set():
+                                        return
+                                    last -= window
+                                margin = int(samplerate * .03)
+                                first_frame = max(0, first - margin)
+                                last_frame = min(last_frame, last + window + margin)
+                        candidate.seek(first_frame)
+                        total_frames = last_frame - first_frame
+                    else:
+                        candidate.close()
+                except Exception:
+                    if file_stream is not None:
+                        file_stream.close()
+                        file_stream = None
+                if file_stream is None:
+                    data, samplerate = read_audio_file(file_path)
+                    data = ensure_stereo_float32(data)
+                    if not len(data):
+                        raise RuntimeError('Archivo sin audio')
+                    if trim_silence and len(data):
+                        # Analizar ventanas de 10 ms, conservando 30 ms de margen.
+                        window = max(1, int(samplerate * .01))
+                        threshold = 10.0 ** (float(silence_db) / 20.0)
+                        def audible(start):
+                            return np.max(np.abs(data[start:start + window])) >= threshold
+                        first = 0
+                        while first < len(data) and not audible(first):
+                            if my_token != self._play_token or self.stop_requested.is_set():
+                                return
+                            first += window
+                        if first < len(data):
+                            last = ((len(data) - 1) // window) * window
+                            while last > first and not audible(last):
+                                if my_token != self._play_token or self.stop_requested.is_set():
+                                    return
+                                last -= window
+                            margin = int(samplerate * .03)
+                            data = data[max(0, first - margin):min(len(data), last + window + margin)]
+    
+                    if samplerate != native_sr:
+                        data = resample_stereo(data, samplerate, native_sr)
+                        samplerate = native_sr
+                    total_frames = len(data)
+                if not total_frames:
+                    raise RuntimeError("Archivo sin audio")
 
                 channels = min(2, max(1, max_ch))
 
@@ -448,7 +490,7 @@ class AudioPlayerDeck:
                 if local_stream is not None:
                     local_stream.start()
 
-                self.duration_seconds = len(data) / samplerate
+                self.duration_seconds = total_frames / samplerate
                 pos = 0
                 block_size = 1024
                 duck_factor = 1.0
@@ -456,7 +498,7 @@ class AudioPlayerDeck:
                 deadline = time.perf_counter() - reserve
                 transition_sent = False
 
-                while pos < len(data) and my_token == self._play_token and not self.stop_requested.is_set():
+                while pos < total_frames and my_token == self._play_token and not self.stop_requested.is_set():
                     if self.deck_num != 92 and engine and engine.is_ducking_needed() and send_to_broadcast:
                         att_pct = getattr(config, 'ducking_attenuation_pct', 30) if config else 30
                         target_duck = att_pct / 100.0
@@ -465,17 +507,20 @@ class AudioPlayerDeck:
 
                     duck_factor += (target_duck - duck_factor) * 0.15
                     vol = (self.volume_pct / 100.0)
-                    chunk = data[pos:pos + block_size] * (duck_factor * vol)
+                    raw = ensure_stereo_float32(file_stream.read(min(block_size, total_frames - pos), dtype='float32', always_2d=True)) if file_stream is not None else data[pos:pos + block_size]
+                    if not len(raw):
+                        break
+                    chunk = raw * (duck_factor * vol)
 
                     fade_in, fade_out, overlap = self.fade_parameters
-                    effective_overlap = min(max(0.0, overlap), len(data) / samplerate / 2)
-                    if (fade_in > 0 and pos < fade_in * samplerate) or (fade_out > 0 and pos + len(chunk) >= len(data) - fade_out * samplerate):
+                    effective_overlap = min(max(0.0, overlap), total_frames / samplerate / 2)
+                    if (fade_in > 0 and pos < fade_in * samplerate) or (fade_out > 0 and pos + len(chunk) >= total_frames - fade_out * samplerate):
                         indices = np.arange(pos, pos + len(chunk), dtype=np.float32)
                         envelope = np.ones(len(chunk), dtype=np.float32)
                         if fade_in > 0:
                             envelope = np.minimum(envelope, indices / (fade_in * samplerate))
                         if fade_out > 0:
-                            envelope = np.minimum(envelope, (len(data) - 1 - indices) / (fade_out * samplerate))
+                            envelope = np.minimum(envelope, (total_frames - 1 - indices) / (fade_out * samplerate))
                         chunk *= np.clip(envelope, 0, 1)[:, None]
                     flat = chunk.copy() if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False) else chunk
                     if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False):
@@ -507,7 +552,7 @@ class AudioPlayerDeck:
                         self.stop_requested.wait(max(0.0, deadline - time.perf_counter()))
                     pos += len(chunk)
                     self.position_seconds = pos / samplerate
-                    if effective_overlap > 0 and not transition_sent and len(data) - pos <= max(0.0, effective_overlap - reserve) * samplerate and self.signal_bridge is not None:
+                    if effective_overlap > 0 and not transition_sent and total_frames - pos <= max(0.0, effective_overlap - reserve) * samplerate and self.signal_bridge is not None:
                         transition_sent = True
                         self.signal_bridge.transition_ready.emit(self.deck_num)
 
@@ -523,6 +568,8 @@ class AudioPlayerDeck:
                 if not self.stop_requested.is_set():
                     completed_normally = True
             finally:
+                if file_stream is not None:
+                    file_stream.close()
                 if mmcss:
                     mmcss[0].AvRevertMmThreadCharacteristics(mmcss[1])
                 if underflows:
