@@ -794,8 +794,7 @@ class DTMFGeneratorDialog(QDialog):
                 wav.setsampwidth(2)
                 wav.setframerate(self.dtmf.sample_rate)
                 wav.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
-            self.parent().list_tracks.add_track_path(path)
-            self.parent()._refresh_playlist_schedule()
+            self.parent()._insert_generated_track(path, self.target_playlist)
             self._save()
             self.accept()
         except Exception as exc:
@@ -4919,6 +4918,26 @@ class RadioAutomationMainWindow(QMainWindow):
         track_text = raw_entry
         is_random = is_random_track_entry(raw_entry)
 
+        if track_text.startswith("[SILENCIO: ") and track_text.endswith("]"):
+            try:
+                duration = int(track_text[11:-1])
+                if not 1 <= duration <= 86400:
+                    raise ValueError("Duración inválida")
+                folder = os.path.join(DATA_DIR, "silencios")
+                os.makedirs(folder, exist_ok=True)
+                path = os.path.join(folder, f"SILENCIO_ZERO_{duration}.wav")
+                if not os.path.isfile(path):
+                    with wave.open(path + ".tmp", "wb") as wav:
+                        wav.setnchannels(1)
+                        wav.setsampwidth(2)
+                        wav.setframerate(8000)
+                        for _ in range(duration):
+                            wav.writeframesraw(bytes(16000))
+                    os.replace(path + ".tmp", path)
+                return path, False, ""
+            except (OSError, ValueError) as exc:
+                return None, False, str(exc)
+
         if track_text.startswith(RANDOM_PREFIX):
             folder = track_text[len(RANDOM_PREFIX):].strip()
             resolved = pick_random_audio_from_folder(folder)
@@ -5412,8 +5431,10 @@ class RadioAutomationMainWindow(QMainWindow):
     def _open_dtmf_generator(self):
         if QApplication.activeModalWidget() is not None:
             return
+        target = self._focused_playlist()
         self._stop_tone_detector()
         dialog = DTMFGeneratorDialog(self)
+        dialog.target_playlist = target
         try:
             dialog.exec()
         finally:
@@ -7339,7 +7360,21 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             target.setFocus()
         accessibility.speak_player(f"Pista aleatoria añadida a {target.deck_title}", interrupt=True)
 
+    def _insert_generated_track(self, entry, target):
+        row = target.currentRow() + 1
+        if target is self.deck_principal_list:
+            self.list_tracks.add_track_path(entry, insert_row=row)
+            self.list_tracks.setCurrentRow(row)
+            self._refresh_playlist_schedule()
+        else:
+            entries = [(target.item(i).data(Qt.UserRole), target.item(i).text()) for i in range(target.count())]
+            entries.insert(row, (entry, self._secondary_track_label(entry)))
+            target.set_tracks(entries)
+        target.setCurrentRow(row)
+        QTimer.singleShot(0, target.setFocus)
+
     def _insert_silence(self):
+        target = self._focused_playlist()
         dialog = QDialog(self)
         dialog.setWindowTitle("Generador de silencio")
         layout = QFormLayout(dialog)
@@ -7363,11 +7398,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if dialog.exec() == QDialog.Accepted:
             duration = int(seconds.text().strip())
             entry = f"[SILENCIO: {duration}]"
-            row = self.list_tracks.currentRow() + 1
-            self.list_tracks.add_track_path(entry, insert_row=row)
-            self.list_tracks.setCurrentRow(row)
-            self._refresh_playlist_schedule()
-            accessibility.speak_player(f"Silencio de {duration} segundos insertado, sin fundidos", interrupt=True)
+            self._insert_generated_track(entry, target)
+            accessibility.speak_player(f"Silencio de {duration} segundos insertado en {target.deck_title}, sin fundidos", interrupt=True)
 
     def _menu_insert_time_announcement(self):
         row = self.list_tracks.currentRow()
