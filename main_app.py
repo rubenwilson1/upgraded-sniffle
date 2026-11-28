@@ -7267,8 +7267,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         dialog.setWindowTitle("Historial de cambios - Servicios Radio Broadcaster")
         dialog.resize(640, 480)
         layout = QVBoxLayout(dialog)
-        history = QPlainTextEdit()
+        history = QTextEdit()
         history.setReadOnly(True)
+        history.setTextInteractionFlags(Qt.TextSelectableByKeyboard | Qt.TextSelectableByMouse)
+        history.setFocusPolicy(Qt.StrongFocus)
+        history.setTabChangesFocus(True)
         history.setAccessibleName("Historial de cambios")
         initial = """Novedades incorporadas recientemente
 
@@ -7291,7 +7294,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        history.setFocus()
+        history.moveCursor(QTextCursor.Start)
+        QTimer.singleShot(0, history.setFocus)
         dialog.exec()
 
     def _focused_playlist(self):
