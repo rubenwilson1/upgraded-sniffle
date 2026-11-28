@@ -4983,7 +4983,7 @@ class RadioAutomationMainWindow(QMainWindow):
         widget = self.deck_sintonias_list if number == 2 else self.deck_auxiliar_list
         for next_row in range(row+1,widget.count()):
             path=widget.item(next_row).data(Qt.UserRole)
-            if os.path.isfile(path) or (number==3 and self._resolve_playable_path(path)[0]):
+            if os.path.isfile(path) or is_random_track_entry(path):
                 widget.setCurrentRow(next_row)
                 if number==2:
                     self._play_sintonias()
@@ -5033,7 +5033,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self.current_sintonias_file = queued_path
         elif item is not None:
             self.current_sintonias_file = item.data(Qt.UserRole)
-        if not self.current_sintonias_file or not os.path.exists(self.current_sintonias_file):
+        resolved, is_random, error = self._resolve_playable_path(self.current_sintonias_file or "")
+        if error or not resolved or not os.path.isfile(resolved):
             accessibility.speak_player("No hay audio cargado en el reproductor de Sintonías", interrupt=True)
             return
 
@@ -5044,8 +5045,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._playing_duration_sec = 0.0
             self._set_deck_status(1, "Detenido")
 
-        filename = format_track_display(self.current_sintonias_file)
-        dur_sec = self._get_cached_duration(self.current_sintonias_file, sync=True)
+        filename = format_track_display(resolved)
+        dur_sec = self._get_cached_duration(resolved, sync=True)
         dur_str = format_duration(dur_sec)
         play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
 
@@ -5059,7 +5060,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._secondary_playing_rows={}
         self._secondary_playing_rows[2]=self.deck_sintonias_list.currentRow() if getattr(self,"_sintonias_m3u",False) and queued_path is None else -1
         self.audio_engine.player_sintonias.play_track(
-            self.current_sintonias_file,
+            resolved,
             -2,
             audio_config.sintonias_volume,
             engine=self.audio_engine,
@@ -6997,29 +6998,34 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         history.setFocus()
         dialog.exec()
 
+    def _focused_playlist(self):
+        focus = QApplication.focusWidget()
+        for widget in (self.deck_sintonias_list, self.deck_auxiliar_list, self.deck_principal_list):
+            if focus is widget or (focus is not None and widget.isAncestorOf(focus)):
+                return widget
+        return self.deck_principal_list
+
     def _menu_add_random_folder(self):
-        auxiliary = self.deck_auxiliar_list.hasFocus()
+        target = self._focused_playlist()
         folder = QFileDialog.getExistingDirectory(self, "Seleccionar Carpeta para Pista Aleatoria")
-        if folder:
-            entry = f"{RANDOM_PREFIX}{folder}"
-            if auxiliary:
-                w = self.deck_auxiliar_list
-                entries = [(w.item(i).data(Qt.UserRole), w.item(i).text()) for i in range(w.count())]
-                entries.insert(w.currentRow()+1, (entry, format_track_display(entry)))
-                w.set_tracks(entries)
-                return
-            row = self.list_tracks.currentRow()
-            if row >= 0:
-                self.list_tracks.add_track_path(entry, insert_row=row + 1)
-                self.list_tracks.setCurrentRow(row + 1)
-            else:
-                self.list_tracks.add_track_path(entry)
-                self.list_tracks.setCurrentRow(self.list_tracks.count() - 1)
+        if not folder:
+            return
+        entry = f"{RANDOM_PREFIX}{folder}"
+        if target is not self.deck_principal_list:
+            entries = [(target.item(i).data(Qt.UserRole), target.item(i).text()) for i in range(target.count())]
+            row = target.currentRow() + 1
+            entries.insert(row, (entry, self._secondary_track_label(entry)))
+            target.set_tracks(entries)
+            target.setCurrentRow(row)
+            target.setFocus()
+        else:
+            row = target.currentRow() + 1
+            self.list_tracks.add_track_path(entry, insert_row=row)
+            self.list_tracks.setCurrentRow(row)
             self._refresh_playlist_schedule()
-            accessibility.speak_player(
-                f"Pista aleatoria agregada desde {os.path.basename(os.path.normpath(folder))}",
-                interrupt=True
-            )
+            target.setCurrentRow(row)
+            target.setFocus()
+        accessibility.speak_player(f"Pista aleatoria añadida a {target.deck_title}", interrupt=True)
 
     def _insert_silence(self):
         dialog = QDialog(self)
@@ -7128,10 +7134,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         accessibility.speak_player("Lista Principal vaciada", interrupt=True)
 
     def _menu_add_files(self):
-        if self.deck_sintonias_list.hasFocus():
+        target = self._focused_playlist()
+        if target is self.deck_sintonias_list:
             self._load_sintonias_file(append=True)
             return
-        if self.deck_auxiliar_list.hasFocus():
+        if target is self.deck_auxiliar_list:
             self._load_auxiliar_files()
             return
         files, _ = QFileDialog.getOpenFileNames(
