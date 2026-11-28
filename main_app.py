@@ -4490,11 +4490,6 @@ class RadioAutomationMainWindow(QMainWindow):
         for index, key in enumerate("1234567890"):
             for prefix, callback in (("Ctrl+", self._select_pisador_page), ("", self._play_pisador)):
                 shortcut = QShortcut(QKeySequence(prefix + key), self)
-                keypad = QShortcut(QKeySequence(prefix + "Num+" + key), self)
-                keypad.setContext(Qt.WindowShortcut)
-                keypad.setAutoRepeat(False)
-                keypad.activated.connect(lambda i=index, cb=callback: self._run_if_main_active_and_not_typing(lambda: cb(i)))
-                self._shortcuts.append(keypad)
                 shortcut.setContext(Qt.WindowShortcut)
                 shortcut.setAutoRepeat(False)
                 shortcut.activated.connect(lambda i=index, cb=callback: self._run_if_main_active_and_not_typing(lambda: cb(i)))
