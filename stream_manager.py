@@ -62,13 +62,17 @@ class PersistentURLStreamManager:
         deadline = time.monotonic() + self.connection_timeout
         if waiting:
             self.connection_detector.reset()
+        fast_probe = True
         while not self.stop_event.is_set():
             if waiting and time.monotonic() >= deadline:
                 break
             self.state_callback("backup")
             proc = None
+            started = time.monotonic()
+            decoded = False
             try:
-                proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                probe = ["-probesize", "65536", "-analyzeduration", "1000000"] if fast_probe else []
+                proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", *probe, "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
                 if self.stop_event.is_set():
                     break
@@ -105,6 +109,8 @@ class PersistentURLStreamManager:
                     initial.append(blocks.get(timeout=5))
                 if self.stop_event.is_set():
                     break
+                decoded = True
+                logging.info("Retransmisión: búfer inicial listo en %.2f s (análisis %s)", time.monotonic() - started, "rápido" if fast_probe else "normal")
                 silent = False
                 quiet_frames = 0
                 self.ready.clear()
@@ -175,7 +181,10 @@ class PersistentURLStreamManager:
                         else:
                             tick = time.monotonic()
             except Exception:
-                logging.exception("Error en retransmisión o detector de tonos")
+                logging.exception("Error en retransmisión o detector de tonos tras %.2f s", time.monotonic() - started)
+                if not decoded and fast_probe:
+                    fast_probe = False
+                    logging.info("Retransmisión: reintento con análisis normal de formato")
             finally:
                 self.bus.clear_source("relay")
                 if proc:
