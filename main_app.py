@@ -4886,6 +4886,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if deck_num in (1, 5):
             if deck_num != self.audio_engine.player_principal.deck_num:
                 return
+            if self.audio_engine.player_principal.is_playing:
+                return
             if self._hidden_event_playback and getattr(self, "_event_m3u_remaining", None):
                 if self._continue_event_m3u():
                     return
@@ -5830,7 +5832,13 @@ class RadioAutomationMainWindow(QMainWindow):
         second_key = now.replace(microsecond=0)
         if second_key == getattr(self, "_last_event_second", None):
             return
+        previous_second = getattr(self, "_last_event_second", None)
         self._last_event_second = second_key
+        due_seconds = [second_key]
+        if previous_second is not None:
+            elapsed = int((second_key - previous_second).total_seconds())
+            if 1 < elapsed <= 60:
+                due_seconds = [previous_second + datetime.timedelta(seconds=n) for n in range(1, elapsed + 1)]
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
         if now.second == 50 and toks.get("fade_stop", False) and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
@@ -5880,7 +5888,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if not self.audio_engine.scheduler_paused:
             matching_events = [
                 ev for ev in self.audio_engine.scheduled_events
-                if not ev.get("disabled", False) and current_hms in [v + ":00" if len(v) == 5 else v for v in ev.get("times", [ev.get("time", "")])] and now.weekday() in ev.get("days", range(7))
+                if not ev.get("disabled", False) and any(
+                    stamp.strftime("%H:%M:%S") in [v + ":00" if len(v) == 5 else v for v in ev.get("times", [ev.get("time", "")])]
+                    and stamp.weekday() in ev.get("days", range(7))
+                    for stamp in (due_seconds if ev.get("immediate") else [second_key]))
             ]
             matching_events = [dict(ev, _queued_at=time.monotonic()) for ev in matching_events]
             for ev in matching_events[:]:
@@ -6063,6 +6074,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._deferred_hourly_announcement = None
             self._automatic_time_playback = None
             self._event_lock = None
+            self._crossfading = False
             action = ev.get("action", "")
             if ("Reproducir Archivo" in action or "Locución Horaria" in action
                     or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF")):
