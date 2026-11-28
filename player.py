@@ -83,6 +83,115 @@ def format_duration(seconds: float) -> str:
     return f"{mins:02d}:{secs:02d}"
 
 
+def read_audio_file(file_path):
+    """Use libsndfile first, then optional LAME HIP for local MP3 files."""
+    try:
+        return sf.read(file_path, dtype='float32')
+    except Exception as original:
+        if not os.path.isfile(file_path) or not file_path.lower().endswith(".mp3"):
+            raise
+        try:
+            return _decode_mp3_lame(file_path)
+        except Exception as fallback:
+            raise RuntimeError(f"SoundFile: {original}; LAME: {fallback}") from fallback
+
+
+def _decode_mp3_lame(file_path):
+    import ctypes as c
+    import ctypes.util
+    import sys
+
+    class MP3Data(c.Structure):
+        _fields_ = [(name, c.c_int) for name in
+                    ("header_parsed", "stereo", "samplerate", "bitrate",
+                     "mode", "mode_ext", "framesize")] + [
+                    ("nsamp", c.c_ulong), ("totalframes", c.c_int),
+                    ("framenum", c.c_int)]
+
+    names = ("libmp3lame.dll", "lame_enc.dll", "libmp3lame-0.dll",
+             "libmp3lame.so.0", "libmp3lame.dylib")
+    roots = (os.path.dirname(os.path.abspath(__file__)),
+             getattr(sys, "_MEIPASS", ""), os.path.dirname(sys.executable))
+    candidates = [os.path.join(root, name) for root in roots if root
+                  for name in names if os.path.isfile(os.path.join(root, name))]
+    system_lib = ctypes.util.find_library("mp3lame")
+    if system_lib:
+        candidates.append(system_lib)
+    lib = None
+    for candidate in candidates:
+        try:
+            trial = c.CDLL(candidate)
+            trial.hip_decode_init
+            trial.hip_decode1_headers
+            trial.hip_decode_exit
+            lib = trial
+            break
+        except (OSError, AttributeError):
+            continue
+    if lib is None:
+        raise RuntimeError("No se encuentra una biblioteca LAME con HIP compatible")
+    lib.hip_decode_init.argtypes = []
+    lib.hip_decode_init.restype = c.c_void_p
+    lib.hip_decode_exit.argtypes = [c.c_void_p]
+    lib.hip_decode_exit.restype = c.c_int
+    lib.hip_decode1_headers.argtypes = [
+        c.c_void_p, c.POINTER(c.c_ubyte), c.c_size_t,
+        c.POINTER(c.c_short), c.POINTER(c.c_short), c.POINTER(MP3Data)]
+    lib.hip_decode1_headers.restype = c.c_int
+    hip = lib.hip_decode_init()
+    if not hip:
+        raise RuntimeError("No se pudo inicializar HIP")
+    left = (c.c_short * 1152)()
+    right = (c.c_short * 1152)()
+    info = MP3Data()
+    blocks = []
+    rate = 0
+    channels = 0
+    try:
+        def feed(raw):
+            nonlocal rate, channels
+            buf = (c.c_ubyte * max(1, len(raw)))()
+            if raw:
+                c.memmove(buf, raw, len(raw))
+            size = len(raw)
+            while True:
+                n = lib.hip_decode1_headers(hip, buf, size, left, right, c.byref(info))
+                size = 0
+                if n < 0 or n > 1152:
+                    raise RuntimeError("Error de decodificación HIP")
+                if n == 0:
+                    break
+                if info.samplerate <= 0 or info.stereo not in (1, 2):
+                    raise RuntimeError("Cabecera MP3 no válida")
+                if rate and (rate != info.samplerate or channels != info.stereo):
+                    raise RuntimeError("El MP3 cambia de formato durante la reproducción")
+                rate, channels = info.samplerate, info.stereo
+                a = np.ctypeslib.as_array(left)[:n].astype(np.float32)
+                b = np.ctypeslib.as_array(right)[:n].astype(np.float32) if channels == 2 else a
+                blocks.append(np.column_stack((a, b)) / np.float32(32768.0))
+
+        with open(file_path, "rb") as source:
+            header = source.read(10)
+            if len(header) == 10 and header[:3] == b"ID3" and all(x < 128 for x in header[6:10]):
+                tag_size = 0
+                for byte in header[6:10]:
+                    tag_size = (tag_size << 7) | byte
+                source.seek(10 + tag_size + (10 if header[3] == 4 and header[5] & 16 else 0))
+            else:
+                source.seek(0)
+            while True:
+                raw = source.read(4096)
+                if not raw:
+                    break
+                feed(raw)
+            feed(b"")
+        if not blocks or not rate:
+            raise RuntimeError("LAME no obtuvo muestras de audio")
+        return np.concatenate(blocks, axis=0), rate
+    finally:
+        lib.hip_decode_exit(hip)
+
+
 def get_audio_duration_seconds(file_path: str) -> float:
     if not file_path or file_path.startswith("[") or file_path.lower().endswith(".rot"):
         return 0.0
@@ -177,7 +286,7 @@ class AudioPlayerDeck:
             local_stream = None
             completed_normally = False
             try:
-                data, samplerate = sf.read(file_path, dtype='float32')
+                data, samplerate = read_audio_file(file_path)
                 data = ensure_stereo_float32(data)
                 if trim_silence and len(data):
                     # Analizar ventanas de 10 ms, conservando 30 ms de margen.
