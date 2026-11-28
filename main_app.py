@@ -186,6 +186,11 @@ _INSTALL_DIR = os.path.dirname(sys.executable if getattr(sys, "frozen", False) e
 PROFILES_ROOT = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ServiciosRadioBroadcaster", "perfiles")
 PROFILE_NAME = None
 os.environ.pop("SRB_PROFILE_DIR", None)
+if sys.platform == "darwin":
+    PROFILES_ROOT = os.path.join(os.path.expanduser("~/Library/Application Support"), "ServiciosRadioBroadcaster", "perfiles")
+    mac_data = os.path.dirname(PROFILES_ROOT)
+    os.makedirs(mac_data, exist_ok=True)
+    os.environ["SRB_PROFILE_DIR"] = mac_data
 if "--profile" in sys.argv:
     pos = sys.argv.index("--profile")
     PROFILE_NAME = sys.argv[pos + 1]
@@ -5865,6 +5870,10 @@ class RadioAutomationMainWindow(QMainWindow):
             self._update_timer.start(minutes * 60000)
 
     def _check_updates(self, manual=True):
+        if sys.platform == "darwin":
+            if manual:
+                QMessageBox.information(self, "Actualizaciones", "La versión experimental de macOS se actualiza mediante un nuevo instalador DMG.")
+            return
         if not manual and self.audio_engine.system_settings.get("update_interval", 5) == 0:
             return
         if PROFILE_NAME is not None:
