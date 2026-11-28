@@ -121,6 +121,9 @@ class PersistentURLStreamManager:
                                 raise RuntimeError("Conexión cancelada")
                             tick = time.monotonic()
                             continue
+                        detector = self.detector
+                        if detector and detector.process_chunk(audio) and self.tone_callback:
+                            self.tone_callback()
                         if self.silence_enabled and not self.local_break.is_set():
                             power = float(np.max(np.mean(audio.astype(np.float64)**2, axis=0)))
                             threshold = 10 ** (self.silence_threshold / 10)
@@ -143,9 +146,6 @@ class PersistentURLStreamManager:
                             tick = max(tick, time.monotonic() - .1) + len(audio)/44100
                             self.stop_event.wait(max(0, tick-time.monotonic()))
                             continue
-                        detector = self.detector
-                        if detector and detector.process_chunk(audio) and self.tone_callback:
-                            self.tone_callback()
                         if not self.local_break.is_set():
                             if device == -2 and hasattr(self.bus, "source_buffer_frames"):
                                 while self.bus.source_buffer_frames("relay") >= 13230 and not self.stop_event.is_set() and not self.local_break.is_set():
