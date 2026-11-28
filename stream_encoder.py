@@ -8,6 +8,7 @@ import subprocess
 import threading
 import queue
 import uuid
+import time
 import urllib.request
 import urllib.parse
 import numpy as np
@@ -94,6 +95,8 @@ class Encoder:
         self.processed = bool(processed)
         self.channels = 1 if channels == 1 else 2
         self.send_metadata = bool(send_metadata)
+        self.peak_levels = (0.0, 0.0, 0.0, 0)
+        self.peak_time = 0.0
 
         # Opciones de Servidor Integrado y HTTP Basic Auth por encoder
         self.integrated_server_enabled = (self.server_type == "Servidor Integrado")
@@ -328,12 +331,24 @@ class Encoder:
                 self.last_error = str(e)
                 return False, str(e)
 
+    def reset_peaks(self):
+        self.peak_levels = (0.0, 0.0, 0.0, 0)
+
+    def measure_peak(self, block):
+        if block is None or not block.size:
+            return
+        peak = float(np.max(np.abs(block)))
+        _, _, maximum, clips = self.peak_levels
+        self.peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
+        self.peak_time = time.monotonic()
+
     def send_audio(self, audio_chunk, sample_rate=None):
         if not self.is_connected or self._socket is None or self._stop_event.is_set():
             return
         if audio_chunk is None:
             return
         try:
+            self.measure_peak(audio_chunk)
             pcm_data = _encode_pcm_block(audio_chunk)
             if pcm_data is not None:
                 self.send_pcm(pcm_data)
@@ -542,6 +557,7 @@ class EncoderManager:
         for enc in list(self.encoders):
             if enc.is_connected:
                 block = audio_chunk if enc.processed or dry is None else dry
+                enc.measure_peak(block)
                 key = id(block)
                 if key not in pcm:
                     pcm[key] = _encode_pcm_block(block)
