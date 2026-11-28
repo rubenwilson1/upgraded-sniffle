@@ -2015,7 +2015,7 @@ class RadioScheduler(QDialog):
         settings_layout.addWidget(scroll)
 
         selected_times = sorted(set(old.get("times", [old.get("time", QTime.currentTime().toString("HH:mm"))])))
-        selected_times = sorted({v + ":00" if len(v) == 5 else v for v in selected_times})
+        selected_times = sorted({t.toString("HH:mm:ss") for v in selected_times for t in [QTime.fromString(v, "HH:mm" if len(v) == 5 else "HH:mm:ss")] if t.isValid()})
         selected_days = list(old.get("days", range(7)))
         txt_name = QLineEdit(old.get("name", "Nuevo Evento"))
         category = QComboBox()
@@ -2118,16 +2118,17 @@ class RadioScheduler(QDialog):
                     return tuple(f"{m:02d}:{int(sec):02d}" for m in sorted(set(map(int, values))))
                 return None
             def update_summary():
-                summary.setText(f"{len({v[:2] for v in chosen})} horas seleccionadas, {len(chosen)} horarios")
+                summary.setText(f"{len({v[:2] for v in chosen})} horas seleccionadas, {len(chosen)} horarios: " + (", ".join(sorted(chosen)) or "Ninguno"))
             def refresh(*args):
                 value = suffix()
                 for h, check in enumerate(checks):
                     check.blockSignals(True)
-                    check.setEnabled(value is not None)
-                    label = f"{h:02d}" + (" — " + ", ".join(value) if value else "")
+                    actual = sorted(v[3:] for v in chosen if v.startswith(f"{h:02d}:"))
+                    check.setEnabled(bool(actual) or value is not None)
+                    label = f"{h:02d}" + (" — " + ", ".join(actual) if actual else "")
                     check.setText(label)
                     check.setAccessibleName(label)
-                    check.setChecked(value is not None and all(f"{h:02d}:{v}" in chosen for v in value))
+                    check.setChecked(bool(actual))
                     check.blockSignals(False)
                 update_summary()
             for h in range(24):
@@ -2136,14 +2137,11 @@ class RadioScheduler(QDialog):
                 rows.addWidget(check)
                 def change(checked, hour=h):
                     value = suffix()
-                    if value is None:
-                        return
-                    keys = {f"{hour:02d}:{v}" for v in value}
-                    if checked:
-                        chosen.update(keys)
-                    else:
-                        chosen.difference_update(keys)
-                    summary.setText(", ".join(sorted(chosen)) or "Ningún horario seleccionado")
+                    if checked and value is not None:
+                        chosen.update(f"{hour:02d}:{v}" for v in value)
+                    elif not checked:
+                        chosen.difference_update({v for v in chosen if v.startswith(f"{hour:02d}:")})
+                    refresh()
                 check.toggled.connect(change)
             scroll.setWidget(page)
             layout.addWidget(scroll)
@@ -2158,15 +2156,11 @@ class RadioScheduler(QDialog):
                 if value is None:
                     QMessageBox.warning(child, "Horas", "Introduzca minutos y segundos válidos.")
                     return
-                chosen.clear()
-                chosen.update(f"{h:02d}:{v}" for h in range(24) for v in value)
+                existing_hours = {v[:2] for v in chosen}
+                chosen.update(f"{h:02d}:{v}" for h in range(24) if f"{h:02d}" not in existing_hours for v in value)
                 refresh()
                 accessibility.speak_player("24 horas marcadas", interrupt=True)
             def deselect_all_hours(checked=False):
-                value = suffix()
-                if value is None:
-                    QMessageBox.warning(child, "Horas", "Introduzca minutos y segundos válidos.")
-                    return
                 chosen.clear()
                 refresh()
                 accessibility.speak_player("Todas las horas desmarcadas", interrupt=True)
@@ -2181,8 +2175,8 @@ class RadioScheduler(QDialog):
             refresh()
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             def accept_hours():
-                if not chosen or suffix() is None:
-                    QMessageBox.warning(child, "Horas", "Seleccione al menos una hora y escriba minutos y segundos válidos.")
+                if not chosen:
+                    QMessageBox.warning(child, "Horas", "Seleccione al menos una hora.")
                     return
                 child.accept()
             buttons.accepted.connect(accept_hours)
