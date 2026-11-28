@@ -408,7 +408,7 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear"
     ):
         self.stop()
         if engine and engine.master_bus and send_to_broadcast:
@@ -416,6 +416,7 @@ class AudioPlayerDeck:
         self.stop_requested.clear()
         self.volume_pct = volume_pct
         self.fade_parameters = (float(fade_in), float(fade_out), float(overlap))
+        self.fade_curve = fade_curve
         self.is_playing = True
         self.current_track = file_path
         self.position_seconds = 0.0
@@ -592,7 +593,15 @@ class AudioPlayerDeck:
                             envelope = np.minimum(envelope, indices / (fade_in * samplerate))
                         if fade_out > 0:
                             envelope = np.minimum(envelope, (total_frames - 1 - indices) / (fade_out * samplerate))
-                        chunk *= np.clip(envelope, 0, 1)[:, None]
+                        np.clip(envelope, 0, 1, out=envelope)
+                        curve = getattr(self, 'fade_curve', 'linear')
+                        if curve == 'power':
+                            np.sin(envelope * (np.pi / 2), out=envelope)
+                        elif curve == 'log':
+                            np.log10(1 + 9 * envelope, out=envelope)
+                        elif curve == 'smooth':
+                            envelope = envelope * envelope * (3 - 2 * envelope)
+                        chunk *= envelope[:, None]
                     flat = chunk.copy() if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False) else chunk
                     if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False):
                         try:
