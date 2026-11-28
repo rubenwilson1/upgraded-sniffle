@@ -20,13 +20,16 @@ jobs:
       - name: Dependencias
         run: |
           python -m pip install -r requirements.txt pyinstaller
-          brew install portaudio ffmpeg
+          brew install portaudio ffmpeg lame
           python -m compileall -q .
       - name: Compilar aplicación
         run: |
-          python -m PyInstaller --noconfirm --clean --windowed --name ServiciosRadioBroadcaster --osx-bundle-identifier com.serviciosderadio.broadcaster --target-architecture ${{ matrix.arch }} --collect-all sounddevice --collect-all soundfile --add-binary "$(brew --prefix portaudio)/lib/libportaudio.2.dylib:." --add-binary "$(command -v ffmpeg):." main_app.py
+          python -c 'import ctypes,sys; l=ctypes.CDLL(sys.argv[1]); l.hip_decode_init; l.hip_decode1_headers; l.hip_decode_exit' "$(brew --prefix lame)/lib/libmp3lame.dylib"
+          python -m PyInstaller --noconfirm --clean --windowed --name ServiciosRadioBroadcaster --osx-bundle-identifier com.serviciosderadio.broadcaster --target-architecture ${{ matrix.arch }} --collect-all sounddevice --collect-all soundfile --add-binary "$(brew --prefix portaudio)/lib/libportaudio.2.dylib:." --add-binary "$(command -v ffmpeg):." --add-binary "$(brew --prefix lame)/lib/libmp3lame.dylib:." main_app.py
           APP=dist/ServiciosRadioBroadcaster.app
           /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string "Captura de audio para emisión de radio"' "$APP/Contents/Info.plist"
+          find "$APP" -name "libmp3lame*.dylib" | grep -q .
+          cp "$(brew --prefix lame)/COPYING" "$APP/Contents/Resources/LAME-LICENSE.txt"
           codesign --force --deep --sign - "$APP"
       - name: Crear DMG
         run: |
