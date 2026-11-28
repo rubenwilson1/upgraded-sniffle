@@ -18,6 +18,8 @@ class VSTChain:
         self.protect_peaks = False
         self.warning_db = -1.0
         self.warn_peaks = False
+        self.last_warning_peak = 0.0
+        self.last_warning_time = 0.0
 
     def reset_peaks(self):
         self.peak_levels = (0.0, 0.0, 0.0, 0)
@@ -27,6 +29,10 @@ class VSTChain:
         _, _, maximum, clips = self.peak_levels
         self.peak_levels = (input_peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
         self.peak_time = time.monotonic()
+        warning_peak = max(input_peak, peak)
+        if self.warn_peaks and warning_peak >= 10 ** (self.warning_db / 20):
+            self.last_warning_peak = warning_peak
+            self.last_warning_time = self.peak_time
 
     def configure(self, entries, base, rate=44100):
         new = []
