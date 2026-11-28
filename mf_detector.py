@@ -77,7 +77,7 @@ class LowMFSequenceDetector:
             total = np.dot(w,w)*self.n
             p = abs(self.bank @ w)**2
             key = None
-            if total>0 and np.mean(x*x)>=self.threshold and max(p)>.20*total:
+            if total>0 and np.mean(x*x)>=self.threshold and max(p)>.18*total:
                 key = self.freqs[int(np.argmax(p))]
             if key != self.previous:
                 self.held = 0.
@@ -89,7 +89,7 @@ class LowMFSequenceDetector:
                     self.index=0
             if key == self.freqs[self.index] and not self.latched:
                 self.held += dt
-                if self.held >= max(dt,self.duration-self.n/self.sr+dt):
+                if self.held + 1e-9 >= max(dt,self.duration-self.n/self.sr):
                     self.latched=True
                     self.index+=1
                     self.wait=0.
