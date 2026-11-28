@@ -794,6 +794,13 @@ class DTMFGeneratorDialog(QDialog):
                 wav.setsampwidth(2)
                 wav.setframerate(self.dtmf.sample_rate)
                 wav.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
+            mf = self.kind.currentText() == "MF"
+            spec = {"kind": self.kind.currentText(), "sequence": sequence,
+                    "duration": self.mf_duration.value() if mf else self.duration.value()/1000,
+                    "pause": self.mf_pause.value() if mf else self.pause.value()/1000,
+                    "volume": self.volume.value(), "zero": self.zero_fade.isChecked()}
+            with open(path + ".json", "w", encoding="utf-8") as meta:
+                json.dump(spec, meta)
             self.parent()._insert_generated_track(path, self.target_playlist)
             self._save()
             self.accept()
@@ -5194,6 +5201,52 @@ class RadioAutomationMainWindow(QMainWindow):
         self.list_tracks.setCurrentRow(next_row)
         self._play_deck(deck_num, auto_advance=auto_advance)
 
+    def _restore_m3u_tone(self, spec):
+        kind = spec["kind"]
+        seq = str(spec["sequence"]).upper()
+        duration, pause, volume = (float(spec[k]) for k in ("duration", "pause", "volume"))
+        if kind not in ("MF", "DTMF") or not 0.001 <= duration <= 60 or not 0 <= pause <= 60 or not 0 <= volume <= 100:
+            raise ValueError("Parámetros de tono inválidos")
+        gen = DTMFGenerator()
+        sr = gen.sample_rate
+        keys = seq.split(";") if kind == "MF" else list(seq)
+        if not keys or len(keys) > 256 or len(keys)*(duration+pause)>300:
+            raise ValueError("Secuencia de tonos inválida")
+        t = np.arange(int(sr*duration))/sr
+        parts = []
+        for key in keys:
+            if kind == "MF":
+                freq = float(key.strip().replace(",", "."))
+                if not 5 <= freq <= 100:
+                    raise ValueError("Frecuencia MF inválida")
+                tone = np.sin(2*np.pi*freq*t)
+            else:
+                row, col = gen.key_mapping[key]
+                tone = .5*(np.sin(2*np.pi*gen.row_frequencies[row]*t)+np.sin(2*np.pi*gen.col_frequencies[col]*t))
+            if not spec.get("zero", True):
+                n = min(len(tone)//2, int(sr*.01))
+                if n:
+                    tone[:n] *= np.linspace(0,1,n)
+                    tone[-n:] *= np.linspace(1,0,n)
+            if parts:
+                parts.append(np.zeros(int(sr*pause)))
+            parts.append(tone)
+        encoded = json.dumps(spec, sort_keys=True, ensure_ascii=True)
+        folder = os.path.join(DATA_DIR, "tonos_dtmf")
+        os.makedirs(folder, exist_ok=True)
+        mode = "ZERO" if spec.get("zero", True) else "FADE"
+        path = os.path.join(folder, kind+"_"+mode+"_"+hashlib.sha256(encoded.encode()).hexdigest()[:24]+".wav")
+        if not os.path.isfile(path):
+            with wave.open(path+".tmp", "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(sr)
+                wav.writeframes((np.clip(np.concatenate(parts)*volume/100,-1,1)*32767).astype("<i2").tobytes())
+            os.replace(path+".tmp", path)
+        with open(path+".json", "w", encoding="utf-8") as meta:
+            meta.write(encoded)
+        return path
+
     def _expand_m3u_files(self, files, active=None):
         active = set() if active is None else active
         result = []
@@ -5227,6 +5280,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 entries=[]
                 for line in content.splitlines():
                     line=line.strip()
+                    if line.startswith("#SRB-TONE:"):
+                        try:
+                            entries.append(self._restore_m3u_tone(json.loads(line[len("#SRB-TONE:"):])))
+                        except (ValueError, KeyError, TypeError, OSError) as exc:
+                            accessibility.speak_player("Error de tono M3U: "+str(exc), interrupt=False)
+                        continue
                     if not line or line.startswith("#"):
                         continue
                     line = line.strip('"')
@@ -7230,7 +7289,14 @@ class RadioAutomationMainWindow(QMainWindow):
         entries = self._playlist_entries(target)
         try:
             with open(path + ".tmp", "w", encoding="utf-8", newline="") as f:
-                f.write("#EXTM3U\n" + "".join(entry + "\n" for entry in entries))
+                f.write("#EXTM3U\n")
+                for entry in entries:
+                    if os.path.basename(os.path.dirname(entry)) == "tonos_dtmf" and os.path.isfile(entry+".json"):
+                        with open(entry+".json", encoding="utf-8") as meta:
+                            spec = json.load(meta)
+                        f.write("#SRB-TONE:"+json.dumps(spec, ensure_ascii=True)+"\n")
+                    else:
+                        f.write(entry+"\n")
             os.replace(path + ".tmp", path)
             if target is self.deck_principal_list:
                 self._playlist_file = path
