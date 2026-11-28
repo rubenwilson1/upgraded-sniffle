@@ -6064,9 +6064,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._intro_timer.stop()
                 self._event_m3u_remaining = deque()
                 self._hidden_event_playback = None
-                if self.relay_live:
-                    self._dtmf_active = True
-                    self.relay.local_break.set()
+                if self.relay_live or (self.relay.thread and self.relay.thread.is_alive()):
+                    self.relay_live = False
+                    self._dtmf_active = False
+                    self._dtmf_events.clear()
+                    self.relay.stop_stream()
                     self.audio_engine.master_bus.clear_source("relay")
                 self.audio_engine.stop_principal()
                 self.audio_engine.player_sintonias.stop()
@@ -6154,7 +6156,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             return
         action = ev.get("action", "")
-        if (not overlay and self.relay.thread and self.relay.thread.is_alive()
+        if (not overlay and self.relay_live and self.relay.thread and self.relay.thread.is_alive()
                 and ("Reproducir Archivo" in action or "Locución Horaria" in action
                      or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF"))):
             self._dtmf_active = True
