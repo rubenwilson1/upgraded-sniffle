@@ -1,3 +1,4 @@
+from PySide6.QtGui import QKeySequence
 import time
 import os
 import random
@@ -745,6 +746,14 @@ class DeckListWidget(QListWidget):
         pass
 
     def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.SelectAll):
+            for i in range(self.count()):
+                item = self.item(i)
+                item.setData(Qt.UserRole + 1, True)
+                item.setCheckState(Qt.Checked)
+            accessibility.speak_player(f"{self.count()} pistas seleccionadas", interrupt=True)
+            event.accept()
+            return
         if event.key() == Qt.Key_Space:
             item = self.currentItem()
             if item is not None:
