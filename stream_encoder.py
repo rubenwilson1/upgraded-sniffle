@@ -24,7 +24,9 @@ if getattr(sys, "frozen", False):
 else:
     _BASE_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
 
-ENCODERS_JSON_PATH = os.path.join(os.environ.get("SRB_PROFILE_DIR", _BASE_DIR), "encoders_config.json")
+_ENCODER_DATA_DIR = os.environ.get("SRB_PROFILE_DIR") or os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ServiciosRadioBroadcaster", "encoders")
+ENCODERS_JSON_PATH = os.path.join(_ENCODER_DATA_DIR, "encoders_config.json")
+_LEGACY_ENCODERS_PATH = os.path.join(_BASE_DIR, "encoders_config.json")
 
 
 def _resolve_ffmpeg_path() -> str:
@@ -416,6 +418,7 @@ class EncoderManager:
         self._auto_thread = None
         self._auto_wakeup = threading.Event()
 
+        self._save_lock = threading.RLock()
         if not self.load():
             self.encoders.append(Encoder(
                 name="Emisión Principal",
@@ -524,26 +527,38 @@ class EncoderManager:
             enc.disconnect(manual=True)
 
     def save(self, path: str = ENCODERS_JSON_PATH):
-        try:
-            data = [e.to_dict() for e in self.encoders]
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4, ensure_ascii=False)
-            os.replace(tmp, path)
-        except Exception as e:
-            print(f"Error guardando encoders_config.json: {e}")
+        with self._save_lock:
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+                data = [e.to_dict() for e in self.encoders]
+                tmp = path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=4, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, path)
+                return True
+            except Exception as e:
+                print(f"Error guardando encoders_config.json: {e}")
+                return False
 
     def load(self, path: str = ENCODERS_JSON_PATH) -> bool:
-        if not os.path.exists(path):
-            return False
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            if isinstance(raw, list) and len(raw) > 0:
-                self.encoders = [Encoder.from_dict(item) for item in raw if isinstance(item, dict)]
-                return len(self.encoders) > 0
-        except Exception as e:
-            print(f"Error cargando encoders_config.json: {e}")
+        candidates = [path, path + ".preupdate.bak"]
+        if not os.environ.get("SRB_PROFILE_DIR") and path == ENCODERS_JSON_PATH:
+            candidates += [_LEGACY_ENCODERS_PATH, _LEGACY_ENCODERS_PATH + ".preupdate.bak"]
+        for candidate in candidates:
+            try:
+                with open(candidate, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, list) and all(isinstance(item, dict) for item in raw):
+                    self.encoders = [Encoder.from_dict(item) for item in raw]
+                    if candidate != path:
+                        self.save(path)
+                    return True
+            except FileNotFoundError:
+                continue
+            except Exception as e:
+                print(f"Error cargando encoders_config.json: {e}")
         return False
 
 
