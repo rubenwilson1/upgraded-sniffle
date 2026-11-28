@@ -2931,6 +2931,9 @@ class AudioSettingsDialog(QDialog):
             self.mic_configs.append({"device": combo_mic_dev, "volume": slider_mic_vol, "use_dsp": chk_mic_dsp, "preamp": preamp})
 
         l_mics_main.addWidget(container_mics)
+        refresh_devices = QPushButton("Actualizar dispositivos de audio")
+        refresh_devices.clicked.connect(self._refresh_audio_devices)
+        l_mics_main.addWidget(refresh_devices)
         self.tabs.addTab(tab_mics, "Micrófonos")
 
         # 4. Líneas de Entrada (1-3)
@@ -2989,6 +2992,9 @@ class AudioSettingsDialog(QDialog):
             self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "preamp": preamp})
 
         l_lines_main.addWidget(container_lines)
+        refresh_devices = QPushButton("Actualizar dispositivos de audio")
+        refresh_devices.clicked.connect(self._refresh_audio_devices)
+        l_lines_main.addWidget(refresh_devices)
         self.tabs.addTab(tab_lines, "Líneas de Entrada")
 
         # 5. Ducking
