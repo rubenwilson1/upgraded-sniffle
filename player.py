@@ -49,11 +49,19 @@ def resample_stereo(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     num_samples = max(1, int(round(len(audio) * float(dst_sr) / float(src_sr))))
     if num_samples == len(audio):
         return audio
-    old_x = np.arange(len(audio), dtype=np.float32)
-    new_x = np.linspace(0.0, len(audio) - 1 if len(audio) > 1 else 0.0, num_samples, dtype=np.float32)
     out = np.empty((num_samples, audio.shape[1]), dtype=np.float32)
-    for ch in range(audio.shape[1]):
-        out[:, ch] = np.interp(new_x, old_x, audio[:, ch])
+    if len(audio) == 1:
+        out[:] = audio[0]
+        return out
+    # Limit temporary interpolation arrays even for multi-hour recordings.
+    scale = (len(audio) - 1) / max(1, num_samples - 1)
+    for start in range(0, num_samples, 65536):
+        end = min(start + 65536, num_samples)
+        positions = np.arange(start, end, dtype=np.float64) * scale
+        left = np.minimum(positions.astype(np.int64), len(audio) - 1)
+        right = np.minimum(left + 1, len(audio) - 1)
+        fraction = (positions - left).astype(np.float32)[:, None]
+        out[start:end] = audio[left] + (audio[right] - audio[left]) * fraction
     return out
 
 
