@@ -6607,8 +6607,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._playlist_file = None
         self._playlist_saved = ()
         files_menu = menu_lista.addMenu("Gestionar listas")
-        for label, callback in (("Nuevo", self._playlist_new), ("Abrir...", self._playlist_open), ("Guardar", self._playlist_save), ("Guardar como...", self._playlist_save_as)):
-            files_menu.addAction(QAction(label, self, triggered=callback))
+        for label, callback, shortcut in (("Nuevo", self._playlist_new, "Ctrl+Shift+N"), ("Abrir...", self._playlist_open, "Ctrl+Shift+O"), ("Guardar", self._playlist_save, "Ctrl+S"), ("Guardar como...", self._playlist_save_as, "Ctrl+Shift+S")):
+            files_menu.addAction(QAction(label, self, shortcut=QKeySequence(shortcut), shortcutContext=Qt.WindowShortcut, triggered=callback))
         menu_lista.addSeparator()
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("O"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_files)))
@@ -6836,15 +6836,29 @@ class RadioAutomationMainWindow(QMainWindow):
         except OSError as exc:
             QMessageBox.warning(self, "Guardar rotaciones", str(exc))
 
-    def _playlist_confirm_replace(self):
-        if tuple(self._get_playlist_items()) == self._playlist_saved:
+    def _playlist_confirm_replace(self, target):
+        if tuple(self._playlist_entries(target)) == (self._playlist_saved if target is self.deck_principal_list else getattr(target, "_saved_entries", ())):
             return True
         answer = QMessageBox.question(self, "Cambios sin guardar", "¿Guardar la lista actual antes de continuar?", QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
         if answer == QMessageBox.Save:
-            return self._playlist_save()
+            return self._playlist_save(target)
         return answer == QMessageBox.Discard
 
-    def _playlist_replace(self, entries, path):
+    def _playlist_replace(self, entries, path, target):
+        if target is not self.deck_principal_list:
+            if target is self.deck_sintonias_list:
+                self._stop_sintonias()
+                self.current_sintonias_file = None
+                self._sintonias_m3u = bool(path)
+            else:
+                self._stop_auxiliar()
+                self._auxiliar_m3u = bool(path)
+            target.set_tracks([(entry, self._secondary_track_label(entry)) for entry in entries])
+            target._saved_entries = tuple(entries)
+            target._playlist_path = path
+            target.setFocus()
+            accessibility.speak_player(f"{target.deck_title}, {len(entries)} pistas", interrupt=True)
+            return
         self.audio_engine.stop_principal()
         self._playing_row = -1
         self._playing_start_dt = None
@@ -6860,12 +6874,14 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player(f"Lista {os.path.basename(path) if path else 'nueva'}, {len(entries)} pistas", interrupt=True)
 
     def _playlist_new(self):
-        if self._playlist_confirm_replace():
-            self._playlist_replace([], None)
+        target = self._focused_playlist()
+        if self._playlist_confirm_replace(target):
+            self._playlist_replace([], None, target)
 
     def _playlist_open(self):
+        target = self._focused_playlist()
         path, _ = QFileDialog.getOpenFileName(self, "Abrir lista", "", "Listas M3U (*.m3u)")
-        if not path or not self._playlist_confirm_replace():
+        if not path or not self._playlist_confirm_replace(target):
             return
         if not path.lower().endswith(".m3u"):
             QMessageBox.warning(self, "Abrir lista", "Selecciona un archivo .m3u.")
@@ -6882,37 +6898,48 @@ class RadioAutomationMainWindow(QMainWindow):
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
-                if line.startswith("[") or "://" in line or os.path.isabs(line):
+                if line.startswith("[") or line.startswith(RANDOM_PREFIX) or "://" in line or os.path.isabs(line):
                     entries.append(line)
                 else:
                     entries.append(os.path.normpath(os.path.join(os.path.dirname(path), line)))
-            self._playlist_replace(entries, path)
+            self._playlist_replace(entries, path, target)
         except Exception as exc:
             QMessageBox.warning(self, "Abrir lista", str(exc))
 
-    def _playlist_save(self):
-        if not self._playlist_file:
-            return self._playlist_save_as()
-        return self._playlist_write(self._playlist_file)
+    def _playlist_entries(self, target):
+        return self._get_playlist_items() if target is self.deck_principal_list else [target.item(i).data(Qt.UserRole) for i in range(target.count())]
 
-    def _playlist_save_as(self):
-        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", self._playlist_file or "", "Lista M3U (*.m3u)")
+    def _playlist_save(self, target=None):
+        target = self._focused_playlist() if target is None or isinstance(target, bool) else target
+        path = self._playlist_file if target is self.deck_principal_list else getattr(target, "_playlist_path", None)
+        if not path:
+            return self._playlist_save_as(target)
+        return self._playlist_write(path, target)
+
+    def _playlist_save_as(self, target=None):
+        target = self._focused_playlist() if target is None or isinstance(target, bool) else target
+        current_path = self._playlist_file if target is self.deck_principal_list else getattr(target, "_playlist_path", None)
+        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", current_path or "", "Lista M3U (*.m3u)")
         if not path:
             return False
         if not path.lower().endswith(".m3u"):
             path += ".m3u"
             if os.path.exists(path) and QMessageBox.question(self, "Guardar lista", "¿Reemplazar el archivo existente?") != QMessageBox.Yes:
                 return False
-        return self._playlist_write(path)
+        return self._playlist_write(path, target)
 
-    def _playlist_write(self, path):
-        entries = self._get_playlist_items()
+    def _playlist_write(self, path, target):
+        entries = self._playlist_entries(target)
         try:
             with open(path + ".tmp", "w", encoding="utf-8", newline="") as f:
                 f.write("#EXTM3U\n" + "".join(entry + "\n" for entry in entries))
             os.replace(path + ".tmp", path)
-            self._playlist_file = path
-            self._playlist_saved = tuple(entries)
+            if target is self.deck_principal_list:
+                self._playlist_file = path
+                self._playlist_saved = tuple(entries)
+            else:
+                target._playlist_path = path
+                target._saved_entries = tuple(entries)
             accessibility.speak_player("Lista guardada: " + os.path.basename(path), interrupt=True)
             return True
         except Exception as exc:
@@ -6934,7 +6961,7 @@ Tab permite recorrer los controles. Selecciona una pista en Principal, Sintonía
 O añade archivos al reproductor enfocado; Ctrl+L añade una pista aleatoria de una carpeta. Ctrl+J anuncia la duración de las pistas marcadas con Espacio; F5 abre el generador de silencio; Ctrl+Suprimir vacía la lista enfocada; Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
 
 2. Listas
-Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta y nombre. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal. Auxiliar y Sintonías conservan sus listas independientes.
+Lista > Gestionar listas: Ctrl+Mayús+N crea una lista nueva; Ctrl+Mayús+O abre M3U; Ctrl+S guarda; Ctrl+Mayús+S guarda como. Las acciones afectan al reproductor enfocado y Nuevo y Abrir solicitan guardar cambios pendientes.
 
 Herramientas > Guardar rotaciones permite guardar las pistas de audio de Principal en un archivo ROT, sin cambiar la lista M3U. Las entradas especiales y archivos no disponibles se omiten previa confirmación.
 
