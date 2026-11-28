@@ -200,7 +200,7 @@ from accessibility_manager import accessibility
 from stream_manager import PersistentURLStreamManager
 from dtmf_detector import DTMFDetector
 from mf_detector import MFDetector, generate_mf, LowMFSequenceDetector, parse_low_mf
-from stream_encoder import encoder_manager, Encoder, EncoderEditDialog
+from stream_encoder import encoder_manager, Encoder, EncoderEditDialog, ENCODERS_JSON_PATH
 from server import integrated_server, IntegratedServerDialog
 from local_recorder import LocalRecorder
 from gate import NoiseGateEffect, MicGateConfigDialog
@@ -5925,6 +5925,9 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         try:
             ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
+            if not encoder_manager.save():
+                raise RuntimeError("No se pudo guardar la configuración de los encoders. Actualización cancelada.")
+            shutil.copy2(ENCODERS_JSON_PATH, ENCODERS_JSON_PATH + ".preupdate.bak")
             if os.path.isfile(CONFIG_JSON_PATH):
                 shutil.copy2(CONFIG_JSON_PATH, CONFIG_JSON_PATH + ".preupdate.bak")
             subprocess.Popen([path, "/DIR=" + BASE_DIR, "/NOCLOSEAPPLICATIONS"], cwd=os.path.dirname(path))
@@ -6986,6 +6989,10 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._tray_icon.show()
             event.ignore()
             self.hide()
+            return
+        if not encoder_manager.save():
+            QMessageBox.warning(self, "Error de guardado", "No se pudo guardar la configuración de los encoders. No se cerrará el programa.")
+            event.ignore()
             return
         self._stop_pisador()
         self._tone_timer.stop()
