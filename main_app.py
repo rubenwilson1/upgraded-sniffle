@@ -276,7 +276,7 @@ os.environ["PATH"] = os.pathsep.join(_path_parts) + os.pathsep + os.environ.get(
 DATA_DIR = os.environ.get("SRB_PROFILE_DIR", BASE_DIR)
 CONFIG_JSON_PATH = os.path.join(DATA_DIR, "radio_config.json")
 ERROR_LOG_PATH = os.path.join(DATA_DIR, "error_inicio.txt")
-VALID_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".rot"}
+VALID_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".alac", ".aiff", ".aif", ".rot"}
 
 
 # -------------------------------------------------------------
@@ -1977,7 +1977,7 @@ class RadioScheduler(QDialog):
             if action == "Insertar pista aleatoria":
                 f = QFileDialog.getExistingDirectory(diag, "Carpeta musical")
             else:
-                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Audio, rotaciones y listas (*.mp3 *.wav *.ogg *.flac *.rot *.m3u)")
+                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Audio, rotaciones y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u)")
             if f:
                 txt_file.setText(f)
         btn_browse.clicked.connect(_browse)
@@ -3157,7 +3157,7 @@ class AudioSettingsDialog(QDialog):
         self.toks_file.setAccessibleName("Archivo de toks horarios")
         toks_browse = QPushButton("Examinar archivo de toks")
         def browse_toks():
-            path, _ = QFileDialog.getOpenFileName(self, "Archivo de toks horarios", "", "Audio (*.mp3 *.wav)")
+            path, _ = QFileDialog.getOpenFileName(self, "Archivo de toks horarios", "", "Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus)")
             if path:
                 self.toks_file.setText(path)
         toks_browse.clicked.connect(browse_toks)
@@ -4955,7 +4955,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return False
 
     def _load_sintonias_file(self, checked=False, *, append=False):
-        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.m3u)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.m3u)")
         if files:
             self._sintonias_m3u = any(f.lower().endswith(".m3u") for f in files) or (append and getattr(self, "_sintonias_m3u", False))
         files = self._expand_m3u_files(files)
@@ -5041,7 +5041,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self.deck_auxiliar_list.takeItem(row)
 
     def _load_auxiliar_files(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Añadir pistas al Auxiliar", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.wma *.opus *.m3u)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Añadir pistas al Auxiliar", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.m3u)")
         if any(f.lower().endswith(".m3u") for f in files):
             self._auxiliar_m3u=True
         files=self._expand_m3u_files(files)
@@ -6684,7 +6684,7 @@ class RadioAutomationMainWindow(QMainWindow):
             path = QLineEdit(slot["path"])
             browse = QPushButton("Buscar archivo de audio...")
             def choose():
-                file, _ = QFileDialog.getOpenFileName(sub, "Archivo del pisador", "", "Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a)")
+                file, _ = QFileDialog.getOpenFileName(sub, "Archivo del pisador", "", "Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus)")
                 if file:
                     path.setText(file)
             browse.clicked.connect(choose)
@@ -7070,7 +7070,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return
         files, _ = QFileDialog.getOpenFileNames(
             self, "Añadir Archivos de Audio a la Lista Principal", "",
-            "Archivos de Audio (*.mp3 *.wav *.aac *.flac *.ogg *.rot *.m3u);;Todos los archivos (*.*)"
+            "Archivos de Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u);;Todos los archivos (*.*)"
         )
         files = self._expand_m3u_files(files)
         if files:
