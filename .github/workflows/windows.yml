@@ -1,6 +1,11 @@
 name: Compilar Windows x64
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publicar actualización oficial o de desarrollo'
+        type: boolean
+        default: false
 concurrency:
   group: official-windows
   cancel-in-progress: false
@@ -173,7 +178,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Publicar instalador
-        if: github.ref == 'refs/heads/main'
+        if: inputs.publish && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
@@ -184,7 +189,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Error publicando actualización' }
 
       - name: Publicar instalador de desarrollo
-        if: startsWith(github.ref, 'refs/heads/desarrollo-')
+        if: inputs.publish && startsWith(github.ref, 'refs/heads/desarrollo-')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
