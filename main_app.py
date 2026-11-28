@@ -4156,8 +4156,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self.list_tracks = RadioPlaylistWidget()
         self.list_tracks.setAccessibleName("Principal")
-        self.list_tracks.itemDoubleClicked.connect(lambda: self._play_deck(1))
-        self.list_tracks.itemActivated.connect(lambda: self._play_deck(1))
+        self.list_tracks.itemActivated.connect(lambda: self._play_manual_principal())
         for item_text in saved_playlist:
             self.list_tracks.add_track_path(item_text)
         self._playlist_saved = tuple(self._get_playlist_items())
@@ -4311,6 +4310,24 @@ class RadioAutomationMainWindow(QMainWindow):
         row = self.deck_principal_list.currentRow()
         if row >= 0:
             self.list_tracks.setCurrentRow(row)
+        self._play_manual_principal()
+
+    def _play_manual_principal(self):
+        if not self.list_tracks.count():
+            self._play_deck(1)
+            return
+        if self.relay_live or (self.relay.thread and self.relay.thread.is_alive() and not self.relay.stop_event.is_set()):
+            self.relay.stop_stream()
+            self.relay_live = False
+            self.audio_engine.master_bus.clear_source("relay")
+            if self._event_lock and self._event_lock[0] == "relay":
+                self._event_lock = None
+            self._dtmf_active = False
+            self._dtmf_events.clear()
+            self.relay.local_break.clear()
+            self._relay_metadata_event = {}
+            self._finish_event_recording("relay")
+            accessibility.speak_player("Retransmisión detenida", interrupt=False)
         self._play_deck(1)
 
     def _set_deck_status(
