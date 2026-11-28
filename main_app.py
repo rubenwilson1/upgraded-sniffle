@@ -6611,7 +6611,7 @@ class RadioAutomationMainWindow(QMainWindow):
             files_menu.addAction(QAction(label, self, triggered=callback))
         menu_lista.addSeparator()
 
-        menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("Ctrl+A"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_files))
+        menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("O"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_files)))
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
         menu_lista.addAction(QAction("Insertar silencio...", self, shortcut=QKeySequence("F5"), shortcutContext=Qt.WindowShortcut, triggered=self._insert_silence))
         menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada", self, triggered=self._menu_remove_item))
@@ -6931,7 +6931,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
 1. Reproducción
 Tab permite recorrer los controles. Selecciona una pista en Principal, Sintonías o Auxiliar. P reproduce y S detiene el reproductor enfocado. N avanza en Principal. Suprimir elimina la pista seleccionada de la lista, no del disco.
-Ctrl+A añade archivos; Ctrl+L añade una pista aleatoria de una carpeta. Ctrl+J anuncia la duración de las pistas marcadas con Espacio; F5 abre el generador de silencio; Ctrl+Suprimir vacía la lista enfocada; Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
+O añade archivos al reproductor enfocado; Ctrl+L añade una pista aleatoria de una carpeta. Ctrl+J anuncia la duración de las pistas marcadas con Espacio; F5 abre el generador de silencio; Ctrl+Suprimir vacía la lista enfocada; Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
 
 2. Listas
 Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta y nombre. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal. Auxiliar y Sintonías conservan sus listas independientes.
