@@ -1812,6 +1812,19 @@ class ConfigManager:
 # -------------------------------------------------------------
 # 11. PLANIFICADOR DE EVENTOS
 # -------------------------------------------------------------
+class EventSelectionList(QListWidget):
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Space:
+            item = self.currentItem()
+            if item is not None:
+                marked = item.checkState() != Qt.Checked
+                item.setCheckState(Qt.Checked if marked else Qt.Unchecked)
+                accessibility.speak_player(item.text() + (", seleccionado" if marked else ", deseleccionado"), interrupt=True)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class RadioScheduler(QDialog):
     def __init__(self, audio_engine: MultiDeckAudioEngine, parent=None):
         super().__init__(parent)
@@ -1822,13 +1835,13 @@ class RadioScheduler(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Eventos programados:"))
 
-        self.list_events = QListWidget()
+        self.list_events = EventSelectionList()
         self.list_events.setSelectionMode(QListWidget.ExtendedSelection)
         self.list_events.setAccessibleName("Eventos programados")
         self._clipboard_shortcuts = []
         for key, mode in (("Ctrl+C", "copy"), ("Ctrl+X", "cut"), ("Ctrl+V", "paste")):
             shortcut = QShortcut(QKeySequence(key), self.list_events)
-            shortcut.setContext(Qt.WidgetShortcut)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(lambda m=mode: self._event_clipboard(m))
             self._clipboard_shortcuts.append(shortcut)
         self.category_filter = QComboBox()
@@ -1879,7 +1892,9 @@ class RadioScheduler(QDialog):
                 events.append(clone)
             count = len(payload)
         else:
-            rows = sorted({self.list_events.row(item) for item in self.list_events.selectedItems()})
+            rows = [i for i in range(self.list_events.count()) if self.list_events.item(i).checkState() == Qt.Checked]
+            if not rows:
+                rows = sorted({self.list_events.row(item) for item in self.list_events.selectedItems()})
             indices = [self.visible_indices[row] for row in rows]
             if not indices and self.list_events.currentRow() >= 0:
                 indices = [self.visible_indices[self.list_events.currentRow()]]
@@ -1889,7 +1904,7 @@ class RadioScheduler(QDialog):
             self.audio_engine._event_clipboard = json.loads(json.dumps([events[i] for i in indices]))
             count = len(indices)
             if mode == "cut":
-                for i in reversed(indices):
+                for i in sorted(indices, reverse=True):
                     events.pop(i)
         if mode != "copy":
             ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
@@ -1918,7 +1933,9 @@ class RadioScheduler(QDialog):
                 continue
             self.visible_indices.append(i)
             display_str = ev["name"]
-            self.list_events.addItem(display_str)
+            item = QListWidgetItem(display_str)
+            item.setCheckState(Qt.Unchecked)
+            self.list_events.addItem(item)
 
     def _save_categories(self):
         ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
