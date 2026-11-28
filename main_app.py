@@ -6055,12 +6055,21 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if ev.get("kind") != "Superpuesto":
             self._deferred_hourly_announcement = None
-        if ev.get("kind") != "Superpuesto":
+            self._automatic_time_playback = None
             self._event_lock = None
-            if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
-                self._dtmf_active = True
-                self.relay.local_break.set()
-                self.audio_engine.master_bus.clear_source("relay")
+            action = ev.get("action", "")
+            if ("Reproducir Archivo" in action or "Locución Horaria" in action
+                    or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF")):
+                self._silence_timer.stop()
+                self._intro_timer.stop()
+                self._event_m3u_remaining = deque()
+                self._hidden_event_playback = None
+                if self.relay_live:
+                    self._dtmf_active = True
+                    self.relay.local_break.set()
+                    self.audio_engine.master_bus.clear_source("relay")
+                self.audio_engine.stop_principal()
+                self.audio_engine.player_sintonias.stop()
         self._execute_scheduled_event(ev)
 
     def _download_podcast_event(self, ev):
@@ -6355,8 +6364,6 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
 
-                dur_sec = self._get_cached_duration(resolved_path, sync=True)
-                play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
                 self.audio_engine.player_principal.play_track(
                     resolved_path, -2, audio_config.principal_volume,
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
