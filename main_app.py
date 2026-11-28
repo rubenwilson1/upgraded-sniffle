@@ -304,6 +304,15 @@ sys.excepthook = _global_exception_handler
 # -------------------------------------------------------------
 # 3. CONFIGURACIÓN DE DISPOSITIVOS DE AUDIO
 # -------------------------------------------------------------
+def _selectable_audio_devices(devices=None):
+    devices = list(sd.query_devices()) if devices is None else devices
+    if sys.platform != "win32":
+        return list(enumerate(devices))
+    apis = sd.query_hostapis()
+    return [(i, dev) for i, dev in enumerate(devices)
+            if "wasapi" in apis[dev["hostapi"]]["name"].lower()]
+
+
 class AudioDevicesConfig:
     def __init__(self):
         self.principal_device_id = -1
@@ -348,7 +357,7 @@ class AudioDevicesConfig:
     def get_output_devices(self):
         devs = [(-1, "Predeterminado del sistema")]
         try:
-            for idx, dev in enumerate(sd.query_devices()):
+            for idx, dev in _selectable_audio_devices():
                 if dev['max_output_channels'] > 0:
                     devs.append((idx, f"{idx}: {dev['name']}"))
         except Exception:
@@ -358,7 +367,7 @@ class AudioDevicesConfig:
     def get_input_devices(self):
         devs = [(-1, "Predeterminado del sistema")]
         try:
-            for idx, dev in enumerate(sd.query_devices()):
+            for idx, dev in _selectable_audio_devices():
                 if dev['max_input_channels'] > 0:
                     devs.append((idx, f"{idx}: {dev['name']}"))
         except Exception:
@@ -681,7 +690,7 @@ class DTMFGeneratorDialog(QDialog):
         self._select_kind(self.kind.currentText())
         self.device = QComboBox()
         self.device.addItem("Dispositivo de preescucha configurado", -2)
-        for i, dev in enumerate(sd.query_devices()):
+        for i, dev in _selectable_audio_devices():
             if dev["max_output_channels"] > 0:
                 self.device.addItem(dev["name"], i)
         self.device.setCurrentIndex(max(0, self.device.findData(self.settings.get("device", -2))))
@@ -2692,8 +2701,8 @@ class AudioSettingsDialog(QDialog):
                 devices = list(sd.query_devices())
             except Exception:
                 devices = []
-        out_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in enumerate(devices) if dev["max_output_channels"] > 0]
-        in_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in enumerate(devices) if dev["max_input_channels"] > 0]
+        out_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in _selectable_audio_devices(devices) if dev["max_output_channels"] > 0]
+        in_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in _selectable_audio_devices(devices) if dev["max_input_channels"] > 0]
 
         # 1. Salidas
         tab_outputs = QWidget()
@@ -2766,7 +2775,7 @@ class AudioSettingsDialog(QDialog):
         self.preview_device = QComboBox()
         self.preview_device.setAccessibleName("Dispositivo independiente de preescucha")
         self.preview_device.addItem("Sin dispositivo", -2)
-        for index, dev in enumerate(devices):
+        for index, dev in _selectable_audio_devices(devices):
             if dev["max_output_channels"] > 0:
                 self.preview_device.addItem(dev["name"], index)
         idx = self.preview_device.findData(audio_config.preview_device_id)
@@ -3426,15 +3435,14 @@ class AudioSettingsDialog(QDialog):
                 combo.clear()
                 for name, value in special:
                     combo.addItem(name, value)
-                for index, dev in enumerate(devices):
+                for index, dev in _selectable_audio_devices(devices):
                     if dev[channel] > 0:
                         combo.addItem(dev["name"] if combo is self.preview_device else f"{index}: {dev['name']}", index)
                 selected = combo.findText(old_name)
                 if selected < 0 and old_id is not None and old_id < 0:
                     selected = combo.findData(old_id)
                 if selected < 0 and old_id is not None:
-                    combo.addItem(old_name + " (no disponible)", old_id)
-                    selected = combo.count() - 1
+                    selected = combo.findData(old_id)
                 combo.setCurrentIndex(max(0, selected))
             finally:
                 combo.blockSignals(blocked)
