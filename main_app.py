@@ -1362,7 +1362,7 @@ class MultiDeckAudioEngine:
         self.vst_settings = {"enabled": False, "plugins": [], "bridge32": True, "bridge64": True}
         self._vst_config_lock = threading.Lock()
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
-        self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
+        self.fade_settings = {"curve": "linear", "enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
         self.folder_fades = []
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
@@ -3438,6 +3438,13 @@ class AudioSettingsDialog(QDialog):
                 fields[key] = spin
                 form.addRow(label, spin)
             if title == "Fundidos":
+                curve = QComboBox()
+                curve.setAccessibleName("Tipo de curva de fundido")
+                for label, value in (("Lineal", "linear"), ("Potencia constante", "power"), ("Logarítmica", "log"), ("Curva S", "smooth")):
+                    curve.addItem(label, value)
+                curve.setCurrentIndex(max(0, curve.findData(settings.get("curve", "linear"))))
+                fields["curve"] = curve
+                form.addRow("Tipo de curva de fundido", curve)
                 trim = QCheckBox("Omitir silencios al principio y al final de las pistas")
                 trim.setChecked(settings.get("trim_silence", True))
                 fields["trim_silence"] = trim
@@ -3957,7 +3964,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "speech": self.warning_speech.isChecked(), "beep": self.warning_beep.isChecked()}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
-                settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.value()
+                settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.currentData() if isinstance(widget, QComboBox) else widget.value()
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
@@ -4933,6 +4940,7 @@ class RadioAutomationMainWindow(QMainWindow):
             use_dsp=audio_config.emision_use_dsp,
             send_to_broadcast=True,
             config=audio_config,
+            fade_curve=fades.get("curve", e.fade_settings.get("curve", "linear")),
             fade_in=fades["in"] if fades["enabled"] else 0,
             fade_out=fades["out"] if fades["enabled"] else 0,
             overlap=fades["overlap"] if fades["enabled"] else 0,
@@ -7296,6 +7304,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 is_time = getattr(self, "_time_fade_token", None) == (deck, deck._play_token)
                 fades = self.audio_engine.time_fades if is_time else self.audio_engine.fades_for(deck.current_track)
                 self._current_track_fades = dict(fades)
+                deck.fade_curve = fades.get("curve", self.audio_engine.fade_settings.get("curve", "linear"))
                 deck.fade_parameters = tuple(float(fades[k]) if fades["enabled"] else 0.0 for k in ("in", "out", "overlap"))
 
     def _setup_system_tray(self):
