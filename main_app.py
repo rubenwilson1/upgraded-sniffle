@@ -2752,6 +2752,9 @@ class AudioSettingsDialog(QDialog):
                 form.addRow(mute)
             l_out.addRow(group)
         l_out.addRow(self.chk_emision_dsp)
+        refresh_devices = QPushButton("Actualizar dispositivos de audio")
+        refresh_devices.clicked.connect(self._refresh_audio_devices)
+        l_out.addRow(refresh_devices)
 
         self.tabs.addTab(tab_outputs, "Salidas")
         preview_tab = QWidget()
@@ -3390,6 +3393,40 @@ class AudioSettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         dialog_layout.addWidget(buttons)
+
+    def _refresh_audio_devices(self):
+        if QMessageBox.question(self, "Actualizar dispositivos", "La consulta de dispositivos puede causar cortes de audio. Se recomienda realizarla fuera de emisión. ¿Continuar?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            devices = list(sd.query_devices())
+        except Exception as exc:
+            QMessageBox.warning(self, "Dispositivos de audio", str(exc))
+            return
+        outputs = [self.combo_principal, self.combo_monitor, self.combo_master2_device_id, self.combo_monitor2_device_id, self.preview_device]
+        inputs = [cfg["device"] for cfg in self.mic_configs + self.line_configs]
+        for combo in outputs + inputs:
+            old_id, old_name = combo.currentData(), combo.currentText()
+            special = [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count()) if isinstance(combo.itemData(i), int) and combo.itemData(i) < 0]
+            channel = "max_output_channels" if combo in outputs else "max_input_channels"
+            blocked = combo.blockSignals(True)
+            try:
+                combo.clear()
+                for name, value in special:
+                    combo.addItem(name, value)
+                for index, dev in enumerate(devices):
+                    if dev[channel] > 0:
+                        combo.addItem(dev["name"] if combo is self.preview_device else f"{index}: {dev['name']}", index)
+                selected = combo.findText(old_name)
+                if selected < 0 and old_id is not None and old_id < 0:
+                    selected = combo.findData(old_id)
+                if selected < 0 and old_id is not None:
+                    combo.addItem(old_name + " (no disponible)", old_id)
+                    selected = combo.count() - 1
+                combo.setCurrentIndex(max(0, selected))
+            finally:
+                combo.blockSignals(blocked)
+        self.parent()._settings_audio_devices = devices
+        QMessageBox.information(self, "Dispositivos de audio", "Lista actualizada. No se han reiniciado los flujos de audio.")
 
     def _restore_live_volumes(self):
         for apply, initial, slider in self._live_volume_restore:
