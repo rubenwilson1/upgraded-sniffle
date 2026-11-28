@@ -49,7 +49,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QMessageBox, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle, QInputDialog
 )
 from PySide6.QtCore import QTimer, Qt, QTime, QObject, Signal, QEvent, QRect, QSize
-from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter
+from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter, QTextCursor
 from PySide6.QtWidgets import QStyleOptionButton, QProgressBar
 
 class EventClipboardVisualButtons(QWidget):
@@ -7216,8 +7216,11 @@ class RadioAutomationMainWindow(QMainWindow):
         dialog.setWindowTitle("Manual de ayuda - Servicios Radio Broadcaster")
         dialog.resize(700, 500)
         layout = QVBoxLayout(dialog)
-        manual = QPlainTextEdit()
+        manual = QTextEdit()
         manual.setReadOnly(True)
+        manual.setTextInteractionFlags(Qt.TextSelectableByKeyboard | Qt.TextSelectableByMouse)
+        manual.setFocusPolicy(Qt.StrongFocus)
+        manual.setTabChangesFocus(True)
         manual.setAccessibleName("Manual de ayuda")
         manual.setPlainText("""SERVICIOS RADIO BROADCASTER
 
@@ -7255,7 +7258,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        manual.setFocus()
+        manual.moveCursor(QTextCursor.Start)
+        QTimer.singleShot(0, manual.setFocus)
         dialog.exec()
 
     def _show_change_history(self):
