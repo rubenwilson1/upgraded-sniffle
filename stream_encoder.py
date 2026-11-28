@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit, QComboBox,
-    QSpinBox, QCheckBox, QPushButton, QListWidget, QGroupBox,
+    QSpinBox, QSlider, QCheckBox, QPushButton, QListWidget, QGroupBox,
     QDialogButtonBox, QMessageBox
 )
 
@@ -79,7 +79,7 @@ class Encoder:
                  user="source", password="hackme", codec="MP3", bitrate=128,
                  max_listeners=100, http_auth_enabled=False, http_auth_users=None,
                  bind_host="0.0.0.0", enc_id=None, sample_rate=44100,
-                 auto_connect=False, processed=True, channels=2, send_metadata=True):
+                 auto_connect=False, processed=True, channels=2, send_metadata=True, volume=100):
         self.id = enc_id or str(uuid.uuid4())
         self.name = name
         self.server_type = server_type
@@ -93,6 +93,7 @@ class Encoder:
         self.sample_rate = int(sample_rate)
         self.auto_connect = bool(auto_connect)
         self.processed = bool(processed)
+        self.volume = max(0, min(200, int(volume)))
         self.channels = 1 if channels == 1 else 2
         self.send_metadata = bool(send_metadata)
         self.peak_levels = (0.0, 0.0, 0.0, 0)
@@ -137,6 +138,7 @@ class Encoder:
             "sample_rate": int(self.sample_rate),
             "auto_connect": bool(self.auto_connect),
             "processed": self.processed,
+            "volume": self.volume,
             "channels": self.channels,
             "send_metadata": self.send_metadata,
             "integrated_server_enabled": self.integrated_server_enabled,
@@ -164,6 +166,7 @@ class Encoder:
             sample_rate=int(data.get("sample_rate", 44100)),
             auto_connect=bool(data.get("auto_connect", False)),
             processed=bool(data.get("processed", True)),
+            volume=data.get("volume", 100),
             channels=data.get("channels", 2),
             send_metadata=data.get("send_metadata", True),
             max_listeners=max(1, int(data.get("integrated_max_listeners", 100))),
@@ -426,6 +429,8 @@ class Encoder:
         if audio_chunk is None:
             return
         try:
+            if not self.processed:
+                audio_chunk = audio_chunk * (self.volume / 100.0)
             self.measure_peak(audio_chunk)
             pcm_data = _encode_pcm_block(audio_chunk)
             if pcm_data is not None:
@@ -636,8 +641,11 @@ class EncoderManager:
         for enc in list(self.encoders):
             if enc.is_connected:
                 block = audio_chunk if enc.processed or dry is None else dry
+                gain = 100 if enc.processed else enc.volume
+                key = (id(block), gain)
+                if gain != 100:
+                    block = block * (gain / 100.0)
                 enc.measure_peak(block)
-                key = id(block)
                 if key not in pcm:
                     pcm[key] = _encode_pcm_block(block)
                 if pcm[key] is not None:
@@ -793,6 +801,13 @@ class EncoderEditDialog(QDialog):
         self.chk_processed = QCheckBox("Aplicar procesamiento DSP y VST de emisión")
         self.chk_processed.setChecked(getattr(encoder, "processed", True))
         self.form.addRow(self.chk_processed)
+        self.encoder_volume = QSlider(Qt.Horizontal)
+        self.encoder_volume.setRange(0, 200)
+        self.encoder_volume.setValue(getattr(encoder, "volume", 100))
+        self.encoder_volume.setAccessibleName("Volumen independiente del encoder, porcentaje")
+        self.encoder_volume.setEnabled(not self.chk_processed.isChecked())
+        self.chk_processed.toggled.connect(lambda checked: self.encoder_volume.setEnabled(not checked))
+        self.form.addRow("Volumen independiente (0 a 200 %):", self.encoder_volume)
         self.chk_metadata = QCheckBox("Enviar metadatos de emisión")
         self.chk_metadata.setAccessibleName("Enviar metadatos de emisión")
         self.chk_metadata.setChecked(getattr(encoder, "send_metadata", True))
@@ -978,6 +993,7 @@ class EncoderEditDialog(QDialog):
         enc.channels = self.combo_channels.currentData()
         enc.auto_connect = self.chk_auto_connect.isChecked()
         enc.processed = self.chk_processed.isChecked()
+        enc.volume = self.encoder_volume.value()
         enc.send_metadata = self.chk_metadata.isChecked()
         if was_connected and previous != enc.to_dict():
             enc.disconnect(manual=False)
