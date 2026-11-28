@@ -4561,7 +4561,7 @@ class RadioAutomationMainWindow(QMainWindow):
             clean_name = format_track_display(display_path)
             is_rand = is_random_track_entry(raw_path)
             if raw_path.startswith("[ALEATORIA]"):
-                folder = raw_path[len("[ALEATORIA]"):].strip()
+                folder = raw_path[len("[ALEATORIA]"):].split("?", 1)[0].strip()
                 folder_name = os.path.basename(os.path.normpath(folder)) or os.path.splitdrive(folder)[0] or "Carpeta"
                 clean_name = format_track_display(display_path) if display_path != raw_path else folder_name
             kind_label = "Pista aleatoria" if is_rand else "Pista"
@@ -4922,7 +4922,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return None, False, str(exc)
 
         if track_text.startswith(RANDOM_PREFIX):
-            folder = track_text[len(RANDOM_PREFIX):].strip()
+            folder = track_text[len(RANDOM_PREFIX):].split("?", 1)[0].strip()
             resolved = pick_random_audio_from_folder(folder)
             if not resolved:
                 return None, True, "La carpeta aleatoria no contiene archivos de audio válidos"
@@ -5229,6 +5229,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         line = "[ALEATORIA]" + folder
                     if line.upper().startswith("[ALEATORIA]"):
                         folder = line[len("[ALEATORIA]"):].strip().strip('"')
+                        folder = folder.split("?", 1)[0].strip()
                         folder = os.path.expanduser(os.path.expandvars(folder))
                         if os.sep == "/":
                             folder = folder.replace("\\", "/")
