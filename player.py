@@ -227,7 +227,7 @@ def read_audio_file(file_path):
                                      "-vn", "-ac", "2", "-ar", "44100", "-f", "f32le", "pipe:1"],
                                     capture_output=True, check=True, timeout=120,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            data = np.frombuffer(result.stdout, dtype="<f4").reshape(-1, 2).copy()
+            data = np.frombuffer(result.stdout, dtype="<f4").reshape(-1, 2)
             if not len(data):
                 raise RuntimeError("Archivo sin audio")
             return data, 44100
@@ -305,9 +305,11 @@ def _decode_mp3_lame(file_path):
                 if rate and (rate != info.samplerate or channels != info.stereo):
                     raise RuntimeError("El MP3 cambia de formato durante la reproducción")
                 rate, channels = info.samplerate, info.stereo
-                a = np.ctypeslib.as_array(left)[:n].astype(np.float32)
-                b = np.ctypeslib.as_array(right)[:n].astype(np.float32) if channels == 2 else a
-                blocks.append(np.column_stack((a, b)) / np.float32(32768.0))
+                block = np.empty((n, 2), dtype=np.float32)
+                block[:, 0] = np.ctypeslib.as_array(left)[:n]
+                block[:, 1] = np.ctypeslib.as_array(right if channels == 2 else left)[:n]
+                block *= np.float32(1.0 / 32768.0)
+                blocks.append(block)
 
         with open(file_path, "rb") as source:
             header = source.read(10)
