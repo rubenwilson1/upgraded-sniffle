@@ -133,7 +133,7 @@ jobs:
       - name: Registrar versión
         shell: pwsh
         run: |
-          $version = '1.0.${{ github.run_number }}'
+          $version = '1.70.${{ github.run_number }}'
           if ('${{ github.ref_name }}' -match '^desarrollo-(\d+\.\d+)$') { $version = "$($Matches[1]).${{ github.run_number }}-dev" }
           elseif ('${{ github.ref_name }}' -like 'desarrollo-*') { $version += '-dev' }
           Set-Content -Encoding ascii dist/ServiciosRadioBroadcaster/version.txt $version
