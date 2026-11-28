@@ -4490,6 +4490,11 @@ class RadioAutomationMainWindow(QMainWindow):
         for index, key in enumerate("1234567890"):
             for prefix, callback in (("Ctrl+", self._select_pisador_page), ("", self._play_pisador)):
                 shortcut = QShortcut(QKeySequence(prefix + key), self)
+                keypad = QShortcut(QKeySequence(prefix + "Num+" + key), self)
+                keypad.setContext(Qt.WindowShortcut)
+                keypad.setAutoRepeat(False)
+                keypad.activated.connect(lambda i=index, cb=callback: self._run_if_main_active_and_not_typing(lambda: cb(i)))
+                self._shortcuts.append(keypad)
                 shortcut.setContext(Qt.WindowShortcut)
                 shortcut.setAutoRepeat(False)
                 shortcut.activated.connect(lambda i=index, cb=callback: self._run_if_main_active_and_not_typing(lambda: cb(i)))
@@ -6626,6 +6631,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self._pisador_pages = [{"name": "Página " + key, "slots": [{"name": "", "path": "", "music": 30, "volume": 100} for _ in range(10)]} for key in "1234567890"]
         self._pisador_page = 0
         self._pisador_deck = AudioPlayerDeck("Pisador", deck_num=92)
+        self._pisador_messages = queue.Queue()
+        self._pisador_generation = 0
+        self._pisador_timer = QTimer(self)
+        self._pisador_timer.timeout.connect(self._poll_pisador_messages)
+        self._pisador_timer.start(100)
         try:
             with open(self._pisador_path, encoding="utf-8") as f:
                 saved = json.load(f)
@@ -6650,24 +6660,35 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("No se pudo guardar la página activa", interrupt=True)
         accessibility.speak_player(self._pisador_pages[index]["name"], interrupt=True)
 
+    def _poll_pisador_messages(self):
+        while not self._pisador_messages.empty():
+            generation, message = self._pisador_messages.get_nowait()
+            if generation == self._pisador_generation:
+                accessibility.speak_player(message, interrupt=True)
+
     def _stop_pisador(self):
+        self._pisador_generation += 1
         self._pisador_deck.stop()
         self.audio_engine.master_bus.clear_source(self._pisador_deck.source_id)
 
     def _play_pisador(self, index):
         slot = self._pisador_pages[self._pisador_page]["slots"][index]
-        path = slot["path"]
+        self._play_pisador_slot(slot)
+
+    def _play_pisador_slot(self, slot):
+        path = os.path.expanduser(os.path.expandvars(slot["path"]))
         if os.path.isdir(path):
             path = pick_random_audio_from_folder(path)
         if not path or not os.path.isfile(path):
             accessibility.speak_player("Pisador no configurado, archivo no disponible o carpeta sin audios", interrupt=True)
             return
         self._stop_pisador()
+        generation = self._pisador_generation
+        label = slot["name"] or os.path.basename(path)
         bus = self.audio_engine.master_bus
         bus.pisador_gain = slot["music"] / 100
         bus.pisador_source = self._pisador_deck
-        self._pisador_deck.play_track(path, -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, trim_silence=self.audio_engine.fade_settings.get("trim_silence", True), silence_db=self.audio_engine.fade_settings.get("silence_db", -50))
-        accessibility.speak_player(slot["name"] or os.path.basename(slot["path"]), interrupt=True)
+        self._pisador_deck.play_track(path, -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, trim_silence=self.audio_engine.fade_settings.get("trim_silence", True), silence_db=self.audio_engine.fade_settings.get("silence_db", -50), on_started=lambda: self._pisador_messages.put((generation, label)), on_error=lambda error: self._pisador_messages.put((generation, "Error reproduciendo pisador " + label + ": " + error)))
 
     def _manage_pisadores(self):
         pages = json.loads(json.dumps(self._pisador_pages))
@@ -6747,7 +6768,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 pages[i]["slots"][j] = {"name": "", "path": "", "music": 30, "volume": 100}
                 refresh()
                 slots.setCurrentRow(j)
-        for label, cb in (("Editar pisador...", edit), ("Quitar asignación", remove)):
+        def test_slot():
+            i, j = page.currentIndex(), slots.currentRow()
+            if j >= 0:
+                self._play_pisador_slot(pages[i]["slots"][j])
+        for label, cb in (("Editar pisador...", edit), ("Probar pisador (en emisión)", test_slot), ("Detener pisador", self._stop_pisador), ("Quitar asignación", remove)):
             button = QPushButton(label)
             button.clicked.connect(cb)
             form.addRow(button)
