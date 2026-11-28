@@ -2170,13 +2170,20 @@ class RadioScheduler(QDialog):
             deselect_all.clicked.connect(deselect_all_hours)
             layout.insertWidget(1, select_all)
             layout.insertWidget(2, deselect_all)
-            minute.textChanged.connect(refresh)
-            second.textChanged.connect(refresh)
+            def update_selected_minutes(*args):
+                value = suffix()
+                if value is not None:
+                    hours = {v[:2] for v in chosen}
+                    chosen.clear()
+                    chosen.update(f"{h}:{v}" for h in hours for v in value)
+                refresh()
+            minute.textChanged.connect(update_selected_minutes)
+            second.textChanged.connect(update_selected_minutes)
             refresh()
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             def accept_hours():
-                if not chosen:
-                    QMessageBox.warning(child, "Horas", "Seleccione al menos una hora.")
+                if not chosen or suffix() is None:
+                    QMessageBox.warning(child, "Horas", "Seleccione al menos una hora y escriba minutos y segundos válidos.")
                     return
                 child.accept()
             buttons.accepted.connect(accept_hours)
