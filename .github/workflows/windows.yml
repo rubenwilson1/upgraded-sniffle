@@ -94,17 +94,26 @@ jobs:
           python -m compileall -q .
           if ($LASTEXITCODE -ne 0) { throw 'Error de sintaxis Python' }
           python -m PyInstaller --noconfirm --clean ServiciosRadioBroadcaster.spec
-      - name: Incorporar y comprobar LAME HIP x64
+      - name: Preparar MSYS2 para LAME
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-lame
+      - name: Incorporar LAME HIP x64
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          dest=dist/ServiciosRadioBroadcaster
+          cp /mingw64/bin/libmp3lame-0.dll "$dest/libmp3lame.dll"
+          for f in /mingw64/bin/libgcc_s_seh-1.dll /mingw64/bin/libwinpthread-1.dll; do
+            if [ -f "$f" ]; then cp "$f" "$dest/"; fi
+          done
+          mkdir -p "$dest/LAME-licenses"
+          cp -r /mingw64/share/licenses/lame/. "$dest/LAME-licenses/" 2>/dev/null || cp -r /mingw64/share/licenses/mingw-w64-x86_64-lame/. "$dest/LAME-licenses/"
+      - name: Comprobar LAME HIP x64
         shell: pwsh
         run: |
-          vcpkg install lame:x64-windows
-          if ($LASTEXITCODE -ne 0) { throw 'Error instalando LAME' }
-          $root = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows'
-          $dll = Get-ChildItem "$root/bin" -Filter '*mp3lame*.dll' | Select-Object -First 1
-          if (!$dll) { throw 'Falta DLL LAME' }
-          Copy-Item $dll.FullName dist/ServiciosRadioBroadcaster/libmp3lame.dll
-          Copy-Item "$root/share/lame/copyright" dist/ServiciosRadioBroadcaster/LAME-LICENSE.txt
-          python -c "import ctypes; l=ctypes.CDLL(r'dist/ServiciosRadioBroadcaster/libmp3lame.dll'); l.hip_decode_init; l.hip_decode1_headers; l.hip_decode_exit"
+          python -c "import ctypes,os; p=os.path.abspath('dist/ServiciosRadioBroadcaster'); d=os.add_dll_directory(p); l=ctypes.CDLL(os.path.join(p,'libmp3lame.dll')); l.hip_decode_init.restype=ctypes.c_void_p; l.hip_decode_exit.argtypes=[ctypes.c_void_p]; l.hip_decode1_headers; h=l.hip_decode_init(); assert h; l.hip_decode_exit(h)"
           if ($LASTEXITCODE -ne 0) { throw 'LAME HIP incompatible' }
       - name: Recuperar cliente ACME lego
         uses: actions/cache@v4
