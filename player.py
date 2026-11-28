@@ -400,7 +400,7 @@ class DeckListWidget(QListWidget):
                 label, sep, track_type = item.text().rpartition(" | Tipo de pista: ")
                 state = ", seleccionada" if item.data(Qt.UserRole + 1) else ", no seleccionada"
                 msg = (label.replace(" | ", ", ") + state + ", Tipo de pista: " + track_type) if sep else item.text().replace(" | ", ", ") + state
-            accessibility.speak_player(f"{self.deck_title}, {msg}", interrupt=True)
+            accessibility.speak_player(msg, interrupt=True)
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
