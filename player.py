@@ -27,6 +27,14 @@ def _enter_audio_mmcss():
 
 import numpy as np
 import sounddevice as sd
+
+def _shared_audio_settings(device, kind):
+    import sys
+    if sys.platform != "win32":
+        return None
+    info = sd.query_devices(device, kind)
+    host = sd.query_hostapis(info["hostapi"])["name"]
+    return sd.WasapiSettings(exclusive=False, auto_convert=True) if "WASAPI" in host.upper() else None
 import soundfile as sf
 
 from PySide6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QAbstractItemView
@@ -556,6 +564,7 @@ class AudioPlayerDeck:
                 local_stream = None if device_id == -2 else sd.OutputStream(
                     samplerate=samplerate,
                     device=target_dev,
+                    extra_settings=_shared_audio_settings(target_dev, 'output'),
                     channels=channels,
                     blocksize=1024,
                     dtype='float32',
