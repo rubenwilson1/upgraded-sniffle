@@ -3305,7 +3305,6 @@ class AudioSettingsDialog(QDialog):
             self.tabs.addTab(tab, title)
 
         self._section_tab(tab_outputs, l_out, [(0, "Master 1"), (1, "Master 2"), (2, "Monitor 1"), (3, "Monitor 2"), (4, "Procesamiento DSP")])
-        self._section_tab(tab_dsp, l_dsp, [(0, "Ecualización"), (5, "Compresión y AGC")])
         self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "División de archivos")])
         system_tab = QWidget()
         system_form = QFormLayout(system_tab)
