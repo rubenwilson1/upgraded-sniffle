@@ -1352,7 +1352,7 @@ class MultiDeckAudioEngine:
         self.vst_settings = {"enabled": False, "plugins": [], "bridge32": True, "bridge64": True}
         self._vst_config_lock = threading.Lock()
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
-        self.fade_settings = {"curve": "linear", "enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
+        self.fade_settings = {"curve": "fast", "enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
         self.folder_fades = []
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
@@ -1361,7 +1361,7 @@ class MultiDeckAudioEngine:
         self.tone_generator_settings = {}
         self.event_categories = []
         self.system_settings = {"tray": False, "tray_on_close": False, "playlist_autoplay": False, "autostart": False, "development_updates": False}
-        self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
+        self.time_fades = {"curve": "fast", "enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_format = 24
         self.manual_time_folder = ""
@@ -3253,12 +3253,20 @@ class AudioSettingsDialog(QDialog):
         for key, label in (("in", "Entrada de locución (segundos)"), ("out", "Salida de locución (segundos)"), ("overlap", "Solapamiento de locución (segundos)")):
             field = QDoubleSpinBox()
             field.setRange(0, 30)
+            field.setDecimals(2)
+            field.setSingleStep(0.1)
             field.setValue(parent.audio_engine.time_fades[key])
             field.setAccessibleName(label)
             field.setEnabled(self.time_fade_enabled.isChecked())
             self.time_fade_enabled.toggled.connect(field.setEnabled)
             self.time_fade_fields[key] = field
             l_time_ann.addRow(label, field)
+        self.time_fade_curve = QComboBox()
+        self.time_fade_curve.setAccessibleName("Curva de fundido de locución horaria")
+        for label, value in (("Caída rápida", "fast"), ("Lineal", "linear"), ("Potencia constante", "power"), ("Logarítmica", "log"), ("Curva S", "smooth")):
+            self.time_fade_curve.addItem(label, value)
+        self.time_fade_curve.setCurrentIndex(max(0, self.time_fade_curve.findData(parent.audio_engine.time_fades.get("curve", "fast"))))
+        l_time_ann.addRow("Curva de fundido de locución", self.time_fade_curve)
         toks = parent.audio_engine.toks_settings
         self.toks_half = QCheckBox("Emitir toks a los 29:55")
         self.toks_half.setChecked(toks["half"])
@@ -3386,6 +3394,9 @@ class AudioSettingsDialog(QDialog):
             for key, label, low, high in specs:
                 spin = QDoubleSpinBox() if key in ("in", "out", "overlap", "delay") else QSpinBox()
                 spin.setRange(low, high)
+                if key in ("in", "out", "overlap"):
+                    spin.setDecimals(2)
+                    spin.setSingleStep(0.1)
                 spin.setValue(settings[key])
                 spin.setAccessibleName(label)
                 fields[key] = spin
@@ -3393,7 +3404,7 @@ class AudioSettingsDialog(QDialog):
             if title == "Fundidos":
                 curve = QComboBox()
                 curve.setAccessibleName("Tipo de curva de fundido")
-                for label, value in (("Lineal", "linear"), ("Potencia constante", "power"), ("Logarítmica", "log"), ("Curva S", "smooth")):
+                for label, value in (("Lineal", "linear"), ("Potencia constante", "power"), ("Logarítmica", "log"), ("Curva S", "smooth"), ("Caída rápida", "fast")):
                     curve.addItem(label, value)
                 curve.setCurrentIndex(max(0, curve.findData(settings.get("curve", "linear"))))
                 fields["curve"] = curve
@@ -3794,6 +3805,7 @@ class AudioSettingsDialog(QDialog):
                 spin = QDoubleSpinBox()
                 spin.setRange(0,30)
                 spin.setDecimals(2)
+                spin.setSingleStep(0.1)
                 spin.setValue(old.get(key,self.engine.fade_settings[key]))
                 spin.setAccessibleName(label)
                 form.addRow(label,spin)
@@ -4073,7 +4085,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.automatic_time_minutes = list(self.auto_minutes)
         audio_engine.automatic_time_exclusions = self.auto_exclusions
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
-        audio_engine.time_fades = {"enabled": self.time_fade_enabled.isChecked(), **{key: field.value() for key, field in self.time_fade_fields.items()}}
+        audio_engine.time_fades = {"curve": self.time_fade_curve.currentData(), "enabled": self.time_fade_enabled.isChecked(), **{key: field.value() for key, field in self.time_fade_fields.items()}}
         audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value(), "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked()}
 
         ConfigManager.save(audio_engine, playlist_items=playlist_items)
@@ -5571,7 +5583,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _time_fade_args(self):
         f = self.audio_engine.time_fades
-        return {"fade_in": f["in"] if f["enabled"] else 0, "fade_out": f["out"] if f["enabled"] else 0, "overlap": f["overlap"] if f["enabled"] else 0, "trim_silence": self.audio_engine.fade_settings.get("trim_silence", False), "silence_db": self.audio_engine.fade_settings.get("silence_db", -50.0)}
+        return {"fade_curve": f.get("curve", "fast"), "fade_in": f["in"] if f["enabled"] else 0, "fade_out": f["out"] if f["enabled"] else 0, "overlap": f["overlap"] if f["enabled"] else 0, "trim_silence": self.audio_engine.fade_settings.get("trim_silence", False), "silence_db": self.audio_engine.fade_settings.get("silence_db", -50.0)}
 
     def _time_announcement_filename(self, now):
         hour = now.hour
