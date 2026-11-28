@@ -24,7 +24,9 @@ if getattr(sys, "frozen", False):
 else:
     _BASE_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
 
-ENCODERS_JSON_PATH = os.path.join(_BASE_DIR, "encoders_config.json")
+_ENCODER_DATA_DIR = os.environ.get("SRB_PROFILE_DIR") or os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ServiciosRadioBroadcaster", "encoders")
+ENCODERS_JSON_PATH = os.path.join(_ENCODER_DATA_DIR, "encoders_config.json")
+_LEGACY_ENCODERS_PATH = os.path.join(_BASE_DIR, "encoders_config.json")
 
 
 def _resolve_ffmpeg_path() -> str:
@@ -283,10 +285,13 @@ class Encoder:
 
                 self.is_connected = True
                 if self.server_type == "Servidor Integrado":
-                    from server import integrated_server
-                    title = getattr(encoder_manager, "last_music_title", "")
-                    if title:
-                        integrated_server.update_metadata(self, title)
+                    try:
+                        from server import integrated_server
+                        title = encoder_manager.last_music_title
+                        if title:
+                            integrated_server.update_metadata(self, title)
+                    except Exception:
+                        pass
                 self._feeder_thread = threading.Thread(target=self._feeder_loop, daemon=True)
                 self._sender_thread = threading.Thread(target=self._sender_loop, daemon=True)
                 self._feeder_thread.start()
@@ -411,7 +416,9 @@ class EncoderManager:
         threading.Thread(target=self._metadata_loop, daemon=True).start()
         self._auto_stop_event = threading.Event()
         self._auto_thread = None
+        self._auto_wakeup = threading.Event()
 
+        self._save_lock = threading.RLock()
         if not self.load():
             self.encoders.append(Encoder(
                 name="Emisión Principal",
@@ -435,6 +442,7 @@ class EncoderManager:
 
     def stop_auto_connect(self):
         self._auto_stop_event.set()
+        self._auto_wakeup.set()
         if self._auto_thread is not None and self._auto_thread.is_alive():
             self._auto_thread.join(timeout=1.5)
         self._auto_thread = None
@@ -442,6 +450,7 @@ class EncoderManager:
     def _auto_connect_loop(self):
         # Primera pasada inmediata tras iniciar la app; luego reintenta cada 10s si alguno cayó
         while not self._auto_stop_event.is_set():
+            self._auto_wakeup.clear()
             for enc in list(self.encoders):
                 if self._auto_stop_event.is_set():
                     break
@@ -450,12 +459,12 @@ class EncoderManager:
                         enc.connect()
                     except Exception as e:
                         enc.last_error = str(e)
-            if self._auto_stop_event.wait(10.0):
-                break
+            self._auto_wakeup.wait(10.0)
 
     def add_encoder(self, enc: Encoder):
         self.encoders.append(enc)
         self.save()
+        self._auto_wakeup.set()
 
     def remove_encoder(self, index: int):
         if 0 <= index < len(self.encoders):
@@ -518,26 +527,38 @@ class EncoderManager:
             enc.disconnect(manual=True)
 
     def save(self, path: str = ENCODERS_JSON_PATH):
-        try:
-            data = [e.to_dict() for e in self.encoders]
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4, ensure_ascii=False)
-            os.replace(tmp, path)
-        except Exception as e:
-            print(f"Error guardando encoders_config.json: {e}")
+        with self._save_lock:
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+                data = [e.to_dict() for e in self.encoders]
+                tmp = path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=4, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp, path)
+                return True
+            except Exception as e:
+                print(f"Error guardando encoders_config.json: {e}")
+                return False
 
     def load(self, path: str = ENCODERS_JSON_PATH) -> bool:
-        if not os.path.exists(path):
-            return False
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            if isinstance(raw, list) and len(raw) > 0:
-                self.encoders = [Encoder.from_dict(item) for item in raw if isinstance(item, dict)]
-                return len(self.encoders) > 0
-        except Exception as e:
-            print(f"Error cargando encoders_config.json: {e}")
+        candidates = [path, path + ".preupdate.bak"]
+        if not os.environ.get("SRB_PROFILE_DIR") and path == ENCODERS_JSON_PATH:
+            candidates += [_LEGACY_ENCODERS_PATH, _LEGACY_ENCODERS_PATH + ".preupdate.bak"]
+        for candidate in candidates:
+            try:
+                with open(candidate, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, list) and all(isinstance(item, dict) for item in raw):
+                    self.encoders = [Encoder.from_dict(item) for item in raw]
+                    if candidate != path:
+                        self.save(path)
+                    return True
+            except FileNotFoundError:
+                continue
+            except Exception as e:
+                print(f"Error cargando encoders_config.json: {e}")
         return False
 
 
@@ -679,6 +700,10 @@ class EncoderEditDialog(QDialog):
         hb_users.addWidget(btn_del_u)
         l_int.addLayout(hb_users)
 
+        self._tls_drafts = {}
+        ssl_button = QPushButton("Configurar SSL / TLS (HTTPS)...")
+        ssl_button.clicked.connect(self._edit_tls)
+        l_int.addWidget(ssl_button)
         layout.addWidget(self.grp_integrated)
         self._refresh_http_users()
 
@@ -689,6 +714,14 @@ class EncoderEditDialog(QDialog):
 
         self.combo_server.currentTextChanged.connect(self._update_fields_visibility)
         self._update_fields_visibility(self.combo_server.currentText())
+
+    def _edit_tls(self):
+        from server import IntegratedServerDialog, integrated_server
+        port = self.spin_port.value()
+        draft = self._tls_drafts.setdefault(port, dict(integrated_server.tls_configs.get(str(port), {})))
+        dialog = IntegratedServerDialog(encoder_manager, self)
+        dialog._timer.stop()
+        dialog._configure_tls(encoder_port=port, draft=draft)
 
     def _set_row_visible(self, widget, visible: bool):
         if hasattr(self.form, "setRowVisible"):
@@ -778,6 +811,13 @@ class EncoderEditDialog(QDialog):
         self.accept()
 
     def apply_to_encoder(self, enc: Encoder):
+        with enc._op_lock:
+            self._apply_encoder_settings(enc)
+
+    def _apply_encoder_settings(self, enc: Encoder):
+        previous = enc.to_dict()
+        was_connected = enc.is_connected
+        enc._manual_disconnect = True
         enc.name = self.txt_name.text().strip()
         enc.server_type = self.combo_server.currentText()
         is_integrated = (enc.server_type == "Servidor Integrado")
@@ -805,8 +845,8 @@ class EncoderEditDialog(QDialog):
         enc.bitrate = self.combo_bitrate.currentData()
         enc.auto_connect = self.chk_auto_connect.isChecked()
         enc.processed = self.chk_processed.isChecked()
-        if enc.auto_connect:
-            enc._manual_disconnect = False
+        if was_connected and previous != enc.to_dict():
+            enc.disconnect(manual=False)
 
         encoder_manager.save()
 
@@ -814,6 +854,16 @@ class EncoderEditDialog(QDialog):
         try:
             from server import integrated_server
             if is_integrated:
+                cfg = self._tls_drafts.get(enc.port)
+                if cfg:
+                    srv = integrated_server._port_servers.get(enc.port)
+                    if srv and srv.is_running:
+                        if cfg.get("enabled"):
+                            srv.start_tls(cfg)
+                        else:
+                            srv.stop_tls()
+                    integrated_server.tls_configs[str(enc.port)] = cfg
+                    integrated_server.save_config()
                 integrated_server.apply_config_to_encoder(enc, {
                     "enabled": True,
                     "bind_host": getattr(enc, "integrated_bind_host", "0.0.0.0"),
@@ -827,3 +877,6 @@ class EncoderEditDialog(QDialog):
                 integrated_server.stop_for_encoder(enc)
         except Exception:
             pass
+        finally:
+            enc._manual_disconnect = not enc.auto_connect
+            encoder_manager._auto_wakeup.set()

@@ -135,6 +135,7 @@ class AudioPlayerDeck:
         self.signal_bridge = signal_bridge
         self.position_seconds = 0.0
         self.duration_seconds = 0.0
+        self.fade_parameters = (0.0, 0.0, 0.0)
 
     def stop(self):
         self.stop_requested.set()
@@ -157,12 +158,14 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0
     ):
         self.stop()
         if engine and engine.master_bus and send_to_broadcast:
             engine.master_bus.clear_source(self.source_id)
         self.stop_requested.clear()
+        self.volume_pct = volume_pct
+        self.fade_parameters = (float(fade_in), float(fade_out), float(overlap))
         self.is_playing = True
         self.current_track = file_path
         self.position_seconds = 0.0
@@ -176,6 +179,25 @@ class AudioPlayerDeck:
             try:
                 data, samplerate = sf.read(file_path, dtype='float32')
                 data = ensure_stereo_float32(data)
+                if trim_silence and len(data):
+                    # Analizar ventanas de 10 ms, conservando 30 ms de margen.
+                    window = max(1, int(samplerate * .01))
+                    threshold = 10.0 ** (float(silence_db) / 20.0)
+                    def audible(start):
+                        return np.max(np.abs(data[start:start + window])) >= threshold
+                    first = 0
+                    while first < len(data) and not audible(first):
+                        if my_token != self._play_token or self.stop_requested.is_set():
+                            return
+                        first += window
+                    if first < len(data):
+                        last = ((len(data) - 1) // window) * window
+                        while last > first and not audible(last):
+                            if my_token != self._play_token or self.stop_requested.is_set():
+                                return
+                            last -= window
+                        margin = int(samplerate * .03)
+                        data = data[max(0, first - margin):min(len(data), last + window + margin)]
 
                 target_dev = device_id if (device_id is not None and device_id >= 0) else None
 
@@ -200,7 +222,8 @@ class AudioPlayerDeck:
                     device=target_dev,
                     channels=channels,
                     blocksize=1024,
-                    dtype='float32'
+                    dtype='float32',
+                    latency='high'
                 )
                 with self._stream_lock:
                     if my_token != self._play_token or self.stop_requested.is_set():
@@ -215,9 +238,9 @@ class AudioPlayerDeck:
                 pos = 0
                 block_size = 1024
                 duck_factor = 1.0
-                deadline = time.perf_counter()
+                reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
+                deadline = time.perf_counter() - reserve
                 transition_sent = False
-                effective_overlap = min(float(overlap), len(data) / samplerate / 2)
 
                 while pos < len(data) and my_token == self._play_token and not self.stop_requested.is_set():
                     if engine and engine.is_ducking_needed() and send_to_broadcast:
@@ -227,9 +250,11 @@ class AudioPlayerDeck:
                         target_duck = 1.0
 
                     duck_factor += (target_duck - duck_factor) * 0.15
-                    vol = (volume_pct / 100.0)
+                    vol = (self.volume_pct / 100.0)
                     chunk = data[pos:pos + block_size] * (duck_factor * vol)
 
+                    fade_in, fade_out, overlap = self.fade_parameters
+                    effective_overlap = min(max(0.0, overlap), len(data) / samplerate / 2)
                     indices = np.arange(pos, pos + len(chunk), dtype=np.float32)
                     envelope = np.ones(len(chunk), dtype=np.float32)
                     if fade_in > 0:
@@ -264,10 +289,12 @@ class AudioPlayerDeck:
                         self.stop_requested.wait(max(0.0, deadline - time.perf_counter()))
                     pos += len(chunk)
                     self.position_seconds = pos / samplerate
-                    if effective_overlap > 0 and not transition_sent and len(data) - pos <= effective_overlap * samplerate and self.signal_bridge is not None:
+                    if effective_overlap > 0 and not transition_sent and len(data) - pos <= max(0.0, effective_overlap - reserve) * samplerate and self.signal_bridge is not None:
                         transition_sent = True
                         self.signal_bridge.transition_ready.emit(self.deck_num)
 
+                if reserve and my_token == self._play_token:
+                    self.stop_requested.wait(max(0.0, deadline + reserve - time.perf_counter()))
                 if not self.stop_requested.is_set():
                     completed_normally = True
 
@@ -368,8 +395,12 @@ class DeckListWidget(QListWidget):
     def _speak_if_focused(self):
         if accessibility is not None and (self.hasFocus() or self.viewport().hasFocus()):
             item = self.currentItem()
-            msg = (item.text().replace(" | ", ", ") + (", seleccionada" if item.data(Qt.UserRole + 1) else ", no seleccionada")) if item else "Sin pistas"
-            accessibility.speak_player(f"{self.deck_title}, {msg}", interrupt=True)
+            msg = "Sin pistas"
+            if item:
+                label, sep, track_type = item.text().rpartition(" | Tipo de pista: ")
+                state = ", seleccionada" if item.data(Qt.UserRole + 1) else ", no seleccionada"
+                msg = (label.replace(" | ", ", ") + state + ", Tipo de pista: " + track_type) if sep else item.text().replace(" | ", ", ") + state
+            accessibility.speak_player(msg, interrupt=True)
 
     def focusInEvent(self, event):
         super().focusInEvent(event)

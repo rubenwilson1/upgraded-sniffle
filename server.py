@@ -30,7 +30,7 @@ if getattr(sys, "frozen", False):
 else:
     _BASE_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
 
-SERVER_CONFIG_PATH = os.path.join(_BASE_DIR, "server_config.json")
+SERVER_CONFIG_PATH = os.path.join(os.environ.get("SRB_PROFILE_DIR", _BASE_DIR), "server_config.json")
 
 
 def _normalize_mount(mount: str) -> str:
@@ -401,7 +401,6 @@ class ServerPortInstance:
                 try:
                     data = conn.recv(4096)
                 except socket.timeout:
-                    # Una pausa temporal del codificador no equivale a una desconexión.
                     continue
                 if not data:
                     break
@@ -682,6 +681,63 @@ class IntegratedRadioServerManager:
                 return False, self.last_error
         return True, f"Punto de montaje {mount} activo en puerto {port}"
 
+    def start_acme_renewal(self, parent):
+        import subprocess
+        import re
+        self._acme_results = queue.Queue()
+        self._acme_busy = False
+        def tick():
+            while True:
+                try:
+                    port, original, error = self._acme_results.get_nowait()
+                except queue.Empty:
+                    break
+                self._acme_busy = False
+                if error:
+                    self.last_error = "ACME: " + error
+                    continue
+                if self.tls_configs.get(port) != original:
+                    continue
+                srv = self._port_servers.get(int(port))
+                if srv and srv.is_running:
+                    try:
+                        srv.start_tls(original)
+                    except Exception as exc:
+                        self.last_error = str(exc)
+            if self._acme_busy:
+                return
+            now = time.monotonic()
+            if now < getattr(self, "_acme_next", 0):
+                return
+            self._acme_next = now + 3600
+            configs = [(p, dict(c)) for p,c in self.tls_configs.items() if c.get("enabled") and c.get("acme_auto") and c.get("acme_method") == "http"]
+            if not configs:
+                return
+            self._acme_busy = True
+            def worker():
+                for p,c in configs:
+                    error = ""
+                    try:
+                        from cryptography import x509
+                        host = c["domain"].encode("idna").decode("ascii").lower()
+                        if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host):
+                            raise ValueError("Dominio inválido")
+                        folder = os.path.join(os.path.dirname(SERVER_CONFIG_PATH), "acme", p, host)
+                        expected = os.path.join(folder, "certificates", host + ".crt")
+                        if os.path.normcase(c["cert"]) != os.path.normcase(expected):
+                            raise ValueError("El certificado no pertenece a ACME")
+                        with open(expected, "rb") as f:
+                            certificate = x509.load_pem_x509_certificate(f.read())
+                        if certificate.not_valid_after_utc - datetime.datetime.now(datetime.timezone.utc) <= datetime.timedelta(days=30):
+                            subprocess.run([c["acme_exe"], "--path", folder, "--email", c["acme_email"], "--domains", host, "--http", "--accept-tos", "renew", "--days", "30"], check=True, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    except Exception as exc:
+                        error = str(exc)
+                    self._acme_results.put((p,c,error))
+            threading.Thread(target=worker, daemon=True).start()
+        self._acme_timer = QTimer(parent)
+        self._acme_timer.timeout.connect(tick)
+        self._acme_timer.start(30000)
+
     def update_metadata(self, enc, title):
         with self._lock:
             binding = self._active_bindings.get(self._encoder_key(enc))
@@ -807,9 +863,6 @@ class IntegratedServerDialog(QDialog):
         hb.addWidget(btn_start)
         hb.addWidget(btn_stop)
         hb.addWidget(btn_copy)
-        tls_button = QPushButton("Configuración SSL / TLS")
-        tls_button.clicked.connect(self._configure_tls)
-        layout.addWidget(tls_button)
         layout.addLayout(hb)
 
         btns = QDialogButtonBox(QDialogButtonBox.Close, Qt.Horizontal, self)
@@ -822,12 +875,14 @@ class IntegratedServerDialog(QDialog):
         self._timer.start()
         self._refresh_status()
 
-    def _configure_tls(self):
+    def _configure_tls(self, encoder_port=None, draft=None):
         dlg = QDialog(self)
         dlg.setWindowTitle("Configuración SSL / TLS")
         form = QFormLayout(dlg)
         source = QComboBox()
         ports = sorted({int(e.port) for e in self.enc_manager.encoders if e.server_type == "Servidor Integrado"}) if self.enc_manager else []
+        if encoder_port is not None:
+            ports = [encoder_port]
         if not ports:
             QMessageBox.warning(self,"SSL / TLS","Configure primero un encoder integrado.")
             return
@@ -858,12 +913,103 @@ class IntegratedServerDialog(QDialog):
         form.addRow("Validez en días:",days)
         generate = QPushButton("Generar certificado autofirmado")
         form.addRow(generate)
+        le_email = QLineEdit()
+        form.addRow("Correo de Let's Encrypt:", le_email)
+        le_auto = QCheckBox("Renovar automáticamente mediante HTTP-01")
+        form.addRow(le_auto)
+        le_exe = QLineEdit()
+        form.addRow("Ruta de lego.exe (cliente ACME):", le_exe)
+        le_browse = QPushButton("Examinar cliente ACME")
+        def browse_acme():
+            p, _ = QFileDialog.getOpenFileName(dlg, "Cliente ACME", "", "Ejecutable (lego.exe)")
+            if p:
+                le_exe.setText(p)
+        le_browse.clicked.connect(browse_acme)
+        form.addRow(le_browse)
+        le_status = QLabel("HTTP-01 requiere acceso público TCP al puerto 80")
+        form.addRow(le_status)
+        expiry = QLabel("Sin certificado")
+        form.addRow("Caducidad:", expiry)
+        def show_expiry():
+            try:
+                from cryptography import x509
+                with open(cert.text(), "rb") as f:
+                    c = x509.load_pem_x509_certificate(f.read())
+                expiry.setText(c.not_valid_after_utc.strftime("%d/%m/%Y %H:%M UTC"))
+            except Exception:
+                expiry.setText("Sin certificado válido")
+        cert.textChanged.connect(show_expiry)
+        le_button = QPushButton("Solicitar o renovar certificado Let's Encrypt")
+        form.addRow(le_button)
+        def request_le():
+            import re
+            import subprocess
+            host = domain.text().strip().encode("idna").decode("ascii").lower()
+            email = le_email.text().strip()
+            exe = le_exe.text().strip()
+            if not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host) or not email or not os.path.isfile(exe):
+                QMessageBox.warning(dlg, "Let's Encrypt", "Indique dominio, correo y cliente lego.exe.")
+                return
+            if QMessageBox.question(dlg, "Let's Encrypt", "¿Acepta los términos del servicio de Let's Encrypt y autoriza la validación del dominio?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            folder = os.path.join(os.path.dirname(SERVER_CONFIG_PATH), "acme", str(port.value()), host)
+            os.makedirs(folder, exist_ok=True)
+            crt = os.path.join(folder, "certificates", host + ".crt")
+            private = os.path.join(folder, "certificates", host + ".key")
+            args = [exe, "--path", folder, "--email", email, "--domains", host, "--accept-tos"]
+            args += ["--http"]
+            args += ["renew", "--days", "30"] if os.path.isfile(crt) else ["run"]
+            env = dict(os.environ)
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.bind(("0.0.0.0", 80))
+            except OSError as exc:
+                QMessageBox.warning(dlg, "Puerto 80", "No se puede utilizar el puerto 80: " + str(exc))
+                return
+            le_button.setEnabled(False)
+            le_status.setText("Validando dominio y solicitando certificado...")
+            result = queue.Queue()
+            def worker():
+                try:
+                    completed = subprocess.run(args, env=env, timeout=600, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    if completed.returncode:
+                        details = completed.stdout.decode("utf-8", errors="replace").strip()
+                        raise RuntimeError(f"Let's Encrypt (código {completed.returncode}): {details or 'Sin detalles del cliente ACME'}")
+                    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    ctx.load_cert_chain(crt, private)
+                    result.put((True, "Certificado disponible"))
+                except Exception as exc:
+                    result.put((False, str(exc)))
+            threading.Thread(target=worker, daemon=True).start()
+            timer = QTimer(dlg)
+            def poll():
+                try:
+                    ok, msg = result.get_nowait()
+                except queue.Empty:
+                    return
+                timer.stop()
+                le_button.setEnabled(True)
+                le_status.setText(msg if ok else "No se pudo obtener el certificado")
+                if not ok:
+                    QMessageBox.warning(dlg, "Error de Let\'s Encrypt", msg)
+                if ok:
+                    cert.setText(crt)
+                    key.setText(private)
+                    enabled.setChecked(True)
+            timer.timeout.connect(poll)
+            timer.start(250)
+        le_button.clicked.connect(request_le)
         def load():
-            cfg = self.mgr.tls_configs.get(source.currentText(),{})
+            cfg = draft if draft is not None else self.mgr.tls_configs.get(source.currentText(),{})
             enabled.setChecked(cfg.get("enabled",False))
             port.setValue(int(source.currentText()))
             cert.setText(cfg.get("cert",""))
             key.setText(cfg.get("key",""))
+            domain.setText(cfg.get("domain", "localhost"))
+            le_email.setText(cfg.get("acme_email", ""))
+            le_exe.setText(cfg.get("acme_exe") or os.path.join(_BASE_DIR, "lego.exe"))
+            le_auto.setChecked(cfg.get("acme_auto", False))
+            show_expiry()
         source.currentIndexChanged.connect(load)
         load()
         def create():
@@ -901,11 +1047,16 @@ class IntegratedServerDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
         form.addRow(buttons)
         def save():
-            cfg = dict(enabled=enabled.isChecked(),port=port.value(),cert=cert.text().strip(),key=key.text().strip())
+            cfg = dict(enabled=enabled.isChecked(),port=port.value(),cert=cert.text().strip(),key=key.text().strip(),domain=domain.text().strip(),acme_email=le_email.text().strip(),acme_exe=le_exe.text().strip(),acme_method="http",acme_auto=le_auto.isChecked())
             try:
                 if cfg["enabled"]:
                     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                     ctx.load_cert_chain(cfg["cert"],cfg["key"])
+                if draft is not None:
+                    draft.clear()
+                    draft.update(cfg)
+                    dlg.accept()
+                    return
                 srv = self.mgr._port_servers.get(int(source.currentText()))
                 if srv and srv.is_running:
                     old = self.mgr.tls_configs.get(source.currentText(),{})

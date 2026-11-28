@@ -8,7 +8,7 @@ class LocalRecorder:
     def __init__(self, sample_rate=44100):
         self.sample_rate = sample_rate
         self.is_recording = False
-        self.output_dir = os.path.join(os.path.expanduser("~"), "RadioRecordings")
+        self.output_dir = os.path.join(os.environ.get("SRB_PROFILE_DIR", os.path.expanduser("~")), "RadioRecordings")
         self.format = "MP3"         # "WAV" o "MP3"
         self.bitrate = 192          # 64, 128, 192, 256, 320 kbps
         self.split_enabled = False

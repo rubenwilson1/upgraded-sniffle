@@ -3,6 +3,7 @@ import subprocess
 import threading
 import time
 import queue
+import logging
 import numpy as np
 import sounddevice as sd
 
@@ -13,12 +14,17 @@ class PersistentURLStreamManager:
         self.stop_event = threading.Event()
         self.thread = None
         self.process = None
+        self.stream_title = ""
         self.ready = threading.Event()
         self.detector = None
         self.tone_callback = None
+        self.connection_callback = None
         self.local_break = threading.Event()
         self.connection_detector = None
         self.connection_timeout = 300
+        self.silence_enabled = False
+        self.silence_threshold = -45
+        self.silence_seconds = 5
 
     def start_stream(self, url, device):
         if self.thread and self.thread.is_alive():
@@ -51,8 +57,21 @@ class PersistentURLStreamManager:
             self.state_callback("backup")
             proc = None
             try:
-                proc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "error", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                proc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
+                def read_metadata(p=proc):
+                    for raw in iter(p.stderr.readline, b""):
+                        line = raw.decode("utf-8", errors="replace").strip()
+                        if self.process is p and "StreamTitle=" in line:
+                            title = line.split("StreamTitle=", 1)[1].strip()
+                            self.stream_title = title.strip("\"\'; ")
+                        elif self.process is p and "icy-title" in line.lower() and ":" in line:
+                            self.stream_title = line.split(":", 1)[1].strip()
+                threading.Thread(target=read_metadata, daemon=True).start()
+                if self.detector:
+                    self.detector.reset()
+                if waiting and self.connection_detector:
+                    self.connection_detector.reset()
                 blocks = queue.Queue(maxsize=30)
                 def reader(p=proc, q=blocks):
                     while not self.stop_event.is_set():
@@ -73,6 +92,8 @@ class PersistentURLStreamManager:
                     initial.append(blocks.get(timeout=5))
                 if self.stop_event.is_set():
                     break
+                silent = False
+                quiet_frames = 0
                 self.ready.clear()
                 if not waiting:
                     self.state_callback("live")
@@ -92,6 +113,8 @@ class PersistentURLStreamManager:
                                 self.stop_event.wait(max(0, tick-time.monotonic()))
                                 continue
                             waiting = False
+                            if self.connection_callback:
+                                self.connection_callback()
                             self.ready.clear()
                             self.state_callback("live")
                             if not self.ready.wait(5):
@@ -101,6 +124,28 @@ class PersistentURLStreamManager:
                         detector = self.detector
                         if detector and detector.process_chunk(audio) and self.tone_callback:
                             self.tone_callback()
+                        if self.silence_enabled and not self.local_break.is_set():
+                            power = float(np.max(np.mean(audio.astype(np.float64)**2, axis=0)))
+                            threshold = 10 ** (self.silence_threshold / 10)
+                            if not silent:
+                                quiet_frames = quiet_frames + len(audio) if power < threshold else 0
+                                if quiet_frames >= self.silence_seconds * 44100:
+                                    silent = True
+                                    self.bus.clear_source("relay")
+                                    self.state_callback("silence")
+                            else:
+                                if power >= threshold:
+                                    silent = False
+                                    quiet_frames = 0
+                                    self.ready.clear()
+                                    self.state_callback("live")
+                                    if not self.ready.wait(5) or self.stop_event.is_set():
+                                        raise RuntimeError("Recuperación cancelada")
+                                    tick = time.monotonic()
+                        if silent:
+                            tick = max(tick, time.monotonic() - .1) + len(audio)/44100
+                            self.stop_event.wait(max(0, tick-time.monotonic()))
+                            continue
                         if not self.local_break.is_set():
                             if device == -2 and hasattr(self.bus, "source_buffer_frames"):
                                 while self.bus.source_buffer_frames("relay") >= 13230 and not self.stop_event.is_set() and not self.local_break.is_set():
@@ -117,7 +162,7 @@ class PersistentURLStreamManager:
                         else:
                             tick = time.monotonic()
             except Exception:
-                pass
+                logging.exception("Error en retransmisión o detector de tonos")
             finally:
                 self.bus.clear_source("relay")
                 if proc:
