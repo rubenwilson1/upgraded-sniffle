@@ -2,6 +2,7 @@
 import threading
 import os
 import time
+import numpy as np
 from vst_bridge import VSTBridge, bridge_path
 
 class VSTChain:
@@ -12,6 +13,17 @@ class VSTChain:
         self.input_db = 0.0
         self.output_db = 0.0
         self.failure_callback = None
+        self.peak_levels = (0.0, 0.0, 0.0, 0)
+        self.peak_time = 0.0
+
+    def reset_peaks(self):
+        self.peak_levels = (0.0, 0.0, 0.0, 0)
+
+    def _measure(self, input_peak, output):
+        peak = float(np.max(np.abs(output))) if output.size else 0.0
+        _, _, maximum, clips = self.peak_levels
+        self.peak_levels = (input_peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
+        self.peak_time = time.monotonic()
 
     def configure(self, entries, base, rate=44100):
         new = []
@@ -63,6 +75,7 @@ class VSTChain:
             return audio
         original = audio
         audio = audio * (10 ** (self.input_db / 20))
+        input_peak = float(np.max(np.abs(audio))) if audio.size else 0.0
         for bridge in bridges:
             if not bridge.failed:
                 audio = bridge.process_block(audio)
@@ -70,7 +83,9 @@ class VSTChain:
                     self.failure_callback(os.path.basename(bridge.plugin))
         if not any(not b.failed for b in bridges):
             return original
-        return audio * (10 ** (self.output_db / 20))
+        output = audio * (10 ** (self.output_db / 20))
+        self._measure(input_peak, output)
+        return output
 
     def close(self):
         with self._lock:
