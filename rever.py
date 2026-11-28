@@ -156,7 +156,7 @@ class StereoReverbEffect:
         self.damping = 0.25
         self.width = 0.95
         self.mix = 0.45
-        self._build_filters(self.sample_rate)
+        self._filters_ready = False
 
     def _build_filters(self, sr):
         self.sample_rate = max(8000, int(sr))
@@ -178,13 +178,19 @@ class StereoReverbEffect:
         self.out_ap_l2 = AllPassFilter(int(443 * sr_factor), feedback=0.5)
         self.out_ap_r1 = AllPassFilter(int(1289 * sr_factor), feedback=0.5)
         self.out_ap_r2 = AllPassFilter(int(461 * sr_factor), feedback=0.5)
+        self._filters_ready = True
 
     def set_sample_rate(self, sr):
         sr = max(8000, int(sr))
         if sr != self.sample_rate:
-            self._build_filters(sr)
+            if self._filters_ready:
+                self._build_filters(sr)
+            else:
+                self.sample_rate = sr
 
     def reset(self):
+        if not self._filters_ready:
+            return
         self.predelay_buf.fill(0.0)
         self.predelay_pos = 0
         for ap in self.input_diffusers:
@@ -257,6 +263,8 @@ class StereoReverbEffect:
             self._was_enabled = False
             return data
 
+        if not self._filters_ready:
+            self._build_filters(self.sample_rate)
         if not self._was_enabled:
             self.reset()
             self._was_enabled = True
