@@ -7261,8 +7261,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._tray_icon.hide()
         for deck in self._overlay_decks:
             deck.stop()
-        self.relay.stop_stream()
         self.clock_timer.stop()
+        encoder_manager.stop_auto_connect()
+        self.relay.shutdown()
         self._duration_stop.set()
         self._duration_queue.put(None)
         if self._duration_thread.is_alive():
@@ -7270,6 +7271,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
         self.audio_engine.shutdown()
         super().closeEvent(event)
+        QApplication.instance().quit()
 
 
 # -------------------------------------------------------------
