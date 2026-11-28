@@ -2945,6 +2945,7 @@ class AudioSettingsDialog(QDialog):
         lines_tabs.setAccessibleName("Apartados de línea")
         l_lines_form.addWidget(lines_tabs)
 
+        self.line_tone_settings = json.loads(json.dumps(self.engine.tone_detector_settings.get("lines", {})))
         self.line_configs = []
         for i in range(1, 4):
             group_line = QGroupBox(f"Línea de Entrada {i} (Ctrl+Shift+{i+3})")
@@ -2988,6 +2989,9 @@ class AudioSettingsDialog(QDialog):
             g_layout.addRow("Preamplificación (dB):", preamp)
             g_layout.addRow("Efectos dedicados:", h_line_fx)
 
+            tone_button = QPushButton("Configurar detector DTMF y MF")
+            tone_button.clicked.connect(lambda checked=False, idx=i: self.parent()._tone_detector_dialog(idx, self))
+            g_layout.addRow(tone_button)
             lines_tabs.addTab(group_line, f"Línea {i}")
             self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "preamp": preamp})
 
@@ -3726,6 +3730,7 @@ class AudioSettingsDialog(QDialog):
             MicReverbConfigDialog(ch_num, dsp_proc, self).exec()
 
     def save_settings(self, audio_engine: MultiDeckAudioEngine, playlist_items=None):
+        audio_engine.tone_detector_settings["lines"] = self.line_tone_settings
         previous_vst = dict(audio_engine.vst_settings)
         previous_routes = tuple((audio_config.output_effects[n].get('vst', False), audio_config.output_device(n) != -2) for n in audio_engine.master_bus.vst_outputs)
         new_principal_dev = self.combo_principal.currentData() if self.combo_principal.currentData() is not None else -1
@@ -4064,7 +4069,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._load_pisadores()
         self._create_menu_bar()
         self._setup_system_tray()
-        self._tone_input = None
+        self._tone_input = []
         self._tone_messages = queue.Queue(maxsize=32)
         self._tone_timer = QTimer(self)
         self._tone_timer.timeout.connect(self._poll_tone_actions)
@@ -6119,11 +6124,12 @@ class RadioAutomationMainWindow(QMainWindow):
             QMessageBox.warning(self, "Error de instalación", str(exc))
 
     def _stop_tone_detector(self):
-        if self._tone_input is not None:
+        for stream in self._tone_input:
             try:
-                self._tone_input.close()
-            finally:
-                self._tone_input = None
+                stream.close()
+            except Exception:
+                pass
+        self._tone_input = []
         while not self._tone_messages.empty():
             try:
                 self._tone_messages.get_nowait()
@@ -6132,7 +6138,12 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _start_tone_detector(self):
         self._stop_tone_detector()
-        cfg = self.audio_engine.tone_detector_settings
+        for line in range(1, 4):
+            cfg = self.audio_engine.tone_detector_settings.get("lines", {}).get(str(line), {})
+            if cfg.get("enabled") and cfg.get("rules"):
+                self._start_line_tone_detector(dict(cfg, device=getattr(audio_config, f"line{line}_device_id", -1)), line)
+
+    def _start_line_tone_detector(self, cfg, line):
         if not cfg["enabled"] or not cfg["rules"]:
             return
         sr, n = 16000, 640
@@ -6196,11 +6207,11 @@ class RadioAutomationMainWindow(QMainWindow):
                                 st[3]=""
                                 break
         try:
-            self._tone_input=sd.InputStream(device=None if cfg["device"]<0 else cfg["device"],samplerate=sr,blocksize=n,channels=1,dtype="float32",callback=callback)
-            self._tone_input.start()
+            stream=sd.InputStream(device=None if cfg["device"]<0 else cfg["device"],samplerate=sr,blocksize=n,channels=1,dtype="float32",callback=callback)
+            self._tone_input.append(stream)
+            stream.start()
         except Exception as exc:
-            self._stop_tone_detector()
-            accessibility.speak_player("Error de detector: "+str(exc),interrupt=True)
+            accessibility.speak_player(f"Error de detector de línea {line}: "+str(exc),interrupt=True)
 
     def _poll_tone_actions(self):
         while True:
@@ -6218,21 +6229,15 @@ class RadioAutomationMainWindow(QMainWindow):
                 if action=="Alternar línea" or (action=="Abrir línea" and not active) or (action=="Cerrar línea" and active):
                     self._toggle_line(line)
 
-    def _tone_detector_dialog(self):
-        dlg=QDialog(self)
-        dlg.setWindowTitle("Detector DTMF y MF de entrada")
+    def _tone_detector_dialog(self, line, settings_dialog):
+        dlg=QDialog(settings_dialog)
+        dlg.setWindowTitle(f"Detector DTMF y MF de línea {line}")
         form=QFormLayout(dlg)
-        cfg=self.audio_engine.tone_detector_settings
+        cfg=dict(enabled=False, gain=100, threshold=-35, duration=80, gap=2000, rules=[])
+        cfg.update(settings_dialog.line_tone_settings.get(str(line), {}))
         enabled=QCheckBox("Activar detector")
         enabled.setChecked(cfg["enabled"])
         form.addRow(enabled)
-        device=QComboBox()
-        device.addItem("Entrada predeterminada",-1)
-        for i,d in enumerate(sd.query_devices()):
-            if d["max_input_channels"]>0:
-                device.addItem(d["name"],i)
-        device.setCurrentIndex(max(0,device.findData(cfg["device"])))
-        form.addRow("Dispositivo de entrada:",device)
         fields={}
         for key,label,low,high in (("gain","Ganancia (%)",0,300),("threshold","Umbral (dBFS)",-80,0),("duration","Duración mínima (ms)",40,5000),("gap","Intervalo máximo (ms)",40,10000)):
             field=QSpinBox()
@@ -6314,9 +6319,8 @@ class RadioAutomationMainWindow(QMainWindow):
         buttons.rejected.connect(dlg.reject)
         form.addRow(buttons)
         if dlg.exec()==QDialog.Accepted:
-            cfg.update(enabled=enabled.isChecked(),device=device.currentData(),rules=rules,**{k:v.value() for k,v in fields.items()})
-            ConfigManager.save(self.audio_engine,playlist_items=self._get_playlist_items())
-            self._start_tone_detector()
+            cfg.update(enabled=enabled.isChecked(),rules=rules,**{k:v.value() for k,v in fields.items()})
+            settings_dialog.line_tone_settings[str(line)] = cfg
 
     def _announce_connection_tone(self):
         kind = "MF" if isinstance(self.relay.connection_detector, LowMFSequenceDetector) else "DTMF"
@@ -6515,7 +6519,6 @@ class RadioAutomationMainWindow(QMainWindow):
         act_dtmf.setShortcut(QKeySequence("F4"))
         act_dtmf.setShortcutContext(Qt.ApplicationShortcut)
         menu_tools.addAction(act_dtmf)
-        menu_tools.addAction(QAction("Detector DTMF y MF de entrada...", self, triggered=self._tone_detector_dialog))
 
         act_sched = QAction("Planificador de Eventos...", self, triggered=self._toggle_scheduler)
         act_sched.setShortcut(QKeySequence("F2"))
@@ -7095,6 +7098,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         dialog = AudioSettingsDialog(self)
         if dialog.exec() == QDialog.Accepted:
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
+            self._start_tone_detector()
             self._configure_update_timer()
             deck = self.audio_engine.player_principal
             if deck.is_playing and not self._hidden_event_active() and not self.relay_live:
