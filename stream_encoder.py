@@ -78,7 +78,7 @@ class Encoder:
                  user="source", password="hackme", codec="MP3", bitrate=128,
                  max_listeners=100, http_auth_enabled=False, http_auth_users=None,
                  bind_host="0.0.0.0", enc_id=None, sample_rate=44100,
-                 auto_connect=False, processed=True, channels=2):
+                 auto_connect=False, processed=True, channels=2, send_metadata=True):
         self.id = enc_id or str(uuid.uuid4())
         self.name = name
         self.server_type = server_type
@@ -93,6 +93,7 @@ class Encoder:
         self.auto_connect = bool(auto_connect)
         self.processed = bool(processed)
         self.channels = 1 if channels == 1 else 2
+        self.send_metadata = bool(send_metadata)
 
         # Opciones de Servidor Integrado y HTTP Basic Auth por encoder
         self.integrated_server_enabled = (self.server_type == "Servidor Integrado")
@@ -131,6 +132,7 @@ class Encoder:
             "auto_connect": bool(self.auto_connect),
             "processed": self.processed,
             "channels": self.channels,
+            "send_metadata": self.send_metadata,
             "integrated_server_enabled": self.integrated_server_enabled,
             "integrated_bind_host": self.integrated_bind_host,
             "integrated_port": int(self.integrated_port),
@@ -157,6 +159,7 @@ class Encoder:
             auto_connect=bool(data.get("auto_connect", False)),
             processed=bool(data.get("processed", True)),
             channels=data.get("channels", 2),
+            send_metadata=data.get("send_metadata", True),
             max_listeners=max(1, int(data.get("integrated_max_listeners", 100))),
             http_auth_enabled=bool(data.get("http_auth_enabled", False)),
             http_auth_users=data.get("http_auth_users", {}),
@@ -312,14 +315,8 @@ class Encoder:
                         break
 
                 self.is_connected = True
-                if self.server_type == "Servidor Integrado":
-                    try:
-                        from server import integrated_server
-                        title = encoder_manager.last_music_title
-                        if title:
-                            integrated_server.update_metadata(self, title)
-                    except Exception:
-                        pass
+                if self.send_metadata:
+                    encoder_manager.queue_current_metadata()
                 self._feeder_thread = threading.Thread(target=self._feeder_loop, daemon=True)
                 self._sender_thread = threading.Thread(target=self._sender_loop, daemon=True)
                 self._feeder_thread.start()
@@ -499,6 +496,12 @@ class EncoderManager:
         if not title or title == self.last_music_title:
             return
         self.last_music_title = title
+        self.queue_current_metadata()
+
+    def queue_current_metadata(self):
+        title = self.last_music_title
+        if not title:
+            return
         try:
             self._metadata_queue.get_nowait()
         except queue.Empty:
@@ -512,7 +515,7 @@ class EncoderManager:
         while True:
             title = self._metadata_queue.get()
             for enc in list(self.encoders):
-                if not enc.is_connected:
+                if not enc.is_connected or not enc.send_metadata:
                     continue
                 try:
                     if enc.server_type == "Servidor Integrado":
@@ -532,7 +535,7 @@ class EncoderManager:
                     with urllib.request.urlopen(req,timeout=4) as response:
                         response.read(1024)
                 except Exception:
-                    print("No se pudieron actualizar los metadatos de un encoder")
+                    print(f"No se pudieron actualizar los metadatos del encoder {enc.name}")
 
     def send_audio(self, audio_chunk, dry=None):
         pcm = {}
@@ -695,6 +698,10 @@ class EncoderEditDialog(QDialog):
         self.chk_processed = QCheckBox("Aplicar procesamiento DSP y VST de emisión")
         self.chk_processed.setChecked(getattr(encoder, "processed", True))
         self.form.addRow(self.chk_processed)
+        self.chk_metadata = QCheckBox("Enviar metadatos de emisión")
+        self.chk_metadata.setAccessibleName("Enviar metadatos de emisión")
+        self.chk_metadata.setChecked(getattr(encoder, "send_metadata", True))
+        self.form.addRow(self.chk_metadata)
 
         layout.addLayout(self.form)
 
@@ -876,6 +883,7 @@ class EncoderEditDialog(QDialog):
         enc.channels = self.combo_channels.currentData()
         enc.auto_connect = self.chk_auto_connect.isChecked()
         enc.processed = self.chk_processed.isChecked()
+        enc.send_metadata = self.chk_metadata.isChecked()
         if was_connected and previous != enc.to_dict():
             enc.disconnect(manual=False)
 
