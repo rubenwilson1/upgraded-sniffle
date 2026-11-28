@@ -918,6 +918,8 @@ class BroadcastMasterBus:
                 store.pop(source_id, None)
 
     def _pop_frames(self, buf):
+        if buf and len(buf[0]) == self.block_size:
+            return buf.popleft()
         out = np.zeros((self.block_size, 2), dtype=np.float32)
         pos = 0
         while buf and pos < len(out):
@@ -998,6 +1000,7 @@ class BroadcastMasterBus:
         interval = self.block_size / self.sample_rate
         tick = time.perf_counter()
         next_report = tick + 10
+        gain_scratch = np.empty((self.block_size, 2), dtype=np.float32)
         while not self._stop_event.is_set():
             if time.perf_counter() >= next_report:
                 for name, stats in self._output_stats.items():
@@ -1030,7 +1033,8 @@ class BroadcastMasterBus:
                         if gain == 1.0:
                             mix += block
                         elif gain != 0.0:
-                            mix += block * gain
+                            np.multiply(block, gain, out=gain_scratch)
+                            mix += gain_scratch
                 return mix
             mix = mix_sources(wet)
             if self.vst_enabled:
@@ -1050,7 +1054,10 @@ class BroadcastMasterBus:
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = np.clip(self.vst_outputs[name].process(output), -1, 1)
                     gain = 0.0 if mic_open and audio_config.mute_on_mic.get(name, False) else audio_config.output_volumes[name] / 100.0
-                    self._output(name, np.clip(output * gain, -1, 1))
+                    if gain != 1.0:
+                        np.multiply(output, gain, out=output)
+                    np.clip(output, -1, 1, out=output)
+                    self._output(name, output)
                 except Exception as exc:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
