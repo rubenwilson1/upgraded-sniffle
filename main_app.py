@@ -7338,7 +7338,8 @@ class RadioAutomationMainWindow(QMainWindow):
         dialog.setWindowTitle("Manual de ayuda - Servicios Radio Broadcaster")
         dialog.resize(700, 500)
         layout = QVBoxLayout(dialog)
-        manual = QTextEdit()
+        manual = QPlainTextEdit()
+        manual.setLineWrapMode(QPlainTextEdit.NoWrap)
         manual.setReadOnly(True)
         manual.setTextInteractionFlags(Qt.TextSelectableByKeyboard | Qt.TextSelectableByMouse)
         manual.setFocusPolicy(Qt.StrongFocus)
@@ -7346,34 +7347,78 @@ class RadioAutomationMainWindow(QMainWindow):
         manual.setAccessibleName("Manual de ayuda")
         manual.setPlainText("""SERVICIOS RADIO BROADCASTER
 
-1. Reproducción
-Tab permite recorrer los controles. Selecciona una pista en Principal, Sintonías o Auxiliar. P reproduce y S detiene el reproductor enfocado. N avanza en Principal. Suprimir elimina la pista seleccionada de la lista, no del disco.
-O añade archivos al reproductor enfocado; Ctrl+L añade una pista aleatoria de una carpeta. Ctrl+J anuncia la duración de las pistas marcadas con Espacio; F5 abre el generador de silencio; Ctrl+Suprimir vacía la lista enfocada; Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
+1.
+Reproducción
+Tab permite recorrer los controles.
+Selecciona una pista en Principal, Sintonías o Auxiliar.
+P reproduce y S detiene el reproductor enfocado.
+N avanza en Principal.
+Suprimir elimina la pista seleccionada de la lista, no del disco.
+O añade archivos al reproductor enfocado.
+Ctrl+L añade una pista aleatoria de una carpeta.
+Ctrl+J anuncia la duración de las pistas marcadas con Espacio.
+F5 abre el generador de silencio.
+Ctrl+Suprimir vacía la lista enfocada.
+Espacio marca pistas.
+Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
 
-2. Listas
-Lista > Gestionar listas: Ctrl+Mayús+N crea una lista nueva; Ctrl+Mayús+O abre M3U; Ctrl+S guarda; Ctrl+Mayús+S guarda como. Las acciones afectan al reproductor enfocado y Nuevo y Abrir solicitan guardar cambios pendientes.
+2.
+Listas
+Lista > Gestionar listas: Ctrl+Mayús+N crea una lista nueva.
+Ctrl+Mayús+O abre M3U.
+Ctrl+S guarda.
+Ctrl+Mayús+S guarda como.
+Las acciones afectan al reproductor enfocado y Nuevo y Abrir solicitan guardar cambios pendientes.
 
-Herramientas > Guardar rotaciones permite guardar las pistas de audio de Principal en un archivo ROT, sin cambiar la lista M3U. Las entradas especiales y archivos no disponibles se omiten previa confirmación.
+Herramientas > Guardar rotaciones permite guardar las pistas de audio de Principal en un archivo ROT, sin cambiar la lista M3U.
+Las entradas especiales y archivos no disponibles se omiten previa confirmación.
 
-3. Audio
-Ctrl+O abre Configuración. Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha según tus necesidades. Ajusta sus volúmenes independientes. En Enrutamiento selecciona las entradas y efectos de cada salida.
-Cada micrófono y línea dispone de volumen y preamplificación manual en dB. Ctrl+Mayús+1 a 3 activa o desactiva micrófonos; Ctrl+Mayús+4 a 6 controla líneas. M alterna la atenuación manual.
+3.
+Audio
+Ctrl+O abre Configuración.
+Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha según tus necesidades.
+Ajusta sus volúmenes independientes.
+En Enrutamiento selecciona las entradas y efectos de cada salida.
+Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
+Ctrl+Mayús+1 a 3 activa o desactiva micrófonos.
+Ctrl+Mayús+4 a 6 controla líneas.
+M alterna la atenuación manual.
 
-4. Emisión y grabación
-En Configuración, Encoders, crea o edita una conexión y establece servidor, puerto, credenciales, códec y bitrate. Elige si recibe procesamiento DSP y VST. R inicia o detiene la grabación local.
+4.
+Emisión y grabación
+En Configuración, Encoders, crea o edita una conexión y establece servidor, puerto, credenciales, códec y bitrate.
+Elige si recibe procesamiento DSP y VST.
+R inicia o detiene la grabación local.
 
-5. Procesamiento
-Configura el DSP general y los efectos de entrada. En VST añade plugins compatibles y activa el procesamiento. Selecciona VST por salida en Enrutamiento. Evita ganancias excesivas que produzcan saturación.
+5.
+Procesamiento
+Configura el DSP general y los efectos de entrada.
+En VST añade plugins compatibles y activa el procesamiento.
+Selecciona VST por salida en Enrutamiento.
+Evita ganancias excesivas que produzcan saturación.
 
-6. Automatización
-F2 abre el planificador. Añade eventos con hora, acción y categoría; selecciona Reproducir Archivo de Audio para emitir audio, ROT o listas M3U; edita o ejecuta manualmente un evento seleccionado. F3 alterna la pausa del planificador. H reproduce una locución horaria en segundo plano.
-Herramientas > Retransmisión automática permite introducir una URL y conectar o detener. Los eventos de retransmisión admiten detección de tonos DTMF o MF. F4 abre el generador DTMF.
+6.
+Automatización
+F2 abre el planificador.
+Añade eventos con hora, acción y categoría; selecciona Reproducir Archivo de Audio para emitir audio, ROT o listas M3U; edita o ejecuta manualmente un evento seleccionado.
+F3 alterna la pausa del planificador.
+H reproduce una locución horaria en segundo plano.
+Herramientas > Retransmisión automática permite introducir una URL y conectar o detener.
+Los eventos de retransmisión admiten detección de tonos DTMF o MF.
+F4 abre el generador DTMF.
 
-7. Comandos adicionales
-Mayús+P: preescucha. Ctrl+Mayús+P: ejecutar evento pendiente. Mayús+T: anunciar pista actual. Números 1 a 0: reproducir pisadores; Ctrl+1 a Ctrl+0: cambiar página de pisadores.
-Configuración > Sistema: intervalo de búsqueda de actualizaciones de 5, 10, 15, 20, 25, 30 o 60 minutos, o Nunca. La búsqueda manual sigue disponible.
+7.
+Comandos adicionales
+Mayús+P: preescucha.
+Ctrl+Mayús+P: ejecutar evento pendiente.
+Mayús+T: anunciar pista actual.
+Números 1 a 0: reproducir pisadores.
+Ctrl+1 a Ctrl+0: cambiar página de pisadores.
+Configuración > Sistema: intervalo de búsqueda de actualizaciones de 5, 10, 15, 20, 25, 30 o 60 minutos, o Nunca.
+La búsqueda manual sigue disponible.
 
-8. Ayuda
+8.
+Ayuda
 Consulta el historial de cambios, busca actualizaciones o contacta con radio@serviciosderadio.com.
 """)
         layout.addWidget(manual)
