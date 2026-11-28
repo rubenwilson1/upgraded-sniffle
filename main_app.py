@@ -888,12 +888,18 @@ class BroadcastMasterBus:
         def convert(x):
             x = ensure_stereo_float32(x)
             return resample_stereo(x, source_sr, self.sample_rate) if source_sr != self.sample_rate else x
-        wet = convert(audio_chunk)
-        flat = convert(dry) if dry is not None else wet
+        converted = {}
+        def convert_once(value):
+            key = id(value)
+            if key not in converted:
+                converted[key] = convert(value)
+            return converted[key]
+        wet = convert_once(audio_chunk)
+        flat = convert_once(dry) if dry is not None else wet
+        entries = [(self._sources, wet), (self._dry, flat)]
+        if variants is not None:
+            entries.extend((self._variants[key], convert_once(value)) for key, value in variants.items())
         with self._lock:
-            entries = [(self._sources, wet), (self._dry, flat)]
-            if variants is not None:
-                entries.extend((self._variants[key], convert(value)) for key, value in variants.items())
             for store, chunk in entries:
                 buf = store.setdefault(source_id, deque())
                 buf.append(chunk)
@@ -1004,9 +1010,9 @@ class BroadcastMasterBus:
             if tick < time.perf_counter() - interval * 4:
                 tick = time.perf_counter() + interval
             with self._lock:
-                wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items()}
-                dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items()}
-                variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items()} for key, store in self._variants.items()}
+                wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items() if buf}
+                dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf}
+                variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items() if buf} for key, store in self._variants.items()}
             active = self.pisador_source
             target = self.pisador_gain if active and active.is_playing else 1.0
             self.pisador_duck += (target - self.pisador_duck) * .35
@@ -1021,7 +1027,10 @@ class BroadcastMasterBus:
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
                         if sid == "relay":
                             gain *= self.manual_duck_gain
-                        mix += block * gain
+                        if gain == 1.0:
+                            mix += block
+                        elif gain != 0.0:
+                            mix += block * gain
                 return mix
             mix = mix_sources(wet)
             if self.vst_enabled:
@@ -4903,7 +4912,7 @@ class RadioAutomationMainWindow(QMainWindow):
         else:
             next_path = None
         if next_path and not next_path.lower().endswith('.rot'):
-            preload_audio_file(next_path, {"low": 8, "balanced": 16, "high": 32}[audio_config.performance_profile])
+            threading.Thread(target=preload_audio_file, args=(next_path, {"low": 8, "balanced": 16, "high": 32}[audio_config.performance_profile]), daemon=True).start()
         if e.track_type(track_text) == "Música":
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
         if os.path.basename(track_text).startswith("SILENCIO_ZERO_"):
