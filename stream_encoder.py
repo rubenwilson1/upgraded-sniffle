@@ -48,6 +48,30 @@ def _resolve_ffmpeg_path() -> str:
     return "ffmpeg"
 
 
+def _encode_pcm_block(audio_chunk):
+    arr = np.asarray(audio_chunk)
+    if not arr.size:
+        return None
+    if np.issubdtype(arr.dtype, np.integer):
+        info = np.iinfo(arr.dtype)
+        data = arr.astype(np.float32) / np.float32(max(abs(info.min), info.max))
+    else:
+        data = arr.astype(np.float32, copy=False)
+    if data.ndim == 1:
+        data = np.column_stack((data, data))
+    elif data.ndim == 2:
+        if data.shape[1] == 1:
+            data = np.repeat(data, 2, axis=1)
+        elif data.shape[1] > 2:
+            data = data[:, :2]
+    else:
+        return None
+    work = np.clip(data, -1.0, 1.0)
+    np.nan_to_num(work, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
+    work *= np.float32(32767.0)
+    return work.astype("<i2").tobytes()
+
+
 class Encoder:
     def __init__(self, name="Nuevo Encoder", server_type="Servidor Integrado",
                  host="127.0.0.1", port=8000, mount="/live",
@@ -309,32 +333,17 @@ class Encoder:
         if audio_chunk is None:
             return
         try:
-            arr = np.asarray(audio_chunk)
-            if arr.size == 0:
-                return
+            pcm_data = _encode_pcm_block(audio_chunk)
+            if pcm_data is not None:
+                self.send_pcm(pcm_data)
+        except Exception as e:
+            self.last_error = str(e)
+            self.disconnect(manual=False)
 
-            # Soportar tanto float32 [-1, 1] como enteros PCM (p. ej. int16/int32)
-            if np.issubdtype(arr.dtype, np.integer):
-                info = np.iinfo(arr.dtype)
-                scale = float(max(abs(info.min), info.max))
-                data = arr.astype(np.float32) / np.float32(scale)
-            else:
-                data = arr.astype(np.float32, copy=False)
-
-            if data.ndim == 1:
-                data = np.column_stack((data, data))
-            elif data.ndim == 2:
-                if data.shape[1] == 1:
-                    data = np.column_stack((data[:, 0], data[:, 0]))
-                elif data.shape[1] > 2:
-                    data = data[:, :2]
-            else:
-                return
-
-            data = np.ascontiguousarray(data, dtype=np.float32)
-            np.nan_to_num(data, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
-            pcm_data = (np.clip(data, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
-
+    def send_pcm(self, pcm_data):
+        if not self.is_connected or self._socket is None or self._stop_event.is_set():
+            return
+        try:
             try:
                 self._pcm_queue.put_nowait(pcm_data)
             except queue.Full:
@@ -518,9 +527,15 @@ class EncoderManager:
                     print("No se pudieron actualizar los metadatos de un encoder")
 
     def send_audio(self, audio_chunk, dry=None):
+        pcm = {}
         for enc in list(self.encoders):
             if enc.is_connected:
-                enc.send_audio(audio_chunk if enc.processed or dry is None else dry)
+                block = audio_chunk if enc.processed or dry is None else dry
+                key = id(block)
+                if key not in pcm:
+                    pcm[key] = _encode_pcm_block(block)
+                if pcm[key] is not None:
+                    enc.send_pcm(pcm[key])
 
     def disconnect_all(self):
         for enc in self.encoders:
