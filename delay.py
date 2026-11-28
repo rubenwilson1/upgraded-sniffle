@@ -14,18 +14,18 @@ class StereoDelayEffect:
         self.delay_left_ms, self.delay_right_ms = 180.0, 320.0
         self.feedback, self.mix = 0.35, 0.30
         self.max_samples = int((self.max_delay_ms / 1000.0) * self.sample_rate) + 4096
-        self.buf_l = np.zeros(self.max_samples, dtype=np.float32)
-        self.buf_r = np.zeros(self.max_samples, dtype=np.float32)
+        self.buf_l = self.buf_r = None
         self.pos = 0
 
     def reset(self):
-        self.buf_l.fill(0.0)
-        self.buf_r.fill(0.0)
+        if self.buf_l is not None:
+            self.buf_l.fill(0.0)
+            self.buf_r.fill(0.0)
         self.pos = 0
 
     def _ensure_capacity(self, req):
-        if req >= self.max_samples:
-            self.max_samples = req + 4096
+        if self.buf_l is None or req >= self.max_samples:
+            self.max_samples = max(self.max_samples, req + 4096)
             self.buf_l = np.zeros(self.max_samples, dtype=np.float32)
             self.buf_r = np.zeros(self.max_samples, dtype=np.float32)
             self.pos = 0
