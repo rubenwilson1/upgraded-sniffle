@@ -5279,8 +5279,10 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player(f"{old_count - len(queue)} pistas retiradas de la cola de {name}", interrupt=True)
 
     def _playlist_clipboard(self, mode):
-        widget = QApplication.focusWidget()
-        if widget not in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
+        focus = QApplication.focusWidget()
+        widget = next((w for w in (self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list, self.list_tracks)
+                       if focus is w or (focus is not None and w.isAncestorOf(focus))), None)
+        if widget is None:
             return
         principal = widget in (self.list_tracks, self.deck_principal_list)
         target = self.list_tracks if principal else widget
@@ -5298,12 +5300,17 @@ class RadioAutomationMainWindow(QMainWindow):
                 else:
                     item = QListWidgetItem(format_track_display(path))
                     item.setData(Qt.UserRole, path)
+                    item.setData(Qt.UserRole + 1, False)
+                    item.setCheckState(Qt.Unchecked)
                     target.insertItem(row + offset, item)
             if playing >= row:
                 playing += len(paths)
             count = len(paths)
         else:
-            rows = [i for i in range(widget.count()) if widget.item(i).data(Qt.UserRole + 1)]
+            rows = [i for i in range(widget.count())
+                    if widget.item(i).data(Qt.UserRole + 1) or widget.item(i).checkState() == Qt.Checked]
+            if not rows:
+                rows = sorted({widget.row(item) for item in widget.selectedItems()})
             if not rows and widget.currentRow() >= 0:
                 rows = [widget.currentRow()]
             if not rows:
