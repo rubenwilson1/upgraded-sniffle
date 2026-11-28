@@ -4439,7 +4439,7 @@ class RadioAutomationMainWindow(QMainWindow):
         for key, callback in (("R", self._toggle_recording),
                               ("M", self._toggle_manual_ducking),
                               ("P", self._play_focused_deck),
-                              ("Ctrl+Shift+P", self._run_first_pending),
+                              ("Ctrl+Shift+P", lambda: self._run_first_pending(require_focus=False)),
                               ("Shift+P", self._toggle_playlist_preview),
                               ("Shift+T", self._announce_current_track),
                               ("S", self._stop_focused_deck),
@@ -4518,7 +4518,10 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player("Preescucha: " + os.path.basename(path), interrupt=True)
 
     def _run_first_pending(self, require_focus=True):
-        if require_focus and not self.list_tracks.hasFocus():
+        if require_focus and not (self.list_tracks.hasFocus() or self.deck_principal_list.hasFocus()):
+            return
+        if self._automatic_time_is_playing():
+            accessibility.speak_player("Espere a que finalice la locución horaria", interrupt=True)
             return
         queues = (self._blocked_events, self._pending_scheduled_events, self._dtmf_events)
         candidates = [(ev.get("_queued_at", float("inf")), i, ev) for i, q in enumerate(queues) for ev in q if not ev.get("disabled", False)]
