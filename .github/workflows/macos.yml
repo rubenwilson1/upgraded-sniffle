@@ -43,7 +43,7 @@ jobs:
           TMP="$(mktemp -d)"
           export FFMPEG TMP
           python - <<'PY'
-          import os, subprocess
+          import os, subprocess, numpy as np, soundfile as sf
           exe, tmp = os.environ["FFMPEG"], os.environ["TMP"]
           formats = [("mp3","libmp3lame"), ("wav","pcm_s16le"), ("flac","flac"),
                      ("ogg","libvorbis"), ("m4a","aac"), ("aac","aac"),
@@ -51,11 +51,15 @@ jobs:
                      ("opus","libopus")]
           for ext, codec in formats:
               path = os.path.join(tmp, "test." + ext)
-              subprocess.run([exe,"-v","error","-f","lavfi","-i","sine=frequency=440:duration=0.2",
-                              "-c:a",codec,"-y",path], check=True)
+              if ext in ("ogg", "opus"):
+                  samples = (0.2 * np.sin(2 * np.pi * 440 * np.arange(9600) / 48000)).astype("float32")
+                  sf.write(path, samples, 48000, format="OGG", subtype="VORBIS" if ext == "ogg" else "OPUS")
+              else:
+                  subprocess.run([exe,"-v","error","-f","lavfi","-i","sine=frequency=440:duration=0.2",
+                                  "-c:a",codec,"-y",path], check=True)
               pcm = subprocess.check_output([exe,"-v","error","-i",path,"-vn","-ac","2",
                                              "-ar","44100","-f","f32le","pipe:1"])
-              assert len(pcm) > 0, ext
+              assert len(pcm) > 0 and np.max(np.abs(np.frombuffer(pcm, dtype="<f4"))) > 0.001, ext
               print("Decodificación correcta:", ext)
           PY
           rm -rf "$TMP"
