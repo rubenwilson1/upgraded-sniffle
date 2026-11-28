@@ -2,6 +2,27 @@ import time
 import os
 import random
 import threading
+import logging
+import sys
+
+
+def _enter_audio_mmcss():
+    if sys.platform != 'win32':
+        return None
+    try:
+        import ctypes as c
+        from ctypes import wintypes as w
+        avrt = c.WinDLL('avrt', use_last_error=True)
+        avrt.AvSetMmThreadCharacteristicsW.argtypes = [w.LPCWSTR, c.POINTER(w.DWORD)]
+        avrt.AvSetMmThreadCharacteristicsW.restype = w.HANDLE
+        avrt.AvRevertMmThreadCharacteristics.argtypes = [w.HANDLE]
+        avrt.AvRevertMmThreadCharacteristics.restype = w.BOOL
+        index = w.DWORD()
+        handle = avrt.AvSetMmThreadCharacteristicsW('Audio', c.byref(index))
+        return (avrt, handle) if handle else None
+    except Exception:
+        return None
+
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
@@ -285,6 +306,8 @@ class AudioPlayerDeck:
         def _run():
             local_stream = None
             completed_normally = False
+            mmcss = None
+            underflows = 0
             try:
                 data, samplerate = read_audio_file(file_path)
                 data = ensure_stereo_float32(data)
@@ -326,13 +349,19 @@ class AudioPlayerDeck:
 
                 channels = min(2, max(1, max_ch))
 
+                try:
+                    buffer_ms = int(getattr(config, 'audio_buffer_ms', 500))
+                except (TypeError, ValueError):
+                    buffer_ms = 500
+                if buffer_ms not in (100, 250, 500, 1000, 2000):
+                    buffer_ms = 500
                 local_stream = None if device_id == -2 else sd.OutputStream(
                     samplerate=samplerate,
                     device=target_dev,
                     channels=channels,
                     blocksize=1024,
                     dtype='float32',
-                    latency='high'
+                    latency=buffer_ms / 1000.0
                 )
                 with self._stream_lock:
                     if my_token != self._play_token or self.stop_requested.is_set():
@@ -340,6 +369,8 @@ class AudioPlayerDeck:
                             local_stream.close()
                         return
                     self._stream = local_stream
+                if getattr(config, 'audio_mmcss_enabled', True):
+                    mmcss = _enter_audio_mmcss()
                 if local_stream is not None:
                     local_stream.start()
 
@@ -385,7 +416,8 @@ class AudioPlayerDeck:
 
                     out_chunk = chunk[:, :1] if channels == 1 else chunk
                     if local_stream is not None:
-                        local_stream.write(np.ascontiguousarray(out_chunk, dtype=np.float32))
+                        if local_stream.write(np.ascontiguousarray(out_chunk, dtype=np.float32)):
+                            underflows += 1
 
                     with self._stream_lock:
                         if my_token != self._play_token or self.stop_requested.is_set():
@@ -412,6 +444,10 @@ class AudioPlayerDeck:
                 if not self.stop_requested.is_set():
                     completed_normally = True
             finally:
+                if mmcss:
+                    mmcss[0].AvRevertMmThreadCharacteristics(mmcss[1])
+                if underflows:
+                    logging.getLogger(__name__).warning('Audio: %s cortes de búfer en %s', underflows, self.name)
                 with self._stream_lock:
                     if self._stream is local_stream:
                         self._stream = None
