@@ -1690,6 +1690,7 @@ class ConfigManager:
         audio_engine.event_warning.update(data.get("event_warning", {}))
         audio_engine.ad_warnings.update(data.get("ad_warnings", {}))
         audio_engine.vst_settings.update(data.get("vst", {}))
+        audio_engine.vst_settings.update(bridge32=True, bridge64=True)
         audio_engine.end_warning.update(data.get("end_warning", {}))
         audio_engine.tone_detector_settings.update(data.get("tone_detector", {}))
         audio_engine.tone_generator_settings.update(data.get("tone_generator", {}))
