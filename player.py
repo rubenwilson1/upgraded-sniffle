@@ -145,31 +145,49 @@ def format_duration(seconds: float) -> str:
 _preload_lock = threading.Lock()
 _preload_cache = None
 _preload_busy = False
+_preload_generation = 0
+
+
+def _expire_preload(generation):
+    global _preload_cache
+    with _preload_lock:
+        if generation == _preload_generation:
+            _preload_cache = None
 
 
 def preload_audio_file(path, max_mb=16):
     max_bytes = max(1, int(max_mb)) * 1024 * 1024
-    global _preload_busy
+    global _preload_busy, _preload_cache, _preload_generation
     try:
-        if not os.path.isfile(path) or os.path.getsize(path) > min(20 * 1024 * 1024, max_bytes):
-            return
-        key = (os.path.abspath(path), os.stat(path).st_mtime_ns, os.path.getsize(path))
-        info = sf.info(path)
-        if info.frames * info.channels * 4 > max_bytes:
-            return
-    except Exception:
+        stat = os.stat(path)
+        key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
         return
     with _preload_lock:
-        if _preload_busy or (_preload_cache and _preload_cache[0] == key):
+        if _preload_cache and (_preload_cache[0] != key or _preload_cache[1].nbytes > max_bytes):
+            _preload_cache = None
+            _preload_generation += 1
+        if _preload_busy or _preload_cache:
             return
         _preload_busy = True
     def worker():
-        global _preload_busy, _preload_cache
+        global _preload_busy, _preload_cache, _preload_generation
         try:
-            data, rate = sf.read(path, dtype='float32')
+            if stat.st_size > min(20 * 1024 * 1024, max_bytes):
+                return
+            with sf.SoundFile(path) as source:
+                if source.frames * source.channels * 4 > max_bytes:
+                    return
+                data = source.read(min(source.frames, max_bytes // (4 * source.channels)), dtype='float32')
+                rate = source.samplerate
             if data.nbytes <= max_bytes:
                 with _preload_lock:
                     _preload_cache = (key, data, rate)
+                    _preload_generation += 1
+                    generation = _preload_generation
+                timer = threading.Timer(60, _expire_preload, args=(generation,))
+                timer.daemon = True
+                timer.start()
         except Exception:
             pass
         finally:
