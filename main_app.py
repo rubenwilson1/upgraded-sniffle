@@ -302,6 +302,7 @@ from gate import NoiseGateEffect, MicGateConfigDialog
 from delay import StereoDelayEffect, MicDelayConfigDialog
 from rever import StereoReverbEffect, MicReverbConfigDialog
 from player import (
+    virtual_spec, VirtualAudio,
     RANDOM_PREFIX,
     resample_stereo,
     ensure_stereo_float32,
@@ -682,7 +683,7 @@ class DTMFGeneratorDialog(QDialog):
         self.zero_fade = QCheckBox("Excluir fundidos (fundido 0)")
         self.zero_fade.setChecked(self.settings.get("zero_fade", True))
         layout.addRow(self.zero_fade)
-        for label, callback in (("Generar tonos", self._preview), ("Detener tonos", self._stop), ("Insertar en la Lista Principal", self._insert), ("Guardar configuración", self._save), ("Cerrar", self.reject)):
+        for label, callback in (("Generar tonos", self._preview), ("Detener tonos", self._stop), ("Insertar en el reproductor activo", self._insert), ("Guardar configuración", self._save), ("Cerrar", self.reject)):
             button = QPushButton(label)
             button.setAutoDefault(False)
             button.clicked.connect(callback)
@@ -780,28 +781,15 @@ class DTMFGeneratorDialog(QDialog):
         self.worker.start()
 
     def _insert(self):
-        sequence, audio = self._audio()
-        if audio is None:
-            return
         try:
-            folder = os.path.join(DATA_DIR, "tonos_dtmf")
-            os.makedirs(folder, exist_ok=True)
-            safe = sequence.replace("*", "asterisco").replace("#", "almohadilla")
-            mode = "ZERO" if self.zero_fade.isChecked() else "FADE"
-            path = os.path.join(folder, f"{self.kind.currentText()}_{mode}_{safe[:60]}_{uuid.uuid4().hex[:8]}.wav")
-            with wave.open(path, "wb") as wav:
-                wav.setnchannels(1)
-                wav.setsampwidth(2)
-                wav.setframerate(self.dtmf.sample_rate)
-                wav.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
             mf = self.kind.currentText() == "MF"
-            spec = {"kind": self.kind.currentText(), "sequence": sequence,
+            spec = {"kind": self.kind.currentText(),
+                    "sequence": (self.mf_sequence if mf else self.sequence).text().strip().upper(),
                     "duration": self.mf_duration.value() if mf else self.duration.value()/1000,
                     "pause": self.mf_pause.value() if mf else self.pause.value()/1000,
                     "volume": self.volume.value(), "zero": self.zero_fade.isChecked()}
-            with open(path + ".json", "w", encoding="utf-8") as meta:
-                json.dump(spec, meta)
-            self.parent()._insert_generated_track(path, self.target_playlist)
+            entry = self.parent()._restore_m3u_tone(spec)
+            self.parent()._insert_generated_track(entry, self.target_playlist)
             self._save()
             self.accept()
         except Exception as exc:
@@ -1415,6 +1403,8 @@ class MultiDeckAudioEngine:
         return rule["type"] if rule else "Música"
 
     def fades_for(self, path):
+        if path.startswith("[SRB-TONE:") and virtual_spec(path).get("zero", True):
+            return {"enabled":False,"in":0,"out":0,"overlap":0}
         if path.startswith("[SILENCIO: ") or os.path.basename(path).startswith("SILENCIO_ZERO_"):
             return {"enabled":False,"in":0,"out":0,"overlap":0}
         if os.path.basename(path).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(path)) == "tonos_dtmf":
@@ -4523,6 +4513,8 @@ class RadioAutomationMainWindow(QMainWindow):
     def _get_cached_duration(self, file_path: str, sync: bool = True) -> float:
         if not file_path:
             return 0.0
+        if file_path.startswith("[SRB-TONE:"):
+            return get_audio_duration_seconds(file_path)
         if file_path.startswith("[SILENCIO: ") and file_path.endswith("]"):
             return float(file_path[11:-1])
         if file_path in self._duration_cache:
@@ -4767,7 +4759,7 @@ class RadioAutomationMainWindow(QMainWindow):
         finally:
             manager.rot_indices.clear()
             manager.rot_indices.update(indices)
-        if path and not error and os.path.isfile(path):
+        if path and not error and (os.path.isfile(path) or virtual_spec(path) is not None):
             item.setData(Qt.UserRole + 1, [raw, path])
             return path
         return None
@@ -4795,7 +4787,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not audio_config.preview_enabled or device in occupied or device is None or device < 0:
             accessibility.speak_player("Configure un dispositivo independiente de preescucha", interrupt=True)
             return
-        if not path or not os.path.isfile(path):
+        if not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
         deck.play_track(path, device, audio_config.output_volumes["preview"], engine=None, use_dsp=False, send_to_broadcast=False)
@@ -4925,25 +4917,11 @@ class RadioAutomationMainWindow(QMainWindow):
         track_text = raw_entry
         is_random = is_random_track_entry(raw_entry)
 
-        if track_text.startswith("[SILENCIO: ") and track_text.endswith("]"):
-            try:
-                duration = int(track_text[11:-1])
-                if not 1 <= duration <= 86400:
-                    raise ValueError("Duración inválida")
-                folder = os.path.join(DATA_DIR, "silencios")
-                os.makedirs(folder, exist_ok=True)
-                path = os.path.join(folder, f"SILENCIO_ZERO_{duration}.wav")
-                if not os.path.isfile(path):
-                    with wave.open(path + ".tmp", "wb") as wav:
-                        wav.setnchannels(1)
-                        wav.setsampwidth(2)
-                        wav.setframerate(8000)
-                        for _ in range(duration):
-                            wav.writeframesraw(bytes(16000))
-                    os.replace(path + ".tmp", path)
-                return path, False, ""
-            except (OSError, ValueError) as exc:
-                return None, False, str(exc)
+        try:
+            if virtual_spec(track_text) is not None:
+                return track_text, False, ""
+        except (ValueError, KeyError, TypeError) as exc:
+            return None, False, str(exc)
 
         if track_text.startswith(RANDOM_PREFIX):
             folder = track_text[len(RANDOM_PREFIX):].strip()
@@ -5065,7 +5043,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._handle_auto_track_failure(count, auto_advance)
             return
 
-        if not os.path.exists(track_text):
+        if not (os.path.exists(track_text) or virtual_spec(track_text) is not None):
             accessibility.speak_player(f"Archivo no encontrado: {os.path.basename(track_text)}", interrupt=True)
             self._handle_auto_track_failure(count, auto_advance)
             return
@@ -5202,50 +5180,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._play_deck(deck_num, auto_advance=auto_advance)
 
     def _restore_m3u_tone(self, spec):
-        kind = spec["kind"]
-        seq = str(spec["sequence"]).upper()
-        duration, pause, volume = (float(spec[k]) for k in ("duration", "pause", "volume"))
-        if kind not in ("MF", "DTMF") or not 0.001 <= duration <= 60 or not 0 <= pause <= 60 or not 0 <= volume <= 100:
-            raise ValueError("Parámetros de tono inválidos")
-        gen = DTMFGenerator()
-        sr = gen.sample_rate
-        keys = seq.split(";") if kind == "MF" else list(seq)
-        if not keys or len(keys) > 256 or len(keys)*(duration+pause)>300:
-            raise ValueError("Secuencia de tonos inválida")
-        t = np.arange(int(sr*duration))/sr
-        parts = []
-        for key in keys:
-            if kind == "MF":
-                freq = float(key.strip().replace(",", "."))
-                if not 5 <= freq <= 100:
-                    raise ValueError("Frecuencia MF inválida")
-                tone = np.sin(2*np.pi*freq*t)
-            else:
-                row, col = gen.key_mapping[key]
-                tone = .5*(np.sin(2*np.pi*gen.row_frequencies[row]*t)+np.sin(2*np.pi*gen.col_frequencies[col]*t))
-            if not spec.get("zero", True):
-                n = min(len(tone)//2, int(sr*.01))
-                if n:
-                    tone[:n] *= np.linspace(0,1,n)
-                    tone[-n:] *= np.linspace(1,0,n)
-            if parts:
-                parts.append(np.zeros(int(sr*pause)))
-            parts.append(tone)
-        encoded = json.dumps(spec, sort_keys=True, ensure_ascii=True)
-        folder = os.path.join(DATA_DIR, "tonos_dtmf")
-        os.makedirs(folder, exist_ok=True)
-        mode = "ZERO" if spec.get("zero", True) else "FADE"
-        path = os.path.join(folder, kind+"_"+mode+"_"+hashlib.sha256(encoded.encode()).hexdigest()[:24]+".wav")
-        if not os.path.isfile(path):
-            with wave.open(path+".tmp", "wb") as wav:
-                wav.setnchannels(1)
-                wav.setsampwidth(2)
-                wav.setframerate(sr)
-                wav.writeframes((np.clip(np.concatenate(parts)*volume/100,-1,1)*32767).astype("<i2").tobytes())
-            os.replace(path+".tmp", path)
-        with open(path+".json", "w", encoding="utf-8") as meta:
-            meta.write(encoded)
-        return path
+        entry = "[SRB-TONE:"+json.dumps(spec, ensure_ascii=True, separators=(",",":"))+"]"
+        virtual_spec(entry)
+        return entry
 
     def _expand_m3u_files(self, files, active=None):
         active = set() if active is None else active
@@ -5324,7 +5261,7 @@ class RadioAutomationMainWindow(QMainWindow):
         widget = self.deck_sintonias_list if number == 2 else self.deck_auxiliar_list
         for next_row in range(row+1,widget.count()):
             path=widget.item(next_row).data(Qt.UserRole)
-            if os.path.isfile(path) or is_random_track_entry(path):
+            if os.path.isfile(path) or virtual_spec(path) is not None or is_random_track_entry(path):
                 widget.setCurrentRow(next_row)
                 if number==2:
                     self._play_sintonias()
@@ -5375,7 +5312,7 @@ class RadioAutomationMainWindow(QMainWindow):
         elif item is not None:
             self.current_sintonias_file = item.data(Qt.UserRole)
         resolved, is_random, error = self._resolve_playable_path(self.current_sintonias_file or "")
-        if error or not resolved or not os.path.isfile(resolved):
+        if error or not resolved or not (os.path.isfile(resolved) or virtual_spec(resolved) is not None):
             accessibility.speak_player("No hay audio cargado en el reproductor de Sintonías", interrupt=True)
             return
 
@@ -5448,7 +5385,7 @@ class RadioAutomationMainWindow(QMainWindow):
         raw_entry = selected.data(Qt.UserRole)
         track, is_random, err_msg = self._resolve_playable_path(raw_entry)
 
-        if not err_msg and track and os.path.exists(track):
+        if not err_msg and track and (os.path.exists(track) or virtual_spec(track) is not None):
             filename = format_track_display(track)
             dur_sec = self._get_cached_duration(track, sync=True)
             dur_str = format_duration(dur_sec)
@@ -5645,7 +5582,7 @@ class RadioAutomationMainWindow(QMainWindow):
         )
         if file_path:
             track = self.audio_engine.rot_manager.get_next_track_from_rot(file_path)
-            if track and os.path.exists(track):
+            if track and (os.path.exists(track) or virtual_spec(track) is not None):
                 if self.audio_engine.player_sintonias.is_playing:
                     self.audio_engine.player_sintonias.stop()
                     self._set_deck_status(2, "Detenido")
@@ -6056,7 +5993,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if param.lower().endswith(".m3u"):
                 raise ValueError("Las listas M3U requieren un evento normal")
             path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
-            if error or not path or not os.path.isfile(path):
+            if error or not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
                 raise ValueError(error or "Archivo no disponible")
             self._overlay_serial += 1
             deck = AudioPlayerDeck("Superpuesto", deck_num=self._overlay_serial)
@@ -6241,7 +6178,7 @@ class RadioAutomationMainWindow(QMainWindow):
         while self._event_m3u_remaining:
             raw = self._event_m3u_remaining.popleft()
             path, _, error = self._resolve_playable_path(raw)
-            if error or not path or not os.path.isfile(path):
+            if error or not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
                 accessibility.speak_player("Pista M3U inaccesible: " + str(raw), interrupt=False)
                 continue
             deck = self.audio_engine.player_principal
@@ -6361,7 +6298,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 while entries:
                     raw_entry = entries.popleft()
                     resolved_path, is_random, err_msg = self._resolve_playable_path(raw_entry)
-                    if not err_msg and resolved_path and os.path.isfile(resolved_path):
+                    if not err_msg and resolved_path and (os.path.isfile(resolved_path) or virtual_spec(resolved_path) is not None):
                         self._event_m3u_remaining = entries
                         break
                     accessibility.speak_player("Pista M3U inaccesible: " + str(raw_entry), interrupt=False)
@@ -6369,7 +6306,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     resolved_path, is_random, err_msg = None, False, "Lista vacía o inaccesible"
             else:
                 resolved_path, is_random, err_msg = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
-            if not err_msg and resolved_path and os.path.exists(resolved_path):
+            if not err_msg and resolved_path and (os.path.exists(resolved_path) or virtual_spec(resolved_path) is not None):
                 if self.audio_engine.player_sintonias.is_playing:
                     self.audio_engine.player_sintonias.stop()
                     self._set_deck_status(2, "Detenido")
@@ -7291,7 +7228,9 @@ class RadioAutomationMainWindow(QMainWindow):
             with open(path + ".tmp", "w", encoding="utf-8", newline="") as f:
                 f.write("#EXTM3U\n")
                 for entry in entries:
-                    if os.path.basename(os.path.dirname(entry)) == "tonos_dtmf" and os.path.isfile(entry+".json"):
+                    if entry.startswith("[SRB-TONE:"):
+                        f.write("#SRB-TONE:"+entry[10:-1]+"\n")
+                    elif os.path.basename(os.path.dirname(entry)) == "tonos_dtmf" and os.path.isfile(entry+".json"):
                         with open(entry+".json", encoding="utf-8") as meta:
                             spec = json.load(meta)
                         f.write("#SRB-TONE:"+json.dumps(spec, ensure_ascii=True)+"\n")
