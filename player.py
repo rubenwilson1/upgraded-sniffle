@@ -334,6 +334,7 @@ class DeckListWidget(QListWidget):
         super().__init__(parent)
         self.deck_title = deck_title
         self._spoken_message = ""
+        self._announce_deck_on_focus = False
         self.setFocusPolicy(Qt.StrongFocus)
         self.setSelectionMode(QAbstractItemView.SingleSelection)
         self.setMinimumHeight(72)
@@ -385,6 +386,7 @@ class DeckListWidget(QListWidget):
         super().keyPressEvent(event)
         if event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right,
                            Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown):
+            self._announce_deck_on_focus = False
             self._speak_timer.start()
 
     def set_status(self, track_or_status, state_label="", duration_sec=0.0,
@@ -400,10 +402,19 @@ class DeckListWidget(QListWidget):
                 label, sep, track_type = item.text().rpartition(" | Tipo de pista: ")
                 state = ", seleccionada" if item.data(Qt.UserRole + 1) else ", no seleccionada"
                 msg = (label.replace(" | ", ", ") + state + ", Tipo de pista: " + track_type) if sep else item.text().replace(" | ", ", ") + state
+            if self._announce_deck_on_focus:
+                msg = f"{self.deck_title}, {msg}"
+            self._announce_deck_on_focus = False
             accessibility.speak_player(msg, interrupt=True)
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
         if self.count() and self.currentRow() < 0:
             self.setCurrentRow(0)
+        self._announce_deck_on_focus = True
         self._speak_timer.start()
+
+    def focusOutEvent(self, event):
+        self._speak_timer.stop()
+        self._announce_deck_on_focus = False
+        super().focusOutEvent(event)
