@@ -4958,8 +4958,18 @@ class RadioAutomationMainWindow(QMainWindow):
                     line=line.strip()
                     if not line or line.startswith("#"):
                         continue
-                    if not (line.startswith("[") or "://" in line or os.path.isabs(line)):
-                        line=os.path.normpath(os.path.join(os.path.dirname(path),line))
+                    line = line.strip('"')
+                    if line.lower().startswith("file://"):
+                        uri = urllib.parse.urlsplit(line)
+                        line = urllib.request.url2pathname(uri.path)
+                        if uri.netloc and uri.netloc.lower() != "localhost":
+                            line = "//" + uri.netloc + line
+                    if not (line.startswith("[") or line.startswith(RANDOM_PREFIX) or "://" in line):
+                        line = os.path.expanduser(os.path.expandvars(line))
+                        if not os.path.isabs(line):
+                            line = os.path.normpath(os.path.join(os.path.dirname(path), line))
+                        if not os.path.exists(line) and os.sep == "/":
+                            line = line.replace("\\", "/")
                     entries.append(line)
                 result.extend(self._expand_m3u_files(entries,active|{key}))
             except OSError as exc:
@@ -5857,6 +5867,7 @@ class RadioAutomationMainWindow(QMainWindow):
             raw = self._event_m3u_remaining.popleft()
             path, _, error = self._resolve_playable_path(raw)
             if error or not path or not os.path.isfile(path):
+                accessibility.speak_player("Pista M3U inaccesible: " + str(raw), interrupt=False)
                 continue
             deck = self.audio_engine.player_principal
             deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
@@ -5971,11 +5982,14 @@ class RadioAutomationMainWindow(QMainWindow):
             self._event_m3u_remaining = deque()
             if param.lower().endswith(".m3u"):
                 entries = self._expand_m3u_files([param])
+                entries = deque(entries)
                 while entries:
-                    resolved_path, is_random, err_msg = self._resolve_playable_path(entries.pop(0))
+                    raw_entry = entries.popleft()
+                    resolved_path, is_random, err_msg = self._resolve_playable_path(raw_entry)
                     if not err_msg and resolved_path and os.path.isfile(resolved_path):
-                        self._event_m3u_remaining = deque(entries)
+                        self._event_m3u_remaining = entries
                         break
+                    accessibility.speak_player("Pista M3U inaccesible: " + str(raw_entry), interrupt=False)
                 else:
                     resolved_path, is_random, err_msg = None, False, "Lista vacía o inaccesible"
             else:
@@ -6003,6 +6017,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._send_event_metadata(ev)
                 self._protect_event(ev, self.audio_engine.player_principal)
                 return
+            accessibility.speak_player("Error en evento: " + (err_msg or "Archivo inaccesible"), interrupt=True)
             if self._pending_scheduled_events:
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)
