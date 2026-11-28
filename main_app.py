@@ -44,16 +44,6 @@ from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont
 
 class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
-        # Entrar directamente en las subpestañas de la página activa.
-        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key_Tab and event.modifiers() == Qt.NoModifier:
-            tabs = obj.parentWidget() if isinstance(obj, QWidget) else None
-            if isinstance(tabs, QTabWidget) and obj is tabs.tabBar() and tabs.property("srbNestedTabNavigation"):
-                page = tabs.currentWidget()
-                if page is not None:
-                    for nested in page.findChildren(QTabWidget):
-                        if nested.isVisible() and nested.isEnabled() and nested.tabBar().isEnabled():
-                            nested.tabBar().setFocus(Qt.TabFocusReason)
-                            return True
         if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
             self.label_forms(obj)
             if isinstance(obj, QDialog):
@@ -2519,6 +2509,51 @@ class RadioScheduler(QDialog):
 # 12. DIÁLOGO GENERAL DE CONFIGURACIÓN
 # -------------------------------------------------------------
 class AudioSettingsDialog(QDialog):
+    def focusNextPrevChild(self, forward):
+        # Recorrer únicamente la página activa de cada nivel, en orden visual.
+        controls = []
+        def add(widget):
+            if widget is None or not widget.isVisible() or not widget.isEnabled():
+                return
+            if widget.focusPolicy() & Qt.TabFocus and widget not in controls:
+                controls.append(widget)
+        def walk(layout):
+            if layout is None:
+                return
+            for index in range(layout.count()):
+                item = layout.itemAt(index)
+                widget = item.widget()
+                if widget is None:
+                    walk(item.layout())
+                elif not widget.isVisible() or not widget.isEnabled():
+                    continue
+                elif isinstance(widget, QTabWidget):
+                    add(widget.tabBar())
+                    page = widget.currentWidget()
+                    if page is not None:
+                        walk(page.layout())
+                elif isinstance(widget, QScrollArea):
+                    if widget.widget() is not None:
+                        walk(widget.widget().layout())
+                elif isinstance(widget, QDialogButtonBox):
+                    for button in widget.buttons():
+                        add(button)
+                elif isinstance(widget, (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit, QSlider, QCheckBox, QPushButton, QListWidget, QTextEdit, QPlainTextEdit)):
+                    add(widget)
+                elif widget.layout() is not None:
+                    walk(widget.layout())
+                else:
+                    add(widget)
+        walk(self.layout())
+        if not controls:
+            return super().focusNextPrevChild(forward)
+        focused = self.focusWidget()
+        current = next((i for i, widget in enumerate(controls)
+                        if focused is not None and (widget is focused or widget.isAncestorOf(focused))), None)
+        index = (current + (1 if forward else -1)) % len(controls) if current is not None else (0 if forward else len(controls)-1)
+        controls[index].setFocus(Qt.TabFocusReason if forward else Qt.BacktabFocusReason)
+        return True
+
     def _create_data_backup(self):
         path, _ = QFileDialog.getSaveFileName(self, "Crear copia de seguridad", "SRB-copia-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".zip", "Copias ZIP (*.zip)")
         if not path:
