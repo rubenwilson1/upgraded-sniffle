@@ -78,7 +78,7 @@ class Encoder:
                  user="source", password="hackme", codec="MP3", bitrate=128,
                  max_listeners=100, http_auth_enabled=False, http_auth_users=None,
                  bind_host="0.0.0.0", enc_id=None, sample_rate=44100,
-                 auto_connect=False, processed=True):
+                 auto_connect=False, processed=True, channels=2):
         self.id = enc_id or str(uuid.uuid4())
         self.name = name
         self.server_type = server_type
@@ -92,6 +92,7 @@ class Encoder:
         self.sample_rate = int(sample_rate)
         self.auto_connect = bool(auto_connect)
         self.processed = bool(processed)
+        self.channels = 1 if channels == 1 else 2
 
         # Opciones de Servidor Integrado y HTTP Basic Auth por encoder
         self.integrated_server_enabled = (self.server_type == "Servidor Integrado")
@@ -129,6 +130,7 @@ class Encoder:
             "sample_rate": int(self.sample_rate),
             "auto_connect": bool(self.auto_connect),
             "processed": self.processed,
+            "channels": self.channels,
             "integrated_server_enabled": self.integrated_server_enabled,
             "integrated_bind_host": self.integrated_bind_host,
             "integrated_port": int(self.integrated_port),
@@ -154,6 +156,7 @@ class Encoder:
             sample_rate=int(data.get("sample_rate", 44100)),
             auto_connect=bool(data.get("auto_connect", False)),
             processed=bool(data.get("processed", True)),
+            channels=data.get("channels", 2),
             max_listeners=max(1, int(data.get("integrated_max_listeners", 100))),
             http_auth_enabled=bool(data.get("http_auth_enabled", False)),
             http_auth_users=data.get("http_auth_users", {}),
@@ -174,6 +177,7 @@ class Encoder:
             "-ar", str(self.sample_rate),
             "-ac", "2",
             "-i", "pipe:0",
+            "-ac", str(self.channels),
             *codec_args,
             "pipe:1",
         ]
@@ -263,7 +267,7 @@ class Encoder:
                         f"Content-Type: {content_type}\r\n"
                         f"ice-name: {self.name}\r\n"
                         f"ice-bitrate: {self.bitrate}\r\n"
-                        f"ice-audio-info: bitrate={self.bitrate};samplerate={self.sample_rate};channels=2\r\n"
+                        f"ice-audio-info: bitrate={self.bitrate};samplerate={self.sample_rate};channels={self.channels}\r\n"
                         f"ice-public: 1\r\n\r\n"
                     )
                     self._socket.sendall(headers.encode("latin1"))
@@ -667,6 +671,12 @@ class EncoderEditDialog(QDialog):
         else:
             self.combo_bitrate.setCurrentIndex(4)  # 128 kbps
 
+        self.combo_channels = QComboBox()
+        self.combo_channels.setAccessibleName("Canales de emisión")
+        self.combo_channels.addItem("Estéreo (2 canales)", 2)
+        self.combo_channels.addItem("Mono (1 canal)", 1)
+        self.combo_channels.setCurrentIndex(1 if getattr(encoder, "channels", 2) == 1 else 0)
+
         self.chk_auto_connect = QCheckBox("Autoconectar al iniciar el programa y reconectar si se desconecta")
         self.chk_auto_connect.setAccessibleName("Autoconectar encoder al iniciar y reconectar automáticamente")
         self.chk_auto_connect.setChecked(bool(getattr(encoder, "auto_connect", False) if encoder else False))
@@ -680,6 +690,7 @@ class EncoderEditDialog(QDialog):
         self.form.addRow("Contraseña Emisión:", self.txt_pass)
         self.form.addRow("Códec de Audio:", self.combo_codec)
         self.form.addRow("Bitrate:", self.combo_bitrate)
+        self.form.addRow("Canales de emisión:", self.combo_channels)
         self.form.addRow(self.chk_auto_connect)
         self.chk_processed = QCheckBox("Aplicar procesamiento DSP y VST de emisión")
         self.chk_processed.setChecked(getattr(encoder, "processed", True))
@@ -862,6 +873,7 @@ class EncoderEditDialog(QDialog):
 
         enc.codec = self.combo_codec.currentText()
         enc.bitrate = self.combo_bitrate.currentData()
+        enc.channels = self.combo_channels.currentData()
         enc.auto_connect = self.chk_auto_connect.isChecked()
         enc.processed = self.chk_processed.isChecked()
         if was_connected and previous != enc.to_dict():
