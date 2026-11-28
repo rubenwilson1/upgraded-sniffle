@@ -4010,7 +4010,10 @@ class RadioAutomationMainWindow(QMainWindow):
         self.deck_principal_list.activated_key.connect(self._play_principal_selection)
         self.relay_title_label = QLabel("")
         self.relay_title_label.setWordWrap(True)
-        self.relay_title_label.setFocusPolicy(Qt.StrongFocus)
+        self.relay_title_label.setFocusPolicy(Qt.NoFocus)
+        self.relay_title_label.setAccessibleName(" ")
+        self.relay_title_label.setAccessibleDescription(" ")
+        self.relay_title_label.setTextInteractionFlags(Qt.NoTextInteraction)
         self.relay_title_label.hide()
         l_p.addWidget(self.relay_title_label)
         self.relay_title_timer = QTimer(self)
@@ -6364,7 +6367,6 @@ class RadioAutomationMainWindow(QMainWindow):
         label = name + "\n" + title
         if self.relay_title_label.text() != label:
             self.relay_title_label.setText(label)
-            self.relay_title_label.setAccessibleName(label)
 
     def _relay_changed(self, state):
         if state == "live" and not self.relay.stop_event.is_set():
