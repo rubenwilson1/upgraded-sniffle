@@ -1,0 +1,42 @@
+name: Compilar macOS experimental
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Dependencias
+        run: |
+          python -m pip install -r requirements.txt pyinstaller
+          brew install portaudio ffmpeg
+          python -m compileall -q .
+      - name: Compilar aplicación
+        run: |
+          python -m PyInstaller --noconfirm --clean --windowed --name ServiciosRadioBroadcaster --osx-bundle-identifier com.serviciosderadio.broadcaster --target-architecture ${{ matrix.arch }} --collect-all sounddevice --collect-all soundfile --add-binary "$(brew --prefix portaudio)/lib/libportaudio.2.dylib:." --add-binary "$(command -v ffmpeg):." main_app.py
+          APP=dist/ServiciosRadioBroadcaster.app
+          /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string "Captura de audio para emisión de radio"' "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+      - name: Crear DMG
+        run: |
+          mkdir -p dmg-root
+          ditto dist/ServiciosRadioBroadcaster.app dmg-root/ServiciosRadioBroadcaster.app
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname "Servicios Radio Broadcaster" -srcfolder dmg-root -ov -format UDZO "ServiciosRadioBroadcaster-macOS-${{ matrix.arch }}.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ServiciosRadioBroadcaster-macOS-${{ matrix.arch }}
+          path: '*.dmg'
+          if-no-files-found: error
+          retention-days: 7
