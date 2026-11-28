@@ -3626,6 +3626,44 @@ class AudioSettingsDialog(QDialog):
         status.setWordWrap(True)
         form.addRow(status)
         tabs.addTab(bridge, "Puente VST")
+        monitor = QWidget()
+        levels = QFormLayout(monitor)
+        bus = self.engine.master_bus
+        chains = [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), *bus.vst_outputs.items()]
+        source = QComboBox()
+        source.setAccessibleName("Cadena VST a monitorizar")
+        source.addItems([str(label) for label, chain in chains])
+        levels.addRow("Cadena VST", source)
+        readings = []
+        for label in ("Pico de entrada", "Pico de salida", "Pico máximo de salida", "Bloques saturados"):
+            field = QLineEdit()
+            field.setReadOnly(True)
+            field.setAccessibleName(label)
+            levels.addRow(label, field)
+            readings.append(field)
+        def db(value):
+            return f"{20 * np.log10(value):.1f} dBFS" if value > 0 else "Silencio"
+        def update_levels():
+            chain = chains[source.currentIndex()][1]
+            a, b, maximum, clips = chain.peak_levels
+            active = bus.vst_enabled and chain.has_active() and time.monotonic() - chain.peak_time < 1.0
+            values = [db(a), db(b), db(maximum), str(clips)] if active else ["Sin señal activa", "Sin señal activa", db(maximum), str(clips)]
+            for field, value in zip(readings, values):
+                if field.text() != value:
+                    field.setText(value)
+        reset = QPushButton("Restablecer picos")
+        reset.clicked.connect(lambda: chains[source.currentIndex()][1].reset_peaks())
+        levels.addRow(reset)
+        consult = QPushButton("Consultar niveles con NVDA")
+        def speak_levels():
+            update_levels()
+            accessibility.speak_player(", ".join(field.accessibleName() + ": " + field.text() for field in readings), interrupt=True)
+        consult.clicked.connect(speak_levels)
+        levels.addRow(consult)
+        timer = QTimer(monitor)
+        timer.timeout.connect(update_levels)
+        timer.start(250)
+        tabs.addTab(monitor, "Monitor de picos")
         self.tabs.addTab(tabs, "Plugins VST")
 
     def _folder_fades_dialog(self):
