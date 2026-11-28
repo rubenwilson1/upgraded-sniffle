@@ -796,6 +796,7 @@ class BroadcastMasterBus:
         self._output_stats = {}
         self._output_buffer_settings = {}
         self.vst_chain = VSTChain()
+        self.vst_recording = VSTChain()
         self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
         self._stop_event = threading.Event()
@@ -988,7 +989,10 @@ class BroadcastMasterBus:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
                 try:
-                    self.recorder.write_audio(np.clip(mix_sources(wet), -1, 1) if excluded else mix)
+                    record_mix = mix_sources(wet)
+                    if self.vst_enabled and self.vst_recording.has_active():
+                        record_mix = self.vst_recording.process(record_mix)
+                    self.recorder.write_audio(np.clip(record_mix, -1, 1))
                 except Exception as exc:
                     print(exc)
             try:
@@ -1012,6 +1016,7 @@ class BroadcastMasterBus:
                 pass
         self._outputs.clear()
         self.vst_chain.close()
+        self.vst_recording.close()
         for chain in self.vst_outputs.values():
             chain.close()
 
@@ -1382,11 +1387,12 @@ class MultiDeckAudioEngine:
             with self._vst_config_lock:
                 if self.master_bus._stop_event.is_set():
                     return
-                for label, chain in [("Emisión", self.master_bus.vst_chain), *self.master_bus.vst_outputs.items()]:
+                for label, chain in [("Emisión", self.master_bus.vst_chain), ("Grabación", self.master_bus.vst_recording), *self.master_bus.vst_outputs.items()]:
                     chain.input_db = float(settings.get("input_db", 0))
                     chain.output_db = float(settings.get("output_db", 0))
                     chain.failure_callback = lambda plugin, label=label: accessibility.speak_player(f"VST {label}: {plugin} ha fallado, audio sin procesar", interrupt=True)
                 errors = self.master_bus.vst_chain.configure(entries if settings.get("enabled") else [], BASE_DIR)
+                errors.extend(self.master_bus.vst_recording.configure(entries if settings.get("enabled") else [], BASE_DIR))
                 for name, chain in self.master_bus.vst_outputs.items():
                     selected = settings.get("enabled") and audio_config.output_effects[name].get("vst", False) and audio_config.output_device(name) != -2
                     errors.extend(chain.configure(entries if selected else [], BASE_DIR))
@@ -1394,6 +1400,7 @@ class MultiDeckAudioEngine:
                     for chain in self.master_bus.vst_outputs.values():
                         chain.close()
                     self.master_bus.vst_chain.close()
+                    self.master_bus.vst_recording.close()
                     return
                 self.master_bus.vst_enabled = bool(settings.get("enabled")) and self.master_bus.vst_chain.has_active()
                 for path, error in errors:
@@ -3488,7 +3495,7 @@ class AudioSettingsDialog(QDialog):
         status_button = QPushButton("Consultar estado real de VST")
         def vst_status():
             bus = self.engine.master_bus
-            chains = [("Emisión", bus.vst_chain), *bus.vst_outputs.items()]
+            chains = [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), *bus.vst_outputs.items()]
             QMessageBox.information(self, "Estado VST", "\n".join(label + ": " + ("Activo" if bus.vst_enabled and chain.has_active() else "Sin procesamiento VST") for label, chain in chains))
         status_button.clicked.connect(vst_status)
         form.addRow(status_button)
@@ -3783,7 +3790,7 @@ class AudioSettingsDialog(QDialog):
         if any(previous_vst.get(k) != audio_engine.vst_settings.get(k) for k in keys) or previous_routes != current_routes:
             audio_engine.configure_vst()
         else:
-            for chain in [audio_engine.master_bus.vst_chain, *audio_engine.master_bus.vst_outputs.values()]:
+            for chain in [audio_engine.master_bus.vst_chain, audio_engine.master_bus.vst_recording, *audio_engine.master_bus.vst_outputs.values()]:
                 chain.input_db = float(audio_engine.vst_settings["input_db"])
                 chain.output_db = float(audio_engine.vst_settings["output_db"])
         audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "speech": self.warning_speech.isChecked(), "beep": self.warning_beep.isChecked()}
