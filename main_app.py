@@ -3707,6 +3707,48 @@ class AudioSettingsDialog(QDialog):
         timer.timeout.connect(update_levels)
         timer.start(250)
         tabs.addTab(monitor, "Monitor de picos")
+        encoder_monitor = QWidget()
+        encoder_form = QFormLayout(encoder_monitor)
+        encoder_source = QComboBox()
+        encoder_source.setAccessibleName("Encoder a monitorizar")
+        monitored_encoders = list(encoder_manager.encoders)
+        encoder_source.addItems([enc.name for enc in monitored_encoders])
+        encoder_form.addRow("Encoder", encoder_source)
+        encoder_fields = []
+        for label in ("Ruta de audio", "Pico PCM antes de codificar", "Pico máximo PCM", "Bloques saturados"):
+            field = QLineEdit()
+            field.setReadOnly(True)
+            field.setAccessibleName(label)
+            encoder_form.addRow(label, field)
+            encoder_fields.append(field)
+        def selected_encoder():
+            index = encoder_source.currentIndex()
+            return monitored_encoders[index] if 0 <= index < len(monitored_encoders) else None
+        def update_encoder_levels():
+            enc = selected_encoder()
+            if enc is None:
+                values = ["Sin encoder", "Sin señal", "Silencio", "0"]
+            else:
+                _, peak, maximum, clips = enc.peak_levels
+                active = enc.is_connected and time.monotonic() - enc.peak_time < 1.0
+                values = ["Procesada" if enc.processed else "Sin procesar", db(peak) if active else "Sin señal activa", db(maximum), str(clips)]
+            for field, value in zip(encoder_fields, values):
+                if field.text() != value:
+                    field.setText(value)
+        encoder_reset = QPushButton("Restablecer picos del encoder")
+        encoder_reset.clicked.connect(lambda: selected_encoder().reset_peaks() if selected_encoder() else None)
+        encoder_form.addRow(encoder_reset)
+        encoder_consult = QPushButton("Consultar niveles del encoder con NVDA")
+        def speak_encoder_levels():
+            update_encoder_levels()
+            accessibility.speak_player(", ".join(field.accessibleName() + ": " + field.text() for field in encoder_fields), interrupt=True)
+        encoder_consult.clicked.connect(speak_encoder_levels)
+        encoder_form.addRow(encoder_consult)
+        encoder_timer = QTimer(encoder_monitor)
+        encoder_timer.timeout.connect(update_encoder_levels)
+        encoder_timer.start(250)
+        tabs.addTab(encoder_monitor, "Picos de encoders")
+
         self.tabs.addTab(tabs, "Plugins VST")
 
     def _folder_fades_dialog(self):
