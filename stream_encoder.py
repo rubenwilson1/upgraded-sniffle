@@ -97,6 +97,9 @@ class Encoder:
         self.send_metadata = bool(send_metadata)
         self.peak_levels = (0.0, 0.0, 0.0, 0)
         self.peak_time = 0.0
+        self.decoded_peak_levels = (0.0, 0.0, 0.0, 0)
+        self.decoded_peak_time = 0.0
+        self._monitor = None
 
         # Opciones de Servidor Integrado y HTTP Basic Auth por encoder
         self.integrated_server_enabled = (self.server_type == "Servidor Integrado")
@@ -218,6 +221,73 @@ class Encoder:
                 self.last_error = f"Error enviando PCM al codificador: {e}"
                 self.disconnect(manual=False)
 
+    def _start_peak_monitor(self):
+        try:
+            fmt = "mp3" if self.codec == "MP3" else "aac"
+            kwargs = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL, "bufsize": 0}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.Popen([_resolve_ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-f", fmt, "-probesize", "4096", "-analyzeduration", "0", "-i", "pipe:0", "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"], **kwargs)
+            pending = queue.Queue(maxsize=64)
+            self._monitor = (proc, pending)
+            def feed():
+                try:
+                    while self._monitor is not None and self._monitor[0] is proc:
+                        try:
+                            chunk = pending.get(timeout=0.25)
+                        except queue.Empty:
+                            continue
+                        view = memoryview(chunk)
+                        while view:
+                            n = proc.stdin.write(view)
+                            if not n:
+                                return
+                            view = view[n:]
+                except Exception:
+                    pass
+            def read():
+                tail = b""
+                try:
+                    while self._monitor is not None and self._monitor[0] is proc:
+                        chunk = os.read(proc.stdout.fileno(), 8192)
+                        if not chunk:
+                            break
+                        data = tail + chunk
+                        size = len(data) // 4 * 4
+                        tail = data[size:]
+                        if size:
+                            peak = float(np.max(np.abs(np.frombuffer(data[:size], dtype="<f4"))))
+                            if np.isfinite(peak) and self._monitor is not None and self._monitor[0] is proc:
+                                _, _, maximum, clips = self.decoded_peak_levels
+                                self.decoded_peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
+                                self.decoded_peak_time = time.monotonic()
+                except Exception:
+                    pass
+            threading.Thread(target=feed, daemon=True).start()
+            threading.Thread(target=read, daemon=True).start()
+        except Exception:
+            self._monitor = None
+
+    def _stop_peak_monitor(self):
+        monitor, self._monitor = self._monitor, None
+        if monitor is not None:
+            proc, _ = monitor
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            def cleanup():
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+                for pipe in (proc.stdin, proc.stdout):
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
+            threading.Thread(target=cleanup, daemon=True).start()
+
     def _sender_loop(self):
         proc = self._ffmpeg_proc
         if proc is None or proc.stdout is None:
@@ -233,6 +303,12 @@ class Encoder:
                 if sock is None:
                     break
                 sock.sendall(encoded)
+                monitor = self._monitor
+                if monitor is not None:
+                    try:
+                        monitor[1].put_nowait(encoded)
+                    except queue.Full:
+                        self._stop_peak_monitor()
         except Exception as e:
             if not self._stop_event.is_set():
                 self.last_error = f"Error enviando stream por red: {e}"
@@ -323,6 +399,7 @@ class Encoder:
                 self._feeder_thread = threading.Thread(target=self._feeder_loop, daemon=True)
                 self._sender_thread = threading.Thread(target=self._sender_loop, daemon=True)
                 self._feeder_thread.start()
+                self._start_peak_monitor()
                 self._sender_thread.start()
 
                 return True, f"Encoder '{self.name}' conectado ({self.codec} {self.bitrate} kbps)"
@@ -333,6 +410,7 @@ class Encoder:
 
     def reset_peaks(self):
         self.peak_levels = (0.0, 0.0, 0.0, 0)
+        self.decoded_peak_levels = (0.0, 0.0, 0.0, 0)
 
     def measure_peak(self, block):
         if block is None or not block.size:
@@ -382,6 +460,7 @@ class Encoder:
                 self._manual_disconnect = True
             self.is_connected = False
             self._stop_event.set()
+            self._stop_peak_monitor()
 
             # Desbloquear feeder si espera en la cola
             try:
