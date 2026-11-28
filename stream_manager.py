@@ -48,6 +48,13 @@ class PersistentURLStreamManager:
             except OSError:
                 pass
 
+    def shutdown(self):
+        self.stop_stream()
+        if self.thread and self.thread is not threading.current_thread():
+            self.thread.join(timeout=7)
+            if self.thread.is_alive():
+                logging.warning('Retransmisión: hilo pendiente al cerrar')
+
     def _run(self, url, device):
         latency_ms = self.latency_ms if self.latency_ms in (300, 600, 2000) else 600
         block_bytes = 4410 * 8
@@ -63,6 +70,8 @@ class PersistentURLStreamManager:
             try:
                 proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
+                if self.stop_event.is_set():
+                    break
                 def read_metadata(p=proc):
                     for raw in iter(p.stderr.readline, b""):
                         line = raw.decode("utf-8", errors="replace").strip()
