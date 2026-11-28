@@ -5873,14 +5873,14 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not deck.is_playing or deck._play_token != token:
                     self._automatic_time_playback = None
                     active_time = None
-            if time_ann_started or active_time is not None:
-                self._pending_scheduled_events.extend(matching_events)
-                return
             immediate_events = [ev for ev in matching_events if ev.get("immediate")]
             if immediate_events:
                 first = immediate_events[0]
                 self._pending_scheduled_events.extend(ev for ev in matching_events if ev is not first)
                 self._execute_immediate_event(first)
+                return
+            if time_ann_started or active_time is not None:
+                self._pending_scheduled_events.extend(matching_events)
                 return
             if self._event_lock:
                 self._blocked_events.extend(matching_events)
@@ -5932,6 +5932,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 pending["_queued_at"] = now
                 self._pending_scheduled_events.appendleft(pending)
             self._event_lock = None
+            self._automatic_time_playback = None
             if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
                 self._dtmf_active = True
                 self.relay.local_break.set()
