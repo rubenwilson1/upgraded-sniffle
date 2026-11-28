@@ -1814,6 +1814,13 @@ class ConfigManager:
 # -------------------------------------------------------------
 class EventSelectionList(QListWidget):
     def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.SelectAll):
+            for i in range(self.count()):
+                item = self.item(i)
+                item.setCheckState(Qt.Checked)
+            accessibility.speak_player(f"{self.count()} eventos seleccionados", interrupt=True)
+            event.accept()
+            return
         if event.key() == Qt.Key_Space:
             item = self.currentItem()
             if item is not None:
@@ -3989,6 +3996,14 @@ class RadioPlaylistWidget(QListWidget):
         self._schedule_speech(msg, delay_ms=60)
 
     def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.SelectAll):
+            for i in range(self.count()):
+                item = self.item(i)
+                item.setData(Qt.UserRole + 1, True)
+                item.setCheckState(Qt.Checked)
+            accessibility.speak_player(f"{self.count()} pistas seleccionadas", interrupt=True)
+            event.accept()
+            return
         if event.key() == Qt.Key_Space:
             item = self.currentItem()
             if item is not None:
