@@ -1138,11 +1138,16 @@ class RealtimeHardwarePassThrough:
                     raw_block = self._in_queue.popleft()
 
                 vol = self.live_volume / 100.0
-                flat = self._manual_preamp(ensure_stereo_float32(raw_block)) * vol
-                audio = flat.copy()
+                db = getattr(audio_config, f"{self.kind}{self.index}_preamp_db", 0)
+                gain = vol * (10.0 ** (db / 20.0))
+                flat = ensure_stereo_float32(raw_block)
+                if gain != 1.0:
+                    flat = flat * gain
+                dsp_active = bool(self.dsp_processor and self.use_dsp and self.dsp_processor.enabled)
+                audio = flat.copy() if dsp_active else flat
 
                 variants = {"none": audio, "delay": audio, "reverb": audio}
-                if self.dsp_processor and self.use_dsp and self.dsp_processor.enabled:
+                if dsp_active:
                     try:
                         p = self.dsp_processor
                         p.sample_rate = self._in_sr
