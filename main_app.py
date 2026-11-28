@@ -339,6 +339,7 @@ class AudioDevicesConfig:
 
         self.ducking_active = True
         self.audio_buffer_ms = 500
+        self.performance_profile = 'balanced'
         self.audio_mmcss_enabled = True
         self.ducking_attenuation_pct = 30
 
@@ -1028,6 +1029,10 @@ class BroadcastMasterBus:
             mix = np.clip(mix, -1, 1)
             mic_open = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, 4))
             for name in audio_config.output_routes:
+                if audio_config.output_device(name) == -2:
+                    if name in self._outputs:
+                        self._output(name, None)
+                    continue
                 effects = audio_config.output_effects[name]
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
                 blocks = (wet if key == "both" else {**wet, **variants[key]}) if audio_config.output_processed[name] else dry
@@ -1538,6 +1543,7 @@ class ConfigManager:
                 "emision_use_dsp": audio_config.emision_use_dsp,
                 "ducking_active": audio_config.ducking_active,
                 "audio_buffer_ms": audio_config.audio_buffer_ms,
+                "performance_profile": audio_config.performance_profile,
                 "audio_mmcss_enabled": audio_config.audio_mmcss_enabled,
                 "ducking_attenuation_pct": audio_config.ducking_attenuation_pct,
                 "mics": {
@@ -1682,6 +1688,9 @@ class ConfigManager:
         audio_config.auxiliar_volume = 100
         audio_config.emision_use_dsp = bool(audio.get("emision_use_dsp", True))
         audio_config.ducking_active = bool(audio.get("ducking_active", True))
+        audio_config.performance_profile = audio.get("performance_profile", "balanced")
+        if audio_config.performance_profile not in ("low", "balanced", "high"):
+            audio_config.performance_profile = "balanced"
         audio_config.audio_buffer_ms = audio.get("audio_buffer_ms", 500)
         if audio_config.audio_buffer_ms not in (100, 250, 500, 1000, 2000):
             audio_config.audio_buffer_ms = 500
@@ -3055,6 +3064,12 @@ class AudioSettingsDialog(QDialog):
         for ms in (100, 250, 500, 1000, 2000):
             self.combo_audio_buffer.addItem(f"{ms} milisegundos", ms)
         self.combo_audio_buffer.setCurrentIndex(max(0, self.combo_audio_buffer.findData(audio_config.audio_buffer_ms)))
+        self.combo_performance_profile = QComboBox()
+        for label, key in (("Bajo consumo", "low"), ("Equilibrado", "balanced"), ("Alto rendimiento", "high")):
+            self.combo_performance_profile.addItem(label, key)
+        self.combo_performance_profile.setCurrentIndex(self.combo_performance_profile.findData(audio_config.performance_profile))
+        self.combo_performance_profile.currentIndexChanged.connect(lambda _: self.combo_audio_buffer.setCurrentIndex(self.combo_audio_buffer.findData({"low": 1000, "balanced": 500, "high": 250}[self.combo_performance_profile.currentData()])))
+        performance_layout.addRow("Perfil de rendimiento:", self.combo_performance_profile)
         performance_layout.addRow("Búfer de reproducción local:", self.combo_audio_buffer)
         self.chk_audio_mmcss = QCheckBox("Activar prioridad multimedia en Windows")
         self.chk_audio_mmcss.setChecked(audio_config.audio_mmcss_enabled)
@@ -3834,6 +3849,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.dsp.output_gain_pct = self.spin_out_gain.value()
 
         audio_config.ducking_active = self.chk_ducking.isChecked()
+        audio_config.performance_profile = self.combo_performance_profile.currentData()
         audio_config.audio_buffer_ms = self.combo_audio_buffer.currentData()
         audio_config.audio_mmcss_enabled = self.chk_audio_mmcss.isChecked()
         audio_config.ducking_attenuation_pct = self.spin_duck_val.value()
@@ -4326,7 +4342,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._duration_cache[file_path] = dur
         self._duration_pending.discard(file_path)
         if not self._duration_refresh_timer.isActive():
-            self._duration_refresh_timer.start(80)
+            self._duration_refresh_timer.start({"low": 500, "balanced": 250, "high": 100}[audio_config.performance_profile])
 
     def _get_cached_duration(self, file_path: str, sync: bool = True) -> float:
         if not file_path:
