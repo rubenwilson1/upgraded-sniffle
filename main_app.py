@@ -4880,6 +4880,9 @@ class RadioAutomationMainWindow(QMainWindow):
             pass
 
     def _on_deck_track_finished(self, deck_num):
+        tok = getattr(self, "_deferred_hourly_announcement", None)
+        if tok and tok[0].deck_num == deck_num and self._finish_deferred_hourly_announcement():
+            return
         if deck_num in (1, 5):
             if deck_num != self.audio_engine.player_principal.deck_num:
                 return
@@ -5799,6 +5802,7 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Aviso de pico VST. " + "; ".join(notices), interrupt=False)
 
     def _on_clock_tick(self):
+        self._finish_deferred_hourly_announcement()
         self._check_vst_peak_warnings()
         self._check_event_recording()
         self._check_pending_expiry()
@@ -5839,6 +5843,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     deck = self.audio_engine.player_principal
                 bus.toks_fade_deadline = 0.0
                 deck.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=0, fade_out=0, overlap=0)
+                self._hourly_tok_playback = (deck, deck._play_token)
                 if not overlay:
                     self._mark_hidden_event()
                     self._automatic_time_playback = (deck, deck._play_token)
@@ -5852,10 +5857,12 @@ class RadioAutomationMainWindow(QMainWindow):
 
         time_ann_started = False
         if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not any(rule.get('enabled', True) and now.weekday() in rule.get('days', []) and now.hour in rule.get('hours', []) for rule in self.audio_engine.automatic_time_exclusions) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
-            time_ann_started = self._play_time_announcement_action(hidden=True)
-            if time_ann_started:
-                deck = self.audio_engine.player_principal
-                self._automatic_time_playback = (deck, deck._play_token)
+            tok = getattr(self, "_hourly_tok_playback", None)
+            if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
+                self._deferred_hourly_announcement = tok
+                time_ann_started = True
+            else:
+                time_ann_started = self._start_automatic_hourly_announcement()
 
         if not self.audio_engine.scheduler_paused:
             matching_events = [
@@ -5895,6 +5902,26 @@ class RadioAutomationMainWindow(QMainWindow):
                     if len(matching_events) > 1:
                         self._pending_scheduled_events.extend(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
+
+    def _start_automatic_hourly_announcement(self):
+        played = self._play_time_announcement_action(hidden=True)
+        if played:
+            deck = self.audio_engine.player_principal
+            self._automatic_time_playback = (deck, deck._play_token)
+        return played
+
+    def _finish_deferred_hourly_announcement(self):
+        tok = getattr(self, "_deferred_hourly_announcement", None)
+        if tok is None:
+            return False
+        deck, token = tok
+        if deck._play_token != token:
+            self._deferred_hourly_announcement = None
+            return False
+        if deck.is_playing:
+            return False
+        self._deferred_hourly_announcement = None
+        return self._start_automatic_hourly_announcement()
 
     def _automatic_time_is_playing(self):
         state = getattr(self, "_automatic_time_playback", None)
@@ -6019,6 +6046,8 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_immediate_event(self, ev):
         if ev.get("disabled", False):
             return
+        if ev.get("kind") != "Superpuesto":
+            self._deferred_hourly_announcement = None
         if ev.get("kind") != "Superpuesto":
             self._event_lock = None
             if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
