@@ -2071,7 +2071,7 @@ class RadioScheduler(QDialog):
             if action == "Insertar pista aleatoria":
                 f = QFileDialog.getExistingDirectory(diag, "Carpeta musical")
             else:
-                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Audio, rotaciones y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u)")
+                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Audio, rotaciones y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u *.m3u8)")
             if f:
                 txt_file.setText(f)
         btn_browse.clicked.connect(_browse)
@@ -2536,7 +2536,7 @@ class RadioScheduler(QDialog):
                 QMessageBox.warning(diag, "Días", "Seleccione al menos un día.")
                 return
             playable = action.startswith("Reproducir Archivo") or action in ("Reproducir podcast (RSS)", "Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")
-            if kind.currentText() == "Superpuesto" and p.lower().endswith(".m3u"):
+            if kind.currentText() == "Superpuesto" and p.lower().endswith((".m3u", ".m3u8")):
                 QMessageBox.warning(diag, "Superpuesto", "Las listas M3U requieren un evento normal.")
                 return
             if kind.currentText() == "Superpuesto" and not playable:
@@ -5037,7 +5037,7 @@ class RadioAutomationMainWindow(QMainWindow):
         active = set() if active is None else active
         result = []
         for path in files:
-            if not path.lower().endswith(".m3u"):
+            if not path.lower().endswith((".m3u", ".m3u8")):
                 result.append(path)
                 continue
             key = os.path.normcase(os.path.abspath(path))
@@ -5046,10 +5046,23 @@ class RadioAutomationMainWindow(QMainWindow):
             try:
                 with open(path,"rb") as f:
                     raw=f.read()
-                try:
-                    content=raw.decode("utf-8-sig")
-                except UnicodeDecodeError:
-                    content=raw.decode("cp1252")
+                if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+                    content = raw.decode("utf-32")
+                elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+                    content = raw.decode("utf-16")
+                elif b"\x00" in raw[:256]:
+                    content = raw.decode("utf-16-le" if raw[1::2].count(0) >= raw[::2].count(0) else "utf-16-be")
+                else:
+                    try:
+                        content = raw.decode("utf-8-sig")
+                    except UnicodeDecodeError:
+                        import locale
+                        for encoding in (locale.getpreferredencoding(False), "cp1252", "latin-1"):
+                            try:
+                                content = raw.decode(encoding)
+                                break
+                            except (UnicodeError, LookupError):
+                                continue
                 entries=[]
                 for line in content.splitlines():
                     line=line.strip()
@@ -5069,7 +5082,7 @@ class RadioAutomationMainWindow(QMainWindow):
                             line = line.replace("\\", "/")
                     entries.append(line)
                 result.extend(self._expand_m3u_files(entries,active|{key}))
-            except OSError as exc:
+            except (OSError, UnicodeError) as exc:
                 QMessageBox.warning(self,"Lista M3U",str(exc))
         return result
 
@@ -5097,9 +5110,9 @@ class RadioAutomationMainWindow(QMainWindow):
         return f"{name} | {duration} | Tipo de pista: {track_type}"
 
     def _load_sintonias_file(self, checked=False, *, append=False):
-        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.m3u)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.m3u *.m3u8)")
         if files:
-            self._sintonias_m3u = any(f.lower().endswith(".m3u") for f in files) or (append and getattr(self, "_sintonias_m3u", False))
+            self._sintonias_m3u = any(f.lower().endswith((".m3u", ".m3u8")) for f in files) or (append and getattr(self, "_sintonias_m3u", False))
         files = self._expand_m3u_files(files)
         if files:
             entries = [(f, self._secondary_track_label(f)) for f in files]
@@ -5184,8 +5197,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self.deck_auxiliar_list.takeItem(row)
 
     def _load_auxiliar_files(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Añadir pistas al Auxiliar", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.m3u)")
-        if any(f.lower().endswith(".m3u") for f in files):
+        files, _ = QFileDialog.getOpenFileNames(self, "Añadir pistas al Auxiliar", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.m3u *.m3u8)")
+        if any(f.lower().endswith((".m3u", ".m3u8")) for f in files):
             self._auxiliar_m3u=True
         files=self._expand_m3u_files(files)
         if not files:
@@ -5789,7 +5802,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     wav.writeframes((np.clip(np.concatenate(parts), -1, 1)*32767).astype("<i2").tobytes())
             elif not (action.startswith("Reproducir Archivo") or action == "Reproducir rotación (.rot)"):
                 raise ValueError("Acción no compatible con superposición")
-            if param.lower().endswith(".m3u"):
+            if param.lower().endswith((".m3u", ".m3u8")):
                 raise ValueError("Las listas M3U requieren un evento normal")
             path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
             if error or not path or not os.path.isfile(path):
@@ -6091,7 +6104,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:
             self._event_m3u_remaining = deque()
-            if param.lower().endswith(".m3u"):
+            if param.lower().endswith((".m3u", ".m3u8")):
                 entries = self._expand_m3u_files([param])
                 entries = deque(entries)
                 while entries:
@@ -6984,10 +6997,10 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _playlist_open(self):
         target = self._focused_playlist()
-        path, _ = QFileDialog.getOpenFileName(self, "Abrir lista", "", "Listas M3U (*.m3u)")
+        path, _ = QFileDialog.getOpenFileName(self, "Abrir lista", "", "Listas M3U (*.m3u *.m3u8)")
         if not path or not self._playlist_confirm_replace(target):
             return
-        if not path.lower().endswith(".m3u"):
+        if not path.lower().endswith((".m3u", ".m3u8")):
             QMessageBox.warning(self, "Abrir lista", "Selecciona un archivo .m3u.")
             return
         try:
@@ -7023,10 +7036,10 @@ class RadioAutomationMainWindow(QMainWindow):
     def _playlist_save_as(self, target=None):
         target = self._focused_playlist() if target is None or isinstance(target, bool) else target
         current_path = self._playlist_file if target is self.deck_principal_list else getattr(target, "_playlist_path", None)
-        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", current_path or "", "Lista M3U (*.m3u)")
+        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", current_path or "", "Lista M3U (*.m3u *.m3u8)")
         if not path:
             return False
-        if not path.lower().endswith(".m3u"):
+        if not path.lower().endswith((".m3u", ".m3u8")):
             path += ".m3u"
             if os.path.exists(path) and QMessageBox.question(self, "Guardar lista", "¿Reemplazar el archivo existente?") != QMessageBox.Yes:
                 return False
@@ -7274,7 +7287,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return
         files, _ = QFileDialog.getOpenFileNames(
             self, "Añadir Archivos de Audio a la Lista Principal", "",
-            "Archivos de Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u);;Todos los archivos (*.*)"
+            "Archivos de Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u *.m3u8);;Todos los archivos (*.*)"
         )
         files = self._expand_m3u_files(files)
         if files:
