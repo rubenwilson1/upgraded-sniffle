@@ -1010,7 +1010,7 @@ class BroadcastMasterBus:
             if self.recorder and self.recorder.is_recording:
                 try:
                     record_mix = mix_sources(wet)
-                    if self.vst_enabled and self.vst_recording.has_active():
+                    if self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
                         record_mix = self.vst_recording.process(record_mix)
                     self.recorder.write_audio(np.clip(record_mix, -1, 1))
                 except Exception as exc:
@@ -1278,6 +1278,7 @@ class MultiDeckAudioEngine:
     def __init__(self):
         self.rot_manager = RotFileManager()
         self.recorder = LocalRecorder()
+        self.recorder.use_vst = True
         self.dsp = ChannelEffectsBank()
         self.dtmf = DTMFGenerator()
         self.master_bus = BroadcastMasterBus(self.recorder, sample_rate=44100, block_size=1024)
@@ -1587,6 +1588,7 @@ class ConfigManager:
                 "output_dir": audio_engine.recorder.output_dir,
                 "format": audio_engine.recorder.format,
                 "bitrate": audio_engine.recorder.bitrate,
+                "use_vst": audio_engine.recorder.use_vst,
                 "split_enabled": audio_engine.recorder.split_enabled,
                 "split_interval_minutes": audio_engine.recorder.split_interval_minutes,
             },
@@ -1721,6 +1723,7 @@ class ConfigManager:
             audio_engine.recorder.output_dir = rec["output_dir"]
         audio_engine.recorder.format = rec.get("format", audio_engine.recorder.format)
         audio_engine.recorder.bitrate = int(rec.get("bitrate", audio_engine.recorder.bitrate))
+        audio_engine.recorder.use_vst = bool(rec.get("use_vst", True))
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
@@ -3083,6 +3086,10 @@ class AudioSettingsDialog(QDialog):
         l_rec.addRow(QLabel("Carpeta de Grabación:"), hb_dir)
         l_rec.addRow("Formato de Grabación:", self.combo_rec_format)
         l_rec.addRow("Calidad / Bitrate:", self.combo_rec_bitrate)
+        self.chk_rec_vst = QCheckBox("Procesar grabación mediante VST")
+        self.chk_rec_vst.setChecked(rec.use_vst if rec else True)
+        self.chk_rec_vst.setAccessibleName("Procesar grabación mediante VST")
+        l_rec.addRow(self.chk_rec_vst)
         l_rec.addRow(self.chk_split)
         l_rec.addRow(QLabel("Intervalo de archivo:"), self.spin_split_mins)
         self.tabs.addTab(tab_rec, "Grabador Local")
@@ -3525,7 +3532,7 @@ class AudioSettingsDialog(QDialog):
         def vst_status():
             bus = self.engine.master_bus
             chains = [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), *bus.vst_outputs.items()]
-            QMessageBox.information(self, "Estado VST", "\n".join(label + ": " + ("Activo" if bus.vst_enabled and chain.has_active() else "Sin procesamiento VST") for label, chain in chains))
+            QMessageBox.information(self, "Estado VST", "\n".join(label + ": " + ("Activo" if bus.vst_enabled and chain.has_active() and (label != "Grabación" or self.engine.recorder.use_vst) else "Sin procesamiento VST") for label, chain in chains))
         status_button.clicked.connect(vst_status)
         form.addRow(status_button)
         self.vst32 = QCheckBox("Solicitar compatibilidad de 32 bits")
@@ -3808,6 +3815,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.recorder.format = self.combo_rec_format.currentText()
         if self.combo_rec_bitrate.currentData() is not None:
             audio_engine.recorder.bitrate = self.combo_rec_bitrate.currentData()
+        audio_engine.recorder.use_vst = self.chk_rec_vst.isChecked()
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
