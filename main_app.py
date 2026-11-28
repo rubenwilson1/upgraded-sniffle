@@ -249,6 +249,7 @@ from player import (
     format_track_display,
     format_duration,
     get_audio_duration_seconds,
+    preload_audio_file,
     pick_random_audio_from_folder,
     DeckSignalBridge,
     AudioPlayerDeck,
@@ -4852,6 +4853,17 @@ class RadioAutomationMainWindow(QMainWindow):
             trim_silence=e.fade_settings.get("trim_silence", True) and e.track_type(track_text) == "Música",
             silence_db=e.fade_settings.get("silence_db", -50),
         )
+        # Preload the likely next local file without consuming the queue.
+        queue = getattr(self, '_priority_queue', [])
+        if queue:
+            next_path = queue[0]
+        elif self.list_tracks.count() > 1:
+            next_item = self.list_tracks.item((curr_row + 1) % self.list_tracks.count())
+            next_path = self.list_tracks.get_item_path(next_item)
+        else:
+            next_path = None
+        if next_path and not next_path.lower().endswith('.rot'):
+            threading.Thread(target=preload_audio_file, args=(next_path,), daemon=True).start()
         if e.track_type(track_text) == "Música":
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
         if os.path.basename(track_text).startswith("SILENCIO_ZERO_"):
