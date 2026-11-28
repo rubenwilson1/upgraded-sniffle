@@ -31,9 +31,10 @@ class StereoDelayEffect:
             self.pos = 0
 
     @staticmethod
-    def _proc_ch(in_ch, buf, pos, d, fb, mix):
+    def _proc_ch(in_ch, buf, pos, d, fb, mix, out=None):
         n, M = len(in_ch), len(buf)
-        out = np.empty(n, dtype=np.float32)
+        if out is None:
+            out = np.empty(n, dtype=np.float32)
         dry, wet, fb = np.float32(1.0 - mix), np.float32(mix), np.float32(fb)
         p, w = 0, pos
         while p < n:
@@ -65,10 +66,11 @@ class StereoDelayEffect:
         self._ensure_capacity(max(dl, dr) + 1)
         dl, dr = min(dl, self.max_samples - 1), min(dr, self.max_samples - 1)
         fb, mix = float(np.clip(self.feedback, 0.0, 0.95)), float(np.clip(self.mix, 0.0, 1.0))
-        ol = self._proc_ch(arr[:, 0], self.buf_l, self.pos, dl, fb, mix)
-        or_ = self._proc_ch(arr[:, 1], self.buf_r, self.pos, dr, fb, mix)
+        out = np.empty((n, 2), dtype=np.float32)
+        self._proc_ch(arr[:, 0], self.buf_l, self.pos, dl, fb, mix, out[:, 0])
+        self._proc_ch(arr[:, 1], self.buf_r, self.pos, dr, fb, mix, out[:, 1])
         self.pos = (self.pos + n) % self.max_samples
-        return np.column_stack((ol, or_)).astype(np.float32)
+        return out
 
 
 class MicDelayConfigDialog(QDialog):
