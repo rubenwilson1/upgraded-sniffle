@@ -15,6 +15,9 @@ class VSTChain:
         self.failure_callback = None
         self.peak_levels = (0.0, 0.0, 0.0, 0)
         self.peak_time = 0.0
+        self.protect_peaks = False
+        self.warning_db = -1.0
+        self.warn_peaks = False
 
     def reset_peaks(self):
         self.peak_levels = (0.0, 0.0, 0.0, 0)
@@ -85,6 +88,11 @@ class VSTChain:
             return original
         output = audio * (10 ** (self.output_db / 20))
         self._measure(input_peak, output)
+        if self.protect_peaks:
+            ceiling = 10 ** (-1.0 / 20)
+            peak = self.peak_levels[1]
+            if peak > ceiling:
+                output = output * (ceiling / peak)
         return output
 
     def close(self):
