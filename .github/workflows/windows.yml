@@ -98,18 +98,38 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
-          install: mingw-w64-x86_64-lame
+          install: mingw-w64-x86_64-lame mingw-w64-x86_64-binutils
       - name: Incorporar LAME HIP x64
         shell: msys2 {0}
         run: |
           set -euo pipefail
           dest=dist/ServiciosRadioBroadcaster
           cp /mingw64/bin/libmp3lame-0.dll "$dest/libmp3lame.dll"
-          for f in /mingw64/bin/libgcc_s_seh-1.dll /mingw64/bin/libwinpthread-1.dll; do
-            if [ -f "$f" ]; then cp "$f" "$dest/"; fi
-          done
+          declare -A seen
+          copy_deps() {
+            local f="$1" dep
+            while IFS= read -r dep; do
+              if [ -f "/mingw64/bin/$dep" ] && [ -z "${seen[$dep]:-}" ]; then
+                seen[$dep]=1
+                cp "/mingw64/bin/$dep" "$dest/"
+                copy_deps "/mingw64/bin/$dep"
+              fi
+            done < <(objdump -p "$f" | awk '/DLL Name:/ {print $3}')
+          }
+          copy_deps /mingw64/bin/libmp3lame-0.dll
           mkdir -p "$dest/LAME-licenses"
-          cp -r /mingw64/share/licenses/lame/. "$dest/LAME-licenses/" 2>/dev/null || cp -r /mingw64/share/licenses/mingw-w64-x86_64-lame/. "$dest/LAME-licenses/"
+          for pkg in mingw-w64-x86_64-lame mingw-w64-x86_64-mpg123 mingw-w64-x86_64-libgcc mingw-w64-x86_64-libwinpthread mingw-w64-x86_64-libiconv mingw-w64-x86_64-libstdc++; do
+            while IFS= read -r f; do
+              if [ -f "$f" ]; then
+                mkdir -p "$dest/LAME-licenses/$pkg"
+                cp "$f" "$dest/LAME-licenses/$pkg/"
+              fi
+            done < <(pacman -Qlq "$pkg" | grep -Ei '/(licenses?/|[^/]*(COPYING|LICENSE|COPYRIGHT)[^/]*$)' || true)
+          done
+          if ! find "$dest/LAME-licenses/mingw-w64-x86_64-lame" -type f -print -quit 2>/dev/null | grep -q .; then
+            curl -fL https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt -o "$dest/LAME-licenses/LGPL-2.1.txt"
+            pacman -Qi mingw-w64-x86_64-lame > "$dest/LAME-licenses/LAME-package.txt"
+          fi
       - name: Comprobar LAME HIP x64
         shell: pwsh
         run: |
