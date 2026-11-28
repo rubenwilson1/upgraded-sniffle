@@ -5182,12 +5182,23 @@ class RadioAutomationMainWindow(QMainWindow):
         virtual_spec(entry)
         return entry
 
+    def _clean_playlist_entry(self, entry):
+        if entry.lower().startswith("randomdir://"):
+            return RANDOM_PREFIX + entry[len("randomdir://"):].split("?", 1)[0].strip()
+        if entry.upper().startswith("[ALEATORIA]"):
+            return RANDOM_PREFIX + entry[len("[ALEATORIA]"):].split("?", 1)[0].strip()
+        if entry.startswith(RANDOM_PREFIX):
+            return RANDOM_PREFIX + entry[len(RANDOM_PREFIX):].split("?", 1)[0].strip()
+        if not entry.startswith("[") and ("://" not in entry or entry.lower().startswith("file://")):
+            return entry.split("?", 1)[0] if not entry.lower().startswith("file://") else entry
+        return entry
+
     def _expand_m3u_files(self, files, active=None):
         active = set() if active is None else active
         result = []
         for path in files:
             if not path.lower().endswith(".m3u"):
-                result.append(path)
+                result.append(self._clean_playlist_entry(path))
                 continue
             key = os.path.normcase(os.path.abspath(path))
             if key in active or len(active)>=16:
@@ -5247,7 +5258,7 @@ class RadioAutomationMainWindow(QMainWindow):
                             line = line.replace("\\", "/")
                         if not os.path.isabs(line):
                             line = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), line))
-                    entries.append(line)
+                    entries.append(self._clean_playlist_entry(line))
                 result.extend(self._expand_m3u_files(entries,active|{key}))
             except (OSError, UnicodeError) as exc:
                 QMessageBox.warning(self,"Lista M3U",str(exc))
@@ -7254,6 +7265,7 @@ class RadioAutomationMainWindow(QMainWindow):
             with open(path + ".tmp", "w", encoding="utf-8", newline="") as f:
                 f.write("#EXTM3U\n")
                 for entry in entries:
+                    entry = self._clean_playlist_entry(entry)
                     if entry.startswith("[SRB-TONE:"):
                         f.write("#SRB-TONE:"+entry[10:-1]+"\n")
                     elif os.path.basename(os.path.dirname(entry)) == "tonos_dtmf" and os.path.isfile(entry+".json"):
