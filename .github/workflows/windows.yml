@@ -94,16 +94,25 @@ jobs:
           python -m compileall -q .
           if ($LASTEXITCODE -ne 0) { throw 'Error de sintaxis Python' }
           python -m PyInstaller --noconfirm --clean ServiciosRadioBroadcaster.spec
+      - name: Recuperar LAME verificado
+        id: lame-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: lame-cache
+          key: lame-hip-mingw64-v1
       - name: Preparar MSYS2 para LAME
+        if: steps.lame-cache.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
           install: mingw-w64-x86_64-lame mingw-w64-x86_64-binutils
       - name: Incorporar LAME HIP x64
+        if: steps.lame-cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          dest=dist/ServiciosRadioBroadcaster
+          dest=lame-cache
+          mkdir -p "$dest"
           cp /mingw64/bin/libmp3lame-0.dll "$dest/libmp3lame.dll"
           declare -A seen
           copy_deps() {
@@ -130,11 +139,20 @@ jobs:
             curl -fL https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt -o "$dest/LAME-licenses/LGPL-2.1.txt"
             pacman -Qi mingw-w64-x86_64-lame > "$dest/LAME-licenses/LAME-package.txt"
           fi
+      - name: Copiar LAME al paquete
+        shell: pwsh
+        run: Copy-Item lame-cache/* dist/ServiciosRadioBroadcaster/ -Recurse -Force
       - name: Comprobar LAME HIP x64
         shell: pwsh
         run: |
           python -c "import ctypes,os; p=os.path.abspath('dist/ServiciosRadioBroadcaster'); d=os.add_dll_directory(p); l=ctypes.CDLL(os.path.join(p,'libmp3lame.dll')); l.hip_decode_init.restype=ctypes.c_void_p; l.hip_decode_exit.argtypes=[ctypes.c_void_p]; l.hip_decode1_headers; h=l.hip_decode_init(); assert h; l.hip_decode_exit(h)"
           if ($LASTEXITCODE -ne 0) { throw 'LAME HIP incompatible' }
+      - name: Guardar LAME verificado
+        if: steps.lame-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: lame-cache
+          key: lame-hip-mingw64-v1
       - name: Recuperar cliente ACME lego
         uses: actions/cache@v4
         with:
