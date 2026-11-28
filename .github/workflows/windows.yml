@@ -89,6 +89,18 @@ jobs:
           python -m compileall -q .
           if ($LASTEXITCODE -ne 0) { throw 'Error de sintaxis Python' }
           python -m PyInstaller --noconfirm --clean ServiciosRadioBroadcaster.spec
+      - name: Incorporar y comprobar LAME HIP x64
+        shell: pwsh
+        run: |
+          vcpkg install lame:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw 'Error instalando LAME' }
+          $root = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows'
+          $dll = Get-ChildItem "$root/bin" -Filter '*mp3lame*.dll' | Select-Object -First 1
+          if (!$dll) { throw 'Falta DLL LAME' }
+          Copy-Item $dll.FullName dist/ServiciosRadioBroadcaster/libmp3lame.dll
+          Copy-Item "$root/share/lame/copyright" dist/ServiciosRadioBroadcaster/LAME-LICENSE.txt
+          python -c "import ctypes; l=ctypes.CDLL(r'dist/ServiciosRadioBroadcaster/libmp3lame.dll'); l.hip_decode_init; l.hip_decode1_headers; l.hip_decode_exit"
+          if ($LASTEXITCODE -ne 0) { throw 'LAME HIP incompatible' }
       - name: Recuperar cliente ACME lego
         uses: actions/cache@v4
         with:
