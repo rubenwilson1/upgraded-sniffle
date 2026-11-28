@@ -348,12 +348,14 @@ class AudioDevicesConfig:
             setattr(self, f"mic{i}_device_id", -1)
             setattr(self, f"mic{i}_volume", 100)
             setattr(self, f"mic{i}_use_dsp", True)
+            setattr(self, f"mic{i}_send_encoder", True)
             setattr(self, f"mic{i}_preamp_db", 0)
 
             setattr(self, f"line{i}_active", False)
             setattr(self, f"line{i}_device_id", -1)
             setattr(self, f"line{i}_volume", 100)
             setattr(self, f"line{i}_use_dsp", True)
+            setattr(self, f"line{i}_send_encoder", True)
             setattr(self, f"line{i}_preamp_db", 0)
 
     def output_device(self, name):
@@ -958,7 +960,9 @@ class BroadcastMasterBus:
                             np.multiply(block, gain, out=gain_scratch)
                             mix += gain_scratch
                 return mix
-            mix = mix_sources(wet)
+            encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True) for kind in ('mic', 'line') for i in range(1, 4)}
+            excluded = any(not encoder_routes.get(sid, True) for sid in wet)
+            mix = mix_sources(wet, encoder_routes if excluded else None)
             if self.vst_enabled:
                 mix = self.vst_chain.process(mix)
             mix = np.clip(mix, -1, 1)
@@ -984,7 +988,7 @@ class BroadcastMasterBus:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
                 try:
-                    self.recorder.write_audio(mix)
+                    self.recorder.write_audio(np.clip(mix_sources(wet), -1, 1) if excluded else mix)
                 except Exception as exc:
                     print(exc)
             try:
@@ -992,7 +996,7 @@ class BroadcastMasterBus:
                 if connected:
                     dry_mix = None
                     if any(not enc.processed for enc in connected):
-                        dry_mix = mix_sources(dry)
+                        dry_mix = mix_sources(dry, encoder_routes)
                         np.clip(dry_mix, -1, 1, out=dry_mix)
                     encoder_manager.send_audio(mix, dry=dry_mix)
             except Exception as exc:
@@ -1501,6 +1505,7 @@ class ConfigManager:
                         "device_id": getattr(audio_config, f"mic{i}_device_id", -1),
                         "volume": getattr(audio_config, f"mic{i}_volume", 100),
                         "use_dsp": getattr(audio_config, f"mic{i}_use_dsp", True),
+                        "send_encoder": getattr(audio_config, f"mic{i}_send_encoder", True),
                         "preamp_db": getattr(audio_config, f"mic{i}_preamp_db", 0),
                     }
                     for i in range(1, 4)
@@ -1510,6 +1515,7 @@ class ConfigManager:
                         "device_id": getattr(audio_config, f"line{i}_device_id", -1),
                         "volume": getattr(audio_config, f"line{i}_volume", 100),
                         "use_dsp": getattr(audio_config, f"line{i}_use_dsp", True),
+                        "send_encoder": getattr(audio_config, f"line{i}_send_encoder", True),
                         "preamp_db": getattr(audio_config, f"line{i}_preamp_db", 0),
                     }
                     for i in range(1, 4)
@@ -1643,6 +1649,7 @@ class ConfigManager:
             setattr(audio_config, f"mic{i}_device_id", m.get("device_id", -1))
             setattr(audio_config, f"mic{i}_volume", int(m.get("volume", 100)))
             setattr(audio_config, f"mic{i}_use_dsp", bool(m.get("use_dsp", True)))
+            setattr(audio_config, f"mic{i}_send_encoder", bool(m.get("send_encoder", True)))
             setattr(audio_config, f"mic{i}_preamp_db", max(-24, min(24, int(m.get("preamp_db", 0)))))
 
         lines = audio.get("lines", {})
@@ -1651,6 +1658,7 @@ class ConfigManager:
             setattr(audio_config, f"line{i}_device_id", ln.get("device_id", -1))
             setattr(audio_config, f"line{i}_volume", int(ln.get("volume", 100)))
             setattr(audio_config, f"line{i}_use_dsp", bool(ln.get("use_dsp", True)))
+            setattr(audio_config, f"line{i}_send_encoder", bool(ln.get("send_encoder", True)))
             setattr(audio_config, f"line{i}_preamp_db", max(-24, min(24, int(ln.get("preamp_db", 0)))))
 
         dsp = data.get("dsp", {})
@@ -2839,6 +2847,9 @@ class AudioSettingsDialog(QDialog):
             g_layout.addRow(QLabel("Entrada de Audio:"), combo_mic_dev)
             g_layout.addRow(QLabel("Ganancia (%):"), slider_mic_vol)
             g_layout.addRow(chk_mic_dsp)
+            send_encoder = QCheckBox(f"Enviar micrófono {i} a los encoders")
+            send_encoder.setChecked(getattr(audio_config, f"mic{i}_send_encoder", True))
+            g_layout.addRow(send_encoder)
             preamp = QSlider(Qt.Horizontal)
             preamp.setRange(-24, 24)
             preamp.setValue(getattr(audio_config, f"mic{i}_preamp_db"))
@@ -2847,7 +2858,7 @@ class AudioSettingsDialog(QDialog):
             g_layout.addRow("Efectos dedicados:", h_fx)
 
             mics_tabs.addTab(group_mic, f"Micrófono {i}")
-            self.mic_configs.append({"device": combo_mic_dev, "volume": slider_mic_vol, "use_dsp": chk_mic_dsp, "preamp": preamp})
+            self.mic_configs.append({"device": combo_mic_dev, "volume": slider_mic_vol, "use_dsp": chk_mic_dsp, "preamp": preamp, "send_encoder": send_encoder})
 
         l_mics_main.addWidget(container_mics)
         refresh_devices = QPushButton("Actualizar dispositivos de audio")
@@ -2901,6 +2912,9 @@ class AudioSettingsDialog(QDialog):
             g_layout.addRow(QLabel("Entrada de Audio:"), combo_line_dev)
             g_layout.addRow(QLabel("Ganancia (%):"), slider_line_vol)
             g_layout.addRow(chk_line_dsp)
+            send_encoder = QCheckBox(f"Enviar línea {i} a los encoders")
+            send_encoder.setChecked(getattr(audio_config, f"line{i}_send_encoder", True))
+            g_layout.addRow(send_encoder)
             preamp = QSlider(Qt.Horizontal)
             preamp.setRange(-24, 24)
             preamp.setValue(getattr(audio_config, f"line{i}_preamp_db"))
@@ -2912,7 +2926,7 @@ class AudioSettingsDialog(QDialog):
             tone_button.clicked.connect(lambda checked=False, idx=i: self.parent()._tone_detector_dialog(idx, self))
             g_layout.addRow(tone_button)
             lines_tabs.addTab(group_line, f"Línea {i}")
-            self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "preamp": preamp})
+            self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "preamp": preamp, "send_encoder": send_encoder})
 
         l_lines_main.addWidget(container_lines)
         refresh_devices = QPushButton("Actualizar dispositivos de audio")
@@ -3724,6 +3738,7 @@ class AudioSettingsDialog(QDialog):
             setattr(audio_config, f"mic{idx}_device_id", dev_id)
             setattr(audio_config, f"mic{idx}_volume", vol)
             setattr(audio_config, f"mic{idx}_use_dsp", use_dsp)
+            setattr(audio_config, f"mic{idx}_send_encoder", cfg["send_encoder"].isChecked())
             setattr(audio_config, f"mic{idx}_preamp_db", cfg["preamp"].value())
 
             mic_stream = audio_engine.mic_streams[idx]
@@ -3742,6 +3757,7 @@ class AudioSettingsDialog(QDialog):
             setattr(audio_config, f"line{idx}_device_id", dev_id)
             setattr(audio_config, f"line{idx}_volume", vol)
             setattr(audio_config, f"line{idx}_use_dsp", use_dsp)
+            setattr(audio_config, f"line{idx}_send_encoder", cfg["send_encoder"].isChecked())
             setattr(audio_config, f"line{idx}_preamp_db", cfg["preamp"].value())
 
             line_stream = audio_engine.line_streams[idx]
