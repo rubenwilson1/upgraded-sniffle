@@ -194,9 +194,7 @@ def preload_audio_file(path, max_mb=16):
                     _preload_cache = (key, data, rate)
                     _preload_generation += 1
                     generation = _preload_generation
-                timer = threading.Timer(60, _expire_preload, args=(generation,))
-                timer.daemon = True
-                timer.start()
+                # Retain the bounded single-file cache until consumed or replaced.
         except Exception:
             pass
         finally:
