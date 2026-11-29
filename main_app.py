@@ -6114,7 +6114,16 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not entries:
                     accessibility.speak_player("Evento inmediato: lista M3U vacía o inaccesible", interrupt=True)
                     return
-                ev["_prepared_m3u"] = list(entries)
+                while entries:
+                    raw = entries.popleft()
+                    path, _, error = self._resolve_playable_path(raw)
+                    if not error and path and (os.path.isfile(path) or virtual_spec(path) is not None):
+                        ev["_prepared_m3u_first"] = path
+                        ev["_prepared_m3u"] = list(entries)
+                        break
+                else:
+                    accessibility.speak_player("Evento inmediato: ninguna pista M3U accesible", interrupt=True)
+                    return
             self._deferred_hourly_announcement = None
             self._automatic_time_playback = None
             self._event_lock = None
@@ -6132,8 +6141,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._dtmf_events.clear()
                     self.relay.stop_stream()
                     self.audio_engine.master_bus.clear_source("relay")
-                self.audio_engine.stop_principal()
-                self.audio_engine.player_sintonias.stop()
+                if "_prepared_m3u_first" not in ev:
+                    self.audio_engine.stop_principal()
+                    self.audio_engine.player_sintonias.stop()
         self._execute_scheduled_event(ev)
 
     def _download_podcast_event(self, ev):
@@ -6410,6 +6420,8 @@ class RadioAutomationMainWindow(QMainWindow):
             if param.lower().endswith(".m3u"):
                 prepared = ev.get("_prepared_m3u")
                 entries = deque(prepared if prepared is not None else self._expand_m3u_files([param]))
+                if ev.get("_prepared_m3u_first"):
+                    entries.appendleft(ev["_prepared_m3u_first"])
                 while entries:
                     raw_entry = entries.popleft()
                     resolved_path, is_random, err_msg = self._resolve_playable_path(raw_entry)
@@ -6428,7 +6440,16 @@ class RadioAutomationMainWindow(QMainWindow):
 
                 self._silence_timer.stop()
                 self._intro_timer.stop()
-                self.audio_engine.stop_principal()
+                if ev.get("_prepared_m3u_first"):
+                    active_deck = self.audio_engine.player_principal
+                    for other in self.audio_engine.principal_decks:
+                        if other is not active_deck:
+                            other.stop()
+                            self.audio_engine.master_bus.clear_source(other.source_id)
+                    self.audio_engine.player_intro.stop()
+                    self.audio_engine.master_bus.clear_source(self.audio_engine.player_intro.source_id)
+                else:
+                    self.audio_engine.stop_principal()
                 self._playing_row = -1
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
