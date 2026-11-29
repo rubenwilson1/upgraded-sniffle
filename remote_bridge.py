@@ -1,0 +1,97 @@
+"""Standalone bridge: pairs outbound tunnels without decoding audio.
+Both endpoints must establish end-to-end TLS over the paired byte stream.
+"""
+import asyncio
+import argparse
+import hmac
+import logging
+import os
+import ssl
+import re
+
+LOG = logging.getLogger(__name__)
+
+class Bridge:
+    def __init__(self, token):
+        if not token:
+            raise ValueError("Se requiere token del puente")
+        self.token = token.encode()
+        self.pending = {}
+
+    async def handle(self, reader, writer):
+        key = None
+        entry = None
+        paired = False
+        try:
+            line = await asyncio.wait_for(reader.readline(), 10)
+            fields = line.rstrip(b"\r\n").split(b" ")
+            if len(fields) != 3 or not hmac.compare_digest(fields[0], self.token):
+                return
+            room, role = fields[1:]
+            if not re.fullmatch(rb"[A-Za-z0-9_-]{16,128}", room) or role not in (b"send", b"receive"):
+                return
+            key = (room, role)
+            opposite = (room, b"receive" if role == b"send" else b"send")
+            peer = self.pending.pop(opposite, None)
+            if peer:
+                paired = True
+                other_reader, other_writer, done = peer
+                try:
+                    for target in (writer, other_writer):
+                        target.write(b"OK\n")
+                        await target.drain()
+                    async def pump(source, target):
+                        while True:
+                            block = await source.read(65536)
+                            if not block:
+                                return
+                            target.write(block)
+                            await asyncio.wait_for(target.drain(), 30)
+                    tasks = [asyncio.create_task(pump(reader, other_writer)),
+                             asyncio.create_task(pump(other_reader, writer))]
+                    try:
+                        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                finally:
+                    other_writer.close()
+                    if not done.done():
+                        done.set_result(None)
+            else:
+                if key in self.pending or len(self.pending) >= 1024:
+                    return
+                done = asyncio.get_running_loop().create_future()
+                entry = (reader, writer, done)
+                self.pending[key] = entry
+                await asyncio.wait_for(asyncio.shield(done), 120)
+        except (OSError, ValueError, asyncio.TimeoutError):
+            LOG.info("Túnel cerrado")
+        finally:
+            if key is not None and self.pending.get(key) is entry:
+                self.pending.pop(key, None)
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+
+async def run(args):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(args.cert, args.key)
+    bridge = Bridge(os.environ.get("SRB_BRIDGE_TOKEN", ""))
+    server = await asyncio.start_server(bridge.handle, args.host, args.port,
+                                        ssl=context, limit=4096, ssl_handshake_timeout=10)
+    async with server:
+        await server.serve_forever()
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    parser = argparse.ArgumentParser(description="Puente de audio remoto SRB")
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--cert", required=True)
+    parser.add_argument("--key", required=True)
+    asyncio.run(run(parser.parse_args()))
