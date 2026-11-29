@@ -26,6 +26,7 @@ from collections import deque
 import numpy as np
 from remote_audio import RemoteAudioRouter
 from remote_controller import RemoteAudioController
+from remote_dialog import RemoteReceptionDialog
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -7674,6 +7675,22 @@ class RadioAutomationMainWindow(QMainWindow):
                         elif self.list_tracks.count():
                             self._play_deck(1)
 
+    def _manage_remote_receptions(self):
+        engine = self.audio_engine
+        labels = {"principal": "Master 1", "master2": "Master 2",
+                  "monitor": "Monitor 1", "monitor2": "Monitor 2"}
+        destinations = [(key, labels.get(key, key)) for key in audio_config.output_routes]
+        destinations.extend((f"encoder:{enc.id}", f"Encoder: {enc.name}")
+                            for enc in encoder_manager.encoders)
+        dialog = RemoteReceptionDialog(engine.master_bus.remote_audio, destinations, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            for index in range(10):
+                engine.remote_controller.stop_receiver(index)
+            engine.master_bus.remote_audio.load_config(dialog.drafts)
+            if engine.remote_controller.server and not engine.remote_controller.server.stop_event.is_set():
+                engine.master_bus.remote_audio.server_enabled = True
+            ConfigManager.save(engine)
+
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
         menu_lista = menu_bar.addMenu("&Lista")
@@ -7695,6 +7712,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
+        menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
         menu_tools.addAction(QAction("Detener pisador", self, shortcut=QKeySequence("Escape"), shortcutContext=Qt.WindowShortcut, triggered=self._stop_pisador))
         menu_tools.addAction(QAction("Retransmisión automática...", self, triggered=self._relay_dialog))
