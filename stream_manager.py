@@ -1,9 +1,12 @@
+import logging
+import sys
 from contextlib import nullcontext
 import subprocess
 import threading
 import time
 import queue
 import logging
+from player import find_ffmpeg
 import numpy as np
 import sounddevice as sd
 
@@ -25,11 +28,17 @@ class PersistentURLStreamManager:
         self.silence_enabled = False
         self.silence_threshold = -45
         self.silence_seconds = 5
+        self.latency_ms = 600
+        self._fade_frames = 0
+        self._fade_total = 0
+        self._fade_requested = threading.Event()
 
     def start_stream(self, url, device):
         if self.thread and self.thread.is_alive():
             return False
         self.stop_event.clear()
+        self._fade_requested.clear()
+        self._fade_frames = self._fade_total = 0
         self.local_break.clear()
         if self.detector:
             self.detector.reset()
@@ -37,28 +46,49 @@ class PersistentURLStreamManager:
         self.thread.start()
         return True
 
-    def stop_stream(self):
+    def stop_stream(self, fade_seconds=0):
+        if fade_seconds > 0 and self.thread and self.thread.is_alive() and self.ready.is_set() and not self.local_break.is_set() and not self.stop_event.is_set():
+            if not self._fade_requested.is_set():
+                self._fade_frames = self._fade_total = max(1, int(fade_seconds * 44100))
+                self._fade_requested.set()
+            return
         self.stop_event.set()
         self.ready.set()
         if self.process:
             try:
                 self.process.kill()
             except OSError:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
 
+    def shutdown(self):
+        self.stop_stream()
+        if self.thread and self.thread is not threading.current_thread():
+            self.thread.join(timeout=7)
+            if self.thread.is_alive():
+                logging.warning('Retransmisión: hilo pendiente al cerrar')
+
     def _run(self, url, device):
+        latency_ms = self.latency_ms if self.latency_ms in (300, 600, 2000) else 600
+        block_bytes = 4410 * 8
         waiting = self.connection_detector is not None
         deadline = time.monotonic() + self.connection_timeout
         if waiting:
             self.connection_detector.reset()
+        fast_probe = True
         while not self.stop_event.is_set():
             if waiting and time.monotonic() >= deadline:
                 break
             self.state_callback("backup")
             proc = None
+            started = time.monotonic()
+            decoded = False
             try:
-                proc = subprocess.Popen(["ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                probe = ["-probesize", "8192", "-analyzeduration", "250000", "-fpsprobesize", "0"] if fast_probe else []
+                proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", *probe, "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
+                if self.stop_event.is_set():
+                    break
                 def read_metadata(p=proc):
                     for raw in iter(p.stderr.readline, b""):
                         line = raw.decode("utf-8", errors="replace").strip()
@@ -72,11 +102,11 @@ class PersistentURLStreamManager:
                     self.detector.reset()
                 if waiting and self.connection_detector:
                     self.connection_detector.reset()
-                blocks = queue.Queue(maxsize=30)
+                blocks = queue.Queue(maxsize=max(20, latency_ms // 100 + 5))
                 def reader(p=proc, q=blocks):
                     while not self.stop_event.is_set():
-                        data = p.stdout.read(35280)
-                        if len(data) != 35280:
+                        data = p.stdout.read(block_bytes)
+                        if len(data) != block_bytes:
                             break
                         while not self.stop_event.is_set() and p.poll() is None:
                             try:
@@ -86,12 +116,14 @@ class PersistentURLStreamManager:
                                 pass
                 threading.Thread(target=reader, daemon=True).start()
                 initial = []
-                for _ in range(20):
+                for _ in range(latency_ms // 100):
                     if self.stop_event.is_set():
                         break
                     initial.append(blocks.get(timeout=5))
                 if self.stop_event.is_set():
                     break
+                decoded = True
+                logging.info("Retransmisión: búfer inicial listo en %.2f s (análisis %s)", time.monotonic() - started, "rápido" if fast_probe else "normal")
                 silent = False
                 quiet_frames = 0
                 self.ready.clear()
@@ -146,6 +178,12 @@ class PersistentURLStreamManager:
                             tick = max(tick, time.monotonic() - .1) + len(audio)/44100
                             self.stop_event.wait(max(0, tick-time.monotonic()))
                             continue
+                        fading = self._fade_requested.is_set()
+                        if fading:
+                            remaining = self._fade_frames
+                            gain = np.clip((remaining - np.arange(1, len(audio) + 1)) / self._fade_total, 0, 1).astype(np.float32)
+                            audio *= gain[:, None]
+                            self._fade_frames = max(0, remaining - len(audio))
                         if not self.local_break.is_set():
                             if device == -2 and hasattr(self.bus, "source_buffer_frames"):
                                 while self.bus.source_buffer_frames("relay") >= 13230 and not self.stop_event.is_set() and not self.local_break.is_set():
@@ -161,8 +199,21 @@ class PersistentURLStreamManager:
                             self.stop_event.wait(max(0, tick-time.monotonic()))
                         else:
                             tick = time.monotonic()
+                        if fading and self._fade_frames == 0:
+                            if device == -2 and hasattr(self.bus, "source_buffer_frames"):
+                                drain_deadline = time.monotonic() + 1.0
+                                while self.bus.source_buffer_frames("relay") > 0 and time.monotonic() < drain_deadline and not self.stop_event.is_set():
+                                    self.stop_event.wait(.01)
+                            self.stop_event.set()
+                            break
             except Exception:
-                logging.exception("Error en retransmisión o detector de tonos")
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.exception("Error en retransmisión o detector de tonos tras %.2f s", time.monotonic() - started)
+                if self._fade_requested.is_set():
+                    self.stop_event.set()
+                if not decoded and fast_probe:
+                    fast_probe = False
+                    logging.info("Retransmisión: reintento con análisis normal de formato")
             finally:
                 self.bus.clear_source("relay")
                 if proc:
@@ -170,7 +221,8 @@ class PersistentURLStreamManager:
                         proc.kill()
                         proc.wait(timeout=2)
                     except Exception:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         pass
                 self.process = None
-            self.stop_event.wait(3)
+            self.stop_event.wait(1)
         self.state_callback("stopped")

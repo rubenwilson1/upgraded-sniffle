@@ -50,7 +50,7 @@ class NoiseGateEffect:
         if data.size == 0:
             return data
 
-        rms = float(np.sqrt(np.mean(data * data) + 1e-12))
+        rms = float(np.sqrt(np.einsum('ij,ij->', data, data) / data.size + 1e-12))
         rms_db = 20.0 * np.log10(rms + 1e-12)
 
         floor_gain = 0.0 if self.reduction_db <= -79.5 else float(10.0 ** (self.reduction_db / 20.0))
@@ -73,6 +73,13 @@ class NoiseGateEffect:
         g_start = self._gate_gain
         self._gate_gain += (target_gain - self._gate_gain) * alpha
         g_end = self._gate_gain
+
+        if g_start == g_end:
+            if g_end == 1.0:
+                return data
+            if g_end == 0.0:
+                return np.zeros_like(data)
+            return np.ascontiguousarray(data * np.float32(g_end), dtype=np.float32)
 
         envelope = np.linspace(g_start, g_end, block_len, dtype=np.float32)[:, np.newaxis]
         return np.ascontiguousarray(data * envelope, dtype=np.float32)

@@ -1,3 +1,5 @@
+import logging
+import sys
 import sounddevice as sd
 
 class AudioDevicesConfig:
@@ -32,6 +34,7 @@ class AudioDevicesConfig:
                 if dev['max_output_channels'] > 0:
                     devs.append((idx, f"{idx}: {dev['name']}"))
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
         return devs if devs else [(-1, "Predeterminado del sistema")]
 
@@ -42,6 +45,7 @@ class AudioDevicesConfig:
                 if dev['max_input_channels'] > 0:
                     devs.append((idx, f"{idx}: {dev['name']}"))
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
         return devs if devs else [(-1, "Predeterminado del sistema")]
 

@@ -1,3 +1,4 @@
+import logging
 import os
 import sys
 import json
@@ -8,6 +9,7 @@ import subprocess
 import threading
 import queue
 import uuid
+import time
 import urllib.request
 import urllib.parse
 import numpy as np
@@ -15,7 +17,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit, QComboBox,
-    QSpinBox, QCheckBox, QPushButton, QListWidget, QGroupBox,
+    QSpinBox, QSlider, QCheckBox, QPushButton, QListWidget, QGroupBox,
     QDialogButtonBox, QMessageBox
 )
 
@@ -48,13 +50,37 @@ def _resolve_ffmpeg_path() -> str:
     return "ffmpeg"
 
 
+def _encode_pcm_block(audio_chunk):
+    arr = np.asarray(audio_chunk)
+    if not arr.size:
+        return None
+    if np.issubdtype(arr.dtype, np.integer):
+        info = np.iinfo(arr.dtype)
+        data = arr.astype(np.float32) / np.float32(max(abs(info.min), info.max))
+    else:
+        data = arr.astype(np.float32, copy=False)
+    if data.ndim == 1:
+        data = np.column_stack((data, data))
+    elif data.ndim == 2:
+        if data.shape[1] == 1:
+            data = np.repeat(data, 2, axis=1)
+        elif data.shape[1] > 2:
+            data = data[:, :2]
+    else:
+        return None
+    work = np.clip(data, -1.0, 1.0)
+    np.nan_to_num(work, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
+    work *= np.float32(32767.0)
+    return work.astype("<i2").tobytes()
+
+
 class Encoder:
     def __init__(self, name="Nuevo Encoder", server_type="Servidor Integrado",
                  host="127.0.0.1", port=8000, mount="/live",
                  user="source", password="hackme", codec="MP3", bitrate=128,
                  max_listeners=100, http_auth_enabled=False, http_auth_users=None,
                  bind_host="0.0.0.0", enc_id=None, sample_rate=44100,
-                 auto_connect=False, processed=True):
+                 auto_connect=False, processed=True, channels=2, send_metadata=True, volume=100):
         self.id = enc_id or str(uuid.uuid4())
         self.name = name
         self.server_type = server_type
@@ -68,6 +94,14 @@ class Encoder:
         self.sample_rate = int(sample_rate)
         self.auto_connect = bool(auto_connect)
         self.processed = bool(processed)
+        self.volume = max(0, min(200, int(volume)))
+        self.channels = 1 if channels == 1 else 2
+        self.send_metadata = bool(send_metadata)
+        self.peak_levels = (0.0, 0.0, 0.0, 0)
+        self.peak_time = 0.0
+        self.decoded_peak_levels = (0.0, 0.0, 0.0, 0)
+        self.decoded_peak_time = 0.0
+        self._monitor = None
 
         # Opciones de Servidor Integrado y HTTP Basic Auth por encoder
         self.integrated_server_enabled = (self.server_type == "Servidor Integrado")
@@ -105,6 +139,9 @@ class Encoder:
             "sample_rate": int(self.sample_rate),
             "auto_connect": bool(self.auto_connect),
             "processed": self.processed,
+            "volume": self.volume,
+            "channels": self.channels,
+            "send_metadata": self.send_metadata,
             "integrated_server_enabled": self.integrated_server_enabled,
             "integrated_bind_host": self.integrated_bind_host,
             "integrated_port": int(self.integrated_port),
@@ -130,6 +167,9 @@ class Encoder:
             sample_rate=int(data.get("sample_rate", 44100)),
             auto_connect=bool(data.get("auto_connect", False)),
             processed=bool(data.get("processed", True)),
+            volume=data.get("volume", 100),
+            channels=data.get("channels", 2),
+            send_metadata=data.get("send_metadata", True),
             max_listeners=max(1, int(data.get("integrated_max_listeners", 100))),
             http_auth_enabled=bool(data.get("http_auth_enabled", False)),
             http_auth_users=data.get("http_auth_users", {}),
@@ -150,6 +190,7 @@ class Encoder:
             "-ar", str(self.sample_rate),
             "-ac", "2",
             "-i", "pipe:0",
+            "-ac", str(self.channels),
             *codec_args,
             "pipe:1",
         ]
@@ -180,9 +221,83 @@ class Encoder:
                 proc.stdin.write(chunk)
                 proc.stdin.flush()
         except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             if not self._stop_event.is_set():
                 self.last_error = f"Error enviando PCM al codificador: {e}"
                 self.disconnect(manual=False)
+
+    def _start_peak_monitor(self):
+        try:
+            fmt = "mp3" if self.codec == "MP3" else "aac"
+            kwargs = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL, "bufsize": 0}
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.Popen([_resolve_ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-f", fmt, "-probesize", "4096", "-analyzeduration", "0", "-i", "pipe:0", "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"], **kwargs)
+            pending = queue.Queue(maxsize=64)
+            self._monitor = (proc, pending)
+            def feed():
+                try:
+                    while self._monitor is not None and self._monitor[0] is proc:
+                        try:
+                            chunk = pending.get(timeout=0.25)
+                        except queue.Empty:
+                            continue
+                        view = memoryview(chunk)
+                        while view:
+                            n = proc.stdin.write(view)
+                            if not n:
+                                return
+                            view = view[n:]
+                except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    pass
+            def read():
+                tail = b""
+                try:
+                    while self._monitor is not None and self._monitor[0] is proc:
+                        chunk = os.read(proc.stdout.fileno(), 8192)
+                        if not chunk:
+                            break
+                        data = tail + chunk
+                        size = len(data) // 4 * 4
+                        tail = data[size:]
+                        if size:
+                            peak = float(np.max(np.abs(np.frombuffer(data[:size], dtype="<f4"))))
+                            if np.isfinite(peak) and self._monitor is not None and self._monitor[0] is proc:
+                                _, _, maximum, clips = self.decoded_peak_levels
+                                self.decoded_peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
+                                self.decoded_peak_time = time.monotonic()
+                except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    pass
+            threading.Thread(target=feed, daemon=True).start()
+            threading.Thread(target=read, daemon=True).start()
+        except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            self._monitor = None
+
+    def _stop_peak_monitor(self):
+        monitor, self._monitor = self._monitor, None
+        if monitor is not None:
+            proc, _ = monitor
+            try:
+                proc.kill()
+            except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                pass
+            def cleanup():
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    pass
+                for pipe in (proc.stdin, proc.stdout):
+                    try:
+                        pipe.close()
+                    except Exception:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        pass
+            threading.Thread(target=cleanup, daemon=True).start()
 
     def _sender_loop(self):
         proc = self._ffmpeg_proc
@@ -199,7 +314,14 @@ class Encoder:
                 if sock is None:
                     break
                 sock.sendall(encoded)
+                monitor = self._monitor
+                if monitor is not None:
+                    try:
+                        monitor[1].put_nowait(encoded)
+                    except queue.Full:
+                        self._stop_peak_monitor()
         except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             if not self._stop_event.is_set():
                 self.last_error = f"Error enviando stream por red: {e}"
                 self.disconnect(manual=False)
@@ -217,6 +339,7 @@ class Encoder:
                         from server import integrated_server
                         integrated_server.ensure_running_for_encoder(self)
                     except Exception:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         pass
 
                 self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -239,15 +362,36 @@ class Encoder:
                         f"Content-Type: {content_type}\r\n"
                         f"ice-name: {self.name}\r\n"
                         f"ice-bitrate: {self.bitrate}\r\n"
-                        f"ice-audio-info: bitrate={self.bitrate};samplerate={self.sample_rate};channels=2\r\n"
+                        f"ice-audio-info: bitrate={self.bitrate};samplerate={self.sample_rate};channels={self.channels}\r\n"
                         f"ice-public: 1\r\n\r\n"
                     )
                     self._socket.sendall(headers.encode("latin1"))
-                    resp = self._socket.recv(1024).decode("latin1", errors="ignore")
-                    if "200 OK" not in resp:
+                    # Leer la línea de estado completa aunque TCP la fragmente.
+                    response = bytearray()
+                    while b"\n" not in response and len(response) < 8192:
+                        part = self._socket.recv(1024)
+                        if not part:
+                            break
+                        response.extend(part)
+                    status = bytes(response).split(b"\n", 1)[0].decode("latin1").strip()
+                    fields = status.split()
+                    code = int(fields[1]) if len(fields) >= 2 and fields[0].startswith(("HTTP/", "ICE/")) and fields[1].isdigit() and len(fields[1]) == 3 else None
+                    if code != 200:
                         self.disconnect(manual=False)
-                        err = resp.splitlines()[0] if resp else "Respuesta vacía"
-                        self.last_error = f"Servidor rechazó la conexión: {err}"
+                        reasons = {
+                            400: "Solicitud o formato de emisión no aceptado",
+                            401: "Autenticación incorrecta: revisa usuario y contraseña de emisión",
+                            403: "Emisión prohibida: revisa permisos, punto de montaje ocupado o límites de fuentes",
+                            404: "Ruta o punto de montaje no encontrado",
+                            405: "El servidor no admite el método SOURCE",
+                            409: "Conflicto en el punto de montaje",
+                            415: "Formato de audio no admitido",
+                            501: "Método SOURCE no implementado por el servidor",
+                            503: "Servidor no disponible o límite de fuentes alcanzado",
+                        }
+                        reason = reasons.get(code, "Respuesta HTTP no válida o vacía" if code is None else "Solicitud rechazada")
+                        self.last_error = f"Servidor rechazó la conexión ({code if code is not None else 'sin código'}): {reason}"
+                        logging.getLogger(__name__).error("Conexión %s rechazada: código %s; %s", self.server_type, code, reason)
                         return False, self.last_error
                 else:
                     # Shoutcast v1
@@ -256,6 +400,7 @@ class Encoder:
                     if "OK2" not in resp:
                         self.disconnect(manual=False)
                         self.last_error = "Contraseña rechazada por servidor Shoutcast"
+                        logging.getLogger(__name__).error("Autenticación Shoutcast rechazada")
                         return False, self.last_error
 
                     icy_headers = (
@@ -284,24 +429,33 @@ class Encoder:
                         break
 
                 self.is_connected = True
-                if self.server_type == "Servidor Integrado":
-                    try:
-                        from server import integrated_server
-                        title = encoder_manager.last_music_title
-                        if title:
-                            integrated_server.update_metadata(self, title)
-                    except Exception:
-                        pass
+                if self.send_metadata:
+                    encoder_manager.queue_current_metadata()
                 self._feeder_thread = threading.Thread(target=self._feeder_loop, daemon=True)
                 self._sender_thread = threading.Thread(target=self._sender_loop, daemon=True)
                 self._feeder_thread.start()
+                self._start_peak_monitor()
                 self._sender_thread.start()
 
                 return True, f"Encoder '{self.name}' conectado ({self.codec} {self.bitrate} kbps)"
             except Exception as e:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 self.disconnect(manual=False)
                 self.last_error = str(e)
+                logging.getLogger(__name__).error("Fallo de encoder %s: %s (errno=%s)", self.server_type, type(e).__name__, getattr(e, "errno", None))
                 return False, str(e)
+
+    def reset_peaks(self):
+        self.peak_levels = (0.0, 0.0, 0.0, 0)
+        self.decoded_peak_levels = (0.0, 0.0, 0.0, 0)
+
+    def measure_peak(self, block):
+        if block is None or not block.size:
+            return
+        peak = float(np.max(np.abs(block)))
+        _, _, maximum, clips = self.peak_levels
+        self.peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
+        self.peak_time = time.monotonic()
 
     def send_audio(self, audio_chunk, sample_rate=None):
         if not self.is_connected or self._socket is None or self._stop_event.is_set():
@@ -309,32 +463,22 @@ class Encoder:
         if audio_chunk is None:
             return
         try:
-            arr = np.asarray(audio_chunk)
-            if arr.size == 0:
-                return
+            if not self.processed:
+                audio_chunk = audio_chunk * (self.volume / 100.0)
+            self.measure_peak(audio_chunk)
+            pcm_data = _encode_pcm_block(audio_chunk)
+            if pcm_data is not None:
+                self.send_pcm(pcm_data)
+        except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            self.last_error = str(e)
+            logging.getLogger(__name__).error("Fallo de encoder %s: %s (errno=%s)", self.server_type, type(e).__name__, getattr(e, "errno", None))
+            self.disconnect(manual=False)
 
-            # Soportar tanto float32 [-1, 1] como enteros PCM (p. ej. int16/int32)
-            if np.issubdtype(arr.dtype, np.integer):
-                info = np.iinfo(arr.dtype)
-                scale = float(max(abs(info.min), info.max))
-                data = arr.astype(np.float32) / np.float32(scale)
-            else:
-                data = arr.astype(np.float32, copy=False)
-
-            if data.ndim == 1:
-                data = np.column_stack((data, data))
-            elif data.ndim == 2:
-                if data.shape[1] == 1:
-                    data = np.column_stack((data[:, 0], data[:, 0]))
-                elif data.shape[1] > 2:
-                    data = data[:, :2]
-            else:
-                return
-
-            data = np.ascontiguousarray(data, dtype=np.float32)
-            np.nan_to_num(data, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
-            pcm_data = (np.clip(data, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
-
+    def send_pcm(self, pcm_data):
+        if not self.is_connected or self._socket is None or self._stop_event.is_set():
+            return
+        try:
             try:
                 self._pcm_queue.put_nowait(pcm_data)
             except queue.Full:
@@ -348,7 +492,9 @@ class Encoder:
                 except queue.Full:
                     pass
         except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             self.last_error = str(e)
+            logging.getLogger(__name__).error("Fallo de encoder %s: %s (errno=%s)", self.server_type, type(e).__name__, getattr(e, "errno", None))
             self.disconnect(manual=False)
 
     def disconnect(self, manual: bool = True):
@@ -357,6 +503,7 @@ class Encoder:
                 self._manual_disconnect = True
             self.is_connected = False
             self._stop_event.set()
+            self._stop_peak_monitor()
 
             # Desbloquear feeder si espera en la cola
             try:
@@ -366,6 +513,7 @@ class Encoder:
                     self._pcm_queue.get_nowait()
                     self._pcm_queue.put_nowait(None)
                 except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     pass
 
             with self._lock:
@@ -375,28 +523,37 @@ class Encoder:
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
                 except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     pass
                 try:
                     sock.close()
                 except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     pass
 
             proc = self._ffmpeg_proc
             self._ffmpeg_proc = None
             if proc is not None:
-                try:
-                    if proc.stdin:
-                        proc.stdin.close()
-                except Exception:
-                    pass
+                # Stop the child before closing buffered pipes: a feeder may be blocked writing.
                 try:
                     proc.terminate()
                     proc.wait(timeout=1.0)
                 except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     try:
                         proc.kill()
+                        proc.wait(timeout=2.0)
                     except Exception:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         pass
+                if proc.poll() is not None:
+                    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                        if pipe is not None:
+                            try:
+                                pipe.close()
+                            except Exception:
+                                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                                pass
 
             cur = threading.current_thread()
             if self._feeder_thread is not None and self._feeder_thread is not cur:
@@ -458,6 +615,7 @@ class EncoderManager:
                     try:
                         enc.connect()
                     except Exception as e:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         enc.last_error = str(e)
             self._auto_wakeup.wait(10.0)
 
@@ -474,6 +632,7 @@ class EncoderManager:
                 from server import integrated_server
                 integrated_server.stop_for_encoder(enc)
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
             self.save()
 
@@ -482,6 +641,12 @@ class EncoderManager:
         if not title or title == self.last_music_title:
             return
         self.last_music_title = title
+        self.queue_current_metadata()
+
+    def queue_current_metadata(self):
+        title = self.last_music_title
+        if not title:
+            return
         try:
             self._metadata_queue.get_nowait()
         except queue.Empty:
@@ -495,7 +660,7 @@ class EncoderManager:
         while True:
             title = self._metadata_queue.get()
             for enc in list(self.encoders):
-                if not enc.is_connected:
+                if not enc.is_connected or not enc.send_metadata:
                     continue
                 try:
                     if enc.server_type == "Servidor Integrado":
@@ -515,12 +680,23 @@ class EncoderManager:
                     with urllib.request.urlopen(req,timeout=4) as response:
                         response.read(1024)
                 except Exception:
-                    print("No se pudieron actualizar los metadatos de un encoder")
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    print(f"No se pudieron actualizar los metadatos del encoder {enc.name}")
 
     def send_audio(self, audio_chunk, dry=None):
+        pcm = {}
         for enc in list(self.encoders):
             if enc.is_connected:
-                enc.send_audio(audio_chunk if enc.processed or dry is None else dry)
+                block = audio_chunk if enc.processed or dry is None else dry
+                gain = 100 if enc.processed else enc.volume
+                key = (id(block), gain)
+                if gain != 100:
+                    block = block * (gain / 100.0)
+                enc.measure_peak(block)
+                if key not in pcm:
+                    pcm[key] = _encode_pcm_block(block)
+                if pcm[key] is not None:
+                    enc.send_pcm(pcm[key])
 
     def disconnect_all(self):
         for enc in self.encoders:
@@ -539,6 +715,7 @@ class EncoderManager:
                 os.replace(tmp, path)
                 return True
             except Exception as e:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 print(f"Error guardando encoders_config.json: {e}")
                 return False
 
@@ -558,6 +735,7 @@ class EncoderManager:
             except FileNotFoundError:
                 continue
             except Exception as e:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 print(f"Error cargando encoders_config.json: {e}")
         return False
 
@@ -648,6 +826,12 @@ class EncoderEditDialog(QDialog):
         else:
             self.combo_bitrate.setCurrentIndex(4)  # 128 kbps
 
+        self.combo_channels = QComboBox()
+        self.combo_channels.setAccessibleName("Canales de emisión")
+        self.combo_channels.addItem("Estéreo (2 canales)", 2)
+        self.combo_channels.addItem("Mono (1 canal)", 1)
+        self.combo_channels.setCurrentIndex(1 if getattr(encoder, "channels", 2) == 1 else 0)
+
         self.chk_auto_connect = QCheckBox("Autoconectar al iniciar el programa y reconectar si se desconecta")
         self.chk_auto_connect.setAccessibleName("Autoconectar encoder al iniciar y reconectar automáticamente")
         self.chk_auto_connect.setChecked(bool(getattr(encoder, "auto_connect", False) if encoder else False))
@@ -661,10 +845,22 @@ class EncoderEditDialog(QDialog):
         self.form.addRow("Contraseña Emisión:", self.txt_pass)
         self.form.addRow("Códec de Audio:", self.combo_codec)
         self.form.addRow("Bitrate:", self.combo_bitrate)
+        self.form.addRow("Canales de emisión:", self.combo_channels)
         self.form.addRow(self.chk_auto_connect)
         self.chk_processed = QCheckBox("Aplicar procesamiento DSP y VST de emisión")
         self.chk_processed.setChecked(getattr(encoder, "processed", True))
         self.form.addRow(self.chk_processed)
+        self.encoder_volume = QSlider(Qt.Horizontal)
+        self.encoder_volume.setRange(0, 200)
+        self.encoder_volume.setValue(getattr(encoder, "volume", 100))
+        self.encoder_volume.setAccessibleName("Volumen independiente del encoder, porcentaje")
+        self.encoder_volume.setEnabled(not self.chk_processed.isChecked())
+        self.chk_processed.toggled.connect(lambda checked: self.encoder_volume.setEnabled(not checked))
+        self.form.addRow("Volumen independiente (0 a 200 %):", self.encoder_volume)
+        self.chk_metadata = QCheckBox("Enviar metadatos de emisión")
+        self.chk_metadata.setAccessibleName("Enviar metadatos de emisión")
+        self.chk_metadata.setChecked(getattr(encoder, "send_metadata", True))
+        self.form.addRow(self.chk_metadata)
 
         layout.addLayout(self.form)
 
@@ -797,6 +993,7 @@ class EncoderEditDialog(QDialog):
             try:
                 max_l = int(self.txt_max_listeners.text().strip())
             except ValueError:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 max_l = 0
             if max_l < 1:
                 QMessageBox.warning(
@@ -843,8 +1040,11 @@ class EncoderEditDialog(QDialog):
 
         enc.codec = self.combo_codec.currentText()
         enc.bitrate = self.combo_bitrate.currentData()
+        enc.channels = self.combo_channels.currentData()
         enc.auto_connect = self.chk_auto_connect.isChecked()
         enc.processed = self.chk_processed.isChecked()
+        enc.volume = self.encoder_volume.value()
+        enc.send_metadata = self.chk_metadata.isChecked()
         if was_connected and previous != enc.to_dict():
             enc.disconnect(manual=False)
 
@@ -876,6 +1076,7 @@ class EncoderEditDialog(QDialog):
             else:
                 integrated_server.stop_for_encoder(enc)
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
         finally:
             enc._manual_disconnect = not enc.auto_connect

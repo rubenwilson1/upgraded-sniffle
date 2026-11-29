@@ -3,6 +3,7 @@ import struct
 import os
 import json
 import time
+_STARTUP_T0 = time.perf_counter()
 import queue
 import datetime
 import threading
@@ -25,6 +26,14 @@ from collections import deque
 import numpy as np
 import sounddevice as sd
 
+def _shared_audio_settings(device, kind):
+    import sys
+    if sys.platform != "win32":
+        return None
+    info = sd.query_devices(device, kind)
+    host = sd.query_hostapis(info["hostapi"])["name"]
+    return sd.WasapiSettings(exclusive=False, auto_convert=True) if "WASAPI" in host.upper() else None
+
 try:
     from scipy.signal import lfilter as _scipy_lfilter
     HAS_SCIPY = True
@@ -37,10 +46,61 @@ from PySide6.QtWidgets import (
     QLabel, QGroupBox, QPushButton, QMenu, QDialog,
     QFormLayout, QComboBox, QSlider, QCheckBox, QDialogButtonBox, QScrollArea,
     QListWidget, QListWidgetItem, QLineEdit, QSpinBox, QTabWidget, QFileDialog,
-    QDoubleSpinBox, QMessageBox, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle, QInputDialog
+    QDoubleSpinBox, QMessageBox, QDateEdit, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle, QInputDialog
 )
-from PySide6.QtCore import QTimer, Qt, QTime, QObject, Signal, QEvent
-from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont
+from PySide6.QtCore import QTimer, Qt, QDate, QTime, QObject, Signal, QEvent, QRect, QSize
+from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter, QTextCursor
+from PySide6.QtWidgets import QStyleOptionButton, QProgressBar
+
+class EventClipboardVisualButtons(QWidget):
+    """Mouse-only painted controls; keyboard commands remain separate QShortcuts."""
+    actions = (("Copiar eventos", "copy"), ("Cortar eventos", "cut"), ("Pegar eventos", "paste"))
+
+    def __init__(self, callback, parent=None):
+        super().__init__(parent)
+        self.callback = callback
+        self.pressed = -1
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setMinimumSize(self.sizeHint())
+
+    def sizeHint(self):
+        fm = self.fontMetrics()
+        return QSize(sum(fm.horizontalAdvance(label) + 30 for label, _ in self.actions) + 12, max(28, fm.height() + 14))
+
+    def button_rect(self, index):
+        width = (self.width() - 12) // 3
+        return QRect(index * (width + 6), 0, width, self.height())
+
+    def hit(self, pos):
+        return next((i for i in range(3) if self.button_rect(i).contains(pos)), -1)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        for i, (label, _) in enumerate(self.actions):
+            option = QStyleOptionButton()
+            option.initFrom(self)
+            option.rect = self.button_rect(i)
+            option.text = label
+            if i == self.pressed:
+                option.state |= QStyle.State_Sunken
+            else:
+                option.state |= QStyle.State_Raised
+            self.style().drawControl(QStyle.CE_PushButton, option, painter, self)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.pressed = self.hit(event.position().toPoint())
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            index = self.hit(event.position().toPoint())
+            pressed = self.pressed
+            self.pressed = -1
+            self.update()
+            if index >= 0 and index == pressed:
+                self.callback(self.actions[index][1])
+
 
 class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
@@ -242,6 +302,7 @@ from gate import NoiseGateEffect, MicGateConfigDialog
 from delay import StereoDelayEffect, MicDelayConfigDialog
 from rever import StereoReverbEffect, MicReverbConfigDialog
 from player import (
+    virtual_spec, VirtualAudio,
     RANDOM_PREFIX,
     resample_stereo,
     ensure_stereo_float32,
@@ -249,6 +310,8 @@ from player import (
     format_track_display,
     format_duration,
     get_audio_duration_seconds,
+    preload_audio_file,
+    _enter_audio_mmcss,
     pick_random_audio_from_folder,
     DeckSignalBridge,
     AudioPlayerDeck,
@@ -273,13 +336,35 @@ os.environ["PATH"] = os.pathsep.join(_path_parts) + os.pathsep + os.environ.get(
 DATA_DIR = os.environ.get("SRB_PROFILE_DIR", BASE_DIR)
 CONFIG_JSON_PATH = os.path.join(DATA_DIR, "radio_config.json")
 ERROR_LOG_PATH = os.path.join(DATA_DIR, "error_inicio.txt")
-VALID_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".rot"}
+VALID_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".alac", ".aiff", ".aif", ".rot"}
 
 
 # -------------------------------------------------------------
 # 2. CAPTURA GLOBAL DE ERRORES CON DIÁLOGO NATIVO
 # -------------------------------------------------------------
+# Persistent diagnostic log, independent of the installation directory.
+import logging
+from logging.handlers import RotatingFileHandler
+_log_root = (os.path.join(os.path.expanduser("~"), "Library", "Logs") if sys.platform == "darwin"
+             else os.environ.get("LOCALAPPDATA", os.path.expanduser("~")))
+_log_dir = os.path.join(_log_root, "ServiciosRadioBroadcaster")
+try:
+    os.makedirs(_log_dir, exist_ok=True)
+    _log_handler = RotatingFileHandler(os.path.join(_log_dir, "error.log"), maxBytes=5*1024*1024, backupCount=3, encoding="utf-8")
+    _log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(_log_handler)
+    logging.getLogger().setLevel(logging.WARNING)
+except OSError:
+    pass
+
+def _thread_error(args):
+    logging.getLogger("threads").error("Excepción en hilo %s: %s", args.thread.name if args.thread else "?", args.exc_type.__name__)
+    threading.__excepthook__(args)
+
+threading.excepthook = _thread_error
+
 def _global_exception_handler(exctype, value, tb):
+    logging.getLogger("main").error("Excepción no controlada: %s; %s", exctype.__name__, "".join(traceback.format_tb(tb)))
     error_text = "".join(traceback.format_exception(exctype, value, tb))
     print(f"\n[ERROR GRAVE]:\n{error_text}")
     try:
@@ -333,9 +418,12 @@ class AudioDevicesConfig:
         self.principal_volume = 100
         self.sintonias_volume = 100
         self.auxiliar_volume = 100
-        self.emision_use_dsp = True
+        self.emision_use_dsp = False
 
         self.ducking_active = True
+        self.audio_buffer_ms = 500
+        self.performance_profile = 'balanced'
+        self.audio_mmcss_enabled = True
         self.ducking_attenuation_pct = 30
 
         for i in range(1, 4):
@@ -343,12 +431,14 @@ class AudioDevicesConfig:
             setattr(self, f"mic{i}_device_id", -1)
             setattr(self, f"mic{i}_volume", 100)
             setattr(self, f"mic{i}_use_dsp", True)
+            setattr(self, f"mic{i}_send_encoder", True)
             setattr(self, f"mic{i}_preamp_db", 0)
 
             setattr(self, f"line{i}_active", False)
             setattr(self, f"line{i}_device_id", -1)
             setattr(self, f"line{i}_volume", 100)
             setattr(self, f"line{i}_use_dsp", True)
+            setattr(self, f"line{i}_send_encoder", True)
             setattr(self, f"line{i}_preamp_db", 0)
 
     def output_device(self, name):
@@ -361,6 +451,7 @@ class AudioDevicesConfig:
                 if dev['max_output_channels'] > 0:
                     devs.append((idx, f"{idx}: {dev['name']}"))
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
         return devs
 
@@ -371,6 +462,7 @@ class AudioDevicesConfig:
                 if dev['max_input_channels'] > 0:
                     devs.append((idx, f"{idx}: {dev['name']}"))
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
         return devs
 
@@ -425,6 +517,82 @@ def _fast_one_pole_lowpass(data: np.ndarray, alpha: float, state: np.ndarray):
     return out, y_prev
 
 
+class StereoChorusEffect:
+    def __init__(self, sample_rate=44100):
+        self.sample_rate = sample_rate
+        self.enabled = False
+        self.rate = 0.8
+        self.depth = 3.0
+        self.delay = 15.0
+        self.mix = 30.0
+        self.width = 100.0
+        self._phase = 0.0
+        self._history = None
+
+    def process(self, audio):
+        if not self.enabled or not len(audio):
+            return audio
+        data = ensure_stereo_float32(audio)
+        sr = max(1, int(self.sample_rate))
+        size = int(sr * 0.065) + 4
+        if self._history is None or len(self._history) != size:
+            self._history = np.zeros((size, 2), dtype=np.float32)
+        joined = np.concatenate((self._history, data), axis=0)
+        n = len(data)
+        phase = self._phase + np.arange(n) * (2 * np.pi * self.rate / sr)
+        positions = size + np.arange(n)
+        wet = np.empty_like(data)
+        for channel in range(2):
+            mod = np.sin(phase + channel * np.pi * self.width / 100.0)
+            delay = np.clip((self.delay + self.depth * mod) * sr / 1000, 1, size-2)
+            read = positions - delay
+            low = np.floor(read).astype(np.int64)
+            frac = read - low
+            wet[:, channel] = joined[low, channel] * (1-frac) + joined[low+1, channel] * frac
+        self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
+        self._history = joined[-size:].copy()
+        mix = self.mix / 100.0
+        return np.ascontiguousarray(data * (1-mix) + wet * mix, dtype=np.float32)
+
+
+class StereoFlangerEffect:
+    def __init__(self, sample_rate=44100):
+        self.sample_rate = sample_rate
+        self.enabled = False
+        self.rate = 0.3
+        self.depth = 2.0
+        self.delay = 3.0
+        self.mix = 35.0
+        self.width = 100.0
+        self._phase = 0.0
+        self._history = None
+
+    def process(self, audio):
+        if not self.enabled or not len(audio):
+            return audio
+        data = ensure_stereo_float32(audio)
+        sr = max(1, int(self.sample_rate))
+        size = int(sr * 0.025) + 4
+        if self._history is None or len(self._history) != size:
+            self._history = np.zeros((size, 2), dtype=np.float32)
+        joined = np.concatenate((self._history, data), axis=0)
+        n = len(data)
+        phase = self._phase + np.arange(n) * (2 * np.pi * self.rate / sr)
+        positions = size + np.arange(n)
+        wet = np.empty_like(data)
+        for channel in range(2):
+            mod = np.sin(phase + channel * np.pi * self.width / 100.0)
+            delay = np.clip((self.delay + self.depth * mod) * sr / 1000, 1, size-2)
+            read = positions - delay
+            low = np.floor(read).astype(np.int64)
+            frac = read - low
+            wet[:, channel] = joined[low, channel] * (1-frac) + joined[low+1, channel] * frac
+        self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
+        self._history = joined[-size:].copy()
+        mix = self.mix / 100.0
+        return np.ascontiguousarray(data * (1-mix) + wet * mix, dtype=np.float32)
+
+
 class ChannelDSPProcessor:
     def __init__(self, sample_rate=44100):
         self.sample_rate = int(sample_rate)
@@ -432,6 +600,8 @@ class ChannelDSPProcessor:
         self.noise_gate = NoiseGateEffect(self.sample_rate)
         self.stereo_delay = StereoDelayEffect(self.sample_rate)
         self.stereo_reverb = StereoReverbEffect(self.sample_rate)
+        self.stereo_chorus = StereoChorusEffect(self.sample_rate)
+        self.stereo_flanger = StereoFlangerEffect(self.sample_rate)
 
     @property
     def gate_enabled(self):
@@ -475,6 +645,11 @@ class ChannelDSPProcessor:
             self.noise_gate.sample_rate = self.sample_rate
             data = self.noise_gate.process(data)
 
+        self.stereo_chorus.sample_rate = self.sample_rate
+        data = self.stereo_chorus.process(data)
+        self.stereo_flanger.sample_rate = self.sample_rate
+        data = self.stereo_flanger.process(data)
+
         if getattr(self.stereo_delay, 'enabled', False):
             self.stereo_delay.sample_rate = self.sample_rate
             data = self.stereo_delay.process(data)
@@ -485,95 +660,11 @@ class ChannelDSPProcessor:
         return np.ascontiguousarray(data, dtype=np.float32)
 
 
-class CustomDSPProcessor:
+class ChannelEffectsBank:
     def __init__(self, sample_rate=44100):
-        self.sample_rate = int(sample_rate)
-        self.enabled = True
-        self.mic_processors = {i: ChannelDSPProcessor(self.sample_rate) for i in range(1, 4)}
-        self.line_processors = {i: ChannelDSPProcessor(self.sample_rate) for i in range(1, 4)}
-
-        self.master_compressor_enabled = False
-        self.master_agc_enabled = False
-        self.master_comp_ratio = 4.0
-        self.master_agc_target_db = -12.0
-        self._smooth_rms = 0.05
-        self._comp_env = 0.0
-
-        self.eq_enabled = True
-        self.eq_low_gain_db = 0.0
-        self.eq_mid_gain_db = 0.0
-        self.eq_high_gain_db = 0.0
-        self.output_gain_pct = 100.0
-
-        self._lp_state = None
-        self._hp_state = None
-        self._cached_sr = None
-        self._alpha_low = 0.0
-        self._alpha_high = 0.0
-        self._lock = threading.Lock()
-
-    def _update_filter_coeffs(self, sr: int):
-        if self._cached_sr == sr:
-            return
-        self._cached_sr = sr
-        dt = 1.0 / float(max(1, sr))
-        rc_low = 1.0 / (2.0 * np.pi * 220.0)
-        rc_high = 1.0 / (2.0 * np.pi * 3800.0)
-        self._alpha_low = dt / (rc_low + dt)
-        self._alpha_high = dt / (rc_high + dt)
-
-    def process_master(self, audio_data, sample_rate=None):
-        if not self.enabled or audio_data is None or len(audio_data) == 0:
-            return audio_data
-
-        sr = int(sample_rate or self.sample_rate)
-        data = ensure_stereo_float32(audio_data)
-
-        with self._lock:
-            if self.eq_enabled and data.size > 0:
-                if (abs(self.eq_low_gain_db) > 0.05 or
-                        abs(self.eq_mid_gain_db) > 0.05 or
-                        abs(self.eq_high_gain_db) > 0.05):
-                    self._update_filter_coeffs(sr)
-                    low_band, self._lp_state = _fast_one_pole_lowpass(data, self._alpha_low, self._lp_state)
-                    hp_lp, self._hp_state = _fast_one_pole_lowpass(data, self._alpha_high, self._hp_state)
-                    high_band = data - hp_lp
-                    mid_band = data - low_band - high_band
-
-                    g_low = np.float32(10.0 ** (self.eq_low_gain_db / 20.0))
-                    g_mid = np.float32(10.0 ** (self.eq_mid_gain_db / 20.0))
-                    g_high = np.float32(10.0 ** (self.eq_high_gain_db / 20.0))
-
-                    data = (low_band * g_low) + (mid_band * g_mid) + (high_band * g_high)
-
-            if self.master_compressor_enabled and data.size > 0:
-                threshold = 0.70
-                ratio = max(1.0, float(self.master_comp_ratio))
-                block_peak = float(np.max(np.abs(data)))
-                block_dur = len(data) / float(max(1, sr))
-                att_coeff = 1.0 - float(np.exp(-block_dur / 0.005))
-                rel_coeff = 1.0 - float(np.exp(-block_dur / 0.080))
-                coeff = att_coeff if block_peak > self._comp_env else rel_coeff
-                self._comp_env += (block_peak - self._comp_env) * coeff
-
-                if self._comp_env > threshold:
-                    target_env = threshold + ((self._comp_env - threshold) / ratio)
-                    comp_gain = np.float32(target_env / max(self._comp_env, 1e-9))
-                    data = data * comp_gain
-
-            if self.master_agc_enabled and data.size > 0:
-                current_rms = float(np.sqrt(np.mean(data * data) + 1e-12))
-                self._smooth_rms += (current_rms - self._smooth_rms) * 0.05
-                if self._smooth_rms > 0.005:
-                    target_linear = float(10.0 ** (self.master_agc_target_db / 20.0))
-                    gain = np.float32(np.clip(target_linear / self._smooth_rms, 0.4, 2.5))
-                    data = data * gain
-
-            out_gain = np.float32(self.output_gain_pct / 100.0)
-            if abs(out_gain - 1.0) > 1e-4:
-                data = data * out_gain
-
-        return np.ascontiguousarray(np.clip(data, -1.0, 1.0), dtype=np.float32)
+        self.enabled = False
+        self.mic_processors = {i: ChannelDSPProcessor(sample_rate) for i in range(1, 4)}
+        self.line_processors = {i: ChannelDSPProcessor(sample_rate) for i in range(1, 4)}
 
 
 # -------------------------------------------------------------
@@ -627,18 +718,21 @@ class DTMFGenerator:
                     out_info = sd.query_devices(target_dev, 'output')
                     ch_out = min(2, max(1, int(out_info.get('max_output_channels', 2))))
                 except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     ch_out = 2
 
                 out_data = audio[:, np.newaxis] if ch_out == 1 else stereo
                 stream = sd.OutputStream(
                     samplerate=self.sample_rate,
                     device=target_dev,
+                    extra_settings=_shared_audio_settings(target_dev, 'output'),
                     channels=ch_out,
                     dtype='float32',
                 )
                 stream.start()
                 stream.write(np.ascontiguousarray(out_data, dtype=np.float32))
             except Exception as e:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 print(f"Error reproduciendo tono DTMF {key}: {e}")
             finally:
                 if stream is not None:
@@ -646,6 +740,7 @@ class DTMFGenerator:
                         stream.stop()
                         stream.close()
                     except Exception:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         pass
         threading.Thread(target=_run, daemon=True).start()
 
@@ -698,7 +793,7 @@ class DTMFGeneratorDialog(QDialog):
         self.zero_fade = QCheckBox("Excluir fundidos (fundido 0)")
         self.zero_fade.setChecked(self.settings.get("zero_fade", True))
         layout.addRow(self.zero_fade)
-        for label, callback in (("Generar tonos", self._preview), ("Detener tonos", self._stop), ("Insertar en la Lista Principal", self._insert), ("Guardar configuración", self._save), ("Cerrar", self.reject)):
+        for label, callback in (("Generar tonos", self._preview), ("Detener tonos", self._stop), ("Insertar en el reproductor activo", self._insert), ("Guardar configuración", self._save), ("Cerrar", self.reject)):
             button = QPushButton(label)
             button.setAutoDefault(False)
             button.clicked.connect(callback)
@@ -727,6 +822,7 @@ class DTMFGeneratorDialog(QDialog):
                 if not frequencies or len(frequencies)>16 or any(not 5 <= f <= 100 for f in frequencies):
                     raise ValueError()
             except ValueError:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(self, "MF", "Introduzca frecuencias de 5 a 100 Hz separadas por punto y coma.")
                 return None, None
             sr = self.dtmf.sample_rate
@@ -785,36 +881,31 @@ class DTMFGeneratorDialog(QDialog):
         self.stop_tones.clear()
         def play():
             try:
-                with sd.OutputStream(device=device, samplerate=self.dtmf.sample_rate, channels=1, dtype="float32") as stream:
+                with sd.OutputStream(device=device, samplerate=self.dtmf.sample_rate, channels=1, dtype="float32", extra_settings=_shared_audio_settings(device, "output")) as stream:
                     for offset in range(0, len(audio), 1024):
                         if self.stop_tones.is_set():
                             break
                         stream.write(audio[offset:offset+1024, np.newaxis])
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 print(f"Error de tonos: {exc}")
         self.worker = threading.Thread(target=play, daemon=True)
         self.worker.start()
 
     def _insert(self):
-        sequence, audio = self._audio()
-        if audio is None:
-            return
         try:
-            folder = os.path.join(DATA_DIR, "tonos_dtmf")
-            os.makedirs(folder, exist_ok=True)
-            safe = sequence.replace("*", "asterisco").replace("#", "almohadilla")
-            mode = "ZERO" if self.zero_fade.isChecked() else "FADE"
-            path = os.path.join(folder, f"{self.kind.currentText()}_{mode}_{safe[:60]}_{uuid.uuid4().hex[:8]}.wav")
-            with wave.open(path, "wb") as wav:
-                wav.setnchannels(1)
-                wav.setsampwidth(2)
-                wav.setframerate(self.dtmf.sample_rate)
-                wav.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
-            self.parent().list_tracks.add_track_path(path)
-            self.parent()._refresh_playlist_schedule()
+            mf = self.kind.currentText() == "MF"
+            spec = {"kind": self.kind.currentText(),
+                    "sequence": (self.mf_sequence if mf else self.sequence).text().strip().upper(),
+                    "duration": self.mf_duration.value() if mf else self.duration.value()/1000,
+                    "pause": self.mf_pause.value() if mf else self.pause.value()/1000,
+                    "volume": self.volume.value(), "zero": self.zero_fade.isChecked()}
+            entry = self.parent()._restore_m3u_tone(spec)
+            self.parent()._insert_generated_track(entry, self.target_playlist)
             self._save()
             self.accept()
         except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             QMessageBox.warning(self, "Error al insertar", str(exc))
 
 
@@ -847,6 +938,7 @@ class RotFileManager:
                     track_path = candidate
             return track_path
         except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             print(f"Error leyendo archivo .rot {rot_path}: {e}")
             return None
 
@@ -864,14 +956,23 @@ class BroadcastMasterBus:
         self.pisador_source = None
         self.pisador_gain = 1.0
         self.pisador_duck = 1.0
+        self.toks_fade_deadline = 0.0
+        self.toks_intro_source = None
         self._dry = {}
         self._variants = {key: {} for key in ("none", "delay", "reverb")}
         self._outputs = {}
         self._output_retry = {}
+        self._output_stats = {}
+        self._output_buffer_settings = {}
         self.vst_chain = VSTChain()
+        self.vst_recording = VSTChain()
         self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
         self._stop_event = threading.Event()
+        self._physical_queues = {name: queue.Queue(maxsize=24) for name in audio_config.output_routes}
+        self._physical_threads = [threading.Thread(target=self._physical_output_loop, args=(name,), daemon=True) for name in self._physical_queues]
+        for worker in self._physical_threads:
+            worker.start()
         self._thread = threading.Thread(target=self._mix_loop, daemon=True)
         self._thread.start()
 
@@ -881,12 +982,18 @@ class BroadcastMasterBus:
         def convert(x):
             x = ensure_stereo_float32(x)
             return resample_stereo(x, source_sr, self.sample_rate) if source_sr != self.sample_rate else x
-        wet = convert(audio_chunk)
-        flat = convert(dry) if dry is not None else wet
+        converted = {}
+        def convert_once(value):
+            key = id(value)
+            if key not in converted:
+                converted[key] = convert(value)
+            return converted[key]
+        wet = convert_once(audio_chunk)
+        flat = convert_once(dry) if dry is not None else wet
+        entries = [(self._sources, wet), (self._dry, flat)]
+        if variants is not None:
+            entries.extend((self._variants[key], convert_once(value)) for key, value in variants.items())
         with self._lock:
-            entries = [(self._sources, wet), (self._dry, flat)]
-            if variants is not None:
-                entries.extend((self._variants[key], convert(value)) for key, value in variants.items())
             for store, chunk in entries:
                 buf = store.setdefault(source_id, deque())
                 buf.append(chunk)
@@ -905,6 +1012,8 @@ class BroadcastMasterBus:
                 store.pop(source_id, None)
 
     def _pop_frames(self, buf):
+        if buf and len(buf[0]) == self.block_size:
+            return buf.popleft()
         out = np.zeros((self.block_size, 2), dtype=np.float32)
         pos = 0
         while buf and pos < len(out):
@@ -918,13 +1027,51 @@ class BroadcastMasterBus:
                 buf[0] = head[n:]
         return out
 
+    def _queue_physical_output(self, name, mix):
+        q = self._physical_queues[name]
+        try:
+            q.put_nowait(mix)
+        except queue.Full:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                q.put_nowait(mix)
+            except queue.Full:
+                pass
+
+    def _physical_output_loop(self, name):
+        q = self._physical_queues[name]
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    mix = q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                try:
+                    self._output(name, mix)
+                except Exception as exc:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    print(f"Salida física {name}: {exc}")
+        finally:
+            existing = self._outputs.pop(name, None)
+            if existing:
+                try:
+                    existing[1].close()
+                except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    pass
+
     def _output(self, name, mix):
         device = audio_config.output_device(name)
         existing = self._outputs.get(name)
-        if existing and existing[0] != device:
+        buffer_ms = audio_config.audio_buffer_ms
+        if existing and (existing[0] != device or device == -2 or self._output_buffer_settings.get(name) != buffer_ms):
             try:
                 existing[1].close()
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
             self._outputs.pop(name, None)
             existing = None
@@ -933,13 +1080,19 @@ class BroadcastMasterBus:
         if existing is None:
             if time.monotonic() < self._output_retry.get((name, device), 0):
                 return
-            q = queue.Queue(maxsize=24)
-            # Reserva inicial para absorber pausas breves de planificación de Windows.
-            for _ in range(8):
+            reserve_ms = max(250, buffer_ms) if sys.platform == 'win32' else buffer_ms
+            reserve_blocks = max(2, int(np.ceil(reserve_ms * self.sample_rate / (1000 * self.block_size))))
+            q = queue.Queue(maxsize=reserve_blocks * 2 + 4)
+            stats = {'underflow': 0, 'overflow': 0, 'driver': 0}
+            self._output_stats[name] = stats
+            self._output_buffer_settings[name] = buffer_ms
+            for _ in range(reserve_blocks):
                 q.put_nowait(np.zeros((self.block_size, 2), dtype=np.float32))
             pending = np.empty((0, 2), dtype=np.float32)
             def callback(outdata, frames, time_info, status):
                 nonlocal pending
+                if status.output_underflow:
+                    stats['driver'] += 1
                 outdata.fill(0)
                 pos = 0
                 while pos < frames:
@@ -947,43 +1100,79 @@ class BroadcastMasterBus:
                         try:
                             pending = q.get_nowait()
                         except queue.Empty:
+                            stats['underflow'] += 1
                             break
                     n = min(frames-pos, len(pending))
                     outdata[pos:pos+n] = pending[:n]
                     pending = pending[n:]
                     pos += n
+            stream = None
             try:
-                stream = sd.OutputStream(device=None if device < 0 else device, samplerate=self.sample_rate, channels=2, blocksize=self.block_size, dtype="float32", latency="high", callback=callback)
+                selected = None if device < 0 else device
+                info = sd.query_devices(selected, "output")
+                host = sd.query_hostapis(info["hostapi"])["name"]
+                extra = sd.WasapiSettings(exclusive=False, auto_convert=True) if sys.platform == "win32" and "WASAPI" in host.upper() else None
+                stream = sd.OutputStream(device=selected, samplerate=self.sample_rate, channels=2, blocksize=0 if extra is not None else self.block_size, dtype="float32", latency=max(0.1, float(info["default_high_output_latency"])) if extra is not None else "high", callback=callback, extra_settings=extra)
                 stream.start()
                 existing = (device, stream, q)
                 self._outputs[name] = existing
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        pass
                 self._output_retry[(name, device)] = time.monotonic() + 5
                 print(f"Salida {name}: {exc}")
                 return
+        if mix is None:
+            return
         try:
             existing[2].put_nowait(mix)
         except queue.Full:
-            pass
+            self._output_stats[name]['overflow'] += 1
 
     def _mix_loop(self):
+        mmcss = _enter_audio_mmcss() if audio_config.audio_mmcss_enabled else None
+        try:
+            self._mix_loop_impl()
+        finally:
+            if mmcss:
+                mmcss[0].AvRevertMmThreadCharacteristics(mmcss[1])
+
+    def _mix_loop_impl(self):
         interval = self.block_size / self.sample_rate
         tick = time.perf_counter()
+        next_report = tick + 10
+        reported = {}
+        gain_scratch = np.empty((self.block_size, 2), dtype=np.float32)
         while not self._stop_event.is_set():
+            if time.perf_counter() >= next_report:
+                for name, stats in list(self._output_stats.items()):
+                    snapshot = dict(stats)
+                    previous = reported.get(name, {})
+                    if snapshot != previous and any(snapshot.values()):
+                        print(f'Audio {name}: incidencias acumuladas {snapshot}')
+                    reported[name] = snapshot
+                next_report = time.perf_counter() + 10
             if self._stop_event.wait(max(0, tick - time.perf_counter())):
                 break
             tick += interval
-            if tick < time.perf_counter() - interval * 4:
-                tick = time.perf_counter() + interval
+            if tick < time.perf_counter() - interval * 12:
+                tick = time.perf_counter() - interval * 4
             with self._lock:
-                wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items()}
-                dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items()}
-                variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items()} for key, store in self._variants.items()}
+                wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items() if buf}
+                dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf}
+                variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items() if buf} for key, store in self._variants.items()}
             active = self.pisador_source
             target = self.pisador_gain if active and active.is_playing else 1.0
             self.pisador_duck += (target - self.pisador_duck) * .35
             manual_target = audio_config.ducking_attenuation_pct / 100.0 if getattr(self, "manual_ducking", False) else 1.0
             self.manual_duck_gain = getattr(self, "manual_duck_gain", 1.0) + (manual_target - getattr(self, "manual_duck_gain", 1.0)) * .35
+            toks_deadline = self.toks_fade_deadline
+            toks_gain = max(0.0, min(1.0, (toks_deadline - time.monotonic()) / 5.0)) if toks_deadline else 1.0
             def mix_sources(blocks, routes=None, preview=False):
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
                 for sid, block in blocks.items():
@@ -993,14 +1182,26 @@ class BroadcastMasterBus:
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
                         if sid == "relay":
                             gain *= self.manual_duck_gain
-                        mix += block * gain
+                        if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") or sid == self.toks_intro_source:
+                            gain *= toks_gain
+                        if gain == 1.0:
+                            mix += block
+                        elif gain != 0.0:
+                            np.multiply(block, gain, out=gain_scratch)
+                            mix += gain_scratch
                 return mix
-            mix = mix_sources(wet)
+            encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True) for kind in ('mic', 'line') for i in range(1, 4)}
+            excluded = any(not encoder_routes.get(sid, True) for sid in wet)
+            mix = mix_sources(wet, encoder_routes if excluded else None)
             if self.vst_enabled:
                 mix = self.vst_chain.process(mix)
             mix = np.clip(mix, -1, 1)
             mic_open = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, 4))
             for name in audio_config.output_routes:
+                if audio_config.output_device(name) == -2:
+                    if name in self._outputs:
+                        self._queue_physical_output(name, None)
+                    continue
                 effects = audio_config.output_effects[name]
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
                 blocks = (wet if key == "both" else {**wet, **variants[key]}) if audio_config.output_processed[name] else dry
@@ -1009,29 +1210,41 @@ class BroadcastMasterBus:
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = np.clip(self.vst_outputs[name].process(output), -1, 1)
                     gain = 0.0 if mic_open and audio_config.mute_on_mic.get(name, False) else audio_config.output_volumes[name] / 100.0
-                    self._output(name, np.clip(output * gain, -1, 1))
+                    if gain != 1.0:
+                        np.multiply(output, gain, out=output)
+                    np.clip(output, -1, 1, out=output)
+                    self._queue_physical_output(name, output)
                 except Exception as exc:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
                 try:
-                    self.recorder.write_audio(mix)
+                    record_mix = mix_sources(wet)
+                    if self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
+                        record_mix = self.vst_recording.process(record_mix)
+                    self.recorder.write_audio(np.clip(record_mix, -1, 1))
                 except Exception as exc:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     print(exc)
             try:
-                encoder_manager.send_audio(mix, dry=np.clip(mix_sources(dry), -1, 1))
+                connected = [enc for enc in encoder_manager.encoders if enc.is_connected]
+                if connected:
+                    dry_mix = None
+                    if any(not enc.processed for enc in connected):
+                        dry_mix = mix_sources(dry, encoder_routes)
+                        np.clip(dry_mix, -1, 1, out=dry_mix)
+                    encoder_manager.send_audio(mix, dry=dry_mix)
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 print(exc)
 
     def stop(self):
         self._stop_event.set()
         self._thread.join(timeout=2)
-        for _, stream, _ in self._outputs.values():
-            try:
-                stream.close()
-            except Exception:
-                pass
-        self._outputs.clear()
+        for worker in self._physical_threads:
+            worker.join(timeout=2)
         self.vst_chain.close()
+        self.vst_recording.close()
         for chain in self.vst_outputs.values():
             chain.close()
 
@@ -1084,17 +1297,26 @@ class RealtimeHardwarePassThrough:
                     raw_block = self._in_queue.popleft()
 
                 vol = self.live_volume / 100.0
-                flat = self._manual_preamp(ensure_stereo_float32(raw_block)) * vol
-                audio = flat.copy()
+                db = getattr(audio_config, f"{self.kind}{self.index}_preamp_db", 0)
+                gain = vol * (10.0 ** (db / 20.0))
+                flat = ensure_stereo_float32(raw_block)
+                if gain != 1.0:
+                    flat = flat * gain
+                dsp_active = bool(self.dsp_processor and self.use_dsp and self.dsp_processor.enabled)
+                audio = flat.copy() if dsp_active else flat
 
                 variants = {"none": audio, "delay": audio, "reverb": audio}
-                if self.dsp_processor and self.use_dsp and self.dsp_processor.enabled:
+                if dsp_active:
                     try:
                         p = self.dsp_processor
                         p.sample_rate = self._in_sr
                         p.noise_gate.sample_rate = self._in_sr
                         p.stereo_delay.sample_rate = self._in_sr
                         base = p.noise_gate.process(audio) if p.noise_gate.enabled else audio
+                        p.stereo_chorus.sample_rate = self._in_sr
+                        base = p.stereo_chorus.process(base)
+                        p.stereo_flanger.sample_rate = self._in_sr
+                        base = p.stereo_flanger.process(base)
                         delayed = p.stereo_delay.process(base) if p.stereo_delay.enabled else base
                         if p.stereo_reverb.enabled:
                             for key, value in _serialize_effect_params(p.stereo_reverb).items():
@@ -1106,17 +1328,18 @@ class RealtimeHardwarePassThrough:
                             audio = delayed
                         variants = {"none": base, "delay": delayed, "reverb": reverbed}
                     except Exception as exc:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         print(f"Efectos de canal: {exc}")
 
                 if self.engine and self.engine.master_bus:
                     self.engine.master_bus.submit_audio(self.source_id, audio, self._in_sr, dry=flat, variants=variants)
 
-                monitor_audio = resample_stereo(audio, self._in_sr, self._out_sr) if self._in_sr != self._out_sr else audio
-
-                with self._buf_lock:
-                    self._out_queue.append(monitor_audio)
-                    while len(self._out_queue) > 8:
-                        self._out_queue.popleft()
+                if self.out_dev_id != -2:
+                    monitor_audio = resample_stereo(audio, self._in_sr, self._out_sr) if self._in_sr != self._out_sr else audio
+                    with self._buf_lock:
+                        self._out_queue.append(monitor_audio)
+                        while len(self._out_queue) > 8:
+                            self._out_queue.popleft()
 
     def start(self, in_dev_id, out_dev_id, volume_pct=100, use_dsp=False, dsp_processor=None):
         self.stop()
@@ -1138,6 +1361,7 @@ class RealtimeHardwarePassThrough:
                 in_sr = int(in_info.get('default_samplerate', 44100))
                 ch_in = min(2, max(1, int(in_info.get('max_input_channels', 1))))
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 in_sr = 44100
                 ch_in = 1
 
@@ -1146,6 +1370,7 @@ class RealtimeHardwarePassThrough:
                 out_sr = int(out_info.get('default_samplerate', 44100))
                 ch_out = min(2, max(1, int(out_info.get('max_output_channels', 2))))
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 out_sr = 44100
                 ch_out = 2
 
@@ -1177,7 +1402,8 @@ class RealtimeHardwarePassThrough:
                     return
 
                 needed = frames
-                out_buf = np.zeros((needed, 2), dtype=np.float32)
+                outdata.fill(0)
+                out_buf = outdata if ch_out == 2 else np.zeros((needed, 2), dtype=np.float32)
                 filled = 0
                 with self._buf_lock:
                     while self._out_queue and filled < needed:
@@ -1193,7 +1419,7 @@ class RealtimeHardwarePassThrough:
                 if ch_out == 1:
                     outdata[:, 0] = 0.5 * (out_buf[:, 0] + out_buf[:, 1])
                 elif ch_out == 2:
-                    outdata[:, :2] = out_buf
+                    pass  # Stereo data was written directly to the device buffer.
                 else:
                     outdata.fill(0)
                     outdata[:, :2] = out_buf
@@ -1202,6 +1428,7 @@ class RealtimeHardwarePassThrough:
                 self._out_stream = None if out_dev_id == -2 else sd.OutputStream(
                     samplerate=out_sr,
                     device=target_out,
+                    extra_settings=_shared_audio_settings(target_out, 'output'),
                     channels=ch_out,
                     dtype='float32',
                     blocksize=512,
@@ -1211,6 +1438,7 @@ class RealtimeHardwarePassThrough:
                 self._in_stream = sd.InputStream(
                     samplerate=in_sr,
                     device=target_in,
+                    extra_settings=_shared_audio_settings(target_in, 'input'),
                     channels=ch_in,
                     dtype='float32',
                     blocksize=512,
@@ -1221,6 +1449,7 @@ class RealtimeHardwarePassThrough:
                     self._out_stream.start()
                 self._in_stream.start()
             except Exception as e:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 print(f"Error iniciando entrada {self.name}: {e}")
                 self.is_active = False
                 self._worker_stop.set()
@@ -1237,6 +1466,7 @@ class RealtimeHardwarePassThrough:
                     s.stop()
                     s.close()
                 except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     pass
         self._in_stream = None
         self._out_stream = None
@@ -1265,7 +1495,8 @@ class MultiDeckAudioEngine:
     def __init__(self):
         self.rot_manager = RotFileManager()
         self.recorder = LocalRecorder()
-        self.dsp = CustomDSPProcessor()
+        self.recorder.use_vst = True
+        self.dsp = ChannelEffectsBank()
         self.dtmf = DTMFGenerator()
         self.master_bus = BroadcastMasterBus(self.recorder, sample_rate=44100, block_size=1024)
         self.signal_bridge = DeckSignalBridge()
@@ -1276,7 +1507,7 @@ class MultiDeckAudioEngine:
         self.player_hora = AudioPlayerDeck("Hora", deck_num=4)
         self.player_toks = AudioPlayerDeck("Toks", deck_num=90)
         self.player_preview = AudioPlayerDeck("Preescucha", deck_num=91)
-        self.toks_settings = {"half": True, "hour": True, "file": "", "volume": 100}
+        self.toks_settings = {"half": True, "hour": True, "file": "", "volume": 100, "fade_stop": False}
 
         self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, 4)}
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, 4)}
@@ -1287,7 +1518,7 @@ class MultiDeckAudioEngine:
         self.vst_settings = {"enabled": False, "plugins": [], "bridge32": True, "bridge64": True}
         self._vst_config_lock = threading.Lock()
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
-        self.fade_settings = {"enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
+        self.fade_settings = {"curve": "fast", "enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
         self.folder_fades = []
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
@@ -1296,8 +1527,9 @@ class MultiDeckAudioEngine:
         self.tone_generator_settings = {}
         self.event_categories = []
         self.system_settings = {"tray": False, "tray_on_close": False, "playlist_autoplay": False, "autostart": False, "development_updates": False}
-        self.time_fades = {"enabled": False, "in": 0.0, "out": 0.0, "overlap": 0.0}
+        self.time_fades = {"curve": "linear", "enabled": True, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
+        self.time_announcement_format = 24
         self.manual_time_folder = ""
         self.automatic_time_minutes = [0]
         self.automatic_time_exclusions = []
@@ -1317,6 +1549,7 @@ class MultiDeckAudioEngine:
                 if folder == root or (rule["recursive"] and os.path.commonpath([folder,root]) == root):
                     matches.append((len(root),rule))
             except ValueError:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 continue
         return max(matches,key=lambda item:item[0])[1] if matches else None
 
@@ -1338,11 +1571,14 @@ class MultiDeckAudioEngine:
                 if os.path.commonpath([root,os.path.normcase(os.path.abspath(path))]) == root:
                     return "Otros contenidos"
             except ValueError:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
         rule = self.folder_rule(path)
         return rule["type"] if rule else "Música"
 
     def fades_for(self, path):
+        if path.startswith("[SRB-TONE:") and virtual_spec(path).get("zero", True):
+            return {"enabled":False,"in":0,"out":0,"overlap":0}
         if path.startswith("[SILENCIO: ") or os.path.basename(path).startswith("SILENCIO_ZERO_"):
             return {"enabled":False,"in":0,"out":0,"overlap":0}
         if os.path.basename(path).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(path)) == "tonos_dtmf":
@@ -1395,11 +1631,16 @@ class MultiDeckAudioEngine:
             with self._vst_config_lock:
                 if self.master_bus._stop_event.is_set():
                     return
-                for label, chain in [("Emisión", self.master_bus.vst_chain), *self.master_bus.vst_outputs.items()]:
+                for label, chain in [("Emisión", self.master_bus.vst_chain), ("Grabación", self.master_bus.vst_recording), *self.master_bus.vst_outputs.items()]:
+                    opts = settings.get("peak_options", {}).get(str(label), {})
+                    chain.protect_peaks = bool(opts.get("protect", False))
+                    chain.warn_peaks = bool(opts.get("warn", False))
+                    chain.warning_db = float(opts.get("threshold", -1))
                     chain.input_db = float(settings.get("input_db", 0))
                     chain.output_db = float(settings.get("output_db", 0))
                     chain.failure_callback = lambda plugin, label=label: accessibility.speak_player(f"VST {label}: {plugin} ha fallado, audio sin procesar", interrupt=True)
                 errors = self.master_bus.vst_chain.configure(entries if settings.get("enabled") else [], BASE_DIR)
+                errors.extend(self.master_bus.vst_recording.configure(entries if settings.get("enabled") else [], BASE_DIR))
                 for name, chain in self.master_bus.vst_outputs.items():
                     selected = settings.get("enabled") and audio_config.output_effects[name].get("vst", False) and audio_config.output_device(name) != -2
                     errors.extend(chain.configure(entries if selected else [], BASE_DIR))
@@ -1407,6 +1648,7 @@ class MultiDeckAudioEngine:
                     for chain in self.master_bus.vst_outputs.values():
                         chain.close()
                     self.master_bus.vst_chain.close()
+                    self.master_bus.vst_recording.close()
                     return
                 self.master_bus.vst_enabled = bool(settings.get("enabled")) and self.master_bus.vst_chain.has_active()
                 for path, error in errors:
@@ -1437,6 +1679,7 @@ class MultiDeckAudioEngine:
             try:
                 self.recorder.stop_recording()
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
         encoder_manager.stop_auto_connect()
         encoder_manager.disconnect_all()
@@ -1488,6 +1731,7 @@ class ConfigManager:
                 if isinstance(prev.get("playlist"), list):
                     existing_playlist = prev["playlist"]
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
 
         data = {
@@ -1509,12 +1753,16 @@ class ConfigManager:
                 "auxiliar_volume": audio_config.auxiliar_volume,
                 "emision_use_dsp": audio_config.emision_use_dsp,
                 "ducking_active": audio_config.ducking_active,
+                "audio_buffer_ms": audio_config.audio_buffer_ms,
+                "performance_profile": audio_config.performance_profile,
+                "audio_mmcss_enabled": audio_config.audio_mmcss_enabled,
                 "ducking_attenuation_pct": audio_config.ducking_attenuation_pct,
                 "mics": {
                     str(i): {
                         "device_id": getattr(audio_config, f"mic{i}_device_id", -1),
                         "volume": getattr(audio_config, f"mic{i}_volume", 100),
                         "use_dsp": getattr(audio_config, f"mic{i}_use_dsp", True),
+                        "send_encoder": getattr(audio_config, f"mic{i}_send_encoder", True),
                         "preamp_db": getattr(audio_config, f"mic{i}_preamp_db", 0),
                     }
                     for i in range(1, 4)
@@ -1524,22 +1772,13 @@ class ConfigManager:
                         "device_id": getattr(audio_config, f"line{i}_device_id", -1),
                         "volume": getattr(audio_config, f"line{i}_volume", 100),
                         "use_dsp": getattr(audio_config, f"line{i}_use_dsp", True),
+                        "send_encoder": getattr(audio_config, f"line{i}_send_encoder", True),
                         "preamp_db": getattr(audio_config, f"line{i}_preamp_db", 0),
                     }
                     for i in range(1, 4)
                 },
             },
             "dsp": {
-                "enabled": audio_engine.dsp.enabled,
-                "eq_enabled": audio_engine.dsp.eq_enabled,
-                "eq_low_gain_db": audio_engine.dsp.eq_low_gain_db,
-                "eq_mid_gain_db": audio_engine.dsp.eq_mid_gain_db,
-                "eq_high_gain_db": audio_engine.dsp.eq_high_gain_db,
-                "output_gain_pct": audio_engine.dsp.output_gain_pct,
-                "master_compressor_enabled": audio_engine.dsp.master_compressor_enabled,
-                "master_comp_ratio": audio_engine.dsp.master_comp_ratio,
-                "master_agc_enabled": audio_engine.dsp.master_agc_enabled,
-                "master_agc_target_db": audio_engine.dsp.master_agc_target_db,
                 "mic_gates": {
                     str(i): {
                         "enabled": audio_engine.dsp.mic_processors[i].noise_gate.enabled,
@@ -1555,6 +1794,14 @@ class ConfigManager:
                     str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_delay)
                     for i in range(1, 4)
                 },
+                "mic_flangers": {
+                    str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_flanger)
+                    for i in range(1, 4)
+                },
+                "mic_choruses": {
+                    str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_chorus)
+                    for i in range(1, 4)
+                },
                 "mic_reverbs": {
                     str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_reverb)
                     for i in range(1, 4)
@@ -1567,6 +1814,14 @@ class ConfigManager:
                     str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].stereo_delay)
                     for i in range(1, 4)
                 },
+                "line_flangers": {
+                    str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].stereo_flanger)
+                    for i in range(1, 4)
+                },
+                "line_choruses": {
+                    str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].stereo_chorus)
+                    for i in range(1, 4)
+                },
                 "line_reverbs": {
                     str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].stereo_reverb)
                     for i in range(1, 4)
@@ -1576,6 +1831,7 @@ class ConfigManager:
                 "output_dir": audio_engine.recorder.output_dir,
                 "format": audio_engine.recorder.format,
                 "bitrate": audio_engine.recorder.bitrate,
+                "use_vst": audio_engine.recorder.use_vst,
                 "split_enabled": audio_engine.recorder.split_enabled,
                 "split_interval_minutes": audio_engine.recorder.split_interval_minutes,
             },
@@ -1592,6 +1848,7 @@ class ConfigManager:
             "autointros": audio_engine.intro_settings,
             "time_announcement": {
                 "folder": audio_engine.time_announcement_folder,
+                "format": audio_engine.time_announcement_format,
                 "manual_folder": audio_engine.manual_time_folder,
                 "minutes": audio_engine.automatic_time_minutes,
                 "exclusions": audio_engine.automatic_time_exclusions,
@@ -1616,6 +1873,7 @@ class ConfigManager:
             os.replace(tmp_path, path)
             return True
         except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             print(f"Error guardando configuración JSON: {e}")
             return False
 
@@ -1627,6 +1885,7 @@ class ConfigManager:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             print(f"Error leyendo configuración JSON: {e}")
             return []
 
@@ -1644,13 +1903,20 @@ class ConfigManager:
         for name in ("principal", "monitor", "master2", "monitor2"):
             setattr(audio_config, name + "_enabled", bool(audio.get(name + "_enabled", False)))
             audio_config.output_routes[name].update(audio.get("output_routes", {}).get(name, {}))
-            audio_config.output_processed[name] = bool(audio.get("output_processed", {}).get(name, True))
+            audio_config.output_processed[name] = True
             audio_config.output_effects[name].update(audio.get("output_effects", {}).get(name, {}))
         audio_config.principal_volume = 100
         audio_config.sintonias_volume = 100
         audio_config.auxiliar_volume = 100
-        audio_config.emision_use_dsp = bool(audio.get("emision_use_dsp", True))
+        audio_config.emision_use_dsp = False
         audio_config.ducking_active = bool(audio.get("ducking_active", True))
+        audio_config.performance_profile = audio.get("performance_profile", "balanced")
+        if audio_config.performance_profile not in ("low", "balanced", "high"):
+            audio_config.performance_profile = "balanced"
+        audio_config.audio_buffer_ms = audio.get("audio_buffer_ms", 500)
+        if audio_config.audio_buffer_ms not in (100, 250, 500, 1000, 2000):
+            audio_config.audio_buffer_ms = 500
+        audio_config.audio_mmcss_enabled = bool(audio.get("audio_mmcss_enabled", True))
         audio_config.ducking_attenuation_pct = int(audio.get("ducking_attenuation_pct", 30))
 
         mics = audio.get("mics", {})
@@ -1659,6 +1925,7 @@ class ConfigManager:
             setattr(audio_config, f"mic{i}_device_id", m.get("device_id", -1))
             setattr(audio_config, f"mic{i}_volume", int(m.get("volume", 100)))
             setattr(audio_config, f"mic{i}_use_dsp", bool(m.get("use_dsp", True)))
+            setattr(audio_config, f"mic{i}_send_encoder", bool(m.get("send_encoder", True)))
             setattr(audio_config, f"mic{i}_preamp_db", max(-24, min(24, int(m.get("preamp_db", 0)))))
 
         lines = audio.get("lines", {})
@@ -1667,19 +1934,10 @@ class ConfigManager:
             setattr(audio_config, f"line{i}_device_id", ln.get("device_id", -1))
             setattr(audio_config, f"line{i}_volume", int(ln.get("volume", 100)))
             setattr(audio_config, f"line{i}_use_dsp", bool(ln.get("use_dsp", True)))
+            setattr(audio_config, f"line{i}_send_encoder", bool(ln.get("send_encoder", True)))
             setattr(audio_config, f"line{i}_preamp_db", max(-24, min(24, int(ln.get("preamp_db", 0)))))
 
         dsp = data.get("dsp", {})
-        audio_engine.dsp.enabled = bool(dsp.get("enabled", True))
-        audio_engine.dsp.eq_enabled = bool(dsp.get("eq_enabled", True))
-        audio_engine.dsp.eq_low_gain_db = float(dsp.get("eq_low_gain_db", 0.0))
-        audio_engine.dsp.eq_mid_gain_db = float(dsp.get("eq_mid_gain_db", 0.0))
-        audio_engine.dsp.eq_high_gain_db = float(dsp.get("eq_high_gain_db", 0.0))
-        audio_engine.dsp.output_gain_pct = float(dsp.get("output_gain_pct", 100.0))
-        audio_engine.dsp.master_compressor_enabled = bool(dsp.get("master_compressor_enabled", False))
-        audio_engine.dsp.master_comp_ratio = float(dsp.get("master_comp_ratio", 4.0))
-        audio_engine.dsp.master_agc_enabled = bool(dsp.get("master_agc_enabled", False))
-        audio_engine.dsp.master_agc_target_db = float(dsp.get("master_agc_target_db", -12.0))
 
         mic_gates = dsp.get("mic_gates", {})
         mic_delays = dsp.get("mic_delays", {})
@@ -1699,10 +1957,14 @@ class ConfigManager:
             gate.reduction_db = float(g.get("reduction_db", gate.reduction_db))
 
             _apply_effect_params(audio_engine.dsp.mic_processors[i].stereo_delay, mic_delays.get(str(i)))
+            _apply_effect_params(audio_engine.dsp.mic_processors[i].stereo_flanger, dsp.get("mic_flangers", {}).get(str(i)))
+            _apply_effect_params(audio_engine.dsp.mic_processors[i].stereo_chorus, dsp.get("mic_choruses", {}).get(str(i)))
             _apply_effect_params(audio_engine.dsp.mic_processors[i].stereo_reverb, mic_reverbs.get(str(i)))
 
             _apply_effect_params(audio_engine.dsp.line_processors[i].noise_gate, line_gates.get(str(i)))
             _apply_effect_params(audio_engine.dsp.line_processors[i].stereo_delay, line_delays.get(str(i)))
+            _apply_effect_params(audio_engine.dsp.line_processors[i].stereo_flanger, dsp.get("line_flangers", {}).get(str(i)))
+            _apply_effect_params(audio_engine.dsp.line_processors[i].stereo_chorus, dsp.get("line_choruses", {}).get(str(i)))
             _apply_effect_params(audio_engine.dsp.line_processors[i].stereo_reverb, line_reverbs.get(str(i)))
 
         rec = data.get("recorder", {})
@@ -1710,12 +1972,14 @@ class ConfigManager:
             audio_engine.recorder.output_dir = rec["output_dir"]
         audio_engine.recorder.format = rec.get("format", audio_engine.recorder.format)
         audio_engine.recorder.bitrate = int(rec.get("bitrate", audio_engine.recorder.bitrate))
+        audio_engine.recorder.use_vst = bool(rec.get("use_vst", True))
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
         audio_engine.event_warning.update(data.get("event_warning", {}))
         audio_engine.ad_warnings.update(data.get("ad_warnings", {}))
         audio_engine.vst_settings.update(data.get("vst", {}))
+        audio_engine.vst_settings.update(bridge32=True, bridge64=True)
         audio_engine.end_warning.update(data.get("end_warning", {}))
         audio_engine.tone_detector_settings.update(data.get("tone_detector", {}))
         audio_engine.tone_generator_settings.update(data.get("tone_generator", {}))
@@ -1727,7 +1991,9 @@ class ConfigManager:
         ta = data.get("time_announcement", {})
         audio_engine.toks_settings.update(ta.get("toks", {}))
         audio_engine.time_fades.update(ta.get("fades", {}))
+        audio_engine.time_fades.update({"enabled": True, "in": 0.0, "out": 0.0})
         audio_engine.time_announcement_folder = ta.get("folder", "")
+        audio_engine.time_announcement_format = 12 if ta.get("format") == 12 else 24
         audio_engine.manual_time_folder = ta.get("manual_folder", audio_engine.time_announcement_folder)
         audio_engine.automatic_time_minutes = ta.get("minutes", [0])
         audio_engine.automatic_time_exclusions = ta.get("exclusions", [])
@@ -1745,6 +2011,26 @@ class ConfigManager:
 # -------------------------------------------------------------
 # 11. PLANIFICADOR DE EVENTOS
 # -------------------------------------------------------------
+class EventSelectionList(QListWidget):
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.SelectAll):
+            for i in range(self.count()):
+                item = self.item(i)
+                item.setCheckState(Qt.Checked)
+            accessibility.speak_player(f"{self.count()} eventos seleccionados", interrupt=True)
+            event.accept()
+            return
+        if event.key() == Qt.Key_Space:
+            item = self.currentItem()
+            if item is not None:
+                marked = item.checkState() != Qt.Checked
+                item.setCheckState(Qt.Checked if marked else Qt.Unchecked)
+                accessibility.speak_player(item.text() + (", seleccionado" if marked else ", deseleccionado"), interrupt=True)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class RadioScheduler(QDialog):
     def __init__(self, audio_engine: MultiDeckAudioEngine, parent=None):
         super().__init__(parent)
@@ -1755,13 +2041,13 @@ class RadioScheduler(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("Eventos programados:"))
 
-        self.list_events = QListWidget()
+        self.list_events = EventSelectionList()
         self.list_events.setSelectionMode(QListWidget.ExtendedSelection)
         self.list_events.setAccessibleName("Eventos programados")
         self._clipboard_shortcuts = []
         for key, mode in (("Ctrl+C", "copy"), ("Ctrl+X", "cut"), ("Ctrl+V", "paste")):
             shortcut = QShortcut(QKeySequence(key), self.list_events)
-            shortcut.setContext(Qt.WidgetShortcut)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(lambda m=mode: self._event_clipboard(m))
             self._clipboard_shortcuts.append(shortcut)
         self.category_filter = QComboBox()
@@ -1793,12 +2079,7 @@ class RadioScheduler(QDialog):
         btn_layout.addWidget(run)
         btn_layout.addWidget(self.btn_remove)
         layout.addLayout(btn_layout)
-        clipboard_layout = QHBoxLayout()
-        for label, mode in (("Copiar eventos", "copy"), ("Cortar eventos", "cut"), ("Pegar eventos", "paste")):
-            button = QPushButton(label)
-            button.clicked.connect(lambda checked=False, m=mode: self._event_clipboard(m))
-            clipboard_layout.addWidget(button)
-        layout.addLayout(clipboard_layout)
+        layout.addWidget(EventClipboardVisualButtons(self._event_clipboard, self))
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close, Qt.Horizontal, self)
         buttons.rejected.connect(self.accept)
@@ -1817,7 +2098,9 @@ class RadioScheduler(QDialog):
                 events.append(clone)
             count = len(payload)
         else:
-            rows = sorted({self.list_events.row(item) for item in self.list_events.selectedItems()})
+            rows = [i for i in range(self.list_events.count()) if self.list_events.item(i).checkState() == Qt.Checked]
+            if not rows:
+                rows = sorted({self.list_events.row(item) for item in self.list_events.selectedItems()})
             indices = [self.visible_indices[row] for row in rows]
             if not indices and self.list_events.currentRow() >= 0:
                 indices = [self.visible_indices[self.list_events.currentRow()]]
@@ -1827,7 +2110,7 @@ class RadioScheduler(QDialog):
             self.audio_engine._event_clipboard = json.loads(json.dumps([events[i] for i in indices]))
             count = len(indices)
             if mode == "cut":
-                for i in reversed(indices):
+                for i in sorted(indices, reverse=True):
                     events.pop(i)
         if mode != "copy":
             ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
@@ -1856,7 +2139,10 @@ class RadioScheduler(QDialog):
                 continue
             self.visible_indices.append(i)
             display_str = ev["name"]
-            self.list_events.addItem(display_str)
+            item = QListWidgetItem(display_str)
+            item.setData(Qt.UserRole, ev.setdefault("id", uuid.uuid4().hex))
+            item.setCheckState(Qt.Unchecked)
+            self.list_events.addItem(item)
 
     def _save_categories(self):
         ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
@@ -1913,8 +2199,12 @@ class RadioScheduler(QDialog):
         self._save_categories()
 
     def _selected_index(self):
-        row = self.list_events.currentRow()
-        return self.visible_indices[row] if 0 <= row < len(self.visible_indices) else -1
+        item = self.list_events.currentItem()
+        if item is None:
+            return -1
+        event_id = item.data(Qt.UserRole)
+        return next((i for i, ev in enumerate(self.audio_engine.scheduled_events)
+                     if event_id and ev.get("id") == event_id), -1)
 
     def _edit_event(self):
         idx = self._selected_index()
@@ -1923,17 +2213,25 @@ class RadioScheduler(QDialog):
 
     def _run_event(self):
         idx = self._selected_index()
-        if idx >= 0:
-            ev = self.audio_engine.scheduled_events[idx]
-            if ev.get("disabled", False):
-                QMessageBox.information(self, "Evento desactivado", "Active el evento antes de ejecutarlo.")
-                return
-            self.parent()._execute_immediate_event(dict(ev))
+        if idx < 0:
+            QMessageBox.warning(self, "Ejecutar evento", "Seleccione un evento válido.")
+            return
+        ev = dict(self.audio_engine.scheduled_events[idx])
+        # Manual execution is independent of the automatic scheduling switch.
+        ev["disabled"] = False
+        ev["immediate"] = True
+        ev.pop("_immediate_dispatch", None)
+        try:
+            self.parent()._execute_immediate_event(ev)
+        except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            QMessageBox.warning(self, "Error al ejecutar evento", str(exc))
 
     def _add_event_dialog(self, index=None):
         if isinstance(index, bool):
             index = None
         old = self.audio_engine.scheduled_events[index] if index is not None else {}
+        event_id = old.setdefault("id", uuid.uuid4().hex) if index is not None else uuid.uuid4().hex
         diag = QDialog(self)
         diag.setWindowTitle("Editar evento" if old else "Nuevo Evento Programado")
         outer = QVBoxLayout(diag)
@@ -1952,9 +2250,10 @@ class RadioScheduler(QDialog):
         scroll.setWidget(page)
         settings_layout.addWidget(scroll)
 
-        selected_times = sorted(set(old.get("times", [old.get("time", QTime.currentTime().toString("HH:mm"))])))
-        selected_times = sorted({v + ":00" if len(v) == 5 else v for v in selected_times})
-        selected_days = list(old.get("days", range(7)))
+        selected_times = sorted(set(old.get("times", [old["time"]] if old.get("time") else [])))
+        selected_times = sorted({t.toString("HH:mm:ss") for v in selected_times for t in [QTime.fromString(v, "HH:mm" if len(v) == 5 else "HH:mm:ss")] if t.isValid()})
+        selected_days = list(old.get("days", range(7) if index is not None else []))
+        selected_dates = sorted(set(old.get("emission_dates", [])))
         txt_name = QLineEdit(old.get("name", "Nuevo Evento"))
         category = QComboBox()
         category.setEditable(True)
@@ -1985,7 +2284,7 @@ class RadioScheduler(QDialog):
             if action == "Insertar pista aleatoria":
                 f = QFileDialog.getExistingDirectory(diag, "Carpeta musical")
             else:
-                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Audio, rotaciones y listas (*.mp3 *.wav *.ogg *.flac *.rot *.m3u)")
+                f, _ = QFileDialog.getOpenFileName(diag, "Archivo para evento", "", "Audio, rotaciones y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u)")
             if f:
                 txt_file.setText(f)
         btn_browse.clicked.connect(_browse)
@@ -1996,13 +2295,19 @@ class RadioScheduler(QDialog):
 
         day_names = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
         day_button = QPushButton()
+        date_button = QPushButton()
         time_button = QPushButton()
-        def refresh_schedule_buttons():
-            day_summary = "Todos los días" if len(selected_days) == 7 else ", ".join(day_names[i] for i in selected_days)
-            hour_count = len({v[:2] for v in selected_times})
-            time_summary = ", ".join(selected_times) if len(selected_times) <= 3 else f"{hour_count} horas seleccionadas ({len(selected_times)} horarios)"
+        def refresh_schedule_buttons(times=None):
+            times = selected_times if times is None else times
+            day_summary = "Todos los días" if len(selected_days) == 7 else (", ".join(day_names[i] for i in selected_days) or "Ninguno")
+            hour_count = len({v[:2] for v in times})
+            suffixes = ", ".join(sorted({v[3:] for v in times}))
+            time_summary = (", ".join(times) or "Ninguna") if len(times) <= 3 else f"{hour_count} horas seleccionadas ({len(times)} horarios), minutos y segundos: {suffixes}"
             day_button.setText("Seleccionar días... (" + day_summary + ")")
+            day_button.setEnabled(not selected_dates)
+            date_button.setText("Fechas de emisión... (" + (str(len(selected_dates)) + " fechas; días de semana ignorados" if selected_dates else "Sin fechas específicas") + ")")
             time_button.setText("Seleccionar horas... (" + time_summary + ")")
+            time_button.setAccessibleName(time_button.text())
         def edit_days():
             child = QDialog(diag)
             child.setWindowTitle("Seleccionar días de la semana")
@@ -2028,6 +2333,54 @@ class RadioScheduler(QDialog):
             layout.addWidget(buttons)
             if child.exec() == QDialog.Accepted:
                 selected_days[:] = [i for i,c in enumerate(checks) if c.isChecked()]
+                refresh_schedule_buttons()
+        def edit_dates():
+            child = QDialog(settings_dialog)
+            child.setWindowTitle("Fechas de emisión")
+            layout = QVBoxLayout(child)
+            layout.addWidget(QLabel("Las fechas completas sustituyen a los días de la semana."))
+            dates = QListWidget()
+            dates.setAccessibleName("Fechas de emisión seleccionadas")
+            layout.addWidget(dates)
+            field = QDateEdit(QDate.currentDate())
+            field.setDisplayFormat("dd/MM/yyyy")
+            field.setAccessibleName("Fecha de emisión, día, mes y año")
+            layout.addWidget(field)
+            chosen = set(selected_dates)
+            def refresh_dates():
+                dates.clear()
+                for value in sorted(chosen):
+                    item = QListWidgetItem(QDate.fromString(value, "yyyy-MM-dd").toString("dd/MM/yyyy"))
+                    item.setData(Qt.UserRole, value)
+                    dates.addItem(item)
+            def change_date(edit=False):
+                item = dates.currentItem()
+                if edit and item is None:
+                    return
+                if edit:
+                    chosen.discard(item.data(Qt.UserRole))
+                chosen.add(field.date().toString("yyyy-MM-dd"))
+                refresh_dates()
+            def remove_date():
+                item = dates.currentItem()
+                if item:
+                    chosen.discard(item.data(Qt.UserRole))
+                    refresh_dates()
+            def select_date(item):
+                if item:
+                    field.setDate(QDate.fromString(item.data(Qt.UserRole), "yyyy-MM-dd"))
+            dates.currentItemChanged.connect(lambda current, previous: select_date(current))
+            for label, callback in (("Añadir fecha", lambda: change_date()), ("Guardar modificación de fecha", lambda: change_date(True)), ("Eliminar fecha", remove_date)):
+                button = QPushButton(label)
+                button.clicked.connect(callback)
+                layout.addWidget(button)
+            refresh_dates()
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            buttons.accepted.connect(child.accept)
+            buttons.rejected.connect(child.reject)
+            layout.addWidget(buttons)
+            if child.exec() == QDialog.Accepted:
+                selected_dates[:] = sorted(chosen)
                 refresh_schedule_buttons()
         def edit_times():
             child = QDialog(settings_dialog)
@@ -2056,32 +2409,31 @@ class RadioScheduler(QDialog):
                     return tuple(f"{m:02d}:{int(sec):02d}" for m in sorted(set(map(int, values))))
                 return None
             def update_summary():
-                summary.setText(f"{len({v[:2] for v in chosen})} horas seleccionadas, {len(chosen)} horarios")
+                summary.setText(f"{len({v[:2] for v in chosen})} horas seleccionadas, {len(chosen)} horarios: " + (", ".join(sorted(chosen)) or "Ninguno"))
             def refresh(*args):
                 value = suffix()
                 for h, check in enumerate(checks):
                     check.blockSignals(True)
-                    check.setEnabled(value is not None)
-                    label = f"{h:02d}" + (" — " + ", ".join(value) if value else "")
+                    actual = sorted(v[3:] for v in chosen if v.startswith(f"{h:02d}:"))
+                    check.setEnabled(bool(actual) or value is not None)
+                    label = f"{h:02d}" + (" — " + ", ".join(actual) if actual else "")
                     check.setText(label)
                     check.setAccessibleName(label)
-                    check.setChecked(value is not None and all(f"{h:02d}:{v}" in chosen for v in value))
+                    check.setChecked(bool(actual))
                     check.blockSignals(False)
                 update_summary()
+                refresh_schedule_buttons(sorted(chosen))
             for h in range(24):
                 check = QCheckBox()
                 checks.append(check)
                 rows.addWidget(check)
                 def change(checked, hour=h):
                     value = suffix()
-                    if value is None:
-                        return
-                    keys = {f"{hour:02d}:{v}" for v in value}
-                    if checked:
-                        chosen.update(keys)
-                    else:
-                        chosen.difference_update(keys)
-                    summary.setText(", ".join(sorted(chosen)) or "Ningún horario seleccionado")
+                    if checked and value is not None:
+                        chosen.update(f"{hour:02d}:{v}" for v in value)
+                    elif not checked:
+                        chosen.difference_update({v for v in chosen if v.startswith(f"{hour:02d}:")})
+                    refresh()
                 check.toggled.connect(change)
             scroll.setWidget(page)
             layout.addWidget(scroll)
@@ -2096,15 +2448,11 @@ class RadioScheduler(QDialog):
                 if value is None:
                     QMessageBox.warning(child, "Horas", "Introduzca minutos y segundos válidos.")
                     return
-                chosen.clear()
-                chosen.update(f"{h:02d}:{v}" for h in range(24) for v in value)
+                existing_hours = {v[:2] for v in chosen}
+                chosen.update(f"{h:02d}:{v}" for h in range(24) if f"{h:02d}" not in existing_hours for v in value)
                 refresh()
                 accessibility.speak_player("24 horas marcadas", interrupt=True)
             def deselect_all_hours(checked=False):
-                value = suffix()
-                if value is None:
-                    QMessageBox.warning(child, "Horas", "Introduzca minutos y segundos válidos.")
-                    return
                 chosen.clear()
                 refresh()
                 accessibility.speak_player("Todas las horas desmarcadas", interrupt=True)
@@ -2114,8 +2462,15 @@ class RadioScheduler(QDialog):
             deselect_all.clicked.connect(deselect_all_hours)
             layout.insertWidget(1, select_all)
             layout.insertWidget(2, deselect_all)
-            minute.textChanged.connect(refresh)
-            second.textChanged.connect(refresh)
+            def update_selected_minutes(*args):
+                value = suffix()
+                if value is not None:
+                    hours = {v[:2] for v in chosen}
+                    chosen.clear()
+                    chosen.update(f"{h}:{v}" for h in hours for v in value)
+                refresh()
+            minute.textChanged.connect(update_selected_minutes)
+            second.textChanged.connect(update_selected_minutes)
             refresh()
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             def accept_hours():
@@ -2128,7 +2483,8 @@ class RadioScheduler(QDialog):
             layout.addWidget(buttons)
             if child.exec() == QDialog.Accepted:
                 selected_times[:] = sorted(chosen)
-                refresh_schedule_buttons()
+            refresh_schedule_buttons()
+        date_button.clicked.connect(edit_dates)
         day_button.clicked.connect(edit_days)
         time_button.clicked.connect(edit_times)
         refresh_schedule_buttons()
@@ -2138,17 +2494,13 @@ class RadioScheduler(QDialog):
         main_form.addRow(enabled)
         immediate = QCheckBox("Ejecutar evento inmediatamente")
         immediate.setChecked(old.get("immediate", False))
-        main_form.addRow(immediate)
+        d_layout.addRow(immediate)
         main_form.addRow("Categoría:", category)
         settings_button = QPushButton("Configuración del evento...")
         main_form.addRow(settings_button)
+        d_layout.addRow(date_button)
         d_layout.addRow(day_button)
         d_layout.addRow(time_button)
-        immediate_settings = QCheckBox("Ejecutar evento inmediatamente")
-        immediate_settings.setChecked(immediate.isChecked())
-        immediate.toggled.connect(immediate_settings.setChecked)
-        immediate_settings.toggled.connect(immediate.setChecked)
-        d_layout.addRow(immediate_settings)
         def option_screen(parent, parent_form, title):
             child = QDialog(parent)
             child.setWindowTitle(title)
@@ -2192,6 +2544,13 @@ class RadioScheduler(QDialog):
         relay_url = QLineEdit(txt_file.text())
         relay_url.setAccessibleName("URL de retransmisión")
         relay_form.addRow("URL de retransmisión:", relay_url)
+        latency = QComboBox()
+        for label, ms in (("Baja latencia (300 ms)", 300), ("Equilibrada (600 ms)", 600), ("Alta estabilidad (2 segundos)", 2000)):
+            latency.addItem(label, ms)
+        latency_index = latency.findData(old.get("relay_latency_ms", 600))
+        latency.setCurrentIndex(latency_index if latency_index >= 0 else 1)
+        latency.setAccessibleName("Latencia de retransmisión")
+        relay_form.addRow("Latencia de retransmisión", latency)
         relay_url.textChanged.connect(lambda value: txt_file.setText(value) if combo_action.currentText() == "Iniciar retransmisión" else None)
         relay_done = QPushButton("Aceptar configuración de retransmisión")
         relay_done.clicked.connect(relay_dialog.accept)
@@ -2240,8 +2599,6 @@ class RadioScheduler(QDialog):
         wait_seconds = QSpinBox()
         wait_seconds.setRange(0, 59)
         wait_seconds.setValue(old.get("wait_seconds", 0))
-        bypass_lock = QCheckBox("Excluir del bloqueo al vencer la espera")
-        bypass_lock.setChecked(old.get("expiry_bypass_lock", True))
         expiry = QComboBox()
         expiry.addItems(["Descartar evento", "Reproducir inmediatamente"])
         expiry.setCurrentText(old.get("expiry_action", "Descartar evento"))
@@ -2252,7 +2609,6 @@ class RadioScheduler(QDialog):
                 wait_seconds.setValue(0)
             active = wait_minutes.value() > 0 or wait_seconds.value() > 0
             expiry.setEnabled(active)
-            bypass_lock.setEnabled(active and expiry.currentText() == "Reproducir inmediatamente")
         wait_minutes.valueChanged.connect(refresh_expiry)
         wait_seconds.valueChanged.connect(refresh_expiry)
         expiry.currentTextChanged.connect(refresh_expiry)
@@ -2261,7 +2617,6 @@ class RadioScheduler(QDialog):
         wait_form.addRow("Tiempo máximo de espera, segundos:", wait_seconds)
         wait_form.addRow(QLabel("0 minutos y 0 segundos: sin límite"))
         wait_form.addRow("Al superar el tiempo de espera:", expiry)
-        wait_form.addRow(bypass_lock)
         def refresh_kind(*args):
             overlay = kind.currentText() == "Superpuesto"
             overlay_volume.setEnabled(overlay)
@@ -2438,7 +2793,7 @@ class RadioScheduler(QDialog):
                         valid = rot_position.value() <= count
                     except (OSError, UnicodeError):
                         valid = False
-            if not selected_days or not selected_times:
+            if (not selected_days and not selected_dates) or not selected_times:
                 QMessageBox.warning(diag, "Días", "Seleccione al menos un día.")
                 return
             playable = action.startswith("Reproducir Archivo") or action in ("Reproducir podcast (RSS)", "Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")
@@ -2464,18 +2819,19 @@ class RadioScheduler(QDialog):
             n = txt_name.text().strip() or "Evento"
             act = combo_action.currentText()
             p = txt_file.text().strip()
-            event = {"time": t, "name": n, "action": act, "param": p}
+            event = {"id": event_id, "time": t, "name": n, "action": act, "param": p}
             event["category"] = category.currentText().strip()
             if event["category"] not in self.audio_engine.event_categories:
                 self.audio_engine.event_categories.append(event["category"])
-            event.update(days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
+            event.update(emission_dates=list(selected_dates), days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
                          kind=kind.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
-                         block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=bypass_lock.isChecked())
+                         block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=False)
             if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
                 event["rot_position"] = rot_position.value() if rot_mode.currentText() == "En orden" else 0
                 event["rot_mode"] = rot_mode.currentText()
             if act == "Iniciar retransmisión":
+                event["relay_latency_ms"] = latency.currentData()
                 event["silence_enabled"] = silence_enabled.isChecked()
                 event.update({key: field.value() for key, field in silence_fields.items()})
                 event["tone_action"] = tone_action.currentText()
@@ -2494,7 +2850,12 @@ class RadioScheduler(QDialog):
             if index is None:
                 self.audio_engine.scheduled_events.append(event)
             else:
-                self.audio_engine.scheduled_events[index] = event
+                target = next((i for i, ev in enumerate(self.audio_engine.scheduled_events)
+                               if ev.get("id") == event_id), -1)
+                if target < 0:
+                    QMessageBox.warning(self, "Editar evento", "El evento seleccionado ya no existe.")
+                    return
+                self.audio_engine.scheduled_events[target] = event
                 if event["disabled"]:
                     parent = self.parent()
                     for attr in ("_pending_scheduled_events", "_blocked_events", "_dtmf_events"):
@@ -2586,6 +2947,7 @@ class AudioSettingsDialog(QDialog):
             os.replace(path + ".tmp", path)
             QMessageBox.information(self, "Copia de seguridad", "Copia creada correctamente. Contiene contraseñas: guárdela en un lugar seguro.")
         except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             QMessageBox.warning(self, "Error de copia de seguridad", str(exc))
 
     def _restore_data_backup(self):
@@ -2602,6 +2964,7 @@ class AudioSettingsDialog(QDialog):
             QMessageBox.information(self, "Restauración preparada", "Cierre completamente el programa y vuelva a abrirlo para aplicar la copia.")
             self.reject()
         except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             QMessageBox.warning(self, "Error de restauración", str(exc))
 
     def _manage_time_exclusions(self, rules, toks=False):
@@ -2650,6 +3013,14 @@ class AudioSettingsDialog(QDialog):
                 scroll.setMinimumHeight(120)
                 form.addRow(label, scroll)
                 groups.append(checks)
+            minute_checks = {}
+            available = ([m for m, check in ((29, self.toks_half), (59, self.toks_hour)) if check.isChecked()] if toks else sorted(set(self.auto_minutes)))
+            for minute in available:
+                caption = (f"Toks de las {minute:02d}:55" if toks else f"Locución del minuto {minute:02d}")
+                check = QCheckBox(caption)
+                check.setChecked(minute in old.get("minutes", available))
+                form.addRow(check)
+                minute_checks[minute] = check
             mode = QComboBox()
             if toks:
                 mode.addItems(["Reproducir en superposición", "Desactivar toks horarios"])
@@ -2661,6 +3032,7 @@ class AudioSettingsDialog(QDialog):
             form.addRow(buttons)
             if editor.exec() == QDialog.Accepted:
                 rule = {"name": name.text().strip() or "Exclusión", "enabled": enabled.isChecked(), "days": [i for i,c in enumerate(groups[0]) if c.isChecked()], "hours": [i for i,c in enumerate(groups[1]) if c.isChecked()]}
+                rule["minutes"] = [m for m, check in minute_checks.items() if check.isChecked()] + [m for m in old.get("minutes", []) if m not in available]
                 if toks:
                     rule["mode"] = mode.currentText()
                 if index >= 0:
@@ -2700,6 +3072,7 @@ class AudioSettingsDialog(QDialog):
             try:
                 devices = list(sd.query_devices())
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 devices = []
         out_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in _selectable_audio_devices(devices) if dev["max_output_channels"] > 0]
         in_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in _selectable_audio_devices(devices) if dev["max_input_channels"] > 0]
@@ -2722,8 +3095,6 @@ class AudioSettingsDialog(QDialog):
             if dev_id == curr_m_id:
                 self.combo_monitor.setCurrentIndex(self.combo_monitor.count() - 1)
 
-        self.chk_emision_dsp = QCheckBox("Aplicar Procesador DSP a la Emisión (todos los reproductores)")
-        self.chk_emision_dsp.setChecked(getattr(audio_config, 'emision_use_dsp', True))
 
         for attr, label in (("master2_device_id", "Master 2"), ("monitor2_device_id", "Monitor 2")):
             combo = QComboBox()
@@ -2762,7 +3133,6 @@ class AudioSettingsDialog(QDialog):
                 self.mute_on_mic_checks[name] = mute
                 form.addRow(mute)
             l_out.addRow(group)
-        l_out.addRow(self.chk_emision_dsp)
         refresh_devices = QPushButton("Actualizar dispositivos de audio")
         refresh_devices.clicked.connect(self._refresh_audio_devices)
         l_out.addRow(refresh_devices)
@@ -2795,7 +3165,6 @@ class AudioSettingsDialog(QDialog):
         route_tabs.setAccessibleName("Apartados de enrutamiento")
         route_layout.addWidget(route_tabs)
         self.route_checks = {}
-        self.process_checks = {}
         self.effect_checks = {}
         for name, label in (("principal", "Master 1"), ("master2", "Master 2"), ("monitor", "Monitor 1"), ("monitor2", "Monitor 2")):
             group = QGroupBox(label)
@@ -2808,10 +3177,6 @@ class AudioSettingsDialog(QDialog):
                     check.setChecked(audio_config.output_routes[name][sid])
                     self.route_checks[name][sid] = check
                     form.addRow(check)
-            check = QCheckBox(f"Sonido procesado en {label} (desmarcado: plano)")
-            check.setChecked(audio_config.output_processed[name])
-            self.process_checks[name] = check
-            form.addRow(check)
             self.effect_checks[name] = {}
             for effect, title in (("delay", "Delay"), ("reverb", "Reverb"), ("vst", "VST")):
                 fx = QCheckBox(f"Incluir {title} en {label}")
@@ -2820,71 +3185,6 @@ class AudioSettingsDialog(QDialog):
                 form.addRow(fx)
             route_tabs.addTab(group, label)
         self.tabs.addTab(routing, "Enrutamiento de salidas")
-
-        # 2. DSP Master / EQ
-        tab_dsp = QWidget()
-        l_dsp = QFormLayout(tab_dsp)
-        dsp = self.engine.dsp if self.engine else CustomDSPProcessor()
-
-        self.chk_dsp_master_enabled = QCheckBox("Activar Procesador DSP Maestro")
-        self.chk_dsp_master_enabled.setChecked(dsp.enabled)
-
-        self.chk_eq_enabled = QCheckBox("Activar Ecualizador de 3 Bandas (Graves / Medios / Agudos)")
-        self.chk_eq_enabled.setChecked(dsp.eq_enabled)
-
-        self.spin_eq_low = QDoubleSpinBox()
-        self.spin_eq_low.setRange(-12.0, 12.0)
-        self.spin_eq_low.setSingleStep(0.5)
-        self.spin_eq_low.setSuffix(" dB")
-        self.spin_eq_low.setValue(dsp.eq_low_gain_db)
-
-        self.spin_eq_mid = QDoubleSpinBox()
-        self.spin_eq_mid.setRange(-12.0, 12.0)
-        self.spin_eq_mid.setSingleStep(0.5)
-        self.spin_eq_mid.setSuffix(" dB")
-        self.spin_eq_mid.setValue(dsp.eq_mid_gain_db)
-
-        self.spin_eq_high = QDoubleSpinBox()
-        self.spin_eq_high.setRange(-12.0, 12.0)
-        self.spin_eq_high.setSingleStep(0.5)
-        self.spin_eq_high.setSuffix(" dB")
-        self.spin_eq_high.setValue(dsp.eq_high_gain_db)
-
-        self.chk_comp_enabled = QCheckBox("Activar Compresor / Limitador Maestro")
-        self.chk_comp_enabled.setChecked(dsp.master_compressor_enabled)
-
-        self.spin_comp_ratio = QDoubleSpinBox()
-        self.spin_comp_ratio.setRange(1.0, 20.0)
-        self.spin_comp_ratio.setSingleStep(0.5)
-        self.spin_comp_ratio.setSuffix(":1")
-        self.spin_comp_ratio.setValue(dsp.master_comp_ratio)
-
-        self.chk_agc_enabled = QCheckBox("Activar Control Automático de Ganancia (AGC)")
-        self.chk_agc_enabled.setChecked(dsp.master_agc_enabled)
-
-        self.spin_agc_target = QDoubleSpinBox()
-        self.spin_agc_target.setRange(-24.0, -3.0)
-        self.spin_agc_target.setSingleStep(0.5)
-        self.spin_agc_target.setSuffix(" dBFS")
-        self.spin_agc_target.setValue(dsp.master_agc_target_db)
-
-        self.spin_out_gain = QDoubleSpinBox()
-        self.spin_out_gain.setRange(10.0, 200.0)
-        self.spin_out_gain.setSingleStep(5.0)
-        self.spin_out_gain.setSuffix(" %")
-        self.spin_out_gain.setValue(dsp.output_gain_pct)
-
-        l_dsp.addRow(self.chk_dsp_master_enabled)
-        l_dsp.addRow(self.chk_eq_enabled)
-        l_dsp.addRow("Graves (< 220 Hz):", self.spin_eq_low)
-        l_dsp.addRow("Medios (220 Hz - 3.8 kHz):", self.spin_eq_mid)
-        l_dsp.addRow("Agudos (> 3.8 kHz):", self.spin_eq_high)
-        l_dsp.addRow(self.chk_comp_enabled)
-        l_dsp.addRow("Ratio de Compresión:", self.spin_comp_ratio)
-        l_dsp.addRow(self.chk_agc_enabled)
-        l_dsp.addRow("Nivel objetivo AGC:", self.spin_agc_target)
-        l_dsp.addRow("Ganancia de salida Master:", self.spin_out_gain)
-        self.tabs.addTab(tab_dsp, "DSP Master / EQ")
 
         # 3. Micrófonos
         tab_mics = QWidget()
@@ -2911,7 +3211,7 @@ class AudioSettingsDialog(QDialog):
             slider_mic_vol.setRange(0, 150)
             slider_mic_vol.setValue(getattr(audio_config, f"mic{i}_volume", 100))
 
-            chk_mic_dsp = QCheckBox("Aplicar procesador DSP de canal (Gate, Delay, Reverb)")
+            chk_mic_dsp = QCheckBox("Aplicar procesador DSP de canal (Gate, Delay, Reverb, Chorus, Flanger)")
             chk_mic_dsp.setChecked(getattr(audio_config, f"mic{i}_use_dsp", True))
 
             h_fx = QHBoxLayout()
@@ -2927,10 +3227,19 @@ class AudioSettingsDialog(QDialog):
             h_fx.addWidget(btn_gate)
             h_fx.addWidget(btn_delay)
             h_fx.addWidget(btn_reverb)
+            chorus_button = QPushButton(f"Ajustar Chorus Mic {i}...")
+            chorus_button.clicked.connect(lambda checked=False, p=proc, idx=i: self._open_channel_chorus(idx, p))
+            h_fx.addWidget(chorus_button)
+            flanger_button = QPushButton(f"Ajustar Flanger Mic {i}...")
+            flanger_button.clicked.connect(lambda checked=False, p=proc, idx=i: self._open_channel_flanger(idx, p))
+            h_fx.addWidget(flanger_button)
 
             g_layout.addRow(QLabel("Entrada de Audio:"), combo_mic_dev)
             g_layout.addRow(QLabel("Ganancia (%):"), slider_mic_vol)
             g_layout.addRow(chk_mic_dsp)
+            send_encoder = QCheckBox(f"Enviar micrófono {i} a los encoders")
+            send_encoder.setChecked(getattr(audio_config, f"mic{i}_send_encoder", True))
+            g_layout.addRow(send_encoder)
             preamp = QSlider(Qt.Horizontal)
             preamp.setRange(-24, 24)
             preamp.setValue(getattr(audio_config, f"mic{i}_preamp_db"))
@@ -2939,7 +3248,7 @@ class AudioSettingsDialog(QDialog):
             g_layout.addRow("Efectos dedicados:", h_fx)
 
             mics_tabs.addTab(group_mic, f"Micrófono {i}")
-            self.mic_configs.append({"device": combo_mic_dev, "volume": slider_mic_vol, "use_dsp": chk_mic_dsp, "preamp": preamp})
+            self.mic_configs.append({"device": combo_mic_dev, "volume": slider_mic_vol, "use_dsp": chk_mic_dsp, "preamp": preamp, "send_encoder": send_encoder})
 
         l_mics_main.addWidget(container_mics)
         refresh_devices = QPushButton("Actualizar dispositivos de audio")
@@ -2973,7 +3282,7 @@ class AudioSettingsDialog(QDialog):
             slider_line_vol.setRange(0, 150)
             slider_line_vol.setValue(getattr(audio_config, f"line{i}_volume", 100))
 
-            chk_line_dsp = QCheckBox("Aplicar procesador DSP de canal (Gate, Delay, Reverb)")
+            chk_line_dsp = QCheckBox("Aplicar procesador DSP de canal (Gate, Delay, Reverb, Chorus, Flanger)")
             chk_line_dsp.setChecked(getattr(audio_config, f"line{i}_use_dsp", True))
 
             h_line_fx = QHBoxLayout()
@@ -2989,10 +3298,19 @@ class AudioSettingsDialog(QDialog):
             h_line_fx.addWidget(btn_l_gate)
             h_line_fx.addWidget(btn_l_delay)
             h_line_fx.addWidget(btn_l_reverb)
+            chorus_button = QPushButton(f"Ajustar Chorus Línea {i}...")
+            chorus_button.clicked.connect(lambda checked=False, p=line_proc, idx=i: self._open_channel_chorus(idx, p))
+            h_line_fx.addWidget(chorus_button)
+            flanger_button = QPushButton(f"Ajustar Flanger Línea {i}...")
+            flanger_button.clicked.connect(lambda checked=False, p=line_proc, idx=i: self._open_channel_flanger(idx, p))
+            h_line_fx.addWidget(flanger_button)
 
             g_layout.addRow(QLabel("Entrada de Audio:"), combo_line_dev)
             g_layout.addRow(QLabel("Ganancia (%):"), slider_line_vol)
             g_layout.addRow(chk_line_dsp)
+            send_encoder = QCheckBox(f"Enviar línea {i} a los encoders")
+            send_encoder.setChecked(getattr(audio_config, f"line{i}_send_encoder", True))
+            g_layout.addRow(send_encoder)
             preamp = QSlider(Qt.Horizontal)
             preamp.setRange(-24, 24)
             preamp.setValue(getattr(audio_config, f"line{i}_preamp_db"))
@@ -3004,13 +3322,32 @@ class AudioSettingsDialog(QDialog):
             tone_button.clicked.connect(lambda checked=False, idx=i: self.parent()._tone_detector_dialog(idx, self))
             g_layout.addRow(tone_button)
             lines_tabs.addTab(group_line, f"Línea {i}")
-            self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "preamp": preamp})
+            self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "preamp": preamp, "send_encoder": send_encoder})
 
         l_lines_main.addWidget(container_lines)
         refresh_devices = QPushButton("Actualizar dispositivos de audio")
         refresh_devices.clicked.connect(self._refresh_audio_devices)
         l_lines_main.addWidget(refresh_devices)
         self.tabs.addTab(tab_lines, "Líneas de Entrada")
+
+        tab_performance = QWidget()
+        performance_layout = QFormLayout(tab_performance)
+        self.combo_audio_buffer = QComboBox()
+        self.combo_audio_buffer.setAccessibleName("Búfer de reproducción local")
+        for ms in (100, 250, 500, 1000, 2000):
+            self.combo_audio_buffer.addItem(f"{ms} milisegundos", ms)
+        self.combo_audio_buffer.setCurrentIndex(max(0, self.combo_audio_buffer.findData(audio_config.audio_buffer_ms)))
+        self.combo_performance_profile = QComboBox()
+        for label, key in (("Bajo consumo", "low"), ("Equilibrado", "balanced"), ("Alto rendimiento", "high")):
+            self.combo_performance_profile.addItem(label, key)
+        self.combo_performance_profile.setCurrentIndex(self.combo_performance_profile.findData(audio_config.performance_profile))
+        self.combo_performance_profile.currentIndexChanged.connect(lambda _: self.combo_audio_buffer.setCurrentIndex(self.combo_audio_buffer.findData({"low": 1000, "balanced": 500, "high": 250}[self.combo_performance_profile.currentData()])))
+        performance_layout.addRow("Perfil de rendimiento:", self.combo_performance_profile)
+        performance_layout.addRow("Búfer de reproducción local:", self.combo_audio_buffer)
+        self.chk_audio_mmcss = QCheckBox("Activar prioridad multimedia en Windows")
+        self.chk_audio_mmcss.setChecked(audio_config.audio_mmcss_enabled)
+        performance_layout.addRow(self.chk_audio_mmcss)
+        self.tabs.addTab(tab_performance, "Rendimiento y estabilidad")
 
         # 5. Ducking
         tab_att = QWidget()
@@ -3105,6 +3442,10 @@ class AudioSettingsDialog(QDialog):
         l_rec.addRow(QLabel("Carpeta de Grabación:"), hb_dir)
         l_rec.addRow("Formato de Grabación:", self.combo_rec_format)
         l_rec.addRow("Calidad / Bitrate:", self.combo_rec_bitrate)
+        self.chk_rec_vst = QCheckBox("Procesar grabación mediante VST")
+        self.chk_rec_vst.setChecked(rec.use_vst if rec else True)
+        self.chk_rec_vst.setAccessibleName("Procesar grabación mediante VST")
+        l_rec.addRow(self.chk_rec_vst)
         l_rec.addRow(self.chk_split)
         l_rec.addRow(QLabel("Intervalo de archivo:"), self.spin_split_mins)
         self.tabs.addTab(tab_rec, "Grabador Local")
@@ -3134,6 +3475,12 @@ class AudioSettingsDialog(QDialog):
 
         l_time_ann.addRow(QLabel("Carpeta de Locuciones (hXXmYY.mp3):"), hb_time_dir)
         l_time_ann.addRow(self.chk_time_ann_enabled)
+        self.time_ann_format = QComboBox()
+        self.time_ann_format.addItem("24 horas", 24)
+        self.time_ann_format.addItem("12 horas", 12)
+        self.time_ann_format.setAccessibleName("Formato de locución horaria")
+        self.time_ann_format.setCurrentIndex(1 if getattr(parent.audio_engine if parent else None, "time_announcement_format", 24) == 12 else 0)
+        l_time_ann.addRow("Formato de locución horaria:", self.time_ann_format)
         self.manual_time_dir = QLineEdit(parent.audio_engine.manual_time_folder)
         self.manual_time_dir.setAccessibleName("Carpeta de locuciones manuales H")
         manual_browse = QPushButton("Examinar locuciones manuales")
@@ -3180,19 +3527,13 @@ class AudioSettingsDialog(QDialog):
         exclusions_button = QPushButton("Gestionar exclusiones de locuciones automáticas")
         exclusions_button.clicked.connect(lambda: self._manage_time_exclusions(self.auto_exclusions, False))
         l_time_ann.addRow(exclusions_button)
-        self.time_fade_enabled = QCheckBox("Activar fundidos de locución horaria")
-        self.time_fade_enabled.setChecked(parent.audio_engine.time_fades["enabled"])
-        l_time_ann.addRow(self.time_fade_enabled)
-        self.time_fade_fields = {}
-        for key, label in (("in", "Entrada de locución (segundos)"), ("out", "Salida de locución (segundos)"), ("overlap", "Solapamiento de locución (segundos)")):
-            field = QDoubleSpinBox()
-            field.setRange(0, 30)
-            field.setValue(parent.audio_engine.time_fades[key])
-            field.setAccessibleName(label)
-            field.setEnabled(self.time_fade_enabled.isChecked())
-            self.time_fade_enabled.toggled.connect(field.setEnabled)
-            self.time_fade_fields[key] = field
-            l_time_ann.addRow(label, field)
+        self.time_advance = QDoubleSpinBox()
+        self.time_advance.setRange(0, 30)
+        self.time_advance.setDecimals(2)
+        self.time_advance.setSingleStep(0.1)
+        self.time_advance.setValue(parent.audio_engine.time_fades.get("overlap", 0))
+        self.time_advance.setAccessibleName("Adelanto de la siguiente pista en segundos")
+        l_time_ann.addRow("Adelanto de la siguiente pista (segundos)", self.time_advance)
         toks = parent.audio_engine.toks_settings
         self.toks_half = QCheckBox("Emitir toks a los 29:55")
         self.toks_half.setChecked(toks["half"])
@@ -3202,7 +3543,7 @@ class AudioSettingsDialog(QDialog):
         self.toks_file.setAccessibleName("Archivo de toks horarios")
         toks_browse = QPushButton("Examinar archivo de toks")
         def browse_toks():
-            path, _ = QFileDialog.getOpenFileName(self, "Archivo de toks horarios", "", "Audio (*.mp3 *.wav)")
+            path, _ = QFileDialog.getOpenFileName(self, "Archivo de toks horarios", "", "Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus)")
             if path:
                 self.toks_file.setText(path)
         toks_browse.clicked.connect(browse_toks)
@@ -3215,6 +3556,9 @@ class AudioSettingsDialog(QDialog):
         self.toks_volume.setAccessibleName("Volumen de toks en porcentaje")
         l_time_ann.addRow(self.toks_half)
         l_time_ann.addRow(self.toks_hour)
+        self.toks_fade_stop = QCheckBox("Desvanecer y detener la reproducción en 5 segundos antes de los toks")
+        self.toks_fade_stop.setChecked(bool(toks.get("fade_stop", False)))
+        l_time_ann.addRow(self.toks_fade_stop)
         l_time_ann.addRow("Archivo de toks horarios:", toks_row)
         l_time_ann.addRow("Volumen de toks (%):", self.toks_volume)
         self.toks_exclusions = json.loads(json.dumps(toks.get("exclusions", [])))
@@ -3302,26 +3646,31 @@ class AudioSettingsDialog(QDialog):
             fields["enabled"] = enabled
             form.addRow(enabled)
             if title == "AutoIntros":
-                for key, label in (("music", "Carpeta musical"), ("folder", "Carpeta de AutoIntros")):
-                    edit = QLineEdit(settings[key])
-                    edit.setAccessibleName(label)
-                    browse = QPushButton("Examinar " + label)
-                    def choose(checked=False, field=edit):
-                        folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta", field.text())
-                        if folder:
-                            field.setText(folder)
-                    browse.clicked.connect(choose)
-                    form.addRow(label, edit)
-                    form.addRow(browse)
-                    fields[key] = edit
+                self.intro_rules = [dict(rule) for rule in settings.get("rules", [])]
+                if "rules" not in settings and settings.get("music") and settings.get("folder"):
+                    self.intro_rules.append(dict(settings, name="AutoIntro existente", enabled=True, recursive=True))
+                manage = QPushButton("Gestionar AutoIntros...")
+                manage.clicked.connect(self._intro_rules_dialog)
+                form.addRow(manage)
+                specs = ()
             for key, label, low, high in specs:
                 spin = QDoubleSpinBox() if key in ("in", "out", "overlap", "delay") else QSpinBox()
                 spin.setRange(low, high)
+                if key in ("in", "out", "overlap"):
+                    spin.setDecimals(2)
+                    spin.setSingleStep(0.1)
                 spin.setValue(settings[key])
                 spin.setAccessibleName(label)
                 fields[key] = spin
                 form.addRow(label, spin)
             if title == "Fundidos":
+                curve = QComboBox()
+                curve.setAccessibleName("Tipo de curva de fundido")
+                for label, value in (("Lineal", "linear"), ("Potencia constante", "power"), ("Logarítmica", "log"), ("Curva S", "smooth"), ("Caída rápida", "fast")):
+                    curve.addItem(label, value)
+                curve.setCurrentIndex(max(0, curve.findData(settings.get("curve", "linear"))))
+                fields["curve"] = curve
+                form.addRow("Tipo de curva de fundido", curve)
                 trim = QCheckBox("Omitir silencios al principio y al final de las pistas")
                 trim.setChecked(settings.get("trim_silence", True))
                 fields["trim_silence"] = trim
@@ -3341,7 +3690,6 @@ class AudioSettingsDialog(QDialog):
             self.tabs.addTab(tab, title)
 
         self._section_tab(tab_outputs, l_out, [(0, "Master 1"), (1, "Master 2"), (2, "Monitor 1"), (3, "Monitor 2"), (4, "Procesamiento DSP")])
-        self._section_tab(tab_dsp, l_dsp, [(0, "Ecualización"), (5, "Compresión y AGC")])
         self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "División de archivos")])
         system_tab = QWidget()
         system_form = QFormLayout(system_tab)
@@ -3367,13 +3715,7 @@ class AudioSettingsDialog(QDialog):
         self.system_development.setChecked(self.engine.system_settings.get("development_updates", False))
         self.system_development.setAccessibleDescription("Recibir versiones experimentales que pueden contener errores")
         system_form.addRow(self.system_development)
-        self.system_update_interval = QComboBox()
-        for minutes in (5, 10, 15, 20, 25, 30, 60, 0):
-            self.system_update_interval.addItem("Nunca" if not minutes else "Cada hora" if minutes == 60 else f"Cada {minutes} minutos", minutes)
-        self.system_update_interval.setAccessibleName("Intervalo de búsqueda de actualizaciones")
-        index = self.system_update_interval.findData(self.engine.system_settings.get("update_interval", 5))
-        self.system_update_interval.setCurrentIndex(max(0, index))
-        system_form.addRow("Intervalo de búsqueda de actualizaciones:", self.system_update_interval)
+        system_form.addRow(QLabel("Búsqueda automática de actualizaciones cada 24 horas."))
         backup_button = QPushButton("Crear copia de seguridad...")
         restore_button = QPushButton("Restaurar copia de seguridad...")
         backup_button.clicked.connect(self._create_data_backup)
@@ -3422,6 +3764,7 @@ class AudioSettingsDialog(QDialog):
         try:
             devices = list(sd.query_devices())
         except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             QMessageBox.warning(self, "Dispositivos de audio", str(exc))
             return
         outputs = [self.combo_principal, self.combo_monitor, self.combo_master2_device_id, self.combo_monitor2_device_id, self.preview_device]
@@ -3465,11 +3808,23 @@ class AudioSettingsDialog(QDialog):
         layout.addWidget(self.vst_list)
         def refresh():
             row = self.vst_list.currentRow()
-            self.vst_list.clear()
-            for p in self.vst_entries:
-                self.vst_list.addItem(f"{os.path.basename(p['path'])}, {p['bits']} bits, {'activación solicitada' if p.get('enabled') else 'desactivado'}, experimental")
-            if self.vst_entries:
-                self.vst_list.setCurrentRow(max(0, min(row, len(self.vst_entries)-1)))
+            blocked = self.vst_list.blockSignals(True)
+            try:
+                self.vst_list.clear()
+                for p in self.vst_entries:
+                    item = QListWidgetItem(f"{os.path.basename(p['path'])}, {p['bits']} bits")
+                    item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                    item.setCheckState(Qt.Checked if p.get("enabled", False) else Qt.Unchecked)
+                    self.vst_list.addItem(item)
+                if self.vst_entries:
+                    self.vst_list.setCurrentRow(max(0, min(row, len(self.vst_entries)-1)))
+            finally:
+                self.vst_list.blockSignals(blocked)
+        def plugin_checked(item):
+            i = self.vst_list.row(item)
+            if 0 <= i < len(self.vst_entries):
+                self.vst_entries[i]["enabled"] = item.checkState() == Qt.Checked
+        self.vst_list.itemChanged.connect(plugin_checked)
         def add():
             path, _ = QFileDialog.getOpenFileName(self, "Seleccionar plugin VST", "", "Plugins (*.dll *.vst3)")
             if not path:
@@ -3492,6 +3847,7 @@ class AudioSettingsDialog(QDialog):
                     self.vst_entries.append({"path": path, "bits": bits, "enabled": False})
                 refresh()
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(self, "Plugin VST", str(exc))
         def change(action):
             i = self.vst_list.currentRow()
@@ -3499,8 +3855,6 @@ class AudioSettingsDialog(QDialog):
                 return
             if action == "remove":
                 self.vst_entries.pop(i)
-            elif action == "toggle":
-                self.vst_entries[i]["enabled"] = not self.vst_entries[i].get("enabled", False)
             else:
                 j = i + action
                 if 0 <= j < len(self.vst_entries):
@@ -3509,7 +3863,7 @@ class AudioSettingsDialog(QDialog):
                     self.vst_list.setCurrentRow(j)
                     return
             refresh()
-        for title, callback in (("Añadir plugin", add), ("Eliminar plugin", lambda: change("remove")), ("Cambiar activación solicitada", lambda: change("toggle")), ("Subir plugin", lambda: change(-1)), ("Bajar plugin", lambda: change(1))):
+        for title, callback in (("Añadir plugin", add), ("Eliminar plugin", lambda: change("remove")), ("Subir plugin", lambda: change(-1)), ("Bajar plugin", lambda: change(1))):
             button = QPushButton(title)
             button.clicked.connect(callback)
             layout.addWidget(button)
@@ -3531,8 +3885,8 @@ class AudioSettingsDialog(QDialog):
         status_button = QPushButton("Consultar estado real de VST")
         def vst_status():
             bus = self.engine.master_bus
-            chains = [("Emisión", bus.vst_chain), *bus.vst_outputs.items()]
-            QMessageBox.information(self, "Estado VST", "\n".join(label + ": " + ("Activo" if bus.vst_enabled and chain.has_active() else "Sin procesamiento VST") for label, chain in chains))
+            chains = [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), *bus.vst_outputs.items()]
+            QMessageBox.information(self, "Estado VST", "\n".join(label + ": " + ("Activo" if bus.vst_enabled and chain.has_active() and (label != "Grabación" or self.engine.recorder.use_vst) else "Sin procesamiento VST") for label, chain in chains))
         status_button.clicked.connect(vst_status)
         form.addRow(status_button)
         self.vst32 = QCheckBox("Solicitar compatibilidad de 32 bits")
@@ -3545,7 +3899,209 @@ class AudioSettingsDialog(QDialog):
         status.setWordWrap(True)
         form.addRow(status)
         tabs.addTab(bridge, "Puente VST")
+        monitor = QWidget()
+        levels = QFormLayout(monitor)
+        bus = self.engine.master_bus
+        chains = [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), *bus.vst_outputs.items()]
+        source = QComboBox()
+        source.setAccessibleName("Cadena VST a monitorizar")
+        source.addItems([str(label) for label, chain in chains])
+        levels.addRow("Cadena VST", source)
+        self.vst_peak_options = {str(label): dict(self.engine.vst_settings.get("peak_options", {}).get(str(label), {})) for label, chain in chains}
+        warning = QCheckBox("Avisar de picos mediante NVDA")
+        protection = QCheckBox("Protección automática a -1 dBFS")
+        threshold = QSpinBox()
+        threshold.setRange(-12, 0)
+        threshold.setSuffix(" dBFS")
+        threshold.setAccessibleName("Umbral de aviso")
+        levels.addRow(warning)
+        levels.addRow("Umbral de aviso", threshold)
+        levels.addRow(protection)
+        def load_peak_options():
+            opts = self.vst_peak_options[str(chains[source.currentIndex()][0])]
+            for widget in (warning, protection, threshold):
+                widget.blockSignals(True)
+            warning.setChecked(opts.get("warn", False))
+            protection.setChecked(opts.get("protect", False))
+            threshold.setValue(int(opts.get("threshold", -1)))
+            for widget in (warning, protection, threshold):
+                widget.blockSignals(False)
+        def store_peak_options():
+            self.vst_peak_options[str(chains[source.currentIndex()][0])] = {"warn": warning.isChecked(), "protect": protection.isChecked(), "threshold": threshold.value()}
+        source.currentIndexChanged.connect(load_peak_options)
+        warning.toggled.connect(store_peak_options)
+        protection.toggled.connect(store_peak_options)
+        threshold.valueChanged.connect(store_peak_options)
+        load_peak_options()
+        readings = []
+        for label in ("Pico de entrada", "Pico de salida", "Pico máximo de salida", "Bloques saturados"):
+            field = QLineEdit()
+            field.setReadOnly(True)
+            field.setAccessibleName(label)
+            levels.addRow(label, field)
+            readings.append(field)
+        def db(value):
+            return f"{20 * np.log10(value):.1f} dBFS" if value > 0 else "Silencio"
+        meters = []
+        for label in ("Medidor visual de entrada", "Medidor visual de salida"):
+            meter = QProgressBar()
+            meter.setRange(-60, 0)
+            meter.setValue(-60)
+            meter.setTextVisible(False)
+            meter.setAccessibleName(label)
+            meter.setFocusPolicy(Qt.NoFocus)
+            levels.addRow(label, meter)
+            meters.append(meter)
+        def update_levels():
+            chain = chains[source.currentIndex()][1]
+            a, b, maximum, clips = chain.peak_levels
+            active = bus.vst_enabled and chain.has_active() and time.monotonic() - chain.peak_time < 1.0
+            values = [db(a), db(b), db(maximum), str(clips)] if active else ["Sin señal activa", "Sin señal activa", db(maximum), str(clips)]
+            for meter, peak in zip(meters, (a, b)):
+                value = max(-60, min(0, int(20 * np.log10(peak)))) if active and np.isfinite(peak) and peak > 0 else -60
+                meter.setValue(value)
+            for field, value in zip(readings, values):
+                if field.text() != value:
+                    field.setText(value)
+        reset = QPushButton("Restablecer picos")
+        reset.clicked.connect(lambda: chains[source.currentIndex()][1].reset_peaks())
+        levels.addRow(reset)
+        consult = QPushButton("Consultar niveles con NVDA")
+        def speak_levels():
+            update_levels()
+            accessibility.speak_player(", ".join(field.accessibleName() + ": " + field.text() for field in readings), interrupt=True)
+        consult.clicked.connect(speak_levels)
+        levels.addRow(consult)
+        timer = QTimer(monitor)
+        timer.timeout.connect(update_levels)
+        timer.start(250)
+        tabs.addTab(monitor, "Monitor de picos")
+        encoder_monitor = QWidget()
+        encoder_form = QFormLayout(encoder_monitor)
+        encoder_source = QComboBox()
+        encoder_source.setAccessibleName("Encoder a monitorizar")
+        monitored_encoders = list(encoder_manager.encoders)
+        encoder_source.addItems([enc.name for enc in monitored_encoders])
+        encoder_form.addRow("Encoder", encoder_source)
+        encoder_fields = []
+        for label in ("Ruta de audio", "Pico PCM antes de codificar", "Pico del audio transmitido decodificado", "Pico máximo transmitido", "Bloques decodificados saturados"):
+            field = QLineEdit()
+            field.setReadOnly(True)
+            field.setAccessibleName(label)
+            encoder_form.addRow(label, field)
+            encoder_fields.append(field)
+        def selected_encoder():
+            index = encoder_source.currentIndex()
+            return monitored_encoders[index] if 0 <= index < len(monitored_encoders) else None
+        def update_encoder_levels():
+            enc = selected_encoder()
+            if enc is None:
+                values = ["Sin encoder", "Sin señal", "Sin señal", "Silencio", "0"]
+            else:
+                _, peak, maximum, clips = enc.peak_levels
+                active = enc.is_connected and time.monotonic() - enc.peak_time < 1.0
+                _, decoded, decoded_max, decoded_clips = enc.decoded_peak_levels
+                decoded_active = enc.is_connected and time.monotonic() - enc.decoded_peak_time < 2.0
+                values = ["Procesada" if enc.processed else "Sin procesar", db(peak) if active else "Sin señal activa", db(decoded) if decoded_active else "Sin medición decodificada activa", db(decoded_max), str(decoded_clips)]
+            for field, value in zip(encoder_fields, values):
+                if field.text() != value:
+                    field.setText(value)
+        encoder_reset = QPushButton("Restablecer picos del encoder")
+        encoder_reset.clicked.connect(lambda: selected_encoder().reset_peaks() if selected_encoder() else None)
+        encoder_form.addRow(encoder_reset)
+        encoder_consult = QPushButton("Consultar niveles del encoder con NVDA")
+        def speak_encoder_levels():
+            update_encoder_levels()
+            accessibility.speak_player(", ".join(field.accessibleName() + ": " + field.text() for field in encoder_fields), interrupt=True)
+        encoder_consult.clicked.connect(speak_encoder_levels)
+        encoder_form.addRow(encoder_consult)
+        encoder_timer = QTimer(encoder_monitor)
+        encoder_timer.timeout.connect(update_encoder_levels)
+        encoder_timer.start(250)
+        tabs.addTab(encoder_monitor, "Picos de encoders")
+
         self.tabs.addTab(tabs, "Plugins VST")
+
+    def _intro_rules_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Gestor de AutoIntros")
+        layout = QVBoxLayout(dlg)
+        rules = [dict(rule) for rule in self.intro_rules]
+        listing = QListWidget()
+        listing.setAccessibleName("Perfiles de AutoIntros")
+        layout.addWidget(listing)
+        def refresh():
+            listing.clear()
+            for rule in rules:
+                listing.addItem(rule["name"] + " - " + rule["music"] + (" - Activo" if rule.get("enabled", True) else " - Inactivo"))
+        def edit(index=-1):
+            old = rules[index] if index >= 0 else {}
+            sub = QDialog(dlg)
+            sub.setWindowTitle("Configuración de AutoIntro")
+            form = QFormLayout(sub)
+            fields = {}
+            for key, label in (("name", "Nombre"), ("music", "Carpeta musical"), ("folder", "Carpeta de AutoIntros")):
+                field = QLineEdit(old.get(key, ""))
+                field.setAccessibleName(label)
+                fields[key] = field
+                form.addRow(label, field)
+                if key != "name":
+                    browse = QPushButton("Examinar " + label)
+                    def choose(checked=False, target=field):
+                        path = QFileDialog.getExistingDirectory(sub, "Seleccionar carpeta", target.text())
+                        if path:
+                            target.setText(path)
+                    browse.clicked.connect(choose)
+                    form.addRow(browse)
+            enabled = QCheckBox("Activar perfil")
+            enabled.setChecked(old.get("enabled", True))
+            form.addRow(enabled)
+            recursive = QCheckBox("Incluir subcarpetas")
+            recursive.setChecked(old.get("recursive", True))
+            form.addRow(recursive)
+            numbers = {}
+            for key, label, default, maximum in (("volume", "Volumen (%)", 80, 100), ("chance", "Probabilidad (%)", 100, 100), ("delay", "Retraso (segundos)", 0, 30)):
+                spin = QDoubleSpinBox() if key == "delay" else QSpinBox()
+                spin.setRange(0, maximum)
+                spin.setValue(old.get(key, default))
+                spin.setAccessibleName(label)
+                form.addRow(label, spin)
+                numbers[key] = spin
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            def accept():
+                if not fields["name"].text().strip() or not all(os.path.isdir(fields[k].text().strip()) for k in ("music", "folder")):
+                    QMessageBox.warning(sub, "AutoIntros", "Introduzca un nombre y dos carpetas válidas.")
+                    return
+                sub.accept()
+            buttons.accepted.connect(accept)
+            buttons.rejected.connect(sub.reject)
+            form.addRow(buttons)
+            if sub.exec() == QDialog.Accepted:
+                rule = {k: v.text().strip() for k, v in fields.items()}
+                rule.update({k: v.value() for k, v in numbers.items()})
+                rule.update(enabled=enabled.isChecked(), recursive=recursive.isChecked())
+                if index < 0:
+                    rules.append(rule)
+                else:
+                    rules[index] = rule
+                refresh()
+                listing.setCurrentRow(index if index >= 0 else len(rules)-1)
+        def remove():
+            index = listing.currentRow()
+            if index >= 0 and QMessageBox.question(dlg, "Eliminar AutoIntro", "¿Eliminar este perfil?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                rules.pop(index)
+                refresh()
+        for label, callback in (("Añadir", lambda: edit()), ("Editar", lambda: edit(listing.currentRow()) if listing.currentRow() >= 0 else None), ("Eliminar", remove)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        refresh()
+        if dlg.exec() == QDialog.Accepted:
+            self.intro_rules = rules
 
     def _folder_fades_dialog(self):
         dlg = QDialog(self)
@@ -3583,11 +4139,15 @@ class AudioSettingsDialog(QDialog):
             enabled = QCheckBox("Activar fundidos personalizados")
             enabled.setChecked(old.get("enabled",True))
             form.addRow(enabled)
+            exclude_silence = QCheckBox("Excluir detector de silencio")
+            exclude_silence.setChecked(old.get("exclude_silence", False))
+            form.addRow(exclude_silence)
             fields = {}
             for key,label in (("in","Fundido de entrada (segundos)"),("out","Fundido de salida (segundos)"),("overlap","Fundido cruzado (segundos)")):
                 spin = QDoubleSpinBox()
                 spin.setRange(0,30)
                 spin.setDecimals(2)
+                spin.setSingleStep(0.1)
                 spin.setValue(old.get(key,self.engine.fade_settings[key]))
                 spin.setAccessibleName(label)
                 form.addRow(label,spin)
@@ -3612,7 +4172,7 @@ class AudioSettingsDialog(QDialog):
             form.addRow(buttons)
             if sub.exec()!=QDialog.Accepted:
                 return
-            rule=dict(name=name.text().strip(),folder=os.path.abspath(folder.text().strip()),recursive=recursive.isChecked(),enabled=enabled.isChecked(),type=kind.currentText(),**{k:v.value() for k,v in fields.items()})
+            rule=dict(name=name.text().strip(),folder=os.path.abspath(folder.text().strip()),recursive=recursive.isChecked(),enabled=enabled.isChecked(),type=kind.currentText(),exclude_silence=exclude_silence.isChecked(),**{k:v.value() for k,v in fields.items()})
             if index<0:
                 rules.append(rule)
             else:
@@ -3736,6 +4296,60 @@ class AudioSettingsDialog(QDialog):
         if dsp_proc:
             MicDelayConfigDialog(ch_num, dsp_proc, self).exec()
 
+    def _open_channel_chorus(self, ch_num, dsp_proc):
+        if not dsp_proc:
+            return
+        effect = dsp_proc.stereo_chorus
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Chorus estéreo - Canal {ch_num}")
+        form = QFormLayout(dlg)
+        enabled = QCheckBox("Activar Chorus estéreo")
+        enabled.setChecked(effect.enabled)
+        form.addRow(enabled)
+        fields = {}
+        for key, label, low, high in (("rate", "Velocidad (Hz)", 0.1, 5), ("depth", "Profundidad (ms)", 0, 10), ("delay", "Retardo (ms)", 1, 40), ("mix", "Mezcla (%)", 0, 100), ("width", "Amplitud estéreo (%)", 0, 100)):
+            spin = QDoubleSpinBox()
+            spin.setRange(low, high)
+            spin.setValue(getattr(effect, key))
+            spin.setAccessibleName(label)
+            form.addRow(label, spin)
+            fields[key] = spin
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        if dlg.exec() == QDialog.Accepted:
+            for key, field in fields.items():
+                setattr(effect, key, field.value())
+            effect.enabled = enabled.isChecked()
+
+    def _open_channel_flanger(self, ch_num, dsp_proc):
+        if not dsp_proc:
+            return
+        effect = dsp_proc.stereo_flanger
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Flanger estéreo - Canal {ch_num}")
+        form = QFormLayout(dlg)
+        enabled = QCheckBox("Activar Flanger estéreo")
+        enabled.setChecked(effect.enabled)
+        form.addRow(enabled)
+        fields = {}
+        for key, label, low, high in (("rate", "Velocidad (Hz)", 0.05, 5), ("depth", "Profundidad (ms)", 0, 5), ("delay", "Retardo (ms)", 0.2, 10), ("mix", "Mezcla (%)", 0, 100), ("width", "Amplitud estéreo (%)", 0, 100)):
+            spin = QDoubleSpinBox()
+            spin.setRange(low, high)
+            spin.setValue(getattr(effect, key))
+            spin.setAccessibleName(label)
+            form.addRow(label, spin)
+            fields[key] = spin
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        if dlg.exec() == QDialog.Accepted:
+            for key, field in fields.items():
+                setattr(effect, key, field.value())
+            effect.enabled = enabled.isChecked()
+
     def _open_channel_reverb(self, ch_num, dsp_proc):
         if dsp_proc:
             MicReverbConfigDialog(ch_num, dsp_proc, self).exec()
@@ -3752,7 +4366,7 @@ class AudioSettingsDialog(QDialog):
             setattr(audio_config, name + "_enabled", getattr(self, "chk_output_" + name).isChecked())
         for name, checks in self.route_checks.items():
             audio_config.output_routes[name] = {sid: check.isChecked() for sid, check in checks.items()}
-            audio_config.output_processed[name] = self.process_checks[name].isChecked()
+            audio_config.output_processed[name] = True
             audio_config.output_effects[name] = {effect: check.isChecked() for effect, check in self.effect_checks[name].items()}
         audio_config.master2_device_id = self.combo_master2_device_id.currentData()
         audio_config.monitor2_device_id = self.combo_monitor2_device_id.currentData()
@@ -3764,21 +4378,13 @@ class AudioSettingsDialog(QDialog):
         audio_config.principal_volume = 100
         audio_config.sintonias_volume = 100
         audio_config.auxiliar_volume = 100
-        audio_config.emision_use_dsp = self.chk_emision_dsp.isChecked()
 
         new_principal_dev = -2
-        audio_engine.dsp.enabled = self.chk_dsp_master_enabled.isChecked()
-        audio_engine.dsp.eq_enabled = self.chk_eq_enabled.isChecked()
-        audio_engine.dsp.eq_low_gain_db = self.spin_eq_low.value()
-        audio_engine.dsp.eq_mid_gain_db = self.spin_eq_mid.value()
-        audio_engine.dsp.eq_high_gain_db = self.spin_eq_high.value()
-        audio_engine.dsp.master_compressor_enabled = self.chk_comp_enabled.isChecked()
-        audio_engine.dsp.master_comp_ratio = self.spin_comp_ratio.value()
-        audio_engine.dsp.master_agc_enabled = self.chk_agc_enabled.isChecked()
-        audio_engine.dsp.master_agc_target_db = self.spin_agc_target.value()
-        audio_engine.dsp.output_gain_pct = self.spin_out_gain.value()
 
         audio_config.ducking_active = self.chk_ducking.isChecked()
+        audio_config.performance_profile = self.combo_performance_profile.currentData()
+        audio_config.audio_buffer_ms = self.combo_audio_buffer.currentData()
+        audio_config.audio_mmcss_enabled = self.chk_audio_mmcss.isChecked()
         audio_config.ducking_attenuation_pct = self.spin_duck_val.value()
 
         for idx, cfg in enumerate(self.mic_configs, start=1):
@@ -3789,6 +4395,7 @@ class AudioSettingsDialog(QDialog):
             setattr(audio_config, f"mic{idx}_device_id", dev_id)
             setattr(audio_config, f"mic{idx}_volume", vol)
             setattr(audio_config, f"mic{idx}_use_dsp", use_dsp)
+            setattr(audio_config, f"mic{idx}_send_encoder", cfg["send_encoder"].isChecked())
             setattr(audio_config, f"mic{idx}_preamp_db", cfg["preamp"].value())
 
             mic_stream = audio_engine.mic_streams[idx]
@@ -3807,6 +4414,7 @@ class AudioSettingsDialog(QDialog):
             setattr(audio_config, f"line{idx}_device_id", dev_id)
             setattr(audio_config, f"line{idx}_volume", vol)
             setattr(audio_config, f"line{idx}_use_dsp", use_dsp)
+            setattr(audio_config, f"line{idx}_send_encoder", cfg["send_encoder"].isChecked())
             setattr(audio_config, f"line{idx}_preamp_db", cfg["preamp"].value())
 
             line_stream = audio_engine.line_streams[idx]
@@ -3821,30 +4429,37 @@ class AudioSettingsDialog(QDialog):
         audio_engine.recorder.format = self.combo_rec_format.currentText()
         if self.combo_rec_bitrate.currentData() is not None:
             audio_engine.recorder.bitrate = self.combo_rec_bitrate.currentData()
+        audio_engine.recorder.use_vst = self.chk_rec_vst.isChecked()
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
         audio_engine.event_warning = {"enabled": self.event_warning_enabled.isChecked(), "lead": self.event_warning_lead.value(), "interval": self.event_warning_interval.value()}
         audio_engine.ad_warnings = {"enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": self.ads_pre.value(), "interval": self.ads_interval.value()}
-        audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value()}
+        audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value(), "peak_options": self.vst_peak_options}
+        for label, chain in [("Emisión", audio_engine.master_bus.vst_chain), ("Grabación", audio_engine.master_bus.vst_recording), *audio_engine.master_bus.vst_outputs.items()]:
+            opts = self.vst_peak_options.get(str(label), {})
+            chain.protect_peaks = bool(opts.get("protect", False))
+            chain.warn_peaks = bool(opts.get("warn", False))
+            chain.warning_db = float(opts.get("threshold", -1))
         current_routes = tuple((audio_config.output_effects[n].get('vst', False), audio_config.output_device(n) != -2) for n in audio_engine.master_bus.vst_outputs)
         keys = ("enabled", "plugins", "bridge32", "bridge64")
         if any(previous_vst.get(k) != audio_engine.vst_settings.get(k) for k in keys) or previous_routes != current_routes:
             audio_engine.configure_vst()
         else:
-            for chain in [audio_engine.master_bus.vst_chain, *audio_engine.master_bus.vst_outputs.values()]:
+            for chain in [audio_engine.master_bus.vst_chain, audio_engine.master_bus.vst_recording, *audio_engine.master_bus.vst_outputs.values()]:
                 chain.input_db = float(audio_engine.vst_settings["input_db"])
                 chain.output_db = float(audio_engine.vst_settings["output_db"])
         audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "speech": self.warning_speech.isChecked(), "beep": self.warning_beep.isChecked()}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
-                settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.value()
+                settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.currentData() if isinstance(widget, QComboBox) else widget.value()
+        audio_engine.intro_settings["rules"] = [dict(rule) for rule in self.intro_rules]
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
-        audio_engine.system_settings["update_interval"] = self.system_update_interval.currentData()
+        audio_engine.system_settings.pop("update_interval", None)
         if (sys.platform == "win32" and PROFILE_NAME is None
                 and self.system_autostart.isChecked() != audio_engine.system_settings.get("autostart", False)):
             try:
@@ -3860,14 +4475,16 @@ class AudioSettingsDialog(QDialog):
                             pass
                 audio_engine.system_settings["autostart"] = self.system_autostart.isChecked()
             except OSError as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(self, "Inicio con Windows", str(exc))
         audio_engine.time_announcement_folder = self.txt_time_ann_dir.text().strip()
+        audio_engine.time_announcement_format = self.time_ann_format.currentData()
         audio_engine.manual_time_folder = self.manual_time_dir.text().strip()
         audio_engine.automatic_time_minutes = list(self.auto_minutes)
         audio_engine.automatic_time_exclusions = self.auto_exclusions
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
-        audio_engine.time_fades = {"enabled": self.time_fade_enabled.isChecked(), **{key: field.value() for key, field in self.time_fade_fields.items()}}
-        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value(), "exclusions": self.toks_exclusions}
+        audio_engine.time_fades = {"curve": "linear", "enabled": True, "in": 0.0, "out": 0.0, "overlap": self.time_advance.value()}
+        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value(), "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked()}
 
         ConfigManager.save(audio_engine, playlist_items=playlist_items)
         accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
@@ -3919,6 +4536,14 @@ class RadioPlaylistWidget(QListWidget):
         self._schedule_speech(msg, delay_ms=60)
 
     def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.SelectAll):
+            for i in range(self.count()):
+                item = self.item(i)
+                item.setData(Qt.UserRole + 1, True)
+                item.setCheckState(Qt.Checked)
+            accessibility.speak_player(f"{self.count()} pistas seleccionadas", interrupt=True)
+            event.accept()
+            return
         if event.key() == Qt.Key_Space:
             item = self.currentItem()
             if item is not None:
@@ -4012,6 +4637,7 @@ class _DurationProbeBridge(QObject):
 # 15. VENTANA PRINCIPAL DE EMISIÓN
 # -------------------------------------------------------------
 class RadioAutomationMainWindow(QMainWindow):
+    intro_music_started = Signal(object, str)
     relay_state = Signal(str)
     dtmf_detected = Signal()
     connection_tone_detected = Signal()
@@ -4027,14 +4653,17 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             self._settings_audio_devices = list(sd.query_devices())
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             self._settings_audio_devices = []
         self.audio_engine = MultiDeckAudioEngine()
+        self._startup_marks = [("Motor de audio y dispositivos", time.perf_counter() - _STARTUP_T0)]
         self.audio_engine.signal_bridge.track_finished.connect(self._on_deck_track_finished)
         self.audio_engine.signal_bridge.transition_ready.connect(self._transition_ready)
         self._crossfading = False
         self._intro_timer = QTimer(self)
         self._intro_timer.setSingleShot(True)
         self._intro_timer.timeout.connect(self._start_intro)
+        self.intro_music_started.connect(self._intro_on_music_started, Qt.QueuedConnection)
         self.scheduler_window = None
         self._last_clock_minute = None
         self._duration_cache = {}
@@ -4066,7 +4695,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         saved_playlist = ConfigManager.load(self.audio_engine)
         self.audio_engine.configure_vst()
-        integrated_server.auto_start_from_encoders(encoder_manager)
+        self._startup_marks.append(("Configuración y solicitud VST", time.perf_counter() - _STARTUP_T0))
 
         self.relay_live = False
         self.relay = PersistentURLStreamManager(self.audio_engine.master_bus, self.relay_state.emit)
@@ -4121,9 +4750,9 @@ class RadioAutomationMainWindow(QMainWindow):
         l_p.addWidget(self.deck_principal_list)
 
         h_ctrls1 = QHBoxLayout()
-        btn_play1 = QPushButton("▶ Play")
-        btn_stop1 = QPushButton("⏹ Stop")
-        btn_next1 = QPushButton("⏭ Next")
+        btn_play1 = QPushButton("▶ Reproducir")
+        btn_stop1 = QPushButton("⏹ Detener")
+        btn_next1 = QPushButton("⏭ Siguiente")
         for b in (btn_play1, btn_stop1, btn_next1):
             b.setFocusPolicy(Qt.NoFocus)
 
@@ -4146,8 +4775,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
         h_ctrls2 = QHBoxLayout()
         btn_load2 = QPushButton("Cargar...")
-        btn_play2 = QPushButton("▶ Play")
-        btn_stop2 = QPushButton("⏹ Stop")
+        btn_play2 = QPushButton("▶ Reproducir")
+        btn_stop2 = QPushButton("⏹ Detener")
         for b in (btn_load2, btn_play2, btn_stop2):
             b.setFocusPolicy(Qt.NoFocus)
 
@@ -4177,8 +4806,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self.deck_auxiliar_list.deck_title = "Auxiliar"
 
         h_ctrls3 = QHBoxLayout()
-        btn_play_aux = QPushButton("Reproducir selección")
-        btn_stop3 = QPushButton("⏹ Stop")
+        btn_play_aux = QPushButton("▶ Reproducir")
+        btn_stop3 = QPushButton("⏹ Detener")
         for b in (btn_play_aux, btn_stop3):
             b.setFocusPolicy(Qt.NoFocus)
 
@@ -4191,16 +4820,81 @@ class RadioAutomationMainWindow(QMainWindow):
 
         main_layout.addLayout(decks_layout)
 
+        self._input_mouse_buttons = []
+        inputs_layout = QHBoxLayout()
+        for kind, title, callback in (("mic", "Micrófonos", self._toggle_mic), ("line", "Líneas de entrada", self._toggle_line)):
+            group = QGroupBox(title)
+            controls = QHBoxLayout(group)
+            for number in range(1, 4):
+                button = QPushButton()
+                button.setFocusPolicy(Qt.NoFocus)
+                button.clicked.connect(lambda checked=False, n=number, cb=callback: cb(n))
+                controls.addWidget(button)
+                self._input_mouse_buttons.append((kind, number, button))
+            inputs_layout.addWidget(group)
+        main_layout.addLayout(inputs_layout)
+        cart = QGroupBox("Cartuchera de pisadores")
+        cart_layout = QVBoxLayout(cart)
+        page_row = QHBoxLayout()
+        self._mouse_cart_page = QLabel()
+        page_row.addWidget(self._mouse_cart_page)
+        for n, key in enumerate("1234567890"):
+            button = QPushButton(key)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setToolTip("Seleccionar página " + key)
+            button.clicked.connect(lambda checked=False, index=n: self._select_pisador_page(index))
+            page_row.addWidget(button)
+        stop = QPushButton("Detener pisador")
+        stop.setFocusPolicy(Qt.NoFocus)
+        stop.clicked.connect(self._stop_pisador)
+        page_row.addWidget(stop)
+        edit_pisadores = QPushButton("Editar pisadores")
+        edit_pisadores.setFocusPolicy(Qt.NoFocus)
+        edit_pisadores.clicked.connect(self._manage_pisadores)
+        page_row.addWidget(edit_pisadores)
+        cart_layout.addLayout(page_row)
+        self._mouse_cart_slots = []
+        for row in range(2):
+            slot_row = QHBoxLayout()
+            for index in range(row * 5, row * 5 + 5):
+                button = QPushButton()
+                button.setFocusPolicy(Qt.NoFocus)
+                button.setProperty("mousePisadorIndex", index)
+                button.installEventFilter(self)
+                slot_row.addWidget(button)
+                self._mouse_cart_slots.append(button)
+            cart_layout.addLayout(slot_row)
+        main_layout.addWidget(cart)
+        self._refresh_mouse_cart()
+        event_group = QGroupBox("Planificador de eventos")
+        event_controls = QHBoxLayout(event_group)
+        for label, callback in (("Abrir planificador", self._toggle_scheduler), ("Reproducir eventos pendientes", lambda: self._run_first_pending(require_focus=False)), ("Desactivar planificador", self._toggle_scheduler_pause)):
+            button = QPushButton(label)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(callback)
+            event_controls.addWidget(button)
+            if label == "Desactivar planificador":
+                self._mouse_scheduler_pause = button
+        self._refresh_mouse_scheduler()
+        main_layout.addWidget(event_group)
+        self._refresh_input_mouse_buttons()
+        self._input_mouse_timer = QTimer(self)
+        self._input_mouse_timer.timeout.connect(self._refresh_input_mouse_buttons)
+        self._input_mouse_timer.start(250)
+
         # Lista Principal
         group_playlist = QGroupBox("Principal")
         layout_playlist = QVBoxLayout(group_playlist)
 
         self.list_tracks = RadioPlaylistWidget()
         self.list_tracks.setAccessibleName("Principal")
-        self.list_tracks.itemDoubleClicked.connect(lambda: self._play_deck(1))
-        self.list_tracks.itemActivated.connect(lambda: self._play_deck(1))
-        for item_text in saved_playlist:
-            self.list_tracks.add_track_path(item_text)
+        self.list_tracks.itemActivated.connect(lambda: self._play_manual_principal())
+        self.list_tracks.setUpdatesEnabled(False)
+        try:
+            for item_text in saved_playlist:
+                self.list_tracks.add_track_path(item_text)
+        finally:
+            self.list_tracks.setUpdatesEnabled(True)
         self._playlist_saved = tuple(self._get_playlist_items())
         layout_playlist.addWidget(self.list_tracks)
 
@@ -4247,7 +4941,21 @@ class RadioAutomationMainWindow(QMainWindow):
 
         # Enfocar el Reproductor Principal al iniciar y arrancar autoconexión
         QTimer.singleShot(80, self.deck_principal_list.setFocus)
+        self._startup_marks.append(("Interfaz y lista principal", time.perf_counter() - _STARTUP_T0))
+        QTimer.singleShot(0, self._startup_services)
+
+    def _startup_services(self):
+        self._startup_marks.append(("Ventana mostrada", time.perf_counter() - _STARTUP_T0))
+        integrated_server.auto_start_from_encoders(encoder_manager)
+        self._startup_marks.append(("Servidor integrado", time.perf_counter() - _STARTUP_T0))
         QTimer.singleShot(500, encoder_manager.start_auto_connect)
+        try:
+            with open(os.path.join(DATA_DIR, "tiempos_arranque.txt"), "w", encoding="utf-8") as f:
+                for name, elapsed in self._startup_marks:
+                    f.write(f"{name}: {elapsed:.3f} s\n")
+        except OSError:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            pass
 
     def _duration_worker_loop(self):
         while not self._duration_stop.is_set():
@@ -4260,6 +4968,7 @@ class RadioAutomationMainWindow(QMainWindow):
             try:
                 dur = get_audio_duration_seconds(file_path)
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 dur = 0.0
             if not self._duration_stop.is_set():
                 self._duration_bridge.duration_ready.emit(file_path, float(dur))
@@ -4268,11 +4977,13 @@ class RadioAutomationMainWindow(QMainWindow):
         self._duration_cache[file_path] = dur
         self._duration_pending.discard(file_path)
         if not self._duration_refresh_timer.isActive():
-            self._duration_refresh_timer.start(80)
+            self._duration_refresh_timer.start({"low": 500, "balanced": 250, "high": 100}[audio_config.performance_profile])
 
     def _get_cached_duration(self, file_path: str, sync: bool = True) -> float:
         if not file_path:
             return 0.0
+        if file_path.startswith("[SRB-TONE:"):
+            return get_audio_duration_seconds(file_path)
         if file_path.startswith("[SILENCIO: ") and file_path.endswith("]"):
             return float(file_path[11:-1])
         if file_path in self._duration_cache:
@@ -4319,12 +5030,12 @@ class RadioAutomationMainWindow(QMainWindow):
             item = self.list_tracks.item(idx)
             raw_path = self.list_tracks.get_item_path(item)
             playing = idx == self._playing_row and self.audio_engine.player_principal.is_playing
-            preload = None if playing else self._preload_playlist_item(item, raw_path) if offset <= 1 or idx == self.list_tracks.currentRow() else None
-            display_path = self.audio_engine.player_principal.current_track if playing and is_random_track_entry(raw_path) else (preload or raw_path)
+            preload = self._preload_playlist_item(item, raw_path) if offset <= 1 or idx == self.list_tracks.currentRow() else None
+            display_path = preload or raw_path
             clean_name = format_track_display(display_path)
             is_rand = is_random_track_entry(raw_path)
             if raw_path.startswith("[ALEATORIA]"):
-                folder = raw_path[len("[ALEATORIA]"):].strip()
+                folder = raw_path[len("[ALEATORIA]"):].split("?", 1)[0].strip()
                 folder_name = os.path.basename(os.path.normpath(folder)) or os.path.splitdrive(folder)[0] or "Carpeta"
                 clean_name = format_track_display(display_path) if display_path != raw_path else folder_name
             kind_label = "Pista aleatoria" if is_rand else "Pista"
@@ -4352,6 +5063,24 @@ class RadioAutomationMainWindow(QMainWindow):
         row = self.deck_principal_list.currentRow()
         if row >= 0:
             self.list_tracks.setCurrentRow(row)
+        self._play_manual_principal()
+
+    def _play_manual_principal(self):
+        if not self.list_tracks.count():
+            self._play_deck(1)
+            return
+        if self.relay_live or (self.relay.thread and self.relay.thread.is_alive() and not self.relay.stop_event.is_set()):
+            self.relay.stop_stream()
+            self.relay_live = False
+            self.audio_engine.master_bus.clear_source("relay")
+            if self._event_lock and self._event_lock[0] == "relay":
+                self._event_lock = None
+            self._dtmf_active = False
+            self._dtmf_events.clear()
+            self.relay.local_break.clear()
+            self._relay_metadata_event = {}
+            self._finish_event_recording("relay")
+            accessibility.speak_player("Retransmisión detenida", interrupt=False)
         self._play_deck(1)
 
     def _set_deck_status(
@@ -4499,7 +5228,16 @@ class RadioAutomationMainWindow(QMainWindow):
         finally:
             manager.rot_indices.clear()
             manager.rot_indices.update(indices)
-        if path and not error and os.path.isfile(path):
+        if path and not error and (os.path.isfile(path) or virtual_spec(path) is not None):
+            if raw.startswith(RANDOM_PREFIX) or os.path.isdir(raw):
+                folder = raw[len(RANDOM_PREFIX):].split("?", 1)[0].strip() if raw.startswith(RANDOM_PREFIX) else raw
+                previous = getattr(self, "_last_random_by_folder", {}).get(os.path.normcase(os.path.abspath(folder)))
+                for _ in range(12):
+                    if path != previous:
+                        break
+                    alternative = pick_random_audio_from_folder(folder)
+                    if alternative:
+                        path = alternative
             item.setData(Qt.UserRole + 1, [raw, path])
             return path
         return None
@@ -4527,7 +5265,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not audio_config.preview_enabled or device in occupied or device is None or device < 0:
             accessibility.speak_player("Configure un dispositivo independiente de preescucha", interrupt=True)
             return
-        if not path or not os.path.isfile(path):
+        if not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
         deck.play_track(path, device, audio_config.output_volumes["preview"], engine=None, use_dsp=False, send_to_broadcast=False)
@@ -4559,6 +5297,16 @@ class RadioAutomationMainWindow(QMainWindow):
         self.audio_engine.master_bus.manual_ducking = self.audio_engine.manual_ducking
         accessibility.speak_player('Atenuador activado' if self.audio_engine.manual_ducking else 'Atenuador desactivado', interrupt=True)
 
+    def _refresh_input_mouse_buttons(self):
+        for kind, number, button in self._input_mouse_buttons:
+            streams = self.audio_engine.mic_streams if kind == "mic" else self.audio_engine.line_streams
+            active = bool(streams[number].is_active)
+            label = ("Micrófono" if kind == "mic" else "Línea") + f" {number}"
+            caption = label + (" - Activo" if active else " - Inactivo")
+            if button.text() != caption:
+                button.setText(caption)
+                button.setStyleSheet("QPushButton { background-color: #237a3b; color: white; }" if active else "")
+
     def _toggle_mic(self, mic_num):
         is_active = self.audio_engine.toggle_mic(mic_num)
         accessibility.speak_player(f"Micrófono {mic_num} {'activado' if is_active else 'desactivado'}", interrupt=True)
@@ -4582,13 +5330,20 @@ class RadioAutomationMainWindow(QMainWindow):
                 accessibility.speak_player("Error al iniciar grabación local", interrupt=True)
 
     def _transition_ready(self, deck_num):
+        if getattr(self, "_immediate_fade_active", False):
+            return
         e = self.audio_engine
+        if (self._hidden_event_active() and getattr(self, "_event_m3u_remaining", None)
+                and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
+                and not self.relay_live):
+            self._continue_event_m3u(crossfade=True)
+            return
         if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not getattr(self, "_current_track_fades", e.fade_settings)["enabled"] or self.list_tracks.count() < 2:
             return
         row = (self._playing_row + 1) % self.list_tracks.count()
         queue = getattr(self, "_priority_queue", [])
         raw = queue[0] if queue else self.list_tracks.get_item_path(self.list_tracks.item(row))
-        if not raw or (raw.startswith("[") and not raw.startswith(RANDOM_PREFIX)) or os.path.basename(raw).startswith("SILENCIO_ZERO_"):
+        if not raw or (raw.startswith("[") and not raw.startswith(RANDOM_PREFIX) and raw != "[LOCUCIÓN HORARIA]") or os.path.basename(raw).startswith("SILENCIO_ZERO_"):
             return
         self._crossfading = True
         try:
@@ -4596,32 +5351,58 @@ class RadioAutomationMainWindow(QMainWindow):
         finally:
             self._crossfading = False
 
+    def _intro_on_music_started(self, deck, track):
+        if deck is self.audio_engine.player_principal and deck.is_playing and deck.current_track == track and not self.relay_live:
+            self._schedule_intro(track)
+
     def _start_intro(self):
         e = self.audio_engine
-        if e.player_principal.is_playing and not self.relay_live:
-            e.player_intro.play_track(self._intro_path, -2, int(e.intro_settings["volume"]), engine=e, use_dsp=audio_config.emision_use_dsp, config=audio_config)
+        if getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live:
+            e.player_intro.play_track(self._intro_path, -2, int(self._intro_volume), engine=e, use_dsp=audio_config.emision_use_dsp, config=audio_config)
 
     def _schedule_intro(self, track):
         self._intro_timer.stop()
         e = self.audio_engine
         e.player_intro.stop()
         cfg = e.intro_settings
-        if not cfg["enabled"] or not cfg["music"] or not os.path.isdir(cfg["folder"]) or random.random() * 100 >= cfg["chance"]:
+        if not cfg["enabled"]:
             return
-        try:
-            root = os.path.normcase(os.path.abspath(cfg["music"]))
-            if os.path.commonpath([root, os.path.normcase(os.path.abspath(track))]) != root:
-                return
-            intro = pick_random_audio_from_folder(cfg["folder"])
-            if intro:
-                self._intro_path = intro
-                self._intro_timer.start(int(cfg["delay"] * 1000))
-        except (ValueError, OSError):
-            pass
+        matches = []
+        if not os.path.isfile(track):
+            return
+        track_path = os.path.normcase(os.path.realpath(track))
+        for rule in cfg.get("rules", [cfg]):
+            if not rule.get("enabled", True) or not rule.get("music") or not os.path.isdir(rule.get("folder", "")):
+                continue
+            try:
+                root = os.path.normcase(os.path.realpath(rule["music"]))
+                match = os.path.commonpath([root, track_path]) == root if rule.get("recursive", True) else os.path.dirname(track_path) == root
+                if match:
+                    matches.append((len(root), rule))
+            except (ValueError, OSError):
+                continue
+        if not matches:
+            return
+        rule = max(matches, key=lambda item: item[0])[1]
+        if random.random() * 100 >= rule["chance"]:
+            return
+        intro = pick_random_audio_from_folder(rule["folder"])
+        if intro:
+            self._intro_owner = (e.player_principal, e.player_principal._play_token)
+            self._intro_path = intro
+            self._intro_volume = rule["volume"]
+            self._intro_timer.start(int(rule["delay"] * 1000))
 
     def _on_deck_track_finished(self, deck_num):
+        if deck_num in (1, 2, 5) and getattr(self, "_immediate_fade_active", False):
+            return
+        tok = getattr(self, "_deferred_hourly_announcement", None)
+        if tok and tok[0].deck_num == deck_num and self._finish_deferred_hourly_announcement():
+            return
         if deck_num in (1, 5):
             if deck_num != self.audio_engine.player_principal.deck_num:
+                return
+            if self.audio_engine.player_principal.is_playing:
                 return
             if self._hidden_event_playback and getattr(self, "_event_m3u_remaining", None):
                 if self._continue_event_m3u():
@@ -4657,8 +5438,14 @@ class RadioAutomationMainWindow(QMainWindow):
         track_text = raw_entry
         is_random = is_random_track_entry(raw_entry)
 
+        try:
+            if virtual_spec(track_text) is not None:
+                return track_text, False, ""
+        except (ValueError, KeyError, TypeError) as exc:
+            return None, False, str(exc)
+
         if track_text.startswith(RANDOM_PREFIX):
-            folder = track_text[len(RANDOM_PREFIX):].strip()
+            folder = track_text[len(RANDOM_PREFIX):].split("?", 1)[0].strip()
             resolved = pick_random_audio_from_folder(folder)
             if not resolved:
                 return None, True, "La carpeta aleatoria no contiene archivos de audio válidos"
@@ -4750,7 +5537,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
 
         cached = selected.data(Qt.UserRole + 1) if selected else None
-        if cached and cached[0] == raw_entry and os.path.isfile(cached[1]) and not (raw_entry.startswith(RANDOM_PREFIX) or os.path.isdir(raw_entry)):
+        used_preload = bool(cached and cached[0] == raw_entry and os.path.isfile(cached[1]))
+        if used_preload:
             track_text, is_random, err_msg = cached[1], True, ""
             selected.setData(Qt.UserRole + 1, None)
             if raw_entry.lower().endswith(".rot"):
@@ -4762,7 +5550,7 @@ class RadioAutomationMainWindow(QMainWindow):
             key = os.path.normcase(os.path.abspath(folder))
             history = getattr(self, "_last_random_by_folder", {})
             previous = history.get(key)
-            if previous == track_text:
+            if not used_preload and previous == track_text:
                 for _ in range(12):
                     alternative = pick_random_audio_from_folder(folder)
                     if alternative and alternative != previous:
@@ -4777,7 +5565,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._handle_auto_track_failure(count, auto_advance)
             return
 
-        if not os.path.exists(track_text):
+        if not (os.path.exists(track_text) or virtual_spec(track_text) is not None):
             accessibility.speak_player(f"Archivo no encontrado: {os.path.basename(track_text)}", interrupt=True)
             self._handle_auto_track_failure(count, auto_advance)
             return
@@ -4805,6 +5593,10 @@ class RadioAutomationMainWindow(QMainWindow):
             e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
         else:
             e.stop_principal()
+        self._intro_timer.stop()
+        e.player_intro.stop()
+        e.master_bus.clear_source(e.player_intro.source_id)
+        intro_deck = e.player_principal
         self.audio_engine.player_principal.play_track(
             track_text,
             -2,
@@ -4813,19 +5605,28 @@ class RadioAutomationMainWindow(QMainWindow):
             use_dsp=audio_config.emision_use_dsp,
             send_to_broadcast=True,
             config=audio_config,
+            on_started=lambda deck=intro_deck, path=track_text: self.intro_music_started.emit(deck, path),
+            fade_curve=fades.get("curve", e.fade_settings.get("curve", "linear")),
             fade_in=fades["in"] if fades["enabled"] else 0,
             fade_out=fades["out"] if fades["enabled"] else 0,
             overlap=fades["overlap"] if fades["enabled"] else 0,
-            trim_silence=e.fade_settings.get("trim_silence", True) and e.track_type(track_text) == "Música",
+            trim_silence=e.fade_settings.get("trim_silence", True) and not fades.get("exclude_silence", False) and e.track_type(track_text) == "Música",
             silence_db=e.fade_settings.get("silence_db", -50),
         )
+        # Preload the likely next local file without consuming the queue.
+        queue = getattr(self, '_priority_queue', [])
+        if queue:
+            next_path = queue[0]
+        elif self.list_tracks.count() > 1:
+            next_item = self.list_tracks.item((curr_row + 1) % self.list_tracks.count())
+            next_raw = self.list_tracks.get_item_path(next_item)
+            next_path = self._preload_playlist_item(next_item, next_raw) or next_raw
+        else:
+            next_path = None
+        if next_path and not next_path.lower().endswith('.rot'):
+            threading.Thread(target=preload_audio_file, args=(next_path, {"low": 8, "balanced": 16, "high": 32}[audio_config.performance_profile]), daemon=True).start()
         if e.track_type(track_text) == "Música":
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
-        if os.path.basename(track_text).startswith("SILENCIO_ZERO_"):
-            self._intro_timer.stop()
-            e.player_intro.stop()
-        else:
-            self._schedule_intro(track_text)
         self._refresh_playlist_schedule()
 
     def _handle_auto_track_failure(self, count: int, auto_advance: bool):
@@ -4901,12 +5702,28 @@ class RadioAutomationMainWindow(QMainWindow):
         self.list_tracks.setCurrentRow(next_row)
         self._play_deck(deck_num, auto_advance=auto_advance)
 
+    def _restore_m3u_tone(self, spec):
+        entry = "[SRB-TONE:"+json.dumps(spec, ensure_ascii=True, separators=(",",":"))+"]"
+        virtual_spec(entry)
+        return entry
+
+    def _clean_playlist_entry(self, entry):
+        if entry.lower().startswith("randomdir://"):
+            return RANDOM_PREFIX + entry[len("randomdir://"):].split("?", 1)[0].strip()
+        if entry.upper().startswith("[ALEATORIA]"):
+            return RANDOM_PREFIX + entry[len("[ALEATORIA]"):].split("?", 1)[0].strip()
+        if entry.startswith(RANDOM_PREFIX):
+            return RANDOM_PREFIX + entry[len(RANDOM_PREFIX):].split("?", 1)[0].strip()
+        if not entry.startswith("[") and ("://" not in entry or entry.lower().startswith("file://")):
+            return entry.split("?", 1)[0] if not entry.lower().startswith("file://") else entry
+        return entry
+
     def _expand_m3u_files(self, files, active=None):
         active = set() if active is None else active
         result = []
         for path in files:
             if not path.lower().endswith(".m3u"):
-                result.append(path)
+                result.append(self._clean_playlist_entry(path))
                 continue
             key = os.path.normcase(os.path.abspath(path))
             if key in active or len(active)>=16:
@@ -4914,31 +5731,73 @@ class RadioAutomationMainWindow(QMainWindow):
             try:
                 with open(path,"rb") as f:
                     raw=f.read()
-                try:
-                    content=raw.decode("utf-8-sig")
-                except UnicodeDecodeError:
-                    content=raw.decode("cp1252")
+                if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+                    content = raw.decode("utf-32")
+                elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+                    content = raw.decode("utf-16")
+                elif b"\x00" in raw[:256]:
+                    content = raw.decode("utf-16-le" if raw[1::2].count(0) >= raw[::2].count(0) else "utf-16-be")
+                else:
+                    try:
+                        content = raw.decode("utf-8-sig")
+                    except UnicodeDecodeError:
+                        import locale
+                        for encoding in (locale.getpreferredencoding(False), "cp1252", "latin-1"):
+                            try:
+                                content = raw.decode(encoding)
+                                break
+                            except (UnicodeError, LookupError):
+                                continue
                 entries=[]
                 for line in content.splitlines():
                     line=line.strip()
+                    if line.startswith("#SRB-TONE:"):
+                        try:
+                            entries.append(self._restore_m3u_tone(json.loads(line[len("#SRB-TONE:"):])))
+                        except (ValueError, KeyError, TypeError, OSError) as exc:
+                            accessibility.speak_player("Error de tono M3U: "+str(exc), interrupt=False)
+                        continue
                     if not line or line.startswith("#"):
                         continue
-                    if not (line.startswith("[") or "://" in line or os.path.isabs(line)):
-                        line=os.path.normpath(os.path.join(os.path.dirname(path),line))
-                    entries.append(line)
+                    line = line.strip('"')
+                    if line.lower().startswith("randomdir://"):
+                        folder = line[len("randomdir://"):].split("?", 1)[0].strip()
+                        line = "[ALEATORIA]" + folder
+                    if line.upper().startswith("[ALEATORIA]"):
+                        folder = line[len("[ALEATORIA]"):].strip().strip('"')
+                        folder = folder.split("?", 1)[0].strip()
+                        folder = os.path.expanduser(os.path.expandvars(folder))
+                        if os.sep == "/":
+                            folder = folder.replace("\\", "/")
+                        if not os.path.isabs(folder):
+                            folder = os.path.join(os.path.dirname(os.path.abspath(path)), folder)
+                        line = RANDOM_PREFIX + os.path.normpath(folder)
+                    if line.lower().startswith("file://"):
+                        uri = urllib.parse.urlsplit(line)
+                        line = urllib.request.url2pathname(uri.path)
+                        if uri.netloc and uri.netloc.lower() != "localhost":
+                            line = "//" + uri.netloc + line
+                    if not (line.startswith("[") or line.startswith(RANDOM_PREFIX) or "://" in line):
+                        line = os.path.expanduser(os.path.expandvars(line))
+                        if os.sep == "/":
+                            line = line.replace("\\", "/")
+                        if not os.path.isabs(line):
+                            line = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), line))
+                    entries.append(self._clean_playlist_entry(line))
                 result.extend(self._expand_m3u_files(entries,active|{key}))
-            except OSError as exc:
+            except (OSError, UnicodeError) as exc:
                 QMessageBox.warning(self,"Lista M3U",str(exc))
         return result
 
     def _advance_secondary_playlist(self, number):
         row = getattr(self, "_secondary_playing_rows", {}).get(number, -1)
-        if row < 0:
+        if row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
             return False
+        getattr(self, "_secondary_replaced_playing", set()).discard(number)
         widget = self.deck_sintonias_list if number == 2 else self.deck_auxiliar_list
         for next_row in range(row+1,widget.count()):
             path=widget.item(next_row).data(Qt.UserRole)
-            if os.path.isfile(path) or (number==3 and self._resolve_playable_path(path)[0]):
+            if os.path.isfile(path) or virtual_spec(path) is not None or is_random_track_entry(path):
                 widget.setCurrentRow(next_row)
                 if number==2:
                     self._play_sintonias()
@@ -4948,13 +5807,19 @@ class RadioAutomationMainWindow(QMainWindow):
         self._secondary_playing_rows.pop(number,None)
         return False
 
+    def _secondary_track_label(self, path):
+        name = format_track_display(path)
+        duration = format_duration(self._get_cached_duration(path, sync=True))
+        track_type = self.audio_engine.track_type(path)
+        return f"{name} | {duration} | Tipo de pista: {track_type}" + (" | Pista aleatoria" if is_random_track_entry(path) else "")
+
     def _load_sintonias_file(self, checked=False, *, append=False):
-        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.m3u)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.m3u)")
         if files:
             self._sintonias_m3u = any(f.lower().endswith(".m3u") for f in files) or (append and getattr(self, "_sintonias_m3u", False))
         files = self._expand_m3u_files(files)
         if files:
-            entries = [(f, format_track_display(f) + " | " + format_duration(self._get_cached_duration(f, sync=True))) for f in files]
+            entries = [(f, self._secondary_track_label(f)) for f in files]
             if append:
                 widget = self.deck_sintonias_list
                 previous_count = widget.count()
@@ -4982,7 +5847,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self.current_sintonias_file = queued_path
         elif item is not None:
             self.current_sintonias_file = item.data(Qt.UserRole)
-        if not self.current_sintonias_file or not os.path.exists(self.current_sintonias_file):
+        resolved, is_random, error = self._resolve_playable_path(self.current_sintonias_file or "")
+        if error or not resolved or not (os.path.isfile(resolved) or virtual_spec(resolved) is not None):
             accessibility.speak_player("No hay audio cargado en el reproductor de Sintonías", interrupt=True)
             return
 
@@ -4993,8 +5859,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._playing_duration_sec = 0.0
             self._set_deck_status(1, "Detenido")
 
-        filename = format_track_display(self.current_sintonias_file)
-        dur_sec = self._get_cached_duration(self.current_sintonias_file, sync=True)
+        filename = format_track_display(resolved)
+        dur_sec = self._get_cached_duration(resolved, sync=True)
         dur_str = format_duration(dur_sec)
         play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
 
@@ -5008,7 +5874,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._secondary_playing_rows={}
         self._secondary_playing_rows[2]=self.deck_sintonias_list.currentRow() if getattr(self,"_sintonias_m3u",False) and queued_path is None else -1
         self.audio_engine.player_sintonias.play_track(
-            self.current_sintonias_file,
+            resolved,
             -2,
             audio_config.sintonias_volume,
             engine=self.audio_engine,
@@ -5035,7 +5901,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self.deck_auxiliar_list.takeItem(row)
 
     def _load_auxiliar_files(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Añadir pistas al Auxiliar", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.wma *.opus *.m3u)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Añadir pistas al Auxiliar", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.m3u)")
         if any(f.lower().endswith(".m3u") for f in files):
             self._auxiliar_m3u=True
         files=self._expand_m3u_files(files)
@@ -5043,7 +5909,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         w = self.deck_auxiliar_list
         entries = [(w.item(i).data(Qt.UserRole), w.item(i).text()) for i in range(w.count())]
-        entries.extend((path, format_track_display(path)) for path in files)
+        entries.extend((path, self._secondary_track_label(path)) for path in files)
         w.set_tracks(entries)
         w.setFocus()
 
@@ -5055,7 +5921,7 @@ class RadioAutomationMainWindow(QMainWindow):
         raw_entry = selected.data(Qt.UserRole)
         track, is_random, err_msg = self._resolve_playable_path(raw_entry)
 
-        if not err_msg and track and os.path.exists(track):
+        if not err_msg and track and (os.path.exists(track) or virtual_spec(track) is not None):
             filename = format_track_display(track)
             dur_sec = self._get_cached_duration(track, sync=True)
             dur_str = format_duration(dur_sec)
@@ -5088,8 +5954,13 @@ class RadioAutomationMainWindow(QMainWindow):
         self._set_deck_status(3, "Detenido")
         accessibility.speak_player("Detenido - Reproductor Auxiliar", interrupt=True)
 
+    def _refresh_mouse_scheduler(self):
+        if hasattr(self, "_mouse_scheduler_pause"):
+            self._mouse_scheduler_pause.setText("Activar planificador" if self.audio_engine.scheduler_paused else "Desactivar planificador")
+
     def _toggle_scheduler_pause(self):
         self.audio_engine.scheduler_paused = not self.audio_engine.scheduler_paused
+        self._refresh_mouse_scheduler()
         status = "Pausados" if self.audio_engine.scheduler_paused else "Reanudados"
         ConfigManager.save(self.audio_engine, self._get_playlist_items())
         accessibility.speak_player(f"Eventos programados {status}", interrupt=True)
@@ -5097,8 +5968,10 @@ class RadioAutomationMainWindow(QMainWindow):
     def _open_dtmf_generator(self):
         if QApplication.activeModalWidget() is not None:
             return
+        target = self._focused_playlist()
         self._stop_tone_detector()
         dialog = DTMFGeneratorDialog(self)
+        dialog.target_playlist = target
         try:
             dialog.exec()
         finally:
@@ -5162,8 +6035,10 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player(f"{old_count - len(queue)} pistas retiradas de la cola de {name}", interrupt=True)
 
     def _playlist_clipboard(self, mode):
-        widget = QApplication.focusWidget()
-        if widget not in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
+        focus = QApplication.focusWidget()
+        widget = next((w for w in (self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list, self.list_tracks)
+                       if focus is w or (focus is not None and w.isAncestorOf(focus))), None)
+        if widget is None:
             return
         principal = widget in (self.list_tracks, self.deck_principal_list)
         target = self.list_tracks if principal else widget
@@ -5181,12 +6056,17 @@ class RadioAutomationMainWindow(QMainWindow):
                 else:
                     item = QListWidgetItem(format_track_display(path))
                     item.setData(Qt.UserRole, path)
+                    item.setData(Qt.UserRole + 1, False)
+                    item.setCheckState(Qt.Unchecked)
                     target.insertItem(row + offset, item)
             if playing >= row:
                 playing += len(paths)
             count = len(paths)
         else:
-            rows = [i for i in range(widget.count()) if widget.item(i).data(Qt.UserRole + 1)]
+            rows = [i for i in range(widget.count())
+                    if widget.item(i).data(Qt.UserRole + 1) or widget.item(i).checkState() == Qt.Checked]
+            if not rows:
+                rows = sorted({widget.row(item) for item in widget.selectedItems()})
             if not rows and widget.currentRow() >= 0:
                 rows = [widget.currentRow()]
             if not rows:
@@ -5243,7 +6123,7 @@ class RadioAutomationMainWindow(QMainWindow):
         )
         if file_path:
             track = self.audio_engine.rot_manager.get_next_track_from_rot(file_path)
-            if track and os.path.exists(track):
+            if track and (os.path.exists(track) or virtual_spec(track) is not None):
                 if self.audio_engine.player_sintonias.is_playing:
                     self.audio_engine.player_sintonias.stop()
                     self._set_deck_status(2, "Detenido")
@@ -5271,12 +6151,17 @@ class RadioAutomationMainWindow(QMainWindow):
                 accessibility.speak_player("El archivo de rotación está vacío o no contiene rutas válidas", interrupt=True)
 
     def _time_fade_args(self):
-        f = self.audio_engine.time_fades
-        return {"fade_in": f["in"] if f["enabled"] else 0, "fade_out": f["out"] if f["enabled"] else 0, "overlap": f["overlap"] if f["enabled"] else 0}
+        return {"fade_curve": "linear", "fade_in": 0.0, "fade_out": 0.0, "overlap": self.audio_engine.time_fades.get("overlap", 0.0), "trim_silence": False, "silence_db": self.audio_engine.fade_settings.get("silence_db", -50.0)}
+
+    def _time_announcement_filename(self, now):
+        hour = now.hour
+        if self.audio_engine.time_announcement_format == 12:
+            hour = hour % 12
+        return f"h{hour:02d}m{now.minute:02d}.mp3"
 
     def _play_hour_background(self):
         now = datetime.datetime.now()
-        path = os.path.join(self.audio_engine.manual_time_folder, f"h{now.hour:02d}m{now.minute:02d}.mp3")
+        path = os.path.join(self.audio_engine.manual_time_folder, self._time_announcement_filename(now))
         if not os.path.isfile(path):
             accessibility.speak_player("Locución horaria no encontrada", interrupt=True)
             return
@@ -5284,7 +6169,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False, hidden=False):
         now = datetime.datetime.now()
-        filename = f"h{now.hour:02d}m{now.minute:02d}.mp3"
+        filename = self._time_announcement_filename(now)
         play_time_str = now.strftime("%H:%M:%S")
         if not hidden:
             accessibility.speak_player(f"Locución horaria: {now.hour:02d} horas {now.minute:02d} minutos", interrupt=True)
@@ -5301,6 +6186,15 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._playing_duration_sec = 0.0
 
             dur_sec = self._get_cached_duration(filepath, sync=True)
+            self._current_track_fades = dict(self.audio_engine.time_fades)
+            if from_playlist:
+                self._playing_duration_sec = dur_sec
+                if self._crossfading:
+                    e = self.audio_engine
+                    e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
+                else:
+                    self.audio_engine.stop_principal()
+            self._time_fade_token = None
             if not hidden:
                 self._set_deck_status(1, filename, "En emisión", dur_sec, play_time_str, False)
             self.audio_engine.player_principal.play_track(
@@ -5309,6 +6203,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 send_to_broadcast=True, config=audio_config,
                 **self._time_fade_args(),
             )
+            deck = self.audio_engine.player_principal
+            self._time_fade_token = (deck, deck._play_token)
             if hidden:
                 self._mark_hidden_event()
             return True
@@ -5392,10 +6288,17 @@ class RadioAutomationMainWindow(QMainWindow):
                 continue
             try:
                 days = ev.get("days", range(7))
-                if not days:
+                dates = ev.get("emission_dates", [])
+                if not days and not dates:
                     continue
                 for value in ev.get("times", [ev["time"]]):
                     h, m, sec = map(int, (value + ":00" if len(value) == 5 else value).split(":"))
+                    if dates:
+                        for date in dates:
+                            when = datetime.datetime.combine(datetime.date.fromisoformat(date), datetime.time(h, m, sec))
+                            if when > now:
+                                candidates.append((when, ev.get("name") or ev.get("action") or "Evento"))
+                        continue
                     when = now.replace(hour=h, minute=m, second=sec, microsecond=0)
                     if when <= now:
                         when += datetime.timedelta(days=1)
@@ -5425,8 +6328,34 @@ class RadioAutomationMainWindow(QMainWindow):
         duration = (f"{minutes} minutos y " if minutes else "") + f"{seconds} segundos"
         accessibility.speak_player(f"Próximo evento: {names}, en {duration}", interrupt=False)
 
+    def _check_vst_peak_warnings(self):
+        bus = self.audio_engine.master_bus
+        if not bus.vst_enabled:
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_last_vst_peak_notice", -100.0) < 10:
+            return
+        notices = []
+        for label, chain in [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), *bus.vst_outputs.items()]:
+            if chain.warn_peaks and chain.last_warning_time > 0 and now - chain.last_warning_time < 1.5 and chain.has_active():
+                peak = chain.last_warning_peak
+                if peak > 0:
+                    notices.append(f"{label}: {20 * np.log10(peak):.1f} dBFS")
+        if notices:
+            self._last_vst_peak_notice = now
+            accessibility.speak_player("Aviso de pico VST. " + "; ".join(notices), interrupt=False)
+
     def _on_clock_tick(self):
+        self._finish_deferred_hourly_announcement()
+        self._check_vst_peak_warnings()
         self._check_event_recording()
+        if not self.audio_engine.scheduler_paused:
+            for pending_queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
+                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto")), None)
+                if urgent is not None:
+                    pending_queue.remove(urgent)
+                    self._execute_immediate_event(urgent)
+                    break
         self._check_pending_expiry()
         self._check_event_lock()
         self._overlay_decks = [d for d in self._overlay_decks if d.is_playing]
@@ -5439,10 +6368,24 @@ class RadioAutomationMainWindow(QMainWindow):
         second_key = now.replace(microsecond=0)
         if second_key == getattr(self, "_last_event_second", None):
             return
+        previous_second = getattr(self, "_last_event_second", None)
         self._last_event_second = second_key
+        due_seconds = [second_key]
+        if previous_second is not None:
+            elapsed = int((second_key - previous_second).total_seconds())
+            if 1 < elapsed <= 60:
+                due_seconds = [previous_second + datetime.timedelta(seconds=n) for n in range(1, elapsed + 1)]
         toks = self.audio_engine.toks_settings
+        bus = self.audio_engine.master_bus
+        if now.second == 50 and toks.get("fade_stop", False) and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
+            rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
+            if not self._event_lock and not self.relay_live and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
+                bus.toks_intro_source = self.audio_engine.player_intro.source_id
+                bus.toks_fade_deadline = time.monotonic() + 5.0
+        if bus.toks_fade_deadline and (now.second >= 56 or now.second < 50 or now.minute not in (29, 59)):
+            bus.toks_fade_deadline = 0.0
         if now.second == 55 and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
-            matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", [])]
+            matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
             if not disabled and (overlay or not self._event_lock) and os.path.isfile(toks["file"]):
@@ -5455,10 +6398,14 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.audio_engine.player_sintonias.stop()
                     self._event_m3u_remaining = deque()
                     deck = self.audio_engine.player_principal
+                bus.toks_fade_deadline = 0.0
                 deck.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=0, fade_out=0, overlap=0)
+                self._hourly_tok_playback = (deck, deck._play_token)
                 if not overlay:
                     self._mark_hidden_event()
                     self._automatic_time_playback = (deck, deck._play_token)
+        if now.second == 55:
+            bus.toks_fade_deadline = 0.0
         new_minute = current_hm != self._last_clock_minute
         self._last_clock_minute = current_hm
 
@@ -5466,16 +6413,21 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
 
         time_ann_started = False
-        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not any(rule.get('enabled', True) and now.weekday() in rule.get('days', []) and now.hour in rule.get('hours', []) for rule in self.audio_engine.automatic_time_exclusions) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
-            time_ann_started = self._play_time_announcement_action(hidden=True)
-            if time_ann_started:
-                deck = self.audio_engine.player_principal
-                self._automatic_time_playback = (deck, deck._play_token)
+        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not any(rule.get('enabled', True) and now.weekday() in rule.get('days', []) and now.hour in rule.get('hours', []) and now.minute in rule.get('minutes', range(60)) for rule in self.audio_engine.automatic_time_exclusions) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
+            tok = getattr(self, "_hourly_tok_playback", None)
+            if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
+                self._deferred_hourly_announcement = tok
+                time_ann_started = True
+            else:
+                time_ann_started = self._start_automatic_hourly_announcement()
 
         if not self.audio_engine.scheduler_paused:
             matching_events = [
                 ev for ev in self.audio_engine.scheduled_events
-                if not ev.get("disabled", False) and current_hms in [v + ":00" if len(v) == 5 else v for v in ev.get("times", [ev.get("time", "")])] and now.weekday() in ev.get("days", range(7))
+                if not ev.get("disabled", False) and any(
+                    stamp.strftime("%H:%M:%S") in [v + ":00" if len(v) == 5 else v for v in ev.get("times", [ev.get("time", "")])]
+                    and (stamp.date().isoformat() in ev["emission_dates"] if ev.get("emission_dates") else stamp.weekday() in ev.get("days", range(7)))
+                    for stamp in (due_seconds if ev.get("immediate") else [second_key]))
             ]
             matching_events = [dict(ev, _queued_at=time.monotonic()) for ev in matching_events]
             for ev in matching_events[:]:
@@ -5488,14 +6440,14 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not deck.is_playing or deck._play_token != token:
                     self._automatic_time_playback = None
                     active_time = None
-            if time_ann_started or active_time is not None:
-                self._pending_scheduled_events.extend(matching_events)
-                return
             immediate_events = [ev for ev in matching_events if ev.get("immediate")]
             if immediate_events:
                 first = immediate_events[0]
                 self._pending_scheduled_events.extend(ev for ev in matching_events if ev is not first)
                 self._execute_immediate_event(first)
+                return
+            if time_ann_started or active_time is not None:
+                self._pending_scheduled_events.extend(matching_events)
                 return
             if self._event_lock:
                 self._blocked_events.extend(matching_events)
@@ -5510,6 +6462,26 @@ class RadioAutomationMainWindow(QMainWindow):
                     if len(matching_events) > 1:
                         self._pending_scheduled_events.extend(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
+
+    def _start_automatic_hourly_announcement(self):
+        played = self._play_time_announcement_action(hidden=True)
+        if played:
+            deck = self.audio_engine.player_principal
+            self._automatic_time_playback = (deck, deck._play_token)
+        return played
+
+    def _finish_deferred_hourly_announcement(self):
+        tok = getattr(self, "_deferred_hourly_announcement", None)
+        if tok is None:
+            return False
+        deck, token = tok
+        if deck._play_token != token:
+            self._deferred_hourly_announcement = None
+            return False
+        if deck.is_playing:
+            return False
+        self._deferred_hourly_announcement = None
+        return self._start_automatic_hourly_announcement()
 
     def _automatic_time_is_playing(self):
         state = getattr(self, "_automatic_time_playback", None)
@@ -5533,7 +6505,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 started = ev.setdefault("_queued_at", now)
                 if limit and now - started >= limit:
                     if not ev.get("disabled", False) and ev.get("expiry_action") == "Reproducir inmediatamente":
-                        if self._automatic_time_is_playing() or (self._event_lock and not ev.get("expiry_bypass_lock", True)):
+                        if self._automatic_time_is_playing() or (self._event_lock and ev.get("kind") != "Superpuesto"):
                             kept.append(ev)
                         else:
                             forced.append(ev)
@@ -5546,8 +6518,9 @@ class RadioAutomationMainWindow(QMainWindow):
             for pending in reversed(forced):
                 pending["_queued_at"] = now
                 self._pending_scheduled_events.appendleft(pending)
-            self._event_lock = None
-            if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
+            if ev.get("kind") != "Superpuesto":
+                self._automatic_time_playback = None
+            if ev.get("kind") != "Superpuesto" and self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
                 self._dtmf_active = True
                 self.relay.local_break.set()
                 self.audio_engine.master_bus.clear_source("relay")
@@ -5584,7 +6557,7 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             if action == "Insertar / Reproducir Locución Horaria":
                 now = datetime.datetime.now()
-                param = os.path.join(self.audio_engine.time_announcement_folder, f"h{now.hour:02d}m{now.minute:02d}.mp3")
+                param = os.path.join(self.audio_engine.time_announcement_folder, self._time_announcement_filename(now))
             elif action == "Emitir secuencia DTMF":
                 gen = DTMFGenerator()
                 sequence = param.strip().upper()
@@ -5608,7 +6581,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if param.lower().endswith(".m3u"):
                 raise ValueError("Las listas M3U requieren un evento normal")
             path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
-            if error or not path or not os.path.isfile(path):
+            if error or not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
                 raise ValueError(error or "Archivo no disponible")
             self._overlay_serial += 1
             deck = AudioPlayerDeck("Superpuesto", deck_num=self._overlay_serial)
@@ -5617,6 +6590,7 @@ class RadioAutomationMainWindow(QMainWindow):
                             use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
             self._send_event_metadata(ev)
         except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             accessibility.speak_player(f"Error en evento superpuesto: {exc}", interrupt=True)
 
     def _hidden_event_active(self):
@@ -5633,12 +6607,83 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_immediate_event(self, ev):
         if ev.get("disabled", False):
             return
+        if self._event_lock and ev.get("kind") != "Superpuesto":
+            self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
+            return
+        ev = dict(ev, _immediate_dispatch=True)
+        # Immediate insertion of audio must play it, not just enqueue it.
+        if ev.get("action") in ("Insertar pista aleatoria", "Insertar rotación (.rot)"):
+            ev["action"] = "Reproducir Archivo de Audio..."
         if ev.get("kind") != "Superpuesto":
+            if "_prepared_m3u_first" not in ev and "Reproducir Archivo" in ev.get("action", "") and ev.get("param", "").lower().endswith(".m3u"):
+                entries = deque(self._expand_m3u_files([ev["param"]]))
+                if not entries:
+                    accessibility.speak_player("Evento inmediato: lista M3U vacía o inaccesible", interrupt=True)
+                    return
+                while entries:
+                    raw = entries.popleft()
+                    path, _, error = self._resolve_playable_path(raw)
+                    if not error and path and (os.path.isfile(path) or virtual_spec(path) is not None):
+                        ev["_prepared_m3u_first"] = path
+                        ev["_prepared_m3u"] = list(entries)
+                        break
+                else:
+                    accessibility.speak_player("Evento inmediato: ninguna pista M3U accesible", interrupt=True)
+                    return
+            action = ev.get("action", "")
+            interrupts = ("Reproducir Archivo" in action or "Locución Horaria" in action
+                          or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF"))
+            if interrupts and not ev.get("_immediate_faded") and not self.relay_live:
+                if getattr(self, "_immediate_fade_active", False):
+                    self._pending_scheduled_events.append(ev)
+                    return
+                e = self.audio_engine
+                fades = getattr(self, "_current_track_fades", e.fade_settings)
+                seconds = float(fades.get("out", 0)) if fades.get("enabled") else 0
+                decks = [(d, d._play_token, d.volume_pct) for d in
+                         [*e.principal_decks, e.player_sintonias, e.player_intro] if d.is_playing]
+                if seconds > 0 and decks:
+                    self._immediate_fade_active = True
+                    self._intro_timer.stop()
+                    start = time.monotonic()
+                    def fade_step():
+                        fraction = min(1.0, (time.monotonic() - start) / seconds)
+                        for deck, token, volume in decks:
+                            if deck._play_token == token:
+                                deck.volume_pct = volume * (1.0 - fraction)
+                        if fraction < 1 and any(d.is_playing and d._play_token == t for d, t, v in decks):
+                            QTimer.singleShot(20, fade_step)
+                            return
+                        try:
+                            e.stop_principal()
+                            e.player_sintonias.stop()
+                        finally:
+                            for deck, token, volume in decks:
+                                deck.volume_pct = volume
+                            self._immediate_fade_active = False
+                        self._execute_immediate_event(dict(ev, _immediate_faded=True))
+                    fade_step()
+                    return
+            self._deferred_hourly_announcement = None
+            self._automatic_time_playback = None
             self._event_lock = None
-            if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
-                self._dtmf_active = True
-                self.relay.local_break.set()
-                self.audio_engine.master_bus.clear_source("relay")
+            self._crossfading = False
+            action = ev.get("action", "")
+            if ("Reproducir Archivo" in action or "Locución Horaria" in action
+                    or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF")):
+                self._silence_timer.stop()
+                self._intro_timer.stop()
+                self._event_m3u_remaining = deque()
+                self._hidden_event_playback = None
+                if self.relay_live or (self.relay.thread and self.relay.thread.is_alive()):
+                    self.relay_live = False
+                    self._dtmf_active = False
+                    self._dtmf_events.clear()
+                    self.relay.stop_stream()
+                    self.audio_engine.master_bus.clear_source("relay")
+                if "_prepared_m3u_first" not in ev:
+                    self.audio_engine.stop_principal()
+                    self.audio_engine.player_sintonias.stop()
         self._execute_scheduled_event(ev)
 
     def _download_podcast_event(self, ev):
@@ -5689,12 +6734,14 @@ class RadioAutomationMainWindow(QMainWindow):
                     temp_path = None
                 self.podcast_ready.emit((ev, path, ""))
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 self.podcast_ready.emit((ev, "", str(exc)))
             finally:
                 if temp_path:
                     try:
                         os.unlink(temp_path)
                     except OSError:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         pass
         threading.Thread(target=worker, daemon=True).start()
 
@@ -5704,7 +6751,9 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Error en podcast: " + error, interrupt=True)
             return
         ready = dict(ev, action="Reproducir Archivo de Audio...", param=path)
-        if ready.get("kind") != "Superpuesto" and (self._automatic_time_is_playing() or self._hidden_event_active()):
+        if ready.get("immediate"):
+            self._execute_immediate_event(ready)
+        elif ready.get("kind") != "Superpuesto" and (self._automatic_time_is_playing() or self._hidden_event_active()):
             self._pending_scheduled_events.append(ready)
         else:
             self._execute_scheduled_event(ready)
@@ -5712,9 +6761,12 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_scheduled_event(self, ev):
         if ev.get("disabled", False):
             return
+        if ev.get("immediate") and not ev.get("_immediate_dispatch"):
+            self._execute_immediate_event(ev)
+            return
         if ev.get("action") == "Reproducir podcast (RSS)":
             if self._event_lock and ev.get("kind") != "Superpuesto":
-                self._blocked_events.append(ev)
+                self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             else:
                 self._download_podcast_event(dict(ev))
             return
@@ -5723,7 +6775,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             return
         action = ev.get("action", "")
-        if (not overlay and self.relay.thread and self.relay.thread.is_alive()
+        if (not overlay and self.relay_live and self.relay.thread and self.relay.thread.is_alive()
                 and ("Reproducir Archivo" in action or "Locución Horaria" in action
                      or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF"))):
             self._dtmf_active = True
@@ -5789,18 +6841,33 @@ class RadioAutomationMainWindow(QMainWindow):
                                 time.monotonic() + minutes * 60 if minutes else None)
             accessibility.speak_player("Bloqueo de eventos activado", interrupt=False)
 
-    def _continue_event_m3u(self):
+    def _event_track_fades(self, path):
+        e = self.audio_engine
+        fades = e.fades_for(path)
+        self._current_track_fades = dict(fades)
+        return dict(fade_curve=fades.get("curve", e.fade_settings.get("curve", "linear")),
+                    fade_in=fades["in"] if fades["enabled"] else 0,
+                    fade_out=fades["out"] if fades["enabled"] else 0,
+                    overlap=fades["overlap"] if fades["enabled"] else 0,
+                    trim_silence=e.fade_settings.get("trim_silence", True) and not fades.get("exclude_silence", False) and e.track_type(path) == "Música",
+                    silence_db=e.fade_settings.get("silence_db", -50))
+
+    def _continue_event_m3u(self, crossfade=False):
         while self._event_m3u_remaining:
             raw = self._event_m3u_remaining.popleft()
             path, _, error = self._resolve_playable_path(raw)
-            if error or not path or not os.path.isfile(path):
+            if error or not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
+                accessibility.speak_player("Pista M3U inaccesible: " + str(raw), interrupt=False)
                 continue
+            previous = self.audio_engine.player_principal
+            if crossfade:
+                self.audio_engine.player_principal = next(d for d in self.audio_engine.principal_decks if d is not previous)
             deck = self.audio_engine.player_principal
-            deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+            deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, **self._event_track_fades(path))
             self._mark_hidden_event()
             if "principal" in getattr(self, "_event_recording_owners", {}):
                 self._event_recording_owners["principal"] = self._hidden_event_playback
-            if self._event_lock and self._event_lock[0] is deck:
+            if self._event_lock and self._event_lock[0] is previous:
                 self._event_lock = (deck, deck._play_token, self._event_lock[2])
             return True
         return False
@@ -5837,13 +6904,20 @@ class RadioAutomationMainWindow(QMainWindow):
                 elif action == "Iniciar retransmisión":
                     if not param.lower().startswith(("http://", "https://")) or not urllib.parse.urlsplit(param).netloc:
                         raise ValueError("No se pudo iniciar la retransmisión")
-                    if self.relay.thread and self.relay.thread.is_alive():
-                        self.relay.stop_stream()
+                    keep_relay = (self.relay_live and self.relay.thread is not None
+                                  and self.relay.thread.is_alive()
+                                  and not self.relay.stop_event.is_set()
+                                  and getattr(self, "_relay_url", "") == param)
+                    if not keep_relay and self.relay.thread and self.relay.thread.is_alive():
+                        self.relay.shutdown()
+                        if self.relay.thread.is_alive():
+                            raise ValueError("La retransmisión anterior todavía se está cerrando")
                         self.relay_live = False
                     code = ev.get("dtmf_code", "*").upper()
                     if ev.get("dtmf_enabled", False) and ev.get("tone_type", "DTMF") == "DTMF" and (not code or any(c not in "0123456789ABCD*#" for c in code)):
                         raise ValueError("Secuencia DTMF inválida")
                     mf = ev.get("tone_type") == "MF"
+                    self.relay.latency_ms = ev.get("relay_latency_ms", 600)
                     self.relay.silence_enabled = ev.get("silence_enabled", False)
                     self.relay.silence_threshold = max(-80, min(-10, int(ev.get("silence_threshold", -45))))
                     self.relay.silence_seconds = max(1, min(300, int(ev.get("silence_seconds", 5))))
@@ -5861,20 +6935,24 @@ class RadioAutomationMainWindow(QMainWindow):
                         raise ValueError("Secuencia de conexión inválida")
                     self.relay.connection_detector = (LowMFSequenceDetector([ev.get("mf_c_hz",25)],ev.get("mf_c_seconds",2)) if connection_mf else DTMFDetector(connect_code)) if ev.get("connection_enabled", False) else None
                     self.relay.connection_timeout = max(1, min(1440, int(ev.get("connection_wait", 5)))) * 60
-                    if not self.relay.start_stream(param, -2):
+                    if not keep_relay and not self.relay.start_stream(param, -2):
                         raise ValueError("No se pudo iniciar la retransmisión")
                     self._relay_url = param
                     self._relay_metadata_event = dict(ev)
                     self._send_event_metadata(ev)
                     self._protect_event(ev, "relay")
                 elif action == "Detener retransmisión":
-                    self.relay.stop_stream()
-                    self.relay_live = False
-                    if not self._pending_scheduled_events and not self._blocked_events and not self.audio_engine.player_principal.is_playing:
-                        if getattr(self, "_priority_queue", []):
-                            self._next_track_deck(1, auto_advance=True)
-                        elif self.list_tracks.count():
-                            self._play_deck(1)
+                    fades = self.audio_engine.fade_settings
+                    seconds = max(0.0, float(fades.get("out", 0))) if fades.get("enabled") and self.relay_live else 0
+                    self._resume_after_relay_stop = bool(seconds and self.relay.thread and self.relay.thread.is_alive())
+                    self.relay.stop_stream(fade_seconds=seconds)
+                    if not self._resume_after_relay_stop:
+                        self.relay_live = False
+                        if not self._pending_scheduled_events and not self._blocked_events and not self.audio_engine.player_principal.is_playing:
+                            if getattr(self, "_priority_queue", []):
+                                self._next_track_deck(1, auto_advance=True)
+                            elif self.list_tracks.count():
+                                self._play_deck(1)
                 else:
                     if action == "Insertar pista aleatoria":
                         if not os.path.isdir(param):
@@ -5892,6 +6970,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.list_tracks.add_track_path(entry, insert_row=row)
                     self._refresh_playlist_schedule()
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 accessibility.speak_player(f"Error en evento: {exc}", interrupt=True)
             if self._pending_scheduled_events:
                 self._execute_scheduled_event(self._pending_scheduled_events.popleft())
@@ -5900,39 +6979,53 @@ class RadioAutomationMainWindow(QMainWindow):
         if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:
             self._event_m3u_remaining = deque()
             if param.lower().endswith(".m3u"):
-                entries = self._expand_m3u_files([param])
+                prepared = ev.get("_prepared_m3u")
+                entries = deque(prepared if prepared is not None else self._expand_m3u_files([param]))
+                if ev.get("_prepared_m3u_first"):
+                    entries.appendleft(ev["_prepared_m3u_first"])
                 while entries:
-                    resolved_path, is_random, err_msg = self._resolve_playable_path(entries.pop(0))
-                    if not err_msg and resolved_path and os.path.isfile(resolved_path):
-                        self._event_m3u_remaining = deque(entries)
+                    raw_entry = entries.popleft()
+                    resolved_path, is_random, err_msg = self._resolve_playable_path(raw_entry)
+                    if not err_msg and resolved_path and (os.path.isfile(resolved_path) or virtual_spec(resolved_path) is not None):
+                        self._event_m3u_remaining = entries
                         break
+                    accessibility.speak_player("Pista M3U inaccesible: " + str(raw_entry), interrupt=False)
                 else:
                     resolved_path, is_random, err_msg = None, False, "Lista vacía o inaccesible"
             else:
                 resolved_path, is_random, err_msg = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
-            if not err_msg and resolved_path and os.path.exists(resolved_path):
+            if not err_msg and resolved_path and (os.path.exists(resolved_path) or virtual_spec(resolved_path) is not None):
                 if self.audio_engine.player_sintonias.is_playing:
                     self.audio_engine.player_sintonias.stop()
                     self._set_deck_status(2, "Detenido")
 
                 self._silence_timer.stop()
                 self._intro_timer.stop()
-                self.audio_engine.stop_principal()
+                if ev.get("_prepared_m3u_first"):
+                    active_deck = self.audio_engine.player_principal
+                    for other in self.audio_engine.principal_decks:
+                        if other is not active_deck:
+                            other.stop()
+                            self.audio_engine.master_bus.clear_source(other.source_id)
+                    self.audio_engine.player_intro.stop()
+                    self.audio_engine.master_bus.clear_source(self.audio_engine.player_intro.source_id)
+                else:
+                    self.audio_engine.stop_principal()
                 self._playing_row = -1
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
 
-                dur_sec = self._get_cached_duration(resolved_path, sync=True)
-                play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
                 self.audio_engine.player_principal.play_track(
                     resolved_path, -2, audio_config.principal_volume,
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
+                    **(self._event_track_fades(resolved_path) if param.lower().endswith(".m3u") else {}),
                 )
                 self._mark_hidden_event()
                 self._send_event_metadata(ev)
                 self._protect_event(ev, self.audio_engine.player_principal)
                 return
+            accessibility.speak_player("Error en evento: " + (err_msg or "Archivo inaccesible"), interrupt=True)
             if self._pending_scheduled_events:
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)
@@ -5970,18 +7063,17 @@ class RadioAutomationMainWindow(QMainWindow):
         QMessageBox.information(self, "Acerca de Servicios Radio Broadcaster", message)
 
     def _configure_update_timer(self):
-        minutes = self.audio_engine.system_settings.get("update_interval", 5)
-        self._update_timer.stop()
-        if minutes in (5, 10, 15, 20, 25, 30, 60):
-            self._update_timer.start(minutes * 60000)
+        if not self._update_timer.isActive():
+            self._update_timer.start(24 * 60 * 60 * 1000)
+
+    def _update_asset_names(self):
+        if sys.platform == "darwin":
+            import platform
+            arch = platform.machine()
+            return (f"ServiciosRadioBroadcaster-macOS-{arch}.dmg",)
+        return ("ServiciosRadioBroadcaster_Setup.exe", "ServiciosRadioBroadcaster_Setup_DEV.exe")
 
     def _check_updates(self, manual=True):
-        if sys.platform == "darwin":
-            if manual:
-                QMessageBox.information(self, "Actualizaciones", "La versión experimental de macOS se actualiza mediante un nuevo instalador DMG.")
-            return
-        if not manual and self.audio_engine.system_settings.get("update_interval", 5) == 0:
-            return
         if PROFILE_NAME is not None:
             if manual:
                 QMessageBox.information(self, "Actualizaciones", "Actualice desde el perfil principal con los demás perfiles cerrados.")
@@ -6000,7 +7092,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 path = os.path.join(BASE_DIR, "version.txt")
                 with open(path, encoding="utf-8") as f:
                     current = f.read().strip()
-                endpoint = "releases?per_page=100" if development else "releases/latest"
+                endpoint = "releases?per_page=100" if development or sys.platform == "darwin" else "releases/latest"
                 req = urllib.request.Request("https://api.github.com/repos/rubenwilson1/ServiciosRadioBroadcaster-Updates/" + endpoint, headers={"User-Agent": "ServiciosRadioBroadcaster", "Accept": "application/vnd.github+json"})
                 with urllib.request.urlopen(req, timeout=12) as response:
                     payload = json.load(response)
@@ -6013,10 +7105,11 @@ class RadioAutomationMainWindow(QMainWindow):
                     if not match:
                         return (-1, -1, -1, -1)
                     return tuple(int(match.group(i)) for i in (1,2,3)) + (0 if match.group(4) else 1,)
-                if development:
+                if development or sys.platform == "darwin":
                     candidates = [x for x in payload if not x.get("draft") and (not x.get("prerelease") or x.get("tag_name", "").endswith("-dev")) and version_key(x.get("tag_name", ""))[0] >= 0]
+                    candidates = [x for x in candidates if (development or not x.get("prerelease")) and any(a.get("name") in self._update_asset_names() for a in x.get("assets", []))]
                     if not candidates:
-                        raise ValueError("No hay versiones disponibles")
+                        raise ValueError("No hay versiones disponibles para esta plataforma")
                     release = max(candidates, key=lambda x: version_key(x["tag_name"]))
                 latest = release["tag_name"].lstrip("v")
                 newer = version_key(latest) > version_key(current) or (not development and current.endswith("-dev") and not latest.endswith("-dev"))
@@ -6027,11 +7120,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     try:
                         self._update_retry_at = max(now + 60, float(exc.headers.get("X-RateLimit-Reset", now + 3600)), now + float(exc.headers.get("Retry-After", "0"))) + 5
                     except ValueError:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         self._update_retry_at = now + 3600
                     self.update_result.emit((manual, False, "", "Límite de consultas de GitHub alcanzado. Se reanudará automáticamente cuando se restablezca.", []))
                 else:
                     self.update_result.emit((manual, False, "", str(exc), []))
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 self.update_result.emit((manual, False, "", str(exc), []))
         threading.Thread(target=worker, daemon=True).start()
 
@@ -6078,7 +7173,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _download_update(self, assets):
         if getattr(self, "_downloading_update", False):
             return
-        asset = next((x for x in assets if x.get("name") in ("ServiciosRadioBroadcaster_Setup.exe", "ServiciosRadioBroadcaster_Setup_DEV.exe")), None)
+        asset = next((x for x in assets if x.get("name") in self._update_asset_names()), None)
         if not asset or not asset.get("digest", "").startswith("sha256:"):
             QMessageBox.warning(self, "Actualizaciones", "No hay un instalador con suma SHA-256 verificable.")
             return
@@ -6091,7 +7186,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not url.startswith("https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/"):
                     raise ValueError("Origen de descarga inválido")
                 folder = tempfile.mkdtemp(prefix="RadioBroadcasterUpdate-")
-                path = os.path.join(folder, "ServiciosRadioBroadcaster_Setup.exe")
+                path = os.path.join(folder, asset["name"])
                 digest = hashlib.sha256()
                 with urllib.request.urlopen(url, timeout=30) as response, open(path, "wb") as out:
                     while True:
@@ -6104,6 +7199,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     raise ValueError("La suma SHA-256 no coincide")
                 self.update_downloaded.emit((path, None))
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 if folder:
                     shutil.rmtree(folder, ignore_errors=True)
                 self.update_downloaded.emit((None, str(exc)))
@@ -6130,9 +7226,13 @@ class RadioAutomationMainWindow(QMainWindow):
             shutil.copy2(ENCODERS_JSON_PATH, ENCODERS_JSON_PATH + ".preupdate.bak")
             if os.path.isfile(CONFIG_JSON_PATH):
                 shutil.copy2(CONFIG_JSON_PATH, CONFIG_JSON_PATH + ".preupdate.bak")
-            subprocess.Popen([path, "/DIR=" + BASE_DIR, "/NOCLOSEAPPLICATIONS"], cwd=os.path.dirname(path))
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen([path, "/DIR=" + BASE_DIR, "/NOCLOSEAPPLICATIONS"], cwd=os.path.dirname(path))
             self._exit_application()
         except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             QMessageBox.warning(self, "Error de instalación", str(exc))
 
     def _stop_tone_detector(self):
@@ -6140,6 +7240,7 @@ class RadioAutomationMainWindow(QMainWindow):
             try:
                 stream.close()
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
         self._tone_input = []
         while not self._tone_messages.empty():
@@ -6170,6 +7271,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 try:
                     low_detectors.append((rule, LowMFSequenceDetector(parse_low_mf(rule["code"]), cfg.get("mf_duration",2.0), cfg.get("mf_gap",5.0), sr, cfg["threshold"])))
                 except ValueError:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     continue
         def callback(indata, frames, timing, status):
             if frames != n:
@@ -6219,10 +7321,11 @@ class RadioAutomationMainWindow(QMainWindow):
                                 st[3]=""
                                 break
         try:
-            stream=sd.InputStream(device=None if cfg["device"]<0 else cfg["device"],samplerate=sr,blocksize=n,channels=1,dtype="float32",callback=callback)
+            stream=sd.InputStream(device=None if cfg["device"]<0 else cfg["device"],samplerate=sr,blocksize=n,channels=1,dtype="float32",callback=callback,extra_settings=_shared_audio_settings(None if cfg["device"]<0 else cfg["device"], "input"))
             self._tone_input.append(stream)
             stream.start()
         except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             accessibility.speak_player(f"Error de detector de línea {line}: "+str(exc),interrupt=True)
 
     def _poll_tone_actions(self):
@@ -6308,6 +7411,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if any(i!=index and r["kind"]==kind.currentText() and r["code"]==value for i,r in enumerate(rules)):
                     raise ValueError()
             except ValueError:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(dlg,"Detector","Secuencia inválida, duplicada o con prefijo ambiguo.")
                 return
             rule=dict(kind=kind.currentText(),code=value,action=action.currentText(),line=line.value())
@@ -6412,6 +7516,13 @@ class RadioAutomationMainWindow(QMainWindow):
         url = QLineEdit(getattr(self, "_relay_url", ""))
         url.setAccessibleName("URL de retransmisión")
         layout.addRow("URL de retransmisión", url)
+        latency = QComboBox()
+        for label, ms in (("Baja latencia (300 ms)", 300), ("Equilibrada (600 ms)", 600), ("Alta estabilidad (2 segundos)", 2000)):
+            latency.addItem(label, ms)
+        index = latency.findData(getattr(self, "_manual_relay_latency_ms", 600))
+        latency.setCurrentIndex(index if index >= 0 else 1)
+        latency.setAccessibleName("Latencia de retransmisión")
+        layout.addRow("Latencia de retransmisión", latency)
         silence_enabled = QCheckBox("Activar detector de silencio en retransmisión")
         silence_enabled.setChecked(getattr(self, "_manual_relay_silence_enabled", False))
         layout.addRow(silence_enabled)
@@ -6443,11 +7554,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             if not (self.relay.thread and self.relay.thread.is_alive()):
                 self.relay.connection_detector = None
+                self.relay.latency_ms = latency.currentData()
                 self.relay.silence_enabled = silence_enabled.isChecked()
                 self.relay.silence_threshold = threshold.value()
                 self.relay.silence_seconds = seconds.value()
             if self.relay.start_stream(value, -2):
                 self._relay_url = value
+                self._manual_relay_latency_ms = latency.currentData()
                 self._manual_relay_silence_enabled = silence_enabled.isChecked()
                 self._manual_relay_silence_threshold = threshold.value()
                 self._manual_relay_silence_seconds = seconds.value()
@@ -6499,6 +7612,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._play_deck(1)
             elif state == "stopped":
                 accessibility.speak_player("Retransmisión detenida", interrupt=True)
+                if getattr(self, "_resume_after_relay_stop", False):
+                    self._resume_after_relay_stop = False
+                    if not self._pending_scheduled_events and not self._blocked_events and not self.audio_engine.player_principal.is_playing:
+                        if getattr(self, "_priority_queue", []):
+                            self._next_track_deck(1, auto_advance=True)
+                        elif self.list_tracks.count():
+                            self._play_deck(1)
 
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
@@ -6506,11 +7626,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self._playlist_file = None
         self._playlist_saved = ()
         files_menu = menu_lista.addMenu("Gestionar listas")
-        for label, callback in (("Nuevo", self._playlist_new), ("Abrir...", self._playlist_open), ("Guardar", self._playlist_save), ("Guardar como...", self._playlist_save_as)):
-            files_menu.addAction(QAction(label, self, triggered=callback))
+        for label, callback, shortcut in (("Nuevo", self._playlist_new, "Ctrl+Shift+N"), ("Abrir...", self._playlist_open, "Ctrl+Shift+O"), ("Guardar", self._playlist_save, "Ctrl+S"), ("Guardar como...", self._playlist_save_as, "Ctrl+Shift+S")):
+            files_menu.addAction(QAction(label, self, shortcut=QKeySequence(shortcut), shortcutContext=Qt.WindowShortcut, triggered=callback))
         menu_lista.addSeparator()
 
-        menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("Ctrl+A"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_files))
+        menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("O"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_files)))
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
         menu_lista.addAction(QAction("Insertar silencio...", self, shortcut=QKeySequence("F5"), shortcutContext=Qt.WindowShortcut, triggered=self._insert_silence))
         menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada", self, triggered=self._menu_remove_item))
@@ -6551,6 +7671,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self._pisador_pages = [{"name": "Página " + key, "slots": [{"name": "", "path": "", "music": 30, "volume": 100} for _ in range(10)]} for key in "1234567890"]
         self._pisador_page = 0
         self._pisador_deck = AudioPlayerDeck("Pisador", deck_num=92)
+        self._pisador_messages = queue.Queue()
+        self._pisador_generation = 0
+        self._pisador_timer = QTimer(self)
+        self._pisador_timer.timeout.connect(self._poll_pisador_messages)
+        self._pisador_timer.start(100)
         try:
             with open(self._pisador_path, encoding="utf-8") as f:
                 saved = json.load(f)
@@ -6567,32 +7692,63 @@ class RadioAutomationMainWindow(QMainWindow):
             json.dump({"pages": self._pisador_pages, "active": self._pisador_page}, f, ensure_ascii=False, indent=2)
         os.replace(self._pisador_path + ".tmp", self._pisador_path)
 
+    def _refresh_mouse_cart(self):
+        if not hasattr(self, "_mouse_cart_slots"):
+            return
+        page = self._pisador_pages[self._pisador_page]
+        self._mouse_cart_page.setText(page["name"])
+        for index, button in enumerate(self._mouse_cart_slots):
+            slot = page["slots"][index]
+            label = slot["name"] or os.path.basename(os.path.normpath(slot["path"])) if slot["path"] else slot["name"] or "Sin asignar"
+            button.setText("1234567890"[index] + " - " + label)
+            button.setToolTip("Doble clic para reproducir: " + label)
+
+    def eventFilter(self, obj, event):
+        index = obj.property("mousePisadorIndex")
+        if index is not None and event.type() == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
+            self._play_pisador(int(index))
+            return True
+        return super().eventFilter(obj, event)
+
     def _select_pisador_page(self, index):
         self._pisador_page = index
+        self._refresh_mouse_cart()
         try:
             self._save_pisadores()
         except OSError:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             accessibility.speak_player("No se pudo guardar la página activa", interrupt=True)
         accessibility.speak_player(self._pisador_pages[index]["name"], interrupt=True)
 
+    def _poll_pisador_messages(self):
+        while not self._pisador_messages.empty():
+            generation, message = self._pisador_messages.get_nowait()
+            if generation == self._pisador_generation:
+                accessibility.speak_player(message, interrupt=True)
+
     def _stop_pisador(self):
+        self._pisador_generation += 1
         self._pisador_deck.stop()
         self.audio_engine.master_bus.clear_source(self._pisador_deck.source_id)
 
     def _play_pisador(self, index):
         slot = self._pisador_pages[self._pisador_page]["slots"][index]
-        path = slot["path"]
+        self._play_pisador_slot(slot)
+
+    def _play_pisador_slot(self, slot):
+        path = os.path.expanduser(os.path.expandvars(slot["path"]))
         if os.path.isdir(path):
             path = pick_random_audio_from_folder(path)
         if not path or not os.path.isfile(path):
             accessibility.speak_player("Pisador no configurado, archivo no disponible o carpeta sin audios", interrupt=True)
             return
         self._stop_pisador()
+        generation = self._pisador_generation
+        label = slot["name"] or os.path.basename(path)
         bus = self.audio_engine.master_bus
         bus.pisador_gain = slot["music"] / 100
         bus.pisador_source = self._pisador_deck
-        self._pisador_deck.play_track(path, -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, trim_silence=self.audio_engine.fade_settings.get("trim_silence", True), silence_db=self.audio_engine.fade_settings.get("silence_db", -50))
-        accessibility.speak_player(slot["name"] or os.path.basename(slot["path"]), interrupt=True)
+        self._pisador_deck.play_track(path, -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, trim_silence=self.audio_engine.fade_settings.get("trim_silence", True), silence_db=self.audio_engine.fade_settings.get("silence_db", -50), on_started=lambda: self._pisador_messages.put((generation, label)), on_error=lambda error: self._pisador_messages.put((generation, "Error reproduciendo pisador " + label + ": " + error)))
 
     def _manage_pisadores(self):
         pages = json.loads(json.dumps(self._pisador_pages))
@@ -6634,7 +7790,7 @@ class RadioAutomationMainWindow(QMainWindow):
             path = QLineEdit(slot["path"])
             browse = QPushButton("Buscar archivo de audio...")
             def choose():
-                file, _ = QFileDialog.getOpenFileName(sub, "Archivo del pisador", "", "Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a)")
+                file, _ = QFileDialog.getOpenFileName(sub, "Archivo del pisador", "", "Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus)")
                 if file:
                     path.setText(file)
             browse.clicked.connect(choose)
@@ -6672,7 +7828,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 pages[i]["slots"][j] = {"name": "", "path": "", "music": 30, "volume": 100}
                 refresh()
                 slots.setCurrentRow(j)
-        for label, cb in (("Editar pisador...", edit), ("Quitar asignación", remove)):
+        def test_slot():
+            i, j = page.currentIndex(), slots.currentRow()
+            if j >= 0:
+                self._play_pisador_slot(pages[i]["slots"][j])
+        for label, cb in (("Editar pisador...", edit), ("Probar pisador (en emisión)", test_slot), ("Detener pisador", self._stop_pisador), ("Quitar asignación", remove)):
             button = QPushButton(label)
             button.clicked.connect(cb)
             form.addRow(button)
@@ -6685,9 +7845,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if dlg.exec() == QDialog.Accepted:
             self._pisador_pages = pages
             self._pisador_page = page.currentIndex()
+            self._refresh_mouse_cart()
             try:
                 self._save_pisadores()
             except OSError as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(self, "Pisadores", str(exc))
 
     def _save_rotation(self):
@@ -6713,21 +7875,46 @@ class RadioAutomationMainWindow(QMainWindow):
             self.audio_engine.rot_manager.rot_indices.pop(path, None)
             accessibility.speak_player(f"Rotación guardada, {len(tracks)} pistas", interrupt=True)
         except OSError as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             QMessageBox.warning(self, "Guardar rotaciones", str(exc))
 
-    def _playlist_confirm_replace(self):
-        if tuple(self._get_playlist_items()) == self._playlist_saved:
+    def _playlist_confirm_replace(self, target):
+        if tuple(self._playlist_entries(target)) == (self._playlist_saved if target is self.deck_principal_list else getattr(target, "_saved_entries", ())):
             return True
         answer = QMessageBox.question(self, "Cambios sin guardar", "¿Guardar la lista actual antes de continuar?", QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
         if answer == QMessageBox.Save:
-            return self._playlist_save()
+            return self._playlist_save(target)
         return answer == QMessageBox.Discard
 
-    def _playlist_replace(self, entries, path):
-        self.audio_engine.stop_principal()
+    def _playlist_replace(self, entries, path, target):
+        if target is not self.deck_principal_list:
+            if not hasattr(self, "_secondary_playing_rows"):
+                self._secondary_playing_rows = {}
+            if target is self.deck_sintonias_list:
+                if not self.audio_engine.player_sintonias.is_playing:
+                    self._stop_sintonias()
+                self._secondary_playing_rows[2] = -1
+                if self.audio_engine.player_sintonias.is_playing:
+                    self._secondary_replaced_playing = getattr(self, "_secondary_replaced_playing", set()) | {2}
+                self.current_sintonias_file = None
+                self._sintonias_m3u = bool(path)
+            else:
+                if not self.audio_engine.player_auxiliar.is_playing:
+                    self._stop_auxiliar()
+                self._secondary_playing_rows[3] = -1
+                if self.audio_engine.player_auxiliar.is_playing:
+                    self._secondary_replaced_playing = getattr(self, "_secondary_replaced_playing", set()) | {3}
+                self._auxiliar_m3u = bool(path)
+            target.set_tracks([(entry, self._secondary_track_label(entry)) for entry in entries])
+            target._saved_entries = tuple(entries)
+            target._playlist_path = path
+            target.setFocus()
+            accessibility.speak_player(f"{target.deck_title}, {len(entries)} pistas", interrupt=True)
+            return
         self._playing_row = -1
-        self._playing_start_dt = None
-        self._playing_duration_sec = 0.0
+        if not self.audio_engine.player_principal.is_playing:
+            self._playing_start_dt = None
+            self._playing_duration_sec = 0.0
         self._priority_queue = []
         self.list_tracks.clear()
         for entry in entries:
@@ -6739,62 +7926,76 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player(f"Lista {os.path.basename(path) if path else 'nueva'}, {len(entries)} pistas", interrupt=True)
 
     def _playlist_new(self):
-        if self._playlist_confirm_replace():
-            self._playlist_replace([], None)
+        target = self._focused_playlist()
+        if self._playlist_confirm_replace(target):
+            self._playlist_replace([], None, target)
 
     def _playlist_open(self):
+        target = self._focused_playlist()
         path, _ = QFileDialog.getOpenFileName(self, "Abrir lista", "", "Listas M3U (*.m3u)")
-        if not path or not self._playlist_confirm_replace():
+        if not path or not self._playlist_confirm_replace(target):
             return
         if not path.lower().endswith(".m3u"):
             QMessageBox.warning(self, "Abrir lista", "Selecciona un archivo .m3u.")
             return
         try:
-            with open(path, "rb") as f:
-                raw = f.read()
-            try:
-                content = raw.decode("utf-8-sig")
-            except UnicodeDecodeError:
-                content = raw.decode("cp1252")
-            entries = []
-            for line in content.splitlines():
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if line.startswith("[") or "://" in line or os.path.isabs(line):
-                    entries.append(line)
-                else:
-                    entries.append(os.path.normpath(os.path.join(os.path.dirname(path), line)))
-            self._playlist_replace(entries, path)
+            entries = self._expand_m3u_files([path])
+            if not entries:
+                QMessageBox.warning(self, "Abrir lista", "Lista M3U vacía o inaccesible.")
+                return
+            self._playlist_replace(entries, path, target)
         except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             QMessageBox.warning(self, "Abrir lista", str(exc))
 
-    def _playlist_save(self):
-        if not self._playlist_file:
-            return self._playlist_save_as()
-        return self._playlist_write(self._playlist_file)
+    def _playlist_entries(self, target):
+        return self._get_playlist_items() if target is self.deck_principal_list else [target.item(i).data(Qt.UserRole) for i in range(target.count())]
 
-    def _playlist_save_as(self):
-        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", self._playlist_file or "", "Lista M3U (*.m3u)")
+    def _playlist_save(self, target=None):
+        target = self._focused_playlist() if target is None or isinstance(target, bool) else target
+        path = self._playlist_file if target is self.deck_principal_list else getattr(target, "_playlist_path", None)
+        if not path:
+            return self._playlist_save_as(target)
+        return self._playlist_write(path, target)
+
+    def _playlist_save_as(self, target=None):
+        target = self._focused_playlist() if target is None or isinstance(target, bool) else target
+        current_path = self._playlist_file if target is self.deck_principal_list else getattr(target, "_playlist_path", None)
+        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", current_path or "", "Lista M3U (*.m3u)")
         if not path:
             return False
         if not path.lower().endswith(".m3u"):
             path += ".m3u"
             if os.path.exists(path) and QMessageBox.question(self, "Guardar lista", "¿Reemplazar el archivo existente?") != QMessageBox.Yes:
                 return False
-        return self._playlist_write(path)
+        return self._playlist_write(path, target)
 
-    def _playlist_write(self, path):
-        entries = self._get_playlist_items()
+    def _playlist_write(self, path, target):
+        entries = self._playlist_entries(target)
         try:
             with open(path + ".tmp", "w", encoding="utf-8", newline="") as f:
-                f.write("#EXTM3U\n" + "".join(entry + "\n" for entry in entries))
+                f.write("#EXTM3U\n")
+                for entry in entries:
+                    entry = self._clean_playlist_entry(entry)
+                    if entry.startswith("[SRB-TONE:"):
+                        f.write("#SRB-TONE:"+entry[10:-1]+"\n")
+                    elif os.path.basename(os.path.dirname(entry)) == "tonos_dtmf" and os.path.isfile(entry+".json"):
+                        with open(entry+".json", encoding="utf-8") as meta:
+                            spec = json.load(meta)
+                        f.write("#SRB-TONE:"+json.dumps(spec, ensure_ascii=True)+"\n")
+                    else:
+                        f.write(entry+"\n")
             os.replace(path + ".tmp", path)
-            self._playlist_file = path
-            self._playlist_saved = tuple(entries)
+            if target is self.deck_principal_list:
+                self._playlist_file = path
+                self._playlist_saved = tuple(entries)
+            else:
+                target._playlist_path = path
+                target._saved_entries = tuple(entries)
             accessibility.speak_player("Lista guardada: " + os.path.basename(path), interrupt=True)
             return True
         except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             QMessageBox.warning(self, "Guardar lista", str(exc))
             return False
 
@@ -6804,45 +8005,94 @@ class RadioAutomationMainWindow(QMainWindow):
         dialog.resize(700, 500)
         layout = QVBoxLayout(dialog)
         manual = QPlainTextEdit()
+        manual.setLineWrapMode(QPlainTextEdit.NoWrap)
         manual.setReadOnly(True)
+        manual.setTextInteractionFlags(Qt.TextSelectableByKeyboard | Qt.TextSelectableByMouse)
+        manual.setFocusPolicy(Qt.StrongFocus)
+        manual.setTabChangesFocus(True)
         manual.setAccessibleName("Manual de ayuda")
         manual.setPlainText("""SERVICIOS RADIO BROADCASTER
 
-1. Reproducción
-Tab permite recorrer los controles. Selecciona una pista en Principal, Sintonías o Auxiliar. P reproduce y S detiene el reproductor enfocado. N avanza en Principal. Suprimir elimina la pista seleccionada de la lista, no del disco.
-Ctrl+A añade archivos; Ctrl+L añade una pista aleatoria de una carpeta. Ctrl+J anuncia la duración de las pistas marcadas con Espacio; F5 abre el generador de silencio; Ctrl+Suprimir vacía la lista enfocada; Espacio marca pistas; Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
+1.
+Reproducción
+Tab permite recorrer los controles.
+Selecciona una pista en Principal, Sintonías o Auxiliar.
+P reproduce y S detiene el reproductor enfocado.
+N avanza en Principal.
+Suprimir elimina la pista seleccionada de la lista, no del disco.
+O añade archivos al reproductor enfocado.
+Ctrl+L añade una pista aleatoria de una carpeta.
+Ctrl+J anuncia la duración de las pistas marcadas con Espacio.
+F5 abre el generador de silencio.
+Ctrl+Suprimir vacía la lista enfocada.
+Espacio marca pistas.
+Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
 
-2. Listas
-Lista > Gestionar listas: Nuevo crea una lista Principal vacía; Abrir carga M3U; Guardar actualiza el archivo actual; Guardar como permite elegir carpeta y nombre. Nuevo y Abrir solicitan guardar cambios pendientes y detienen Principal. Auxiliar y Sintonías conservan sus listas independientes.
+2.
+Listas
+Lista > Gestionar listas: Ctrl+Mayús+N crea una lista nueva.
+Ctrl+Mayús+O abre M3U.
+Ctrl+S guarda.
+Ctrl+Mayús+S guarda como.
+Las acciones afectan al reproductor enfocado y Nuevo y Abrir solicitan guardar cambios pendientes.
 
-Herramientas > Guardar rotaciones permite guardar las pistas de audio de Principal en un archivo ROT, sin cambiar la lista M3U. Las entradas especiales y archivos no disponibles se omiten previa confirmación.
+Herramientas > Guardar rotaciones permite guardar las pistas de audio de Principal en un archivo ROT, sin cambiar la lista M3U.
+Las entradas especiales y archivos no disponibles se omiten previa confirmación.
 
-3. Audio
-Ctrl+O abre Configuración. Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha según tus necesidades. Ajusta sus volúmenes independientes. En Enrutamiento selecciona las entradas y efectos de cada salida.
-Cada micrófono y línea dispone de volumen y preamplificación manual en dB. Ctrl+Mayús+1 a 3 activa o desactiva micrófonos; Ctrl+Mayús+4 a 6 controla líneas. M alterna la atenuación manual.
+3.
+Audio
+Ctrl+O abre Configuración.
+Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha según tus necesidades.
+Ajusta sus volúmenes independientes.
+En Enrutamiento selecciona las entradas y efectos de cada salida.
+Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
+Ctrl+Mayús+1 a 3 activa o desactiva micrófonos.
+Ctrl+Mayús+4 a 6 controla líneas.
+M alterna la atenuación manual.
 
-4. Emisión y grabación
-En Configuración, Encoders, crea o edita una conexión y establece servidor, puerto, credenciales, códec y bitrate. Elige si recibe procesamiento DSP y VST. R inicia o detiene la grabación local.
+4.
+Emisión y grabación
+En Configuración, Encoders, crea o edita una conexión y establece servidor, puerto, credenciales, códec y bitrate.
+Elige si recibe procesamiento DSP y VST.
+R inicia o detiene la grabación local.
 
-5. Procesamiento
-Configura el DSP general y los efectos de entrada. En VST añade plugins compatibles y activa el procesamiento. Selecciona VST por salida en Enrutamiento. Evita ganancias excesivas que produzcan saturación.
+5.
+Procesamiento
+Configura el DSP general y los efectos de entrada.
+En VST añade plugins compatibles y activa el procesamiento.
+Selecciona VST por salida en Enrutamiento.
+Evita ganancias excesivas que produzcan saturación.
 
-6. Automatización
-F2 abre el planificador. Añade eventos con hora, acción y categoría; selecciona Reproducir Archivo de Audio para emitir audio, ROT o listas M3U; edita o ejecuta manualmente un evento seleccionado. F3 alterna la pausa del planificador. H reproduce una locución horaria en segundo plano.
-Herramientas > Retransmisión automática permite introducir una URL y conectar o detener. Los eventos de retransmisión admiten detección de tonos DTMF o MF. F4 abre el generador DTMF.
+6.
+Automatización
+F2 abre el planificador.
+Añade eventos con hora, acción y categoría; selecciona Reproducir Archivo de Audio para emitir audio, ROT o listas M3U; edita o ejecuta manualmente un evento seleccionado.
+F3 alterna la pausa del planificador.
+H reproduce una locución horaria en segundo plano.
+Herramientas > Retransmisión automática permite introducir una URL y conectar o detener.
+Los eventos de retransmisión admiten detección de tonos DTMF o MF.
+F4 abre el generador DTMF.
 
-7. Comandos adicionales
-Mayús+P: preescucha. Ctrl+Mayús+P: ejecutar evento pendiente. Mayús+T: anunciar pista actual. Números 1 a 0: reproducir pisadores; Ctrl+1 a Ctrl+0: cambiar página de pisadores.
-Configuración > Sistema: intervalo de búsqueda de actualizaciones de 5, 10, 15, 20, 25, 30 o 60 minutos, o Nunca. La búsqueda manual sigue disponible.
+7.
+Comandos adicionales
+Mayús+P: preescucha.
+Ctrl+Mayús+P: ejecutar evento pendiente.
+Mayús+T: anunciar pista actual.
+Números 1 a 0: reproducir pisadores.
+Ctrl+1 a Ctrl+0: cambiar página de pisadores.
+Configuración > Sistema: búsqueda automática de actualizaciones cada 24 horas.
+La búsqueda manual sigue disponible.
 
-8. Ayuda
+8.
+Ayuda
 Consulta el historial de cambios, busca actualizaciones o contacta con radio@serviciosderadio.com.
 """)
         layout.addWidget(manual)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        manual.setFocus()
+        manual.moveCursor(QTextCursor.Start)
+        QTimer.singleShot(0, manual.setFocus)
         dialog.exec()
 
     def _show_change_history(self):
@@ -6850,8 +8100,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         dialog.setWindowTitle("Historial de cambios - Servicios Radio Broadcaster")
         dialog.resize(640, 480)
         layout = QVBoxLayout(dialog)
-        history = QPlainTextEdit()
+        history = QTextEdit()
         history.setReadOnly(True)
+        history.setTextInteractionFlags(Qt.TextSelectableByKeyboard | Qt.TextSelectableByMouse)
+        history.setFocusPolicy(Qt.StrongFocus)
+        history.setTabChangesFocus(True)
         history.setAccessibleName("Historial de cambios")
         initial = """Novedades incorporadas recientemente
 
@@ -6868,40 +8121,61 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             with open(os.path.join(BASE_DIR, "historial_cambios.txt"), encoding="utf-8-sig") as f:
                 initial = f.read() + "\n\n" + initial
         except OSError:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
         history.setPlainText(initial)
         layout.addWidget(history)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        history.setFocus()
+        history.moveCursor(QTextCursor.Start)
+        QTimer.singleShot(0, history.setFocus)
         dialog.exec()
 
+    def _focused_playlist(self):
+        focus = QApplication.focusWidget()
+        for widget in (self.deck_sintonias_list, self.deck_auxiliar_list, self.deck_principal_list):
+            if focus is widget or (focus is not None and widget.isAncestorOf(focus)):
+                return widget
+        return self.deck_principal_list
+
     def _menu_add_random_folder(self):
-        auxiliary = self.deck_auxiliar_list.hasFocus()
+        target = self._focused_playlist()
         folder = QFileDialog.getExistingDirectory(self, "Seleccionar Carpeta para Pista Aleatoria")
-        if folder:
-            entry = f"{RANDOM_PREFIX}{folder}"
-            if auxiliary:
-                w = self.deck_auxiliar_list
-                entries = [(w.item(i).data(Qt.UserRole), w.item(i).text()) for i in range(w.count())]
-                entries.insert(w.currentRow()+1, (entry, format_track_display(entry)))
-                w.set_tracks(entries)
-                return
-            row = self.list_tracks.currentRow()
-            if row >= 0:
-                self.list_tracks.add_track_path(entry, insert_row=row + 1)
-                self.list_tracks.setCurrentRow(row + 1)
-            else:
-                self.list_tracks.add_track_path(entry)
-                self.list_tracks.setCurrentRow(self.list_tracks.count() - 1)
+        if not folder:
+            return
+        entry = f"{RANDOM_PREFIX}{folder}"
+        if target is not self.deck_principal_list:
+            entries = [(target.item(i).data(Qt.UserRole), target.item(i).text()) for i in range(target.count())]
+            row = target.currentRow() + 1
+            entries.insert(row, (entry, self._secondary_track_label(entry)))
+            target.set_tracks(entries)
+            target.setCurrentRow(row)
+            target.setFocus()
+        else:
+            row = target.currentRow() + 1
+            self.list_tracks.add_track_path(entry, insert_row=row)
+            self.list_tracks.setCurrentRow(row)
             self._refresh_playlist_schedule()
-            accessibility.speak_player(
-                f"Pista aleatoria agregada desde {os.path.basename(os.path.normpath(folder))}",
-                interrupt=True
-            )
+            target.setCurrentRow(row)
+            target.setFocus()
+        accessibility.speak_player(f"Pista aleatoria añadida a {target.deck_title}", interrupt=True)
+
+    def _insert_generated_track(self, entry, target):
+        row = target.currentRow() + 1
+        if target is self.deck_principal_list:
+            self.list_tracks.add_track_path(entry, insert_row=row)
+            self.list_tracks.setCurrentRow(row)
+            self._refresh_playlist_schedule()
+        else:
+            entries = [(target.item(i).data(Qt.UserRole), target.item(i).text()) for i in range(target.count())]
+            entries.insert(row, (entry, self._secondary_track_label(entry)))
+            target.set_tracks(entries)
+        target.setCurrentRow(row)
+        QTimer.singleShot(0, target.setFocus)
 
     def _insert_silence(self):
+        target = self._focused_playlist()
         dialog = QDialog(self)
         dialog.setWindowTitle("Generador de silencio")
         layout = QFormLayout(dialog)
@@ -6916,6 +8190,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 if not 1 <= duration <= 86400:
                     raise ValueError()
             except ValueError:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(dialog, "Duración", "Introduzca entre 1 y 86400 segundos.")
                 return
             dialog.accept()
@@ -6925,11 +8200,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if dialog.exec() == QDialog.Accepted:
             duration = int(seconds.text().strip())
             entry = f"[SILENCIO: {duration}]"
-            row = self.list_tracks.currentRow() + 1
-            self.list_tracks.add_track_path(entry, insert_row=row)
-            self.list_tracks.setCurrentRow(row)
-            self._refresh_playlist_schedule()
-            accessibility.speak_player(f"Silencio de {duration} segundos insertado, sin fundidos", interrupt=True)
+            self._insert_generated_track(entry, target)
+            accessibility.speak_player(f"Silencio de {duration} segundos insertado en {target.deck_title}, sin fundidos", interrupt=True)
 
     def _menu_insert_time_announcement(self):
         row = self.list_tracks.currentRow()
@@ -7008,15 +8280,16 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         accessibility.speak_player("Lista Principal vaciada", interrupt=True)
 
     def _menu_add_files(self):
-        if self.deck_sintonias_list.hasFocus():
+        target = self._focused_playlist()
+        if target is self.deck_sintonias_list:
             self._load_sintonias_file(append=True)
             return
-        if self.deck_auxiliar_list.hasFocus():
+        if target is self.deck_auxiliar_list:
             self._load_auxiliar_files()
             return
         files, _ = QFileDialog.getOpenFileNames(
             self, "Añadir Archivos de Audio a la Lista Principal", "",
-            "Archivos de Audio (*.mp3 *.wav *.aac *.flac *.ogg *.rot *.m3u);;Todos los archivos (*.*)"
+            "Archivos de Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u);;Todos los archivos (*.*)"
         )
         files = self._expand_m3u_files(files)
         if files:
@@ -7042,6 +8315,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 subprocess.Popen(args + ["--profile", name], cwd=os.path.join(PROFILES_ROOT, name), env=env)
                 dlg.accept()
             except OSError as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(dlg, "Perfil", str(exc))
         def create():
             name, ok = QInputDialog.getText(dlg, "Nuevo perfil", "Nombre del perfil:")
@@ -7054,6 +8328,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             try:
                 os.mkdir(os.path.join(PROFILES_ROOT, name))
             except OSError as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(dlg, "Perfil", str(exc))
                 return
             launch(name)
@@ -7088,6 +8363,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 listing.takeItem(listing.row(item))
                 accessibility.speak_player("Perfil eliminado: " + name, interrupt=True)
             except OSError as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(dlg, "Eliminar perfil", str(exc))
             finally:
                 lock.unlock()
@@ -7114,8 +8390,10 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._configure_update_timer()
             deck = self.audio_engine.player_principal
             if deck.is_playing and not self._hidden_event_active() and not self.relay_live:
-                fades = self.audio_engine.fades_for(deck.current_track)
+                is_time = getattr(self, "_time_fade_token", None) == (deck, deck._play_token)
+                fades = self.audio_engine.time_fades if is_time else self.audio_engine.fades_for(deck.current_track)
                 self._current_track_fades = dict(fades)
+                deck.fade_curve = fades.get("curve", self.audio_engine.fade_settings.get("curve", "linear"))
                 deck.fade_parameters = tuple(float(fades[k]) if fades["enabled"] else 0.0 for k in ("in", "out", "overlap"))
 
     def _setup_system_tray(self):
@@ -7187,8 +8465,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._tray_icon.hide()
         for deck in self._overlay_decks:
             deck.stop()
-        self.relay.stop_stream()
         self.clock_timer.stop()
+        encoder_manager.stop_auto_connect()
+        self.relay.shutdown()
         self._duration_stop.set()
         self._duration_queue.put(None)
         if self._duration_thread.is_alive():
@@ -7196,12 +8475,46 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
         self.audio_engine.shutdown()
         super().closeEvent(event)
+        QApplication.instance().quit()
 
 
 # -------------------------------------------------------------
 # 16. PUNTO DE ENTRADA PRINCIPAL
 # -------------------------------------------------------------
+def _keep_windows_audio_timing():
+    """Keep process timing independent of window visibility on Windows."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+    import atexit
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        class PowerState(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG),
+                        ("ControlMask", wintypes.ULONG),
+                        ("StateMask", wintypes.ULONG)]
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        setter = kernel.SetProcessInformation
+        setter.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        setter.restype = wintypes.BOOL
+        # Disable execution-speed throttling and ignoring timer resolution.
+        for mask in (1, 4):
+            state = PowerState(1, mask, 0)
+            if not setter(kernel.GetCurrentProcess(), 4, ctypes.byref(state), ctypes.sizeof(state)):
+                print("Audio: power timing option unavailable", mask, ctypes.get_last_error())
+    except (AttributeError, OSError) as exc:
+        print("Audio: power timing API unavailable", exc)
+    try:
+        winmm = ctypes.WinDLL("winmm")
+        if winmm.timeBeginPeriod(1) == 0:
+            atexit.register(winmm.timeEndPeriod, 1)
+    except (AttributeError, OSError) as exc:
+        print("Audio: timer resolution unavailable", exc)
+
+
 if __name__ == "__main__":
+    _keep_windows_audio_timing()
     # Reducir la espera de los hilos Python de audio durante trabajo de interfaz.
     sys.setswitchinterval(0.002)
     app = QApplication(sys.argv)

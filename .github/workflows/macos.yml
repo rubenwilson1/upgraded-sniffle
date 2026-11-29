@@ -17,17 +17,60 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
       - name: Dependencias
         run: |
           python -m pip install -r requirements.txt pyinstaller
-          brew install portaudio ffmpeg
+          for pkg in portaudio ffmpeg lame; do
+            brew list --versions "$pkg" >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 brew install "$pkg" || exit 1
+          done
           python -m compileall -q .
       - name: Compilar aplicación
         run: |
-          python -m PyInstaller --noconfirm --clean --windowed --name ServiciosRadioBroadcaster --osx-bundle-identifier com.serviciosderadio.broadcaster --target-architecture ${{ matrix.arch }} --collect-all sounddevice --collect-all soundfile --add-binary "$(brew --prefix portaudio)/lib/libportaudio.2.dylib:." --add-binary "$(command -v ffmpeg):." main_app.py
+          python -c 'import ctypes,sys; l=ctypes.CDLL(sys.argv[1]); l.hip_decode_init; l.hip_decode1_headers; l.hip_decode_exit' "$(brew --prefix lame)/lib/libmp3lame.dylib"
+          python -m PyInstaller --noconfirm --clean --windowed --name ServiciosRadioBroadcaster --osx-bundle-identifier com.serviciosderadio.broadcaster --target-architecture ${{ matrix.arch }} --collect-all sounddevice --collect-all soundfile --add-binary "$(brew --prefix portaudio)/lib/libportaudio.2.dylib:." --add-binary "$(command -v ffmpeg):." --add-binary "$(brew --prefix lame)/lib/libmp3lame.dylib:." main_app.py
           APP=dist/ServiciosRadioBroadcaster.app
           /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string "Captura de audio para emisión de radio"' "$APP/Contents/Info.plist"
+          find "$APP" -name "libmp3lame*.dylib" | grep -q .
+          cp "$(brew --prefix lame)/COPYING" "$APP/Contents/Resources/LAME-LICENSE.txt"
+          VERSION="1.70.${{ github.run_number }}"
+          if [[ "${{ github.ref_name }}" =~ ^desarrollo-([0-9]+\.[0-9]+)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}.${{ github.run_number }}-dev"
+          elif [[ "${{ github.ref_name }}" == desarrollo-* ]]; then
+            VERSION="$VERSION-dev"
+          fi
+          printf '%s\n' "$VERSION" > "$APP/Contents/MacOS/version.txt"
+          git log -n 100 --no-merges --date=short --format="%ad - %s" > "$APP/Contents/MacOS/historial_cambios.txt"
           codesign --force --deep --sign - "$APP"
+      - name: Verificar decodificación de formatos incluidos
+        run: |
+          APP=dist/ServiciosRadioBroadcaster.app
+          FFMPEG="$(find "$APP/Contents" -type f -name ffmpeg -print -quit)"
+          test -n "$FFMPEG"
+          TMP="$(mktemp -d)"
+          export FFMPEG TMP
+          python - <<'PY'
+          import os, subprocess, numpy as np, soundfile as sf
+          exe, tmp = os.environ["FFMPEG"], os.environ["TMP"]
+          formats = [("mp3","libmp3lame"), ("wav","pcm_s16le"), ("flac","flac"),
+                     ("ogg","libvorbis"), ("m4a","aac"), ("aac","aac"),
+                     ("alac.m4a","alac"), ("aiff","pcm_s16be"), ("wma","wmav2"),
+                     ("opus","libopus")]
+          for ext, codec in formats:
+              path = os.path.join(tmp, "test." + ext)
+              if ext in ("ogg", "opus"):
+                  samples = (0.2 * np.sin(2 * np.pi * 440 * np.arange(9600) / 48000)).astype("float32")
+                  sf.write(path, samples, 48000, format="OGG", subtype="VORBIS" if ext == "ogg" else "OPUS")
+              else:
+                  subprocess.run([exe,"-v","error","-f","lavfi","-i","sine=frequency=440:duration=0.2",
+                                  "-c:a",codec,"-y",path], check=True)
+              pcm = subprocess.check_output([exe,"-v","error","-i",path,"-vn","-ac","2",
+                                             "-ar","44100","-f","f32le","pipe:1"])
+              assert len(pcm) > 0 and np.max(np.abs(np.frombuffer(pcm, dtype="<f4"))) > 0.001, ext
+              print("Decodificación correcta:", ext)
+          PY
+          rm -rf "$TMP"
       - name: Crear DMG
         run: |
           mkdir -p dmg-root
