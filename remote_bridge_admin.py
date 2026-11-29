@@ -6,10 +6,11 @@ import subprocess
 import os
 from pathlib import Path
 import win32service
+from remote_bridge_credentials import Credentials
 import win32serviceutil
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QApplication, QDialog, QVBoxLayout, QFormLayout,
-    QLineEdit, QPushButton, QMessageBox, QPlainTextEdit, QInputDialog)
+    QLineEdit, QPushButton, QMessageBox, QPlainTextEdit, QInputDialog, QListWidget)
 
 ROOT = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "ServiciosRadioBridge"
 SERVICE = "ServiciosRadioBridge"
@@ -38,6 +39,7 @@ class BridgeAdmin(QDialog):
                                 ("Detener servicio", lambda: self.control("stop")),
                                 ("Reiniciar servicio", lambda: self.control("restart")),
                                 ("Cambiar puerto", self.change_port),
+                                ("Gestionar credenciales", self.manage_credentials),
                                 ("Actualizar datos", self.refresh),
                                 ("Consultar registro", self.show_log),
                                 ("Cerrar", self.accept)):
@@ -128,6 +130,66 @@ class BridgeAdmin(QDialog):
             self.refresh()
         except Exception as exc:
             QMessageBox.warning(self, "Cambiar puerto", str(exc))
+
+    def manage_credentials(self):
+        store = Credentials(ROOT)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Credenciales de emisoras")
+        layout = QVBoxLayout(dialog)
+        entries = QListWidget()
+        entries.setAccessibleName("Credenciales de emisoras y estado")
+        layout.addWidget(entries)
+        def refresh():
+            entries.clear()
+            for name, data in sorted(store.read().items()):
+                entries.addItem(f"{name} — {'Activada' if data.get('enabled') else 'Desactivada'}")
+                entries.item(entries.count()-1).setData(256, name)
+        def create():
+            name, ok = QInputDialog.getText(dialog, "Nueva credencial", "Nombre de la emisora")
+            if not ok:
+                return
+            try:
+                token = store.create(name)
+                reveal = QDialog(dialog)
+                reveal.setWindowTitle("Nueva credencial: guarda el token ahora")
+                box = QVBoxLayout(reveal)
+                field = QLineEdit(token)
+                field.setReadOnly(True)
+                field.setAccessibleName("Token nuevo, disponible una sola vez")
+                box.addWidget(field)
+                copy = QPushButton("Copiar token")
+                copy.clicked.connect(lambda: QApplication.clipboard().setText(token))
+                box.addWidget(copy)
+                close = QPushButton("Cerrar")
+                close.clicked.connect(reveal.accept)
+                box.addWidget(close)
+                reveal.exec()
+                refresh()
+            except Exception as exc:
+                QMessageBox.warning(dialog, "Credenciales", str(exc))
+        def toggle(enabled):
+            item = entries.currentItem()
+            if item is None:
+                return
+            try:
+                name = item.data(256)
+                store.set_enabled(name, enabled)
+                refresh()
+            except Exception as exc:
+                QMessageBox.warning(dialog, "Credenciales", str(exc))
+        for label, callback in (("Crear credencial", create),
+                                ("Activar credencial", lambda: toggle(True)),
+                                ("Desactivar credencial", lambda: toggle(False)),
+                                ("Cerrar", dialog.accept)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        try:
+            refresh()
+        except Exception as exc:
+            QMessageBox.warning(dialog, "Credenciales", str(exc))
+            return
+        dialog.exec()
 
     def show_log(self):
         try:
