@@ -1,3 +1,5 @@
+import logging
+import sys
 import os
 import sys
 import json
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (
 try:
     from accessibility_manager import accessibility
 except Exception:
+    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
     class _DummyAcc:
         def speak_player(self, *args, **kwargs):
             pass
@@ -68,6 +71,7 @@ def _parse_basic_auth(headers: dict):
             return decoded.split(":", 1)
         return "", decoded
     except Exception:
+        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
         return None, None
 
 
@@ -131,6 +135,7 @@ class MountPointState:
                             pass
                     q.put_nowait(chunk)
                 except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     dead.append(q)
             for q in dead:
                 if q in self.listeners:
@@ -209,6 +214,7 @@ class ServerPortInstance:
                 self._server_socket = srv
                 self._running = True
             except Exception as e:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 self.last_error = str(e)
                 self._running = False
                 return False, f"Error abriendo puerto {self.port}: {e}"
@@ -245,6 +251,7 @@ class ServerPortInstance:
             else:
                 self._handle_client(conn, addr)
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             conn.close()
 
     def stop(self):
@@ -257,6 +264,7 @@ class ServerPortInstance:
             try:
                 srv.close()
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
         if self._accept_thread and self._accept_thread.is_alive():
             self._accept_thread.join(timeout=1.5)
@@ -270,8 +278,10 @@ class ServerPortInstance:
             except socket.timeout:
                 continue
             except OSError:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 break
             except Exception as e:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 print(f"Error aceptando conexión en puerto {self.port}: {e}")
 
     def _read_header_block(self, conn: socket.socket):
@@ -338,9 +348,11 @@ class ServerPortInstance:
                 conn.sendall(b"HTTP/1.0 405 Method Not Allowed\r\n\r\n")
                 conn.close()
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             try:
                 conn.close()
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
 
     def _handle_icecast_source(self, conn: socket.socket, method: str, path: str, headers: dict, leftover: bytes):
@@ -362,6 +374,7 @@ class ServerPortInstance:
             try:
                 mount_state.bitrate = int(float(headers["ice-bitrate"]))
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
 
         if method == "PUT" and headers.get("expect", "").lower() == "100-continue":
@@ -406,12 +419,14 @@ class ServerPortInstance:
                     break
                 mount_state.broadcast(data)
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
         finally:
             mount_state.source_connected = False
             try:
                 conn.close()
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
 
     def _handle_listener(self, conn: socket.socket, method: str, path: str, headers: dict):
@@ -497,12 +512,14 @@ class ServerPortInstance:
                             conn.sendall(b"\x00")
                         remaining = metaint
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
         finally:
             mount_state.remove_listener(q)
             try:
                 conn.close()
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
 
     def _send_status_json(self, conn: socket.socket):
@@ -630,6 +647,7 @@ class IntegratedRadioServerManager:
             if isinstance(data.get("encoders"), dict):
                 self._encoder_configs = data["encoders"]
         except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             print(f"Error cargando server_config.json: {e}")
 
     def save_config(self, path: str = SERVER_CONFIG_PATH):
@@ -645,6 +663,7 @@ class IntegratedRadioServerManager:
                 json.dump(data, f, indent=4, ensure_ascii=False)
             os.replace(tmp, path)
         except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             print(f"Error guardando server_config.json: {e}")
 
     def start_for_encoder(self, enc, cfg_override=None):
@@ -677,6 +696,7 @@ class IntegratedRadioServerManager:
             try:
                 srv.start_tls(tls)
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 self.last_error = f"HTTPS: {exc}"
                 return False, self.last_error
         return True, f"Punto de montaje {mount} activo en puerto {port}"
@@ -703,6 +723,7 @@ class IntegratedRadioServerManager:
                     try:
                         srv.start_tls(original)
                     except Exception as exc:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         self.last_error = str(exc)
             if self._acme_busy:
                 return
@@ -731,6 +752,7 @@ class IntegratedRadioServerManager:
                         if certificate.not_valid_after_utc - datetime.datetime.now(datetime.timezone.utc) <= datetime.timedelta(days=30):
                             subprocess.run([c["acme_exe"], "--path", folder, "--email", c["acme_email"], "--domains", host, "--http", "--accept-tos", "renew", "--days", "30"], check=True, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                     except Exception as exc:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         error = str(exc)
                     self._acme_results.put((p,c,error))
             threading.Thread(target=worker, daemon=True).start()
@@ -937,6 +959,7 @@ class IntegratedServerDialog(QDialog):
                     c = x509.load_pem_x509_certificate(f.read())
                 expiry.setText(c.not_valid_after_utc.strftime("%d/%m/%Y %H:%M UTC"))
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 expiry.setText("Sin certificado válido")
         cert.textChanged.connect(show_expiry)
         le_button = QPushButton("Solicitar o renovar certificado Let's Encrypt")
@@ -964,6 +987,7 @@ class IntegratedServerDialog(QDialog):
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
                     probe.bind(("0.0.0.0", 80))
             except OSError as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(dlg, "Puerto 80", "No se puede utilizar el puerto 80: " + str(exc))
                 return
             le_button.setEnabled(False)
@@ -979,6 +1003,7 @@ class IntegratedServerDialog(QDialog):
                     ctx.load_cert_chain(crt, private)
                     result.put((True, "Certificado disponible"))
                 except Exception as exc:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     result.put((False, str(exc)))
             threading.Thread(target=worker, daemon=True).start()
             timer = QTimer(dlg)
@@ -1029,6 +1054,7 @@ class IntegratedServerDialog(QDialog):
                 try:
                     san = x509.IPAddress(ipaddress.ip_address(host))
                 except ValueError:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     san = x509.DNSName(host.encode("idna").decode("ascii"))
                 now = datetime.datetime.now(datetime.timezone.utc)
                 certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(private.public_key()).serial_number(x509.random_serial_number()).not_valid_before(now-datetime.timedelta(minutes=5)).not_valid_after(now+datetime.timedelta(days=days.value())).add_extension(x509.SubjectAlternativeName([san]),critical=False).add_extension(x509.BasicConstraints(ca=False,path_length=None),critical=True).sign(private,hashes.SHA256()))
@@ -1042,6 +1068,7 @@ class IntegratedServerDialog(QDialog):
                 key.setText(stem+".key")
                 QMessageBox.information(dlg,"Certificado","Certificado autofirmado generado. Proteja la clave privada. Los clientes deberán confiar expresamente en el certificado.")
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(dlg,"Certificado",str(exc))
         generate.clicked.connect(create)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
@@ -1065,6 +1092,7 @@ class IntegratedServerDialog(QDialog):
                         if cfg["enabled"]:
                             srv.start_tls(cfg)
                     except Exception:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         if old.get("enabled"):
                             srv.start_tls(old)
                         raise
@@ -1072,6 +1100,7 @@ class IntegratedServerDialog(QDialog):
                 self.mgr.save_config()
                 dlg.accept()
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 QMessageBox.warning(dlg,"SSL / TLS",str(exc))
         buttons.accepted.connect(save)
         buttons.rejected.connect(dlg.reject)
