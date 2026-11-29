@@ -1,4 +1,6 @@
 """Cadena experimental VST. La configuración debe ejecutarse fuera del hilo DSP."""
+import logging
+import sys
 import threading
 import os
 import time
@@ -58,11 +60,13 @@ class VSTChain:
                         new.append(bridge)
                         break
                     except Exception:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         bridge.close()
                         if attempt == 2:
                             raise
                         time.sleep(attempt + 1)
             except Exception as exc:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 if bridge is not None:
                     bridge.close()
                 errors.append((entry.get("path", ""), str(exc)))
