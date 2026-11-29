@@ -12,10 +12,11 @@ import re
 LOG = logging.getLogger(__name__)
 
 class Bridge:
-    def __init__(self, token):
+    def __init__(self, token, authorize=None):
         if not token:
             raise ValueError("Se requiere token del puente")
         self.token = token.encode()
+        self.authorize = authorize or (lambda token: hmac.compare_digest(token, self.token))
         self.pending = {}
 
     async def handle(self, reader, writer):
@@ -25,7 +26,7 @@ class Bridge:
         try:
             line = await asyncio.wait_for(reader.readline(), 10)
             fields = line.rstrip(b"\r\n").split(b" ")
-            if len(fields) != 3 or not hmac.compare_digest(fields[0], self.token):
+            if len(fields) != 3 or not self.authorize(fields[0]):
                 return
             room, role = fields[1:]
             if not re.fullmatch(rb"[A-Za-z0-9_-]{16,128}", room) or role not in (b"send", b"receive"):
