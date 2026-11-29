@@ -3437,18 +3437,13 @@ class AudioSettingsDialog(QDialog):
             fields["enabled"] = enabled
             form.addRow(enabled)
             if title == "AutoIntros":
-                for key, label in (("music", "Carpeta musical"), ("folder", "Carpeta de AutoIntros")):
-                    edit = QLineEdit(settings[key])
-                    edit.setAccessibleName(label)
-                    browse = QPushButton("Examinar " + label)
-                    def choose(checked=False, field=edit):
-                        folder = QFileDialog.getExistingDirectory(self, "Seleccionar carpeta", field.text())
-                        if folder:
-                            field.setText(folder)
-                    browse.clicked.connect(choose)
-                    form.addRow(label, edit)
-                    form.addRow(browse)
-                    fields[key] = edit
+                self.intro_rules = [dict(rule) for rule in settings.get("rules", [])]
+                if "rules" not in settings and settings.get("music") and settings.get("folder"):
+                    self.intro_rules.append(dict(settings, name="AutoIntro existente", enabled=True, recursive=True))
+                manage = QPushButton("Gestionar AutoIntros...")
+                manage.clicked.connect(self._intro_rules_dialog)
+                form.addRow(manage)
+                specs = ()
             for key, label, low, high in specs:
                 spin = QDoubleSpinBox() if key in ("in", "out", "overlap", "delay") else QSpinBox()
                 spin.setRange(low, high)
@@ -3822,6 +3817,87 @@ class AudioSettingsDialog(QDialog):
 
         self.tabs.addTab(tabs, "Plugins VST")
 
+    def _intro_rules_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Gestor de AutoIntros")
+        layout = QVBoxLayout(dlg)
+        rules = [dict(rule) for rule in self.intro_rules]
+        listing = QListWidget()
+        listing.setAccessibleName("Perfiles de AutoIntros")
+        layout.addWidget(listing)
+        def refresh():
+            listing.clear()
+            for rule in rules:
+                listing.addItem(rule["name"] + " - " + rule["music"] + (" - Activo" if rule.get("enabled", True) else " - Inactivo"))
+        def edit(index=-1):
+            old = rules[index] if index >= 0 else {}
+            sub = QDialog(dlg)
+            sub.setWindowTitle("Configuración de AutoIntro")
+            form = QFormLayout(sub)
+            fields = {}
+            for key, label in (("name", "Nombre"), ("music", "Carpeta musical"), ("folder", "Carpeta de AutoIntros")):
+                field = QLineEdit(old.get(key, ""))
+                field.setAccessibleName(label)
+                fields[key] = field
+                form.addRow(label, field)
+                if key != "name":
+                    browse = QPushButton("Examinar " + label)
+                    def choose(checked=False, target=field):
+                        path = QFileDialog.getExistingDirectory(sub, "Seleccionar carpeta", target.text())
+                        if path:
+                            target.setText(path)
+                    browse.clicked.connect(choose)
+                    form.addRow(browse)
+            enabled = QCheckBox("Activar perfil")
+            enabled.setChecked(old.get("enabled", True))
+            form.addRow(enabled)
+            recursive = QCheckBox("Incluir subcarpetas")
+            recursive.setChecked(old.get("recursive", True))
+            form.addRow(recursive)
+            numbers = {}
+            for key, label, default, maximum in (("volume", "Volumen (%)", 80, 100), ("chance", "Probabilidad (%)", 100, 100), ("delay", "Retraso (segundos)", 0, 30)):
+                spin = QDoubleSpinBox() if key == "delay" else QSpinBox()
+                spin.setRange(0, maximum)
+                spin.setValue(old.get(key, default))
+                spin.setAccessibleName(label)
+                form.addRow(label, spin)
+                numbers[key] = spin
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            def accept():
+                if not fields["name"].text().strip() or not all(os.path.isdir(fields[k].text().strip()) for k in ("music", "folder")):
+                    QMessageBox.warning(sub, "AutoIntros", "Introduzca un nombre y dos carpetas válidas.")
+                    return
+                sub.accept()
+            buttons.accepted.connect(accept)
+            buttons.rejected.connect(sub.reject)
+            form.addRow(buttons)
+            if sub.exec() == QDialog.Accepted:
+                rule = {k: v.text().strip() for k, v in fields.items()}
+                rule.update({k: v.value() for k, v in numbers.items()})
+                rule.update(enabled=enabled.isChecked(), recursive=recursive.isChecked())
+                if index < 0:
+                    rules.append(rule)
+                else:
+                    rules[index] = rule
+                refresh()
+                listing.setCurrentRow(index if index >= 0 else len(rules)-1)
+        def remove():
+            index = listing.currentRow()
+            if index >= 0 and QMessageBox.question(dlg, "Eliminar AutoIntro", "¿Eliminar este perfil?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                rules.pop(index)
+                refresh()
+        for label, callback in (("Añadir", lambda: edit()), ("Editar", lambda: edit(listing.currentRow()) if listing.currentRow() >= 0 else None), ("Eliminar", remove)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        refresh()
+        if dlg.exec() == QDialog.Accepted:
+            self.intro_rules = rules
+
     def _folder_fades_dialog(self):
         dlg = QDialog(self)
         dlg.setWindowTitle("Fundidos personalizados por carpetas")
@@ -4118,6 +4194,7 @@ class AudioSettingsDialog(QDialog):
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.currentData() if isinstance(widget, QComboBox) else widget.value()
+        audio_engine.intro_settings["rules"] = [dict(rule) for rule in self.intro_rules]
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
@@ -5012,25 +5089,37 @@ class RadioAutomationMainWindow(QMainWindow):
     def _start_intro(self):
         e = self.audio_engine
         if e.player_principal.is_playing and not self.relay_live:
-            e.player_intro.play_track(self._intro_path, -2, int(e.intro_settings["volume"]), engine=e, use_dsp=audio_config.emision_use_dsp, config=audio_config)
+            e.player_intro.play_track(self._intro_path, -2, int(self._intro_volume), engine=e, use_dsp=audio_config.emision_use_dsp, config=audio_config)
 
     def _schedule_intro(self, track):
         self._intro_timer.stop()
         e = self.audio_engine
         e.player_intro.stop()
         cfg = e.intro_settings
-        if not cfg["enabled"] or not cfg["music"] or not os.path.isdir(cfg["folder"]) or random.random() * 100 >= cfg["chance"]:
+        if not cfg["enabled"]:
             return
-        try:
-            root = os.path.normcase(os.path.abspath(cfg["music"]))
-            if os.path.commonpath([root, os.path.normcase(os.path.abspath(track))]) != root:
-                return
-            intro = pick_random_audio_from_folder(cfg["folder"])
-            if intro:
-                self._intro_path = intro
-                self._intro_timer.start(int(cfg["delay"] * 1000))
-        except (ValueError, OSError):
-            pass
+        matches = []
+        track_path = os.path.normcase(os.path.abspath(track))
+        for rule in cfg.get("rules", [cfg]):
+            if not rule.get("enabled", True) or not rule.get("music") or not os.path.isdir(rule.get("folder", "")):
+                continue
+            try:
+                root = os.path.normcase(os.path.abspath(rule["music"]))
+                match = os.path.commonpath([root, track_path]) == root if rule.get("recursive", True) else os.path.dirname(track_path) == root
+                if match:
+                    matches.append((len(root), rule))
+            except (ValueError, OSError):
+                continue
+        if not matches:
+            return
+        rule = max(matches, key=lambda item: item[0])[1]
+        if random.random() * 100 >= rule["chance"]:
+            return
+        intro = pick_random_audio_from_folder(rule["folder"])
+        if intro:
+            self._intro_path = intro
+            self._intro_volume = rule["volume"]
+            self._intro_timer.start(int(rule["delay"] * 1000))
 
     def _on_deck_track_finished(self, deck_num):
         if deck_num in (1, 2, 5) and getattr(self, "_immediate_fade_active", False):
