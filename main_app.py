@@ -3858,6 +3858,9 @@ class AudioSettingsDialog(QDialog):
             enabled = QCheckBox("Activar fundidos personalizados")
             enabled.setChecked(old.get("enabled",True))
             form.addRow(enabled)
+            exclude_silence = QCheckBox("Excluir detector de silencio")
+            exclude_silence.setChecked(old.get("exclude_silence", False))
+            form.addRow(exclude_silence)
             fields = {}
             for key,label in (("in","Fundido de entrada (segundos)"),("out","Fundido de salida (segundos)"),("overlap","Fundido cruzado (segundos)")):
                 spin = QDoubleSpinBox()
@@ -3888,7 +3891,7 @@ class AudioSettingsDialog(QDialog):
             form.addRow(buttons)
             if sub.exec()!=QDialog.Accepted:
                 return
-            rule=dict(name=name.text().strip(),folder=os.path.abspath(folder.text().strip()),recursive=recursive.isChecked(),enabled=enabled.isChecked(),type=kind.currentText(),**{k:v.value() for k,v in fields.items()})
+            rule=dict(name=name.text().strip(),folder=os.path.abspath(folder.text().strip()),recursive=recursive.isChecked(),enabled=enabled.isChecked(),type=kind.currentText(),exclude_silence=exclude_silence.isChecked(),**{k:v.value() for k,v in fields.items()})
             if index<0:
                 rules.append(rule)
             else:
@@ -5169,7 +5172,7 @@ class RadioAutomationMainWindow(QMainWindow):
             fade_in=fades["in"] if fades["enabled"] else 0,
             fade_out=fades["out"] if fades["enabled"] else 0,
             overlap=fades["overlap"] if fades["enabled"] else 0,
-            trim_silence=e.fade_settings.get("trim_silence", True) and e.track_type(track_text) == "Música",
+            trim_silence=e.fade_settings.get("trim_silence", True) and not fades.get("exclude_silence", False) and e.track_type(track_text) == "Música",
             silence_db=e.fade_settings.get("silence_db", -50),
         )
         # Preload the likely next local file without consuming the queue.
@@ -6405,7 +6408,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     fade_in=fades["in"] if fades["enabled"] else 0,
                     fade_out=fades["out"] if fades["enabled"] else 0,
                     overlap=fades["overlap"] if fades["enabled"] else 0,
-                    trim_silence=e.fade_settings.get("trim_silence", True) and e.track_type(path) == "Música",
+                    trim_silence=e.fade_settings.get("trim_silence", True) and not fades.get("exclude_silence", False) and e.track_type(path) == "Música",
                     silence_db=e.fade_settings.get("silence_db", -50))
 
     def _continue_event_m3u(self, crossfade=False):
