@@ -3,6 +3,7 @@ import json
 import hashlib
 import ssl
 import subprocess
+import time
 import os
 from pathlib import Path
 import win32service
@@ -40,6 +41,7 @@ class BridgeAdmin(QDialog):
                                 ("Reiniciar servicio", lambda: self.control("restart")),
                                 ("Cambiar puerto", self.change_port),
                                 ("Gestionar credenciales", self.manage_credentials),
+                                ("Conexiones activas", self.show_connections),
                                 ("Actualizar datos", self.refresh),
                                 ("Consultar registro", self.show_log),
                                 ("Cerrar", self.accept)):
@@ -190,6 +192,66 @@ class BridgeAdmin(QDialog):
             QMessageBox.warning(dialog, "Credenciales", str(exc))
             return
         dialog.exec()
+
+    def show_connections(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Conexiones activas del servidor puente")
+        layout = QVBoxLayout(dialog)
+        summary = QLineEdit()
+        summary.setReadOnly(True)
+        summary.setAccessibleName("Resumen de conexiones y ancho de banda")
+        layout.addWidget(summary)
+        entries = QListWidget()
+        entries.setAccessibleName("Conexiones activas")
+        layout.addWidget(entries)
+        previous = [None, None]
+        def refresh():
+            try:
+                if win32serviceutil.QueryServiceStatus(SERVICE)[1] != win32service.SERVICE_RUNNING:
+                    raise RuntimeError("Servicio detenido")
+                path = ROOT / "status.json"
+                if time.time() - path.stat().st_mtime > 10:
+                    raise RuntimeError("Estadísticas no actualizadas")
+                data = json.loads(path.read_text(encoding="utf-8"))
+                now = time.monotonic()
+                total = int(data["total_bytes"])
+                rate = None
+                if previous[0] is not None and total >= previous[1] and now > previous[0]:
+                    rate = (total - previous[1]) * 8 / (now - previous[0]) / 1000
+                previous[:] = [now, total]
+                connections = data["connections"]
+                bandwidth = f"{rate:.1f} kbps" if rate is not None else "calculando"
+                message = f"Activas: {len(connections)}; pendientes: {data['pending']}; tráfico: {bandwidth}"
+                if summary.text() != message:
+                    summary.setText(message)
+                existing = {entries.item(i).data(256): entries.item(i) for i in range(entries.count())}
+                active = set()
+                for item in connections:
+                    ident = item["id"]
+                    active.add(ident)
+                    label = f"{ident[:12]}: enviados {item['sent_bytes']/1024:.1f} KiB; recibidos {item['received_bytes']/1024:.1f} KiB"
+                    if ident in existing:
+                        if existing[ident].text() != label:
+                            existing[ident].setText(label)
+                    else:
+                        entries.addItem(label)
+                        entries.item(entries.count()-1).setData(256, ident)
+                for ident, item in existing.items():
+                    if ident not in active:
+                        entries.takeItem(entries.row(item))
+            except Exception as exc:
+                summary.setText(str(exc))
+                entries.clear()
+                previous[:] = [None, None]
+        timer = QTimer(dialog)
+        timer.timeout.connect(refresh)
+        timer.start(2000)
+        close = QPushButton("Cerrar")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        refresh()
+        dialog.exec()
+        timer.stop()
 
     def show_log(self):
         try:
