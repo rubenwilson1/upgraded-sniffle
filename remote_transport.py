@@ -1,0 +1,138 @@
+"""Direct TLS transport for Opus packets. Bridge signaling is separate."""
+import hmac
+import logging
+import socket
+import ssl
+import struct
+import threading
+import queue
+
+LOG = logging.getLogger(__name__)
+MAX_PACKET = 4000
+
+def read_exact(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        part = sock.recv(size - len(data))
+        if not part:
+            raise EOFError("Conexión cerrada")
+        data.extend(part)
+    return bytes(data)
+
+def read_packet(sock):
+    size = struct.unpack("!H", read_exact(sock, 2))[0]
+    if not 0 < size <= MAX_PACKET:
+        raise ValueError("Tamaño de paquete inválido")
+    return read_exact(sock, size)
+
+def write_packet(sock, packet):
+    if not 0 < len(packet) <= MAX_PACKET:
+        raise ValueError("Tamaño de paquete inválido")
+    sock.sendall(struct.pack("!H", len(packet)) + packet)
+
+class DirectAudioServer:
+    def __init__(self, host, port, tls_context, token):
+        if not token or len(token.encode()) > MAX_PACKET:
+            raise ValueError("Token inválido")
+        self.host, self.port = host, int(port)
+        self.context, self.token = tls_context, token.encode()
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.clients = {}
+        self.listener = None
+
+    def serve(self):
+        with socket.create_server((self.host, self.port)) as listener:
+            self.listener = listener
+            listener.settimeout(1)
+            while not self.stop_event.is_set():
+                try:
+                    sock, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    if self.stop_event.is_set():
+                        break
+                    raise
+                threading.Thread(target=self._client, args=(sock,), daemon=True).start()
+
+    def _client(self, raw):
+        sock = None
+        try:
+            with raw:
+                raw.settimeout(5)
+                with self.context.wrap_socket(raw, server_side=True) as sock:
+                    if not hmac.compare_digest(read_packet(sock), self.token):
+                        return
+                    pending = queue.Queue(maxsize=16)
+                    with self.lock:
+                        self.clients[sock] = pending
+                    write_packet(sock, b"OK")
+                    while not self.stop_event.is_set():
+                        try:
+                            packet = pending.get(timeout=1)
+                        except queue.Empty:
+                            continue
+                        write_packet(sock, packet)
+        except (OSError, EOFError, ValueError):
+            if not self.stop_event.is_set():
+                LOG.exception("Conexión de audio remoto cerrada")
+        finally:
+            with self.lock:
+                self.clients.pop(sock, None)
+
+    def publish(self, packet):
+        if not 0 < len(packet) <= MAX_PACKET:
+            raise ValueError("Paquete Opus inválido")
+        with self.lock:
+            for pending in self.clients.values():
+                try:
+                    pending.put_nowait(packet)
+                except queue.Full:
+                    try:
+                        pending.get_nowait()
+                    except queue.Empty:
+                        pass
+                    pending.put_nowait(packet)
+
+    def stop(self):
+        self.stop_event.set()
+        if self.listener:
+            self.listener.close()
+        with self.lock:
+            for sock in self.clients:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+class DirectAudioReceiver:
+    def __init__(self, host, port, token, on_packet, tls_context=None):
+        self.host, self.port = host, int(port)
+        self.token, self.on_packet = token.encode(), on_packet
+        self.context = tls_context or ssl.create_default_context()
+        if not self.context.check_hostname or self.context.verify_mode != ssl.CERT_REQUIRED:
+            raise ValueError("Se requiere validación TLS del servidor")
+        self.stop_event = threading.Event()
+
+    def run(self):
+        delay = 1
+        while not self.stop_event.is_set():
+            try:
+                with socket.create_connection((self.host, self.port), timeout=5) as raw:
+                    with self.context.wrap_socket(raw, server_hostname=self.host) as sock:
+                        write_packet(sock, self.token)
+                        if read_packet(sock) != b"OK":
+                            raise ValueError("Autenticación rechazada")
+                        delay = 1
+                        while not self.stop_event.is_set():
+                            self.on_packet(read_packet(sock))
+            except Exception:
+                if not self.stop_event.is_set():
+                    LOG.exception("Error de recepción remota; reintentando")
+            if self.stop_event.wait(delay):
+                break
+            delay = min(delay * 2, 30)
+
+    def stop(self):
+        self.stop_event.set()
