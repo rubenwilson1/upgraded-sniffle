@@ -342,7 +342,29 @@ VALID_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma
 # -------------------------------------------------------------
 # 2. CAPTURA GLOBAL DE ERRORES CON DIÁLOGO NATIVO
 # -------------------------------------------------------------
+# Persistent diagnostic log, independent of the installation directory.
+import logging
+from logging.handlers import RotatingFileHandler
+_log_root = (os.path.join(os.path.expanduser("~"), "Library", "Logs") if sys.platform == "darwin"
+             else os.environ.get("LOCALAPPDATA", os.path.expanduser("~")))
+_log_dir = os.path.join(_log_root, "ServiciosRadioBroadcaster")
+try:
+    os.makedirs(_log_dir, exist_ok=True)
+    _log_handler = RotatingFileHandler(os.path.join(_log_dir, "error.log"), maxBytes=5*1024*1024, backupCount=3, encoding="utf-8")
+    _log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.getLogger().addHandler(_log_handler)
+    logging.getLogger().setLevel(logging.WARNING)
+except OSError:
+    pass
+
+def _thread_error(args):
+    logging.getLogger("threads").error("Excepción en hilo %s: %s", args.thread.name if args.thread else "?", args.exc_type.__name__)
+    threading.__excepthook__(args)
+
+threading.excepthook = _thread_error
+
 def _global_exception_handler(exctype, value, tb):
+    logging.getLogger("main").error("Excepción no controlada: %s; %s", exctype.__name__, "".join(traceback.format_tb(tb)))
     error_text = "".join(traceback.format_exception(exctype, value, tb))
     print(f"\n[ERROR GRAVE]:\n{error_text}")
     try:
