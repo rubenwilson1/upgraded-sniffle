@@ -134,7 +134,7 @@ def format_track_display(track_path: str) -> str:
     if track_path.startswith(RANDOM_PREFIX):
         folder = track_path[len(RANDOM_PREFIX):].strip()
         folder_name = os.path.basename(os.path.normpath(folder)) or folder
-        return f"Aleatoria ({folder_name})"
+        return folder_name
     if track_path.startswith("[") and track_path.endswith("]"):
         return track_path
     return os.path.basename(os.path.normpath(track_path)) or track_path
