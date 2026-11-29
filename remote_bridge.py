@@ -21,7 +21,12 @@ class Bridge:
         self.authorize = authorize or (lambda token: hmac.compare_digest(token, self.token))
         self.pending = {}
         self.active = {}
+        self.active_writers = {}
         self.total_bytes = 0
+
+    def disconnect(self, ident):
+        for writer in self.active_writers.get(ident, ()):
+            writer.close()
 
     def snapshot(self):
         return {'connections': [dict(item) for item in self.active.values()], 'pending': len(self.pending), 'total_bytes': self.total_bytes}
@@ -47,6 +52,7 @@ class Bridge:
                 stats = {'id': connection_id, 'started': time.time(), 'sent_bytes': 0, 'received_bytes': 0}
                 self.active[connection_id] = stats
                 other_reader, other_writer, done = peer
+                self.active_writers[connection_id] = (writer, other_writer)
                 try:
                     for target in (writer, other_writer):
                         target.write(b"OK\n")
@@ -70,6 +76,7 @@ class Bridge:
                         await asyncio.gather(*tasks, return_exceptions=True)
                 finally:
                     self.active.pop(connection_id, None)
+                    self.active_writers.pop(connection_id, None)
                     other_writer.close()
                     if not done.done():
                         done.set_result(None)
