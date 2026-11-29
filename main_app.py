@@ -4543,6 +4543,7 @@ class RadioPlaylistWidget(QListWidget):
 # 14. WORKER ASÍNCRONO DE DURACIONES
 # -------------------------------------------------------------
 class _DurationProbeBridge(QObject):
+    intro_music_started = Signal(object, str)
     duration_ready = Signal(str, float)
 
 
@@ -4574,6 +4575,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._intro_timer = QTimer(self)
         self._intro_timer.setSingleShot(True)
         self._intro_timer.timeout.connect(self._start_intro)
+        self.intro_music_started.connect(self._intro_on_music_started, Qt.QueuedConnection)
         self.scheduler_window = None
         self._last_clock_minute = None
         self._duration_cache = {}
@@ -5259,9 +5261,13 @@ class RadioAutomationMainWindow(QMainWindow):
         finally:
             self._crossfading = False
 
+    def _intro_on_music_started(self, deck, track):
+        if deck is self.audio_engine.player_principal and deck.is_playing and deck.current_track == track and not self.relay_live:
+            self._schedule_intro(track)
+
     def _start_intro(self):
         e = self.audio_engine
-        if e.player_principal.is_playing and not self.relay_live:
+        if getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live:
             e.player_intro.play_track(self._intro_path, -2, int(self._intro_volume), engine=e, use_dsp=audio_config.emision_use_dsp, config=audio_config)
 
     def _schedule_intro(self, track):
@@ -5272,12 +5278,14 @@ class RadioAutomationMainWindow(QMainWindow):
         if not cfg["enabled"]:
             return
         matches = []
-        track_path = os.path.normcase(os.path.abspath(track))
+        if not os.path.isfile(track):
+            return
+        track_path = os.path.normcase(os.path.realpath(track))
         for rule in cfg.get("rules", [cfg]):
             if not rule.get("enabled", True) or not rule.get("music") or not os.path.isdir(rule.get("folder", "")):
                 continue
             try:
-                root = os.path.normcase(os.path.abspath(rule["music"]))
+                root = os.path.normcase(os.path.realpath(rule["music"]))
                 match = os.path.commonpath([root, track_path]) == root if rule.get("recursive", True) else os.path.dirname(track_path) == root
                 if match:
                     matches.append((len(root), rule))
@@ -5290,6 +5298,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         intro = pick_random_audio_from_folder(rule["folder"])
         if intro:
+            self._intro_owner = (e.player_principal, e.player_principal._play_token)
             self._intro_path = intro
             self._intro_volume = rule["volume"]
             self._intro_timer.start(int(rule["delay"] * 1000))
@@ -5494,6 +5503,10 @@ class RadioAutomationMainWindow(QMainWindow):
             e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
         else:
             e.stop_principal()
+        self._intro_timer.stop()
+        e.player_intro.stop()
+        e.master_bus.clear_source(e.player_intro.source_id)
+        intro_deck = e.player_principal
         self.audio_engine.player_principal.play_track(
             track_text,
             -2,
@@ -5502,6 +5515,7 @@ class RadioAutomationMainWindow(QMainWindow):
             use_dsp=audio_config.emision_use_dsp,
             send_to_broadcast=True,
             config=audio_config,
+            on_started=lambda deck=intro_deck, path=track_text: self.intro_music_started.emit(deck, path),
             fade_curve=fades.get("curve", e.fade_settings.get("curve", "linear")),
             fade_in=fades["in"] if fades["enabled"] else 0,
             fade_out=fades["out"] if fades["enabled"] else 0,
@@ -5523,11 +5537,6 @@ class RadioAutomationMainWindow(QMainWindow):
             threading.Thread(target=preload_audio_file, args=(next_path, {"low": 8, "balanced": 16, "high": 32}[audio_config.performance_profile]), daemon=True).start()
         if e.track_type(track_text) == "Música":
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
-        if os.path.basename(track_text).startswith("SILENCIO_ZERO_"):
-            self._intro_timer.stop()
-            e.player_intro.stop()
-        else:
-            self._schedule_intro(track_text)
         self._refresh_playlist_schedule()
 
     def _handle_auto_track_failure(self, count: int, auto_advance: bool):
