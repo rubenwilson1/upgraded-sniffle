@@ -2246,7 +2246,7 @@ class RadioScheduler(QDialog):
         main_form.addRow(enabled)
         immediate = QCheckBox("Ejecutar evento inmediatamente")
         immediate.setChecked(old.get("immediate", False))
-        main_form.addRow(immediate)
+        d_layout.addRow(immediate)
         main_form.addRow("Categoría:", category)
         settings_button = QPushButton("Configuración del evento...")
         main_form.addRow(settings_button)
