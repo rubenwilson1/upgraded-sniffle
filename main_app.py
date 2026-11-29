@@ -1273,7 +1273,15 @@ class BroadcastMasterBus:
                     if any(not enc.processed for enc in connected):
                         dry_mix = mix_sources(dry, encoder_routes)
                         np.clip(dry_mix, -1, 1, out=dry_mix)
-                    encoder_manager.send_audio(mix, dry=dry_mix)
+                    if any(f"encoder:{enc.id}" in remote_outputs for enc in connected):
+                        for enc in connected:
+                            base = mix if enc.processed or dry_mix is None else dry_mix
+                            remote = remote_outputs.get(f"encoder:{enc.id}")
+                            if remote is not None:
+                                base = np.clip(base + remote, -1, 1)
+                            enc.send_audio(base)
+                    else:
+                        encoder_manager.send_audio(mix, dry=dry_mix)
             except Exception as exc:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 print(exc)
