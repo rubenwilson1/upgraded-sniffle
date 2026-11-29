@@ -4870,6 +4870,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if getattr(self, "_immediate_fade_active", False):
             return
         e = self.audio_engine
+        if (self._hidden_event_active() and getattr(self, "_event_m3u_remaining", None)
+                and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
+                and not self.relay_live):
+            self._continue_event_m3u(crossfade=True)
+            return
         if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not getattr(self, "_current_track_fades", e.fade_settings)["enabled"] or self.list_tracks.count() < 2:
             return
         row = (self._playing_row + 1) % self.list_tracks.count()
@@ -6337,19 +6342,33 @@ class RadioAutomationMainWindow(QMainWindow):
                                 time.monotonic() + minutes * 60 if minutes else None)
             accessibility.speak_player("Bloqueo de eventos activado", interrupt=False)
 
-    def _continue_event_m3u(self):
+    def _event_track_fades(self, path):
+        e = self.audio_engine
+        fades = e.fades_for(path)
+        self._current_track_fades = dict(fades)
+        return dict(fade_curve=fades.get("curve", e.fade_settings.get("curve", "linear")),
+                    fade_in=fades["in"] if fades["enabled"] else 0,
+                    fade_out=fades["out"] if fades["enabled"] else 0,
+                    overlap=fades["overlap"] if fades["enabled"] else 0,
+                    trim_silence=e.fade_settings.get("trim_silence", True) and e.track_type(path) == "Música",
+                    silence_db=e.fade_settings.get("silence_db", -50))
+
+    def _continue_event_m3u(self, crossfade=False):
         while self._event_m3u_remaining:
             raw = self._event_m3u_remaining.popleft()
             path, _, error = self._resolve_playable_path(raw)
             if error or not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
                 accessibility.speak_player("Pista M3U inaccesible: " + str(raw), interrupt=False)
                 continue
+            previous = self.audio_engine.player_principal
+            if crossfade:
+                self.audio_engine.player_principal = next(d for d in self.audio_engine.principal_decks if d is not previous)
             deck = self.audio_engine.player_principal
-            deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+            deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, **self._event_track_fades(path))
             self._mark_hidden_event()
             if "principal" in getattr(self, "_event_recording_owners", {}):
                 self._event_recording_owners["principal"] = self._hidden_event_playback
-            if self._event_lock and self._event_lock[0] is deck:
+            if self._event_lock and self._event_lock[0] is previous:
                 self._event_lock = (deck, deck._play_token, self._event_lock[2])
             return True
         return False
@@ -6496,6 +6515,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     resolved_path, -2, audio_config.principal_volume,
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
+                    **(self._event_track_fades(resolved_path) if param.lower().endswith(".m3u") else {}),
                 )
                 self._mark_hidden_event()
                 self._send_event_metadata(ev)
