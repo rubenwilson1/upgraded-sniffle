@@ -4526,6 +4526,17 @@ class RadioAutomationMainWindow(QMainWindow):
             cart_layout.addLayout(slot_row)
         main_layout.addWidget(cart)
         self._refresh_mouse_cart()
+        event_group = QGroupBox("Planificador de eventos")
+        event_controls = QHBoxLayout(event_group)
+        for label, callback in (("Abrir planificador", self._toggle_scheduler), ("Reproducir eventos pendientes", lambda: self._run_first_pending(require_focus=False)), ("Desactivar planificador", self._toggle_scheduler_pause)):
+            button = QPushButton(label)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(callback)
+            event_controls.addWidget(button)
+            if label == "Desactivar planificador":
+                self._mouse_scheduler_pause = button
+        self._refresh_mouse_scheduler()
+        main_layout.addWidget(event_group)
         self._refresh_input_mouse_buttons()
         self._input_mouse_timer = QTimer(self)
         self._input_mouse_timer.timeout.connect(self._refresh_input_mouse_buttons)
@@ -5582,8 +5593,13 @@ class RadioAutomationMainWindow(QMainWindow):
         self._set_deck_status(3, "Detenido")
         accessibility.speak_player("Detenido - Reproductor Auxiliar", interrupt=True)
 
+    def _refresh_mouse_scheduler(self):
+        if hasattr(self, "_mouse_scheduler_pause"):
+            self._mouse_scheduler_pause.setText("Activar planificador" if self.audio_engine.scheduler_paused else "Desactivar planificador")
+
     def _toggle_scheduler_pause(self):
         self.audio_engine.scheduler_paused = not self.audio_engine.scheduler_paused
+        self._refresh_mouse_scheduler()
         status = "Pausados" if self.audio_engine.scheduler_paused else "Reanudados"
         ConfigManager.save(self.audio_engine, self._get_playlist_items())
         accessibility.speak_player(f"Eventos programados {status}", interrupt=True)
