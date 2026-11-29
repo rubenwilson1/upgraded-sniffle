@@ -6114,6 +6114,12 @@ class RadioAutomationMainWindow(QMainWindow):
         if ev.get("action") in ("Insertar pista aleatoria", "Insertar rotación (.rot)"):
             ev["action"] = "Reproducir Archivo de Audio..."
         if ev.get("kind") != "Superpuesto":
+            if "Reproducir Archivo" in ev.get("action", "") and ev.get("param", "").lower().endswith(".m3u"):
+                entries = deque(self._expand_m3u_files([ev["param"]]))
+                if not entries:
+                    accessibility.speak_player("Evento inmediato: lista M3U vacía o inaccesible", interrupt=True)
+                    return
+                ev["_prepared_m3u"] = list(entries)
             self._deferred_hourly_announcement = None
             self._automatic_time_playback = None
             self._event_lock = None
@@ -6407,8 +6413,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:
             self._event_m3u_remaining = deque()
             if param.lower().endswith(".m3u"):
-                entries = self._expand_m3u_files([param])
-                entries = deque(entries)
+                prepared = ev.get("_prepared_m3u")
+                entries = deque(prepared if prepared is not None else self._expand_m3u_files([param]))
                 while entries:
                     raw_entry = entries.popleft()
                     resolved_path, is_random, err_msg = self._resolve_playable_path(raw_entry)
