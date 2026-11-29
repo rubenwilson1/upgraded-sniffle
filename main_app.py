@@ -2094,12 +2094,15 @@ class RadioScheduler(QDialog):
         day_names = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
         day_button = QPushButton()
         time_button = QPushButton()
-        def refresh_schedule_buttons():
+        def refresh_schedule_buttons(times=None):
+            times = selected_times if times is None else times
             day_summary = "Todos los días" if len(selected_days) == 7 else ", ".join(day_names[i] for i in selected_days)
-            hour_count = len({v[:2] for v in selected_times})
-            time_summary = ", ".join(selected_times) if len(selected_times) <= 3 else f"{hour_count} horas seleccionadas ({len(selected_times)} horarios)"
+            hour_count = len({v[:2] for v in times})
+            suffixes = ", ".join(sorted({v[3:] for v in times}))
+            time_summary = (", ".join(times) or "Ninguna") if len(times) <= 3 else f"{hour_count} horas seleccionadas ({len(times)} horarios), minutos y segundos: {suffixes}"
             day_button.setText("Seleccionar días... (" + day_summary + ")")
             time_button.setText("Seleccionar horas... (" + time_summary + ")")
+            time_button.setAccessibleName(time_button.text())
         def edit_days():
             child = QDialog(diag)
             child.setWindowTitle("Seleccionar días de la semana")
@@ -2166,6 +2169,7 @@ class RadioScheduler(QDialog):
                     check.setChecked(bool(actual))
                     check.blockSignals(False)
                 update_summary()
+                refresh_schedule_buttons(sorted(chosen))
             for h in range(24):
                 check = QCheckBox()
                 checks.append(check)
@@ -2226,7 +2230,7 @@ class RadioScheduler(QDialog):
             layout.addWidget(buttons)
             if child.exec() == QDialog.Accepted:
                 selected_times[:] = sorted(chosen)
-                refresh_schedule_buttons()
+            refresh_schedule_buttons()
         day_button.clicked.connect(edit_days)
         time_button.clicked.connect(edit_times)
         refresh_schedule_buttons()
