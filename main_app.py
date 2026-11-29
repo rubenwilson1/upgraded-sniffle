@@ -7698,7 +7698,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not parsed.hostname or not receiver.token:
                     raise ValueError("Configura la dirección y el token de acceso")
                 controller.start_receiver(index, parsed.hostname, parsed.port or 8765, receiver.token,
-                    on_state=lambda state: self.remote_receiver_state.emit(index, state))
+                    on_state=lambda state: self.remote_receiver_state.emit(index, state), fingerprint=receiver.fingerprint)
                 message = f"{receiver.name}, activada, conectando"
             accessibility.speak_player(message, interrupt=True)
         except Exception as exc:
@@ -7771,7 +7771,7 @@ class RadioAutomationMainWindow(QMainWindow):
             previous = router.export_config()
             restart = []
             for index, (old, new) in enumerate(zip(previous["receivers"], dialog.drafts["receivers"])):
-                if router.receivers[index].enabled and any(old.get(k) != new.get(k) for k in ("address", "token", "mode")):
+                if router.receivers[index].enabled and any(old.get(k) != new.get(k) for k in ("address", "token", "mode", "fingerprint")):
                     engine.remote_controller.stop_receiver(index)
                     restart.append(index)
             with router._lock:
@@ -7780,6 +7780,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver.name = new["name"]
                     receiver.address = new["address"]
                     receiver.token = new.get("token", "")
+                    receiver.fingerprint = new.get("fingerprint", "")
                     receiver.mode = new["mode"]
                     receiver.volume = new["volume"]
                     receiver.destinations = set(new["destinations"])
