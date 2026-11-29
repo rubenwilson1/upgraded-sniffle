@@ -4493,6 +4493,35 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._input_mouse_buttons.append((kind, number, button))
             inputs_layout.addWidget(group)
         main_layout.addLayout(inputs_layout)
+        cart = QGroupBox("Cartuchera de pisadores")
+        cart_layout = QVBoxLayout(cart)
+        page_row = QHBoxLayout()
+        self._mouse_cart_page = QLabel()
+        page_row.addWidget(self._mouse_cart_page)
+        for n, key in enumerate("1234567890"):
+            button = QPushButton(key)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setToolTip("Seleccionar página " + key)
+            button.clicked.connect(lambda checked=False, index=n: self._select_pisador_page(index))
+            page_row.addWidget(button)
+        stop = QPushButton("Detener pisador")
+        stop.setFocusPolicy(Qt.NoFocus)
+        stop.clicked.connect(self._stop_pisador)
+        page_row.addWidget(stop)
+        cart_layout.addLayout(page_row)
+        self._mouse_cart_slots = []
+        for row in range(2):
+            slot_row = QHBoxLayout()
+            for index in range(row * 5, row * 5 + 5):
+                button = QPushButton()
+                button.setFocusPolicy(Qt.NoFocus)
+                button.setProperty("mousePisadorIndex", index)
+                button.installEventFilter(self)
+                slot_row.addWidget(button)
+                self._mouse_cart_slots.append(button)
+            cart_layout.addLayout(slot_row)
+        main_layout.addWidget(cart)
+        self._refresh_mouse_cart()
         self._refresh_input_mouse_buttons()
         self._input_mouse_timer = QTimer(self)
         self._input_mouse_timer.timeout.connect(self._refresh_input_mouse_buttons)
@@ -7256,8 +7285,27 @@ class RadioAutomationMainWindow(QMainWindow):
             json.dump({"pages": self._pisador_pages, "active": self._pisador_page}, f, ensure_ascii=False, indent=2)
         os.replace(self._pisador_path + ".tmp", self._pisador_path)
 
+    def _refresh_mouse_cart(self):
+        if not hasattr(self, "_mouse_cart_slots"):
+            return
+        page = self._pisador_pages[self._pisador_page]
+        self._mouse_cart_page.setText(page["name"])
+        for index, button in enumerate(self._mouse_cart_slots):
+            slot = page["slots"][index]
+            label = slot["name"] or os.path.basename(os.path.normpath(slot["path"])) if slot["path"] else slot["name"] or "Sin asignar"
+            button.setText("1234567890"[index] + " - " + label)
+            button.setToolTip("Doble clic para reproducir: " + label)
+
+    def eventFilter(self, obj, event):
+        index = obj.property("mousePisadorIndex")
+        if index is not None and event.type() == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
+            self._play_pisador(int(index))
+            return True
+        return super().eventFilter(obj, event)
+
     def _select_pisador_page(self, index):
         self._pisador_page = index
+        self._refresh_mouse_cart()
         try:
             self._save_pisadores()
         except OSError:
@@ -7389,6 +7437,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if dlg.exec() == QDialog.Accepted:
             self._pisador_pages = pages
             self._pisador_page = page.currentIndex()
+            self._refresh_mouse_cart()
             try:
                 self._save_pisadores()
             except OSError as exc:
