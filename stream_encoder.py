@@ -1,6 +1,4 @@
 import logging
-import sys
-import logging
 import os
 import sys
 import json
@@ -368,12 +366,32 @@ class Encoder:
                         f"ice-public: 1\r\n\r\n"
                     )
                     self._socket.sendall(headers.encode("latin1"))
-                    resp = self._socket.recv(1024).decode("latin1", errors="ignore")
-                    if "200 OK" not in resp:
+                    # Leer la línea de estado completa aunque TCP la fragmente.
+                    response = bytearray()
+                    while b"\n" not in response and len(response) < 8192:
+                        part = self._socket.recv(1024)
+                        if not part:
+                            break
+                        response.extend(part)
+                    status = bytes(response).split(b"\n", 1)[0].decode("latin1").strip()
+                    fields = status.split()
+                    code = int(fields[1]) if len(fields) >= 2 and fields[0].startswith(("HTTP/", "ICE/")) and fields[1].isdigit() and len(fields[1]) == 3 else None
+                    if code != 200:
                         self.disconnect(manual=False)
-                        err = resp.splitlines()[0] if resp else "Respuesta vacía"
-                        self.last_error = f"Servidor rechazó la conexión: {err}"
-                        logging.getLogger(__name__).error("Conexión %s rechazada: código %s", self.server_type, next((p for p in err.split() if p.isdigit() and len(p) == 3), "desconocido"))
+                        reasons = {
+                            400: "Solicitud o formato de emisión no aceptado",
+                            401: "Autenticación incorrecta: revisa usuario y contraseña de emisión",
+                            403: "Emisión prohibida: revisa permisos, punto de montaje ocupado o límites de fuentes",
+                            404: "Ruta o punto de montaje no encontrado",
+                            405: "El servidor no admite el método SOURCE",
+                            409: "Conflicto en el punto de montaje",
+                            415: "Formato de audio no admitido",
+                            501: "Método SOURCE no implementado por el servidor",
+                            503: "Servidor no disponible o límite de fuentes alcanzado",
+                        }
+                        reason = reasons.get(code, "Respuesta HTTP no válida o vacía" if code is None else "Solicitud rechazada")
+                        self.last_error = f"Servidor rechazó la conexión ({code if code is not None else 'sin código'}): {reason}"
+                        logging.getLogger(__name__).error("Conexión %s rechazada: código %s; %s", self.server_type, code, reason)
                         return False, self.last_error
                 else:
                     # Shoutcast v1
