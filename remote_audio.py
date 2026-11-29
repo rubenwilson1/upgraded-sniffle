@@ -10,6 +10,7 @@ class ReceiverConfig:
     name: str
     address: str = ""
     token: str = ""
+    fingerprint: str = ""
     mode: str = "automatic"
     enabled: bool = False
     volume: float = 1.0
@@ -78,7 +79,7 @@ class RemoteAudioRouter:
             return {
                 "send_sources": sorted(self.send_sources),
                 "receivers": [
-                    {"name": x.name, "address": x.address, "token": x.token, "mode": x.mode,
+                    {"name": x.name, "address": x.address, "token": x.token, "fingerprint": x.fingerprint, "mode": x.mode,
                      "volume": x.volume, "destinations": sorted(x.destinations)}
                     for x in self.receivers
                 ],
@@ -106,7 +107,7 @@ class RemoteAudioRouter:
             destinations = raw.get("destinations", [])
             restored.append(ReceiverConfig(
                 name=str(raw.get("name") or f"Recepción remota {i+1}"),
-                address=str(raw.get("address", "")), token=str(raw.get("token", "")), mode=mode,
+                address=str(raw.get("address", "")), token=str(raw.get("token", "")), fingerprint=str(raw.get("fingerprint", "")), mode=mode,
                 volume=volume, destinations={x for x in destinations if isinstance(x, str)}
                 if isinstance(destinations, list) else set()))
         sources = config.get("send_sources", [])
