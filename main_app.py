@@ -4410,9 +4410,9 @@ class RadioAutomationMainWindow(QMainWindow):
         l_p.addWidget(self.deck_principal_list)
 
         h_ctrls1 = QHBoxLayout()
-        btn_play1 = QPushButton("▶ Play")
-        btn_stop1 = QPushButton("⏹ Stop")
-        btn_next1 = QPushButton("⏭ Next")
+        btn_play1 = QPushButton("▶ Reproducir")
+        btn_stop1 = QPushButton("⏹ Detener")
+        btn_next1 = QPushButton("⏭ Siguiente")
         for b in (btn_play1, btn_stop1, btn_next1):
             b.setFocusPolicy(Qt.NoFocus)
 
@@ -4435,8 +4435,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
         h_ctrls2 = QHBoxLayout()
         btn_load2 = QPushButton("Cargar...")
-        btn_play2 = QPushButton("▶ Play")
-        btn_stop2 = QPushButton("⏹ Stop")
+        btn_play2 = QPushButton("▶ Reproducir")
+        btn_stop2 = QPushButton("⏹ Detener")
         for b in (btn_load2, btn_play2, btn_stop2):
             b.setFocusPolicy(Qt.NoFocus)
 
@@ -4466,8 +4466,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self.deck_auxiliar_list.deck_title = "Auxiliar"
 
         h_ctrls3 = QHBoxLayout()
-        btn_play_aux = QPushButton("Reproducir selección")
-        btn_stop3 = QPushButton("⏹ Stop")
+        btn_play_aux = QPushButton("▶ Reproducir")
+        btn_stop3 = QPushButton("⏹ Detener")
         for b in (btn_play_aux, btn_stop3):
             b.setFocusPolicy(Qt.NoFocus)
 
@@ -4479,6 +4479,24 @@ class RadioAutomationMainWindow(QMainWindow):
         decks_layout.addWidget(group_auxiliar)
 
         main_layout.addLayout(decks_layout)
+
+        self._input_mouse_buttons = []
+        inputs_layout = QHBoxLayout()
+        for kind, title, callback in (("mic", "Micrófonos", self._toggle_mic), ("line", "Líneas de entrada", self._toggle_line)):
+            group = QGroupBox(title)
+            controls = QHBoxLayout(group)
+            for number in range(1, 4):
+                button = QPushButton()
+                button.setFocusPolicy(Qt.NoFocus)
+                button.clicked.connect(lambda checked=False, n=number, cb=callback: cb(n))
+                controls.addWidget(button)
+                self._input_mouse_buttons.append((kind, number, button))
+            inputs_layout.addWidget(group)
+        main_layout.addLayout(inputs_layout)
+        self._refresh_input_mouse_buttons()
+        self._input_mouse_timer = QTimer(self)
+        self._input_mouse_timer.timeout.connect(self._refresh_input_mouse_buttons)
+        self._input_mouse_timer.start(250)
 
         # Lista Principal
         group_playlist = QGroupBox("Principal")
@@ -4892,6 +4910,16 @@ class RadioAutomationMainWindow(QMainWindow):
         self.audio_engine.manual_ducking = not self.audio_engine.is_ducking_needed()
         self.audio_engine.master_bus.manual_ducking = self.audio_engine.manual_ducking
         accessibility.speak_player('Atenuador activado' if self.audio_engine.manual_ducking else 'Atenuador desactivado', interrupt=True)
+
+    def _refresh_input_mouse_buttons(self):
+        for kind, number, button in self._input_mouse_buttons:
+            streams = self.audio_engine.mic_streams if kind == "mic" else self.audio_engine.line_streams
+            active = bool(streams[number].is_active)
+            label = ("Micrófono" if kind == "mic" else "Línea") + f" {number}"
+            caption = label + (" - Activo" if active else " - Inactivo")
+            if button.text() != caption:
+                button.setText(caption)
+                button.setStyleSheet("QPushButton { background-color: #237a3b; color: white; }" if active else "")
 
     def _toggle_mic(self, mic_num):
         is_active = self.audio_engine.toggle_mic(mic_num)
