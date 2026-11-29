@@ -1,0 +1,109 @@
+"""Background controller for direct remote audio connections."""
+import logging
+import queue
+import threading
+import numpy as np
+from scipy.signal import resample_poly
+from math import gcd
+from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
+from remote_transport import DirectAudioServer, DirectAudioReceiver
+
+LOG = logging.getLogger(__name__)
+
+class RemoteAudioController:
+    def __init__(self, bus):
+        self.bus = bus
+        self.server = None
+        self.server_threads = []
+        self.receivers = {}
+        self.lock = threading.RLock()
+
+    def start_server(self, host, port, context, token, bitrate=128000):
+        with self.lock:
+            self.stop_server()
+            codec = RemoteOpusEncoder(bitrate)
+            server = DirectAudioServer(host, port, context, token)
+            self.server = server
+            while True:
+                try:
+                    self.bus.remote_send_queue.get_nowait()
+                except queue.Empty:
+                    break
+            def listen():
+                try:
+                    server.serve()
+                except Exception:
+                    LOG.exception("Error del servidor de audio remoto")
+                finally:
+                    server.stop()
+                    if self.server is server:
+                        self.bus.remote_audio.server_enabled = False
+            def encode():
+                pending = np.empty((0, 2), dtype=np.float32)
+                rate = self.bus.sample_rate
+                divisor = gcd(RATE, rate)
+                try:
+                    while not server.stop_event.is_set():
+                        try:
+                            block = self.bus.remote_send_queue.get(timeout=.2)
+                        except queue.Empty:
+                            continue
+                        if rate != RATE:
+                            block = resample_poly(block, RATE//divisor, rate//divisor, axis=0)
+                        pending = np.concatenate((pending, block))
+                        while len(pending) >= FRAME:
+                            for packet in codec.encode(pending[:FRAME]):
+                                server.publish(packet)
+                            pending = pending[FRAME:]
+                except Exception:
+                    LOG.exception("Error de codificación remota")
+                    server.stop()
+                    if self.server is server:
+                        self.bus.remote_audio.server_enabled = False
+            self.bus.remote_audio.server_enabled = True
+            self.server_threads = [threading.Thread(target=fn, daemon=True)
+                                   for fn in (listen, encode)]
+            for thread in self.server_threads:
+                thread.start()
+
+    def stop_server(self):
+        with self.lock:
+            self.bus.remote_audio.server_enabled = False
+            if self.server:
+                self.server.stop()
+                for thread in self.server_threads:
+                    if thread is not threading.current_thread():
+                        thread.join(timeout=2)
+            self.server = None
+            self.server_threads = []
+
+    def start_receiver(self, index, host, port, token, context=None):
+        if not 0 <= index < 10:
+            raise IndexError("Recepción fuera de rango")
+        with self.lock:
+            self.stop_receiver(index)
+            decoder = RemoteOpusDecoder()
+            def receive(packet):
+                if receiver.stop_event.is_set():
+                    return
+                for block in decoder.decode(packet):
+                    if not receiver.stop_event.is_set():
+                        self.bus.submit_remote_audio(index, block, RATE)
+            receiver = DirectAudioReceiver(host, port, token, receive, context)
+            thread = threading.Thread(target=receiver.run, daemon=True)
+            self.receivers[index] = (receiver, thread)
+            self.bus.set_remote_receiver(index, True)
+            thread.start()
+
+    def stop_receiver(self, index):
+        with self.lock:
+            self.bus.set_remote_receiver(index, False)
+            item = self.receivers.pop(index, None)
+            if item:
+                item[0].stop()
+
+    def close(self):
+        with self.lock:
+            self.stop_server()
+            for index in list(self.receivers):
+                self.stop_receiver(index)
