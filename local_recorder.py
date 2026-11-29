@@ -1,3 +1,5 @@
+import logging
+import sys
 import os
 import datetime
 import threading
@@ -48,6 +50,7 @@ class LocalRecorder:
                         format='MP3'
                     )
                 except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     # Si la versión de libsndfile del sistema no tiene códec MP3 de escritura, recurre a WAV
                     self.format = "WAV"
                     self.current_file = self.current_file.rsplit('.', 1)[0] + ".wav"
@@ -75,6 +78,7 @@ class LocalRecorder:
             info = f"{self.format} (bitrate automático)" if self.format == "MP3" else "WAV (PCM 16-bit)"
             return True, self.current_file, info
         except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             self.is_recording = False
             return False, str(e), self.format
 
@@ -105,6 +109,7 @@ class LocalRecorder:
             if self.split_enabled and self._frames_written >= (self.split_interval_minutes * 60 * self.sample_rate):
                 self.start_recording(self.format, self.bitrate)
         except Exception:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
 
     def stop_recording(self):
@@ -118,6 +123,7 @@ class LocalRecorder:
                     self._soundfile.flush()
                     self._soundfile.close()
                 except Exception:
+                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     pass
                 self._soundfile = None
 
