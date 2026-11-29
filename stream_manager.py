@@ -29,11 +29,16 @@ class PersistentURLStreamManager:
         self.silence_threshold = -45
         self.silence_seconds = 5
         self.latency_ms = 600
+        self._fade_frames = 0
+        self._fade_total = 0
+        self._fade_requested = threading.Event()
 
     def start_stream(self, url, device):
         if self.thread and self.thread.is_alive():
             return False
         self.stop_event.clear()
+        self._fade_requested.clear()
+        self._fade_frames = self._fade_total = 0
         self.local_break.clear()
         if self.detector:
             self.detector.reset()
@@ -41,7 +46,12 @@ class PersistentURLStreamManager:
         self.thread.start()
         return True
 
-    def stop_stream(self):
+    def stop_stream(self, fade_seconds=0):
+        if fade_seconds > 0 and self.thread and self.thread.is_alive() and self.ready.is_set() and not self.local_break.is_set() and not self.stop_event.is_set():
+            if not self._fade_requested.is_set():
+                self._fade_frames = self._fade_total = max(1, int(fade_seconds * 44100))
+                self._fade_requested.set()
+            return
         self.stop_event.set()
         self.ready.set()
         if self.process:
@@ -74,7 +84,7 @@ class PersistentURLStreamManager:
             started = time.monotonic()
             decoded = False
             try:
-                probe = ["-probesize", "65536", "-analyzeduration", "1000000"] if fast_probe else []
+                probe = ["-probesize", "8192", "-analyzeduration", "250000", "-fpsprobesize", "0"] if fast_probe else []
                 proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", *probe, "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
                 if self.stop_event.is_set():
@@ -168,6 +178,12 @@ class PersistentURLStreamManager:
                             tick = max(tick, time.monotonic() - .1) + len(audio)/44100
                             self.stop_event.wait(max(0, tick-time.monotonic()))
                             continue
+                        fading = self._fade_requested.is_set()
+                        if fading:
+                            remaining = self._fade_frames
+                            gain = np.clip((remaining - np.arange(1, len(audio) + 1)) / self._fade_total, 0, 1).astype(np.float32)
+                            audio *= gain[:, None]
+                            self._fade_frames = max(0, remaining - len(audio))
                         if not self.local_break.is_set():
                             if device == -2 and hasattr(self.bus, "source_buffer_frames"):
                                 while self.bus.source_buffer_frames("relay") >= 13230 and not self.stop_event.is_set() and not self.local_break.is_set():
@@ -183,9 +199,18 @@ class PersistentURLStreamManager:
                             self.stop_event.wait(max(0, tick-time.monotonic()))
                         else:
                             tick = time.monotonic()
+                        if fading and self._fade_frames == 0:
+                            if device == -2 and hasattr(self.bus, "source_buffer_frames"):
+                                drain_deadline = time.monotonic() + 1.0
+                                while self.bus.source_buffer_frames("relay") > 0 and time.monotonic() < drain_deadline and not self.stop_event.is_set():
+                                    self.stop_event.wait(.01)
+                            self.stop_event.set()
+                            break
             except Exception:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 logging.exception("Error en retransmisión o detector de tonos tras %.2f s", time.monotonic() - started)
+                if self._fade_requested.is_set():
+                    self.stop_event.set()
                 if not decoded and fast_probe:
                     fast_probe = False
                     logging.info("Retransmisión: reintento con análisis normal de formato")
