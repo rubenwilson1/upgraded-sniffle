@@ -6104,6 +6104,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if ev.get("disabled", False):
             return
         ev = dict(ev, _immediate_dispatch=True)
+        # Immediate insertion of audio must play it, not just enqueue it.
+        if ev.get("action") in ("Insertar pista aleatoria", "Insertar rotación (.rot)"):
+            ev["action"] = "Reproducir Archivo de Audio..."
         if ev.get("kind") != "Superpuesto":
             self._deferred_hourly_announcement = None
             self._automatic_time_playback = None
@@ -6189,7 +6192,9 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Error en podcast: " + error, interrupt=True)
             return
         ready = dict(ev, action="Reproducir Archivo de Audio...", param=path)
-        if ready.get("kind") != "Superpuesto" and (self._automatic_time_is_playing() or self._hidden_event_active()):
+        if ready.get("immediate"):
+            self._execute_immediate_event(ready)
+        elif ready.get("kind") != "Superpuesto" and (self._automatic_time_is_playing() or self._hidden_event_active()):
             self._pending_scheduled_events.append(ready)
         else:
             self._execute_scheduled_event(ready)
