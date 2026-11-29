@@ -18,6 +18,13 @@ class RemoteAudioController:
         self.receivers = {}
         self.lock = threading.RLock()
 
+    def ensure_server(self, host, port, context, token, bitrate=128000):
+        """Start the configured listener once; new clients need no restart."""
+        with self.lock:
+            if self.server is not None and not self.server.stop_event.is_set():
+                return
+            self.start_server(host, port, context, token, bitrate)
+
     def start_server(self, host, port, context, token, bitrate=128000):
         with self.lock:
             self.stop_server()
