@@ -2350,8 +2350,6 @@ class RadioScheduler(QDialog):
         wait_seconds = QSpinBox()
         wait_seconds.setRange(0, 59)
         wait_seconds.setValue(old.get("wait_seconds", 0))
-        bypass_lock = QCheckBox("Excluir del bloqueo al vencer la espera")
-        bypass_lock.setChecked(old.get("expiry_bypass_lock", True))
         expiry = QComboBox()
         expiry.addItems(["Descartar evento", "Reproducir inmediatamente"])
         expiry.setCurrentText(old.get("expiry_action", "Descartar evento"))
@@ -2362,7 +2360,6 @@ class RadioScheduler(QDialog):
                 wait_seconds.setValue(0)
             active = wait_minutes.value() > 0 or wait_seconds.value() > 0
             expiry.setEnabled(active)
-            bypass_lock.setEnabled(active and expiry.currentText() == "Reproducir inmediatamente")
         wait_minutes.valueChanged.connect(refresh_expiry)
         wait_seconds.valueChanged.connect(refresh_expiry)
         expiry.currentTextChanged.connect(refresh_expiry)
@@ -2371,7 +2368,6 @@ class RadioScheduler(QDialog):
         wait_form.addRow("Tiempo máximo de espera, segundos:", wait_seconds)
         wait_form.addRow(QLabel("0 minutos y 0 segundos: sin límite"))
         wait_form.addRow("Al superar el tiempo de espera:", expiry)
-        wait_form.addRow(bypass_lock)
         def refresh_kind(*args):
             overlay = kind.currentText() == "Superpuesto"
             overlay_volume.setEnabled(overlay)
@@ -2581,7 +2577,7 @@ class RadioScheduler(QDialog):
             event.update(days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
                          kind=kind.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
-                         block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=bypass_lock.isChecked())
+                         block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=False)
             if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
                 event["rot_position"] = rot_position.value() if rot_mode.currentText() == "En orden" else 0
                 event["rot_mode"] = rot_mode.currentText()
@@ -6012,7 +6008,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 started = ev.setdefault("_queued_at", now)
                 if limit and now - started >= limit:
                     if not ev.get("disabled", False) and ev.get("expiry_action") == "Reproducir inmediatamente":
-                        if self._automatic_time_is_playing() or (self._event_lock and not ev.get("expiry_bypass_lock", True)):
+                        if self._automatic_time_is_playing() or (self._event_lock and ev.get("kind") != "Superpuesto"):
                             kept.append(ev)
                         else:
                             forced.append(ev)
@@ -6025,9 +6021,9 @@ class RadioAutomationMainWindow(QMainWindow):
             for pending in reversed(forced):
                 pending["_queued_at"] = now
                 self._pending_scheduled_events.appendleft(pending)
-            self._event_lock = None
-            self._automatic_time_playback = None
-            if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
+            if ev.get("kind") != "Superpuesto":
+                self._automatic_time_playback = None
+            if ev.get("kind") != "Superpuesto" and self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
                 self._dtmf_active = True
                 self.relay.local_break.set()
                 self.audio_engine.master_bus.clear_source("relay")
