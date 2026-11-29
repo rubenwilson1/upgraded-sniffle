@@ -2,13 +2,14 @@
 import json
 import hashlib
 import ssl
+import subprocess
 import os
 from pathlib import Path
 import win32service
 import win32serviceutil
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QApplication, QDialog, QVBoxLayout, QFormLayout,
-    QLineEdit, QPushButton, QMessageBox, QPlainTextEdit)
+    QLineEdit, QPushButton, QMessageBox, QPlainTextEdit, QInputDialog)
 
 ROOT = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "ServiciosRadioBridge"
 SERVICE = "ServiciosRadioBridge"
@@ -36,6 +37,7 @@ class BridgeAdmin(QDialog):
         for label, callback in (("Iniciar servicio", lambda: self.control("start")),
                                 ("Detener servicio", lambda: self.control("stop")),
                                 ("Reiniciar servicio", lambda: self.control("restart")),
+                                ("Cambiar puerto", self.change_port),
                                 ("Actualizar datos", self.refresh),
                                 ("Consultar registro", self.show_log),
                                 ("Cerrar", self.accept)):
@@ -82,6 +84,50 @@ class BridgeAdmin(QDialog):
         except Exception as exc:
             QMessageBox.warning(self, "Servicio", str(exc))
         self.refresh_status()
+
+    def change_port(self):
+        try:
+            path = ROOT / "config.json"
+            original = path.read_text(encoding="utf-8")
+            config = json.loads(original)
+            old_port = int(config.get("port", 8766))
+            port, accepted = QInputDialog.getInt(self, "Puerto de escucha",
+                "Nuevo puerto TCP", old_port, 1, 65535)
+            if not accepted or port == old_port:
+                return
+            if QMessageBox.question(self, "Cambiar puerto",
+                "El servicio se reiniciará y las conexiones activas se interrumpirán. ¿Continuar?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            running = win32serviceutil.QueryServiceStatus(SERVICE)[1] == win32service.SERVICE_RUNNING
+            def firewall(value):
+                subprocess.run(["netsh", "advfirewall", "firewall", "set", "rule",
+                    "name=Servicios Radio Bridge", "new", f"localport={value}"], check=True,
+                    capture_output=True)
+            def save(value):
+                temporary = path.with_suffix(".tmp")
+                temporary.write_text(value, encoding="utf-8")
+                os.replace(temporary, path)
+            try:
+                if running:
+                    win32serviceutil.StopService(SERVICE)
+                    win32serviceutil.WaitForServiceStatus(SERVICE, win32service.SERVICE_STOPPED, 30)
+                config["port"] = port
+                save(json.dumps(config, indent=2))
+                firewall(port)
+                if running:
+                    win32serviceutil.StartService(SERVICE)
+                    win32serviceutil.WaitForServiceStatus(SERVICE, win32service.SERVICE_RUNNING, 30)
+            except Exception:
+                save(original)
+                firewall(old_port)
+                if running and win32serviceutil.QueryServiceStatus(SERVICE)[1] == win32service.SERVICE_STOPPED:
+                    win32serviceutil.StartService(SERVICE)
+                raise
+            self.refresh()
+        except Exception as exc:
+            QMessageBox.warning(self, "Cambiar puerto", str(exc))
 
     def show_log(self):
         try:
