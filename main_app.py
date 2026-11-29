@@ -8628,7 +8628,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         config = self.audio_engine.system_settings.get("remote_server", {})
         try:
             if not all(config.get(key) for key in ("certificate", "private_key", "token")):
-                return
+                from remote_identity import ensure_identity
+                identity = ensure_identity(os.path.join(DATA_DIR, "remote_identity"))
+                config = {**config, **identity}
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(config["certificate"], config["private_key"])
