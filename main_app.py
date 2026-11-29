@@ -7705,6 +7705,49 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger(__name__).exception("Error al activar recepción remota")
             accessibility.speak_player(f"{receiver.name}: {exc}", interrupt=True)
 
+    def _show_remote_server_identity(self):
+        import hashlib
+        import ssl
+        import socket
+        from PySide6.QtWidgets import QFormLayout, QLineEdit, QPushButton
+        config = getattr(self, "_remote_server_identity", None)
+        if not config:
+            QMessageBox.warning(self, "Servidor remoto", "La identidad del servidor todavía no está disponible. Consulta error.log.")
+            return
+        try:
+            with open(config["certificate"], encoding="ascii") as stream:
+                fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(stream.read())).hexdigest()
+        except Exception:
+            logging.getLogger(__name__).exception("Error al consultar certificado remoto")
+            QMessageBox.warning(self, "Servidor remoto", "No se pudo leer el certificado.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Datos del servidor de audio remoto")
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+        layout.addLayout(form)
+        host = config.get("host", "0.0.0.0")
+        if host in ("0.0.0.0", "::", ""):
+            host = socket.gethostname()
+        port = str(config.get("port", 8765))
+        fields = (("Nombre local del servidor", host), ("Puerto", port),
+                  ("Token de acceso", config["token"]), ("Huella SHA-256", fingerprint))
+        for label, value in fields:
+            field = QLineEdit(value)
+            field.setReadOnly(True)
+            field.setAccessibleName(label)
+            if label == "Token de acceso":
+                field.setEchoMode(QLineEdit.EchoMode.Password)
+            form.addRow(label, field)
+            copy_button = QPushButton("Copiar " + label.lower())
+            copy_button.clicked.connect(lambda checked=False, v=value: QApplication.clipboard().setText(v))
+            form.addRow("", copy_button)
+        layout.addWidget(QLabel("Para conexiones externas utiliza la dirección pública o DNS alcanzable. Comparte el token y la huella únicamente por un canal de confianza."))
+        close_button = QPushButton("Cerrar")
+        close_button.clicked.connect(dialog.accept)
+        layout.addWidget(close_button)
+        dialog.exec()
+
     def _manage_remote_sources(self):
         engine = self.audio_engine
         router = engine.master_bus.remote_audio
@@ -7811,6 +7854,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools = menu_bar.addMenu("&Herramientas")
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
         menu_tools.addAction(QAction("Fuentes del servidor de audio remoto...", self, triggered=self._manage_remote_sources))
+        menu_tools.addAction(QAction("Datos del servidor de audio remoto...", self, triggered=self._show_remote_server_identity))
         remote_menu = menu_tools.addMenu("Activar o desactivar recepción remota")
         for index in range(10):
             digit = (index + 1) % 10
@@ -8635,6 +8679,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(config["certificate"], config["private_key"])
+            self._remote_server_identity = dict(config)
             self.audio_engine.remote_controller.ensure_server(
                 config.get("host", "0.0.0.0"), int(config.get("port", 8765)),
                 context, config["token"], int(config.get("bitrate", 128000)))
