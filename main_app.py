@@ -5846,6 +5846,13 @@ class RadioAutomationMainWindow(QMainWindow):
         self._finish_deferred_hourly_announcement()
         self._check_vst_peak_warnings()
         self._check_event_recording()
+        if not self.audio_engine.scheduler_paused:
+            for pending_queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
+                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("disabled", False)), None)
+                if urgent is not None:
+                    pending_queue.remove(urgent)
+                    self._execute_immediate_event(urgent)
+                    break
         self._check_pending_expiry()
         self._check_event_lock()
         self._overlay_decks = [d for d in self._overlay_decks if d.is_playing]
@@ -6096,6 +6103,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_immediate_event(self, ev):
         if ev.get("disabled", False):
             return
+        ev = dict(ev, _immediate_dispatch=True)
         if ev.get("kind") != "Superpuesto":
             self._deferred_hourly_announcement = None
             self._automatic_time_playback = None
@@ -6189,14 +6197,17 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_scheduled_event(self, ev):
         if ev.get("disabled", False):
             return
+        if ev.get("immediate") and not ev.get("_immediate_dispatch"):
+            self._execute_immediate_event(ev)
+            return
         if ev.get("action") == "Reproducir podcast (RSS)":
-            if self._event_lock and ev.get("kind") != "Superpuesto":
+            if self._event_lock and ev.get("kind") != "Superpuesto" and not ev.get("_immediate_dispatch"):
                 self._blocked_events.append(ev)
             else:
                 self._download_podcast_event(dict(ev))
             return
         overlay = ev.get("kind") == "Superpuesto"
-        if not overlay and self._event_lock:
+        if not overlay and self._event_lock and not ev.get("_immediate_dispatch"):
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             return
         action = ev.get("action", "")
