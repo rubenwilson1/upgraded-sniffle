@@ -531,6 +531,44 @@ class StereoChorusEffect:
         return np.ascontiguousarray(data * (1-mix) + wet * mix, dtype=np.float32)
 
 
+class StereoFlangerEffect:
+    def __init__(self, sample_rate=44100):
+        self.sample_rate = sample_rate
+        self.enabled = False
+        self.rate = 0.3
+        self.depth = 2.0
+        self.delay = 3.0
+        self.mix = 35.0
+        self.width = 100.0
+        self._phase = 0.0
+        self._history = None
+
+    def process(self, audio):
+        if not self.enabled or not len(audio):
+            return audio
+        data = ensure_stereo_float32(audio)
+        sr = max(1, int(self.sample_rate))
+        size = int(sr * 0.025) + 4
+        if self._history is None or len(self._history) != size:
+            self._history = np.zeros((size, 2), dtype=np.float32)
+        joined = np.concatenate((self._history, data), axis=0)
+        n = len(data)
+        phase = self._phase + np.arange(n) * (2 * np.pi * self.rate / sr)
+        positions = size + np.arange(n)
+        wet = np.empty_like(data)
+        for channel in range(2):
+            mod = np.sin(phase + channel * np.pi * self.width / 100.0)
+            delay = np.clip((self.delay + self.depth * mod) * sr / 1000, 1, size-2)
+            read = positions - delay
+            low = np.floor(read).astype(np.int64)
+            frac = read - low
+            wet[:, channel] = joined[low, channel] * (1-frac) + joined[low+1, channel] * frac
+        self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
+        self._history = joined[-size:].copy()
+        mix = self.mix / 100.0
+        return np.ascontiguousarray(data * (1-mix) + wet * mix, dtype=np.float32)
+
+
 class ChannelDSPProcessor:
     def __init__(self, sample_rate=44100):
         self.sample_rate = int(sample_rate)
@@ -539,6 +577,7 @@ class ChannelDSPProcessor:
         self.stereo_delay = StereoDelayEffect(self.sample_rate)
         self.stereo_reverb = StereoReverbEffect(self.sample_rate)
         self.stereo_chorus = StereoChorusEffect(self.sample_rate)
+        self.stereo_flanger = StereoFlangerEffect(self.sample_rate)
 
     @property
     def gate_enabled(self):
@@ -584,6 +623,8 @@ class ChannelDSPProcessor:
 
         self.stereo_chorus.sample_rate = self.sample_rate
         data = self.stereo_chorus.process(data)
+        self.stereo_flanger.sample_rate = self.sample_rate
+        data = self.stereo_flanger.process(data)
 
         if getattr(self.stereo_delay, 'enabled', False):
             self.stereo_delay.sample_rate = self.sample_rate
@@ -1199,6 +1240,8 @@ class RealtimeHardwarePassThrough:
                         base = p.noise_gate.process(audio) if p.noise_gate.enabled else audio
                         p.stereo_chorus.sample_rate = self._in_sr
                         base = p.stereo_chorus.process(base)
+                        p.stereo_flanger.sample_rate = self._in_sr
+                        base = p.stereo_flanger.process(base)
                         delayed = p.stereo_delay.process(base) if p.stereo_delay.enabled else base
                         if p.stereo_reverb.enabled:
                             for key, value in _serialize_effect_params(p.stereo_reverb).items():
@@ -1667,6 +1710,10 @@ class ConfigManager:
                     str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_delay)
                     for i in range(1, 4)
                 },
+                "mic_flangers": {
+                    str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_flanger)
+                    for i in range(1, 4)
+                },
                 "mic_choruses": {
                     str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_chorus)
                     for i in range(1, 4)
@@ -1681,6 +1728,10 @@ class ConfigManager:
                 },
                 "line_delays": {
                     str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].stereo_delay)
+                    for i in range(1, 4)
+                },
+                "line_flangers": {
+                    str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].stereo_flanger)
                     for i in range(1, 4)
                 },
                 "line_choruses": {
@@ -1820,11 +1871,13 @@ class ConfigManager:
             gate.reduction_db = float(g.get("reduction_db", gate.reduction_db))
 
             _apply_effect_params(audio_engine.dsp.mic_processors[i].stereo_delay, mic_delays.get(str(i)))
+            _apply_effect_params(audio_engine.dsp.mic_processors[i].stereo_flanger, dsp.get("mic_flangers", {}).get(str(i)))
             _apply_effect_params(audio_engine.dsp.mic_processors[i].stereo_chorus, dsp.get("mic_choruses", {}).get(str(i)))
             _apply_effect_params(audio_engine.dsp.mic_processors[i].stereo_reverb, mic_reverbs.get(str(i)))
 
             _apply_effect_params(audio_engine.dsp.line_processors[i].noise_gate, line_gates.get(str(i)))
             _apply_effect_params(audio_engine.dsp.line_processors[i].stereo_delay, line_delays.get(str(i)))
+            _apply_effect_params(audio_engine.dsp.line_processors[i].stereo_flanger, dsp.get("line_flangers", {}).get(str(i)))
             _apply_effect_params(audio_engine.dsp.line_processors[i].stereo_chorus, dsp.get("line_choruses", {}).get(str(i)))
             _apply_effect_params(audio_engine.dsp.line_processors[i].stereo_reverb, line_reverbs.get(str(i)))
 
@@ -3068,7 +3121,7 @@ class AudioSettingsDialog(QDialog):
             slider_mic_vol.setRange(0, 150)
             slider_mic_vol.setValue(getattr(audio_config, f"mic{i}_volume", 100))
 
-            chk_mic_dsp = QCheckBox("Aplicar procesador DSP de canal (Gate, Delay, Reverb, Chorus)")
+            chk_mic_dsp = QCheckBox("Aplicar procesador DSP de canal (Gate, Delay, Reverb, Chorus, Flanger)")
             chk_mic_dsp.setChecked(getattr(audio_config, f"mic{i}_use_dsp", True))
 
             h_fx = QHBoxLayout()
@@ -3087,6 +3140,9 @@ class AudioSettingsDialog(QDialog):
             chorus_button = QPushButton(f"Ajustar Chorus Mic {i}...")
             chorus_button.clicked.connect(lambda checked=False, p=proc, idx=i: self._open_channel_chorus(idx, p))
             h_fx.addWidget(chorus_button)
+            flanger_button = QPushButton(f"Ajustar Flanger Mic {i}...")
+            flanger_button.clicked.connect(lambda checked=False, p=proc, idx=i: self._open_channel_flanger(idx, p))
+            h_fx.addWidget(flanger_button)
 
             g_layout.addRow(QLabel("Entrada de Audio:"), combo_mic_dev)
             g_layout.addRow(QLabel("Ganancia (%):"), slider_mic_vol)
@@ -3136,7 +3192,7 @@ class AudioSettingsDialog(QDialog):
             slider_line_vol.setRange(0, 150)
             slider_line_vol.setValue(getattr(audio_config, f"line{i}_volume", 100))
 
-            chk_line_dsp = QCheckBox("Aplicar procesador DSP de canal (Gate, Delay, Reverb, Chorus)")
+            chk_line_dsp = QCheckBox("Aplicar procesador DSP de canal (Gate, Delay, Reverb, Chorus, Flanger)")
             chk_line_dsp.setChecked(getattr(audio_config, f"line{i}_use_dsp", True))
 
             h_line_fx = QHBoxLayout()
@@ -3155,6 +3211,9 @@ class AudioSettingsDialog(QDialog):
             chorus_button = QPushButton(f"Ajustar Chorus Línea {i}...")
             chorus_button.clicked.connect(lambda checked=False, p=line_proc, idx=i: self._open_channel_chorus(idx, p))
             h_line_fx.addWidget(chorus_button)
+            flanger_button = QPushButton(f"Ajustar Flanger Línea {i}...")
+            flanger_button.clicked.connect(lambda checked=False, p=line_proc, idx=i: self._open_channel_flanger(idx, p))
+            h_line_fx.addWidget(flanger_button)
 
             g_layout.addRow(QLabel("Entrada de Audio:"), combo_line_dev)
             g_layout.addRow(QLabel("Ganancia (%):"), slider_line_vol)
@@ -4163,6 +4222,33 @@ class AudioSettingsDialog(QDialog):
         form.addRow(enabled)
         fields = {}
         for key, label, low, high in (("rate", "Velocidad (Hz)", 0.1, 5), ("depth", "Profundidad (ms)", 0, 10), ("delay", "Retardo (ms)", 1, 40), ("mix", "Mezcla (%)", 0, 100), ("width", "Amplitud estéreo (%)", 0, 100)):
+            spin = QDoubleSpinBox()
+            spin.setRange(low, high)
+            spin.setValue(getattr(effect, key))
+            spin.setAccessibleName(label)
+            form.addRow(label, spin)
+            fields[key] = spin
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        if dlg.exec() == QDialog.Accepted:
+            for key, field in fields.items():
+                setattr(effect, key, field.value())
+            effect.enabled = enabled.isChecked()
+
+    def _open_channel_flanger(self, ch_num, dsp_proc):
+        if not dsp_proc:
+            return
+        effect = dsp_proc.stereo_flanger
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Flanger estéreo - Canal {ch_num}")
+        form = QFormLayout(dlg)
+        enabled = QCheckBox("Activar Flanger estéreo")
+        enabled.setChecked(effect.enabled)
+        form.addRow(enabled)
+        fields = {}
+        for key, label, low, high in (("rate", "Velocidad (Hz)", 0.05, 5), ("depth", "Profundidad (ms)", 0, 5), ("delay", "Retardo (ms)", 0.2, 10), ("mix", "Mezcla (%)", 0, 100), ("width", "Amplitud estéreo (%)", 0, 100)):
             spin = QDoubleSpinBox()
             spin.setRange(low, high)
             spin.setValue(getattr(effect, key))
