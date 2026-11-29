@@ -3661,13 +3661,7 @@ class AudioSettingsDialog(QDialog):
         self.system_development.setChecked(self.engine.system_settings.get("development_updates", False))
         self.system_development.setAccessibleDescription("Recibir versiones experimentales que pueden contener errores")
         system_form.addRow(self.system_development)
-        self.system_update_interval = QComboBox()
-        for minutes in (5, 10, 15, 20, 25, 30, 60, 0):
-            self.system_update_interval.addItem("Nunca" if not minutes else "Cada hora" if minutes == 60 else f"Cada {minutes} minutos", minutes)
-        self.system_update_interval.setAccessibleName("Intervalo de búsqueda de actualizaciones")
-        index = self.system_update_interval.findData(self.engine.system_settings.get("update_interval", 5))
-        self.system_update_interval.setCurrentIndex(max(0, index))
-        system_form.addRow("Intervalo de búsqueda de actualizaciones:", self.system_update_interval)
+        system_form.addRow(QLabel("Búsqueda automática de actualizaciones cada 24 horas."))
         backup_button = QPushButton("Crear copia de seguridad...")
         restore_button = QPushButton("Restaurar copia de seguridad...")
         backup_button.clicked.connect(self._create_data_backup)
@@ -4409,7 +4403,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
-        audio_engine.system_settings["update_interval"] = self.system_update_interval.currentData()
+        audio_engine.system_settings.pop("update_interval", None)
         if (sys.platform == "win32" and PROFILE_NAME is None
                 and self.system_autostart.isChecked() != audio_engine.system_settings.get("autostart", False)):
             try:
@@ -7001,18 +6995,17 @@ class RadioAutomationMainWindow(QMainWindow):
         QMessageBox.information(self, "Acerca de Servicios Radio Broadcaster", message)
 
     def _configure_update_timer(self):
-        minutes = self.audio_engine.system_settings.get("update_interval", 5)
-        self._update_timer.stop()
-        if minutes in (5, 10, 15, 20, 25, 30, 60):
-            self._update_timer.start(minutes * 60000)
+        if not self._update_timer.isActive():
+            self._update_timer.start(24 * 60 * 60 * 1000)
+
+    def _update_asset_names(self):
+        if sys.platform == "darwin":
+            import platform
+            arch = platform.machine()
+            return (f"ServiciosRadioBroadcaster-macOS-{arch}.dmg",)
+        return ("ServiciosRadioBroadcaster_Setup.exe", "ServiciosRadioBroadcaster_Setup_DEV.exe")
 
     def _check_updates(self, manual=True):
-        if sys.platform == "darwin":
-            if manual:
-                QMessageBox.information(self, "Actualizaciones", "La versión experimental de macOS se actualiza mediante un nuevo instalador DMG.")
-            return
-        if not manual and self.audio_engine.system_settings.get("update_interval", 5) == 0:
-            return
         if PROFILE_NAME is not None:
             if manual:
                 QMessageBox.information(self, "Actualizaciones", "Actualice desde el perfil principal con los demás perfiles cerrados.")
@@ -7031,7 +7024,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 path = os.path.join(BASE_DIR, "version.txt")
                 with open(path, encoding="utf-8") as f:
                     current = f.read().strip()
-                endpoint = "releases?per_page=100" if development else "releases/latest"
+                endpoint = "releases?per_page=100" if development or sys.platform == "darwin" else "releases/latest"
                 req = urllib.request.Request("https://api.github.com/repos/rubenwilson1/ServiciosRadioBroadcaster-Updates/" + endpoint, headers={"User-Agent": "ServiciosRadioBroadcaster", "Accept": "application/vnd.github+json"})
                 with urllib.request.urlopen(req, timeout=12) as response:
                     payload = json.load(response)
@@ -7044,10 +7037,11 @@ class RadioAutomationMainWindow(QMainWindow):
                     if not match:
                         return (-1, -1, -1, -1)
                     return tuple(int(match.group(i)) for i in (1,2,3)) + (0 if match.group(4) else 1,)
-                if development:
+                if development or sys.platform == "darwin":
                     candidates = [x for x in payload if not x.get("draft") and (not x.get("prerelease") or x.get("tag_name", "").endswith("-dev")) and version_key(x.get("tag_name", ""))[0] >= 0]
+                    candidates = [x for x in candidates if (development or not x.get("prerelease")) and any(a.get("name") in self._update_asset_names() for a in x.get("assets", []))]
                     if not candidates:
-                        raise ValueError("No hay versiones disponibles")
+                        raise ValueError("No hay versiones disponibles para esta plataforma")
                     release = max(candidates, key=lambda x: version_key(x["tag_name"]))
                 latest = release["tag_name"].lstrip("v")
                 newer = version_key(latest) > version_key(current) or (not development and current.endswith("-dev") and not latest.endswith("-dev"))
@@ -7109,7 +7103,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _download_update(self, assets):
         if getattr(self, "_downloading_update", False):
             return
-        asset = next((x for x in assets if x.get("name") in ("ServiciosRadioBroadcaster_Setup.exe", "ServiciosRadioBroadcaster_Setup_DEV.exe")), None)
+        asset = next((x for x in assets if x.get("name") in self._update_asset_names()), None)
         if not asset or not asset.get("digest", "").startswith("sha256:"):
             QMessageBox.warning(self, "Actualizaciones", "No hay un instalador con suma SHA-256 verificable.")
             return
@@ -7122,7 +7116,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not url.startswith("https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/"):
                     raise ValueError("Origen de descarga inválido")
                 folder = tempfile.mkdtemp(prefix="RadioBroadcasterUpdate-")
-                path = os.path.join(folder, "ServiciosRadioBroadcaster_Setup.exe")
+                path = os.path.join(folder, asset["name"])
                 digest = hashlib.sha256()
                 with urllib.request.urlopen(url, timeout=30) as response, open(path, "wb") as out:
                     while True:
@@ -7161,7 +7155,10 @@ class RadioAutomationMainWindow(QMainWindow):
             shutil.copy2(ENCODERS_JSON_PATH, ENCODERS_JSON_PATH + ".preupdate.bak")
             if os.path.isfile(CONFIG_JSON_PATH):
                 shutil.copy2(CONFIG_JSON_PATH, CONFIG_JSON_PATH + ".preupdate.bak")
-            subprocess.Popen([path, "/DIR=" + BASE_DIR, "/NOCLOSEAPPLICATIONS"], cwd=os.path.dirname(path))
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", path])
+            else:
+                subprocess.Popen([path, "/DIR=" + BASE_DIR, "/NOCLOSEAPPLICATIONS"], cwd=os.path.dirname(path))
             self._exit_application()
         except Exception as exc:
             QMessageBox.warning(self, "Error de instalación", str(exc))
@@ -7995,7 +7992,7 @@ Ctrl+Mayús+P: ejecutar evento pendiente.
 Mayús+T: anunciar pista actual.
 Números 1 a 0: reproducir pisadores.
 Ctrl+1 a Ctrl+0: cambiar página de pisadores.
-Configuración > Sistema: intervalo de búsqueda de actualizaciones de 5, 10, 15, 20, 25, 30 o 60 minutos, o Nunca.
+Configuración > Sistema: búsqueda automática de actualizaciones cada 24 horas.
 La búsqueda manual sigue disponible.
 
 8.
