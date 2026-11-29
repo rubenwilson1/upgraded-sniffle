@@ -34,6 +34,14 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string "Captura de audio para emisión de radio"' "$APP/Contents/Info.plist"
           find "$APP" -name "libmp3lame*.dylib" | grep -q .
           cp "$(brew --prefix lame)/COPYING" "$APP/Contents/Resources/LAME-LICENSE.txt"
+          VERSION="1.70.${{ github.run_number }}"
+          if [[ "${{ github.ref_name }}" =~ ^desarrollo-([0-9]+\.[0-9]+)$ ]]; then
+            VERSION="${BASH_REMATCH[1]}.${{ github.run_number }}-dev"
+          elif [[ "${{ github.ref_name }}" == desarrollo-* ]]; then
+            VERSION="$VERSION-dev"
+          fi
+          printf '%s\n' "$VERSION" > "$APP/Contents/MacOS/version.txt"
+          git log -n 100 --no-merges --date=short --format="%ad - %s" > "$APP/Contents/MacOS/historial_cambios.txt"
           codesign --force --deep --sign - "$APP"
       - name: Verificar decodificación de formatos incluidos
         run: |
