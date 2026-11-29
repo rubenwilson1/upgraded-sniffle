@@ -71,3 +71,45 @@ class RemoteAudioRouter:
             result += block
         np.nan_to_num(result, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
         return np.clip(result, -1.0, 1.0)
+
+    def export_config(self):
+        with self._lock:
+            return {
+                "send_sources": sorted(self.send_sources),
+                "receivers": [
+                    {"name": x.name, "address": x.address, "mode": x.mode,
+                     "volume": x.volume, "destinations": sorted(x.destinations)}
+                    for x in self.receivers
+                ],
+            }
+
+    def load_config(self, config):
+        """Restore settings without automatically opening audio connections."""
+        if not isinstance(config, dict):
+            raise ValueError("Configuración remota inválida")
+        receivers = config.get("receivers", [])
+        if not isinstance(receivers, list):
+            raise ValueError("Lista de recepciones inválida")
+        restored = []
+        for i in range(RECEIVER_COUNT):
+            raw = receivers[i] if i < len(receivers) else {}
+            if not isinstance(raw, dict):
+                raw = {}
+            mode = raw.get("mode", "automatic")
+            if mode not in ("automatic", "direct", "bridge"):
+                mode = "automatic"
+            try:
+                volume = max(0.0, min(1.0, float(raw.get("volume", 1.0))))
+            except (TypeError, ValueError):
+                volume = 1.0
+            destinations = raw.get("destinations", [])
+            restored.append(ReceiverConfig(
+                name=str(raw.get("name") or f"Recepción remota {i+1}"),
+                address=str(raw.get("address", "")), mode=mode,
+                volume=volume, destinations={x for x in destinations if isinstance(x, str)}
+                if isinstance(destinations, list) else set()))
+        sources = config.get("send_sources", [])
+        with self._lock:
+            self.receivers = restored
+            self.send_sources = {x for x in sources if isinstance(x, str)} if isinstance(sources, list) else set()
+            self.server_enabled = False
