@@ -24,6 +24,7 @@ import zipfile
 from collections import deque
 
 import numpy as np
+from remote_audio import RemoteAudioRouter
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -953,6 +954,8 @@ class BroadcastMasterBus:
         self.block_size = block_size
         self._lock = threading.Lock()
         self._sources = {}
+        self.remote_audio = RemoteAudioRouter()
+        self.remote_send_queue = queue.Queue(maxsize=8)
         self.pisador_source = None
         self.pisador_gain = 1.0
         self.pisador_duck = 1.0
@@ -999,6 +1002,17 @@ class BroadcastMasterBus:
                 buf.append(chunk)
                 while sum(len(c) for c in buf) > self.sample_rate // 2 and len(buf) > 1:
                     buf.popleft()
+
+    def submit_remote_audio(self, index, audio_chunk, source_sr=48000):
+        if not 0 <= index < 10:
+            raise IndexError("Recepción remota fuera de rango")
+        if self.remote_audio.receivers[index].enabled:
+            self.submit_audio(f"remote:{index+1}", audio_chunk, source_sr)
+
+    def set_remote_receiver(self, index, enabled):
+        self.remote_audio.set_receiver_enabled(index, enabled)
+        if not enabled:
+            self.clear_source(f"remote:{index+1}")
 
     def source_buffer_frames(self, source_id):
         with self._lock:
@@ -1166,6 +1180,30 @@ class BroadcastMasterBus:
                 wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items() if buf}
                 dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf}
                 variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items() if buf} for key, store in self._variants.items()}
+            remote_blocks = {sid: wet.pop(sid) for sid in tuple(wet) if sid.startswith("remote:")}
+            for sid in tuple(dry):
+                if sid.startswith("remote:"):
+                    dry.pop(sid)
+            remote_outputs = {}
+            for sid, block in remote_blocks.items():
+                for destination, routed in self.remote_audio.route_received(int(sid.split(":")[1])-1, block).items():
+                    if destination in remote_outputs:
+                        remote_outputs[destination] += routed
+                    else:
+                        remote_outputs[destination] = routed
+            if self.remote_audio.server_enabled:
+                try:
+                    send = self.remote_audio.mix_for_server({**wet, **remote_blocks}, self.block_size)
+                    try:
+                        self.remote_send_queue.put_nowait(send)
+                    except queue.Full:
+                        try:
+                            self.remote_send_queue.get_nowait()
+                        except queue.Empty:
+                            pass
+                        self.remote_send_queue.put_nowait(send)
+                except Exception:
+                    logging.getLogger(__name__).exception("Error en mezcla de audio remoto")
             active = self.pisador_source
             target = self.pisador_gain if active and active.is_playing else 1.0
             self.pisador_duck += (target - self.pisador_duck) * .35
@@ -1207,6 +1245,8 @@ class BroadcastMasterBus:
                 blocks = (wet if key == "both" else {**wet, **variants[key]}) if audio_config.output_processed[name] else dry
                 try:
                     output = mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor"))
+                    if name in remote_outputs:
+                        output += remote_outputs[name]
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = np.clip(self.vst_outputs[name].process(output), -1, 1)
                     gain = 0.0 if mic_open and audio_config.mute_on_mic.get(name, False) else audio_config.output_volumes[name] / 100.0
