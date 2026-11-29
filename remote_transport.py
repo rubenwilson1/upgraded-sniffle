@@ -107,9 +107,10 @@ class DirectAudioServer:
                     pass
 
 class DirectAudioReceiver:
-    def __init__(self, host, port, token, on_packet, tls_context=None):
+    def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None):
         self.host, self.port = host, int(port)
         self.token, self.on_packet = token.encode(), on_packet
+        self.on_state = on_state or (lambda state: None)
         self.context = tls_context or ssl.create_default_context()
         if not self.context.check_hostname or self.context.verify_mode != ssl.CERT_REQUIRED:
             raise ValueError("Se requiere validación TLS del servidor")
@@ -119,17 +120,20 @@ class DirectAudioReceiver:
         delay = 1
         while not self.stop_event.is_set():
             try:
+                self.on_state('conectando')
                 with socket.create_connection((self.host, self.port), timeout=5) as raw:
                     with self.context.wrap_socket(raw, server_hostname=self.host) as sock:
                         write_packet(sock, self.token)
                         if read_packet(sock) != b"OK":
                             raise ValueError("Autenticación rechazada")
                         delay = 1
+                        self.on_state('conectada')
                         while not self.stop_event.is_set():
                             self.on_packet(read_packet(sock))
             except Exception:
                 if not self.stop_event.is_set():
                     LOG.exception("Error de recepción remota; reintentando")
+                    self.on_state("desconectada, reintentando")
             if self.stop_event.wait(delay):
                 break
             delay = min(delay * 2, 30)
