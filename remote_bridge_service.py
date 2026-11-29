@@ -1,0 +1,90 @@
+"""Windows SCM host for Servicios Radio Bridge."""
+import asyncio
+import json
+import logging
+from logging.handlers import RotatingFileHandler
+import os
+from pathlib import Path
+import ssl
+import threading
+import win32service
+import win32serviceutil
+import servicemanager
+from remote_bridge import Bridge
+
+ROOT = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "ServiciosRadioBridge"
+
+class RadioBridgeService(win32serviceutil.ServiceFramework):
+    _svc_name_ = "ServiciosRadioBridge"
+    _svc_display_name_ = "Servicios Radio Bridge"
+    _svc_description_ = "Transporte cifrado de audio remoto entre emisoras."
+
+    def __init__(self, args):
+        super().__init__(args)
+        self.stopping = threading.Event()
+        self.loop = None
+        self.stop_async = None
+
+    def SvcStop(self):
+        self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
+        self.stopping.set()
+        if self.loop and self.stop_async:
+            try:
+                self.loop.call_soon_threadsafe(self.stop_async.set)
+            except RuntimeError:
+                pass
+
+    async def serve(self):
+        self.loop = asyncio.get_running_loop()
+        self.stop_async = asyncio.Event()
+        if self.stopping.is_set():
+            return
+        config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(str(ROOT / "remote-cert.pem"), str(ROOT / "remote-key.pem"))
+        token = (ROOT / "remote-token.txt").read_text(encoding="ascii").strip()
+        bridge = Bridge(token)
+        clients = set()
+        async def handle(reader, writer):
+            task = asyncio.current_task()
+            clients.add(task)
+            try:
+                await bridge.handle(reader, writer)
+            finally:
+                clients.discard(task)
+        server = await asyncio.start_server(handle, config.get("host", "0.0.0.0"),
+            int(config.get("port", 8766)), ssl=context, limit=4096, ssl_handshake_timeout=10)
+        logging.info("Servidor puente iniciado")
+        try:
+            async with server:
+                await self.stop_async.wait()
+        finally:
+            server.close()
+            await server.wait_closed()
+            tasks = list(clients)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            logging.info("Servidor puente detenido")
+
+    def SvcDoRun(self):
+        try:
+            ROOT.mkdir(parents=True, exist_ok=True)
+            logging.basicConfig(level=logging.INFO, handlers=[RotatingFileHandler(
+                ROOT / "error.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8")],
+                format="%(asctime)s %(levelname)s %(message)s", force=True)
+            asyncio.run(self.serve())
+        except Exception:
+            logging.exception("Fallo del servicio puente")
+            servicemanager.LogErrorMsg("Servicios Radio Bridge: fallo del servicio")
+            raise
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) == 1:
+        servicemanager.Initialize()
+        servicemanager.PrepareToHostSingle(RadioBridgeService)
+        servicemanager.StartServiceCtrlDispatcher()
+    else:
+        win32serviceutil.HandleCommandLine(RadioBridgeService)
