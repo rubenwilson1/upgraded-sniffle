@@ -1,3 +1,5 @@
+import logging
+import sys
 import numpy as np
 import sounddevice as sd
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QGridLayout, QPushButton, QCheckBox, QDialogButtonBox, QListWidgetItem
@@ -46,6 +48,7 @@ class DTMFGenerator:
             target_dev = device_id if (device_id is not None and device_id >= 0) else None
             sd.play(audio, samplerate=self.sample_rate, device=target_dev)
         except Exception as e:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             print(f"Error reproduciendo tono DTMF {key}: {e}")
 
 class DTMFGeneratorDialog(QDialog):
