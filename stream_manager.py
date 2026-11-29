@@ -1,3 +1,5 @@
+import logging
+import sys
 from contextlib import nullcontext
 import subprocess
 import threading
@@ -46,6 +48,7 @@ class PersistentURLStreamManager:
             try:
                 self.process.kill()
             except OSError:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
 
     def shutdown(self):
@@ -181,6 +184,7 @@ class PersistentURLStreamManager:
                         else:
                             tick = time.monotonic()
             except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 logging.exception("Error en retransmisión o detector de tonos tras %.2f s", time.monotonic() - started)
                 if not decoded and fast_probe:
                     fast_probe = False
@@ -192,6 +196,7 @@ class PersistentURLStreamManager:
                         proc.kill()
                         proc.wait(timeout=2)
                     except Exception:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         pass
                 self.process = None
             self.stop_event.wait(1)
