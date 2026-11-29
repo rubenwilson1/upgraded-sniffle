@@ -62,6 +62,13 @@ class RadioBridgeService(win32serviceutil.ServiceFramework):
         async def publish_status():
             while True:
                 try:
+                    requests = ROOT / "disconnect"
+                    requests.mkdir(exist_ok=True)
+                    for request in requests.glob('*.request'):
+                        ident = request.stem
+                        if len(ident) == 32 and all(c in '0123456789abcdef' for c in ident):
+                            bridge.disconnect(ident)
+                        request.unlink(missing_ok=True)
                     temporary = ROOT / "status.tmp"
                     temporary.write_text(json.dumps(bridge.snapshot()), encoding="utf-8")
                     os.replace(temporary, ROOT / "status.json")
