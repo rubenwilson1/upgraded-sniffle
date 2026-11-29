@@ -938,6 +938,10 @@ class BroadcastMasterBus:
         self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
         self._stop_event = threading.Event()
+        self._physical_queues = {name: queue.Queue(maxsize=24) for name in audio_config.output_routes}
+        self._physical_threads = [threading.Thread(target=self._physical_output_loop, args=(name,), daemon=True) for name in self._physical_queues]
+        for worker in self._physical_threads:
+            worker.start()
         self._thread = threading.Thread(target=self._mix_loop, daemon=True)
         self._thread.start()
 
@@ -991,6 +995,40 @@ class BroadcastMasterBus:
             else:
                 buf[0] = head[n:]
         return out
+
+    def _queue_physical_output(self, name, mix):
+        q = self._physical_queues[name]
+        try:
+            q.put_nowait(mix)
+        except queue.Full:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                q.put_nowait(mix)
+            except queue.Full:
+                pass
+
+    def _physical_output_loop(self, name):
+        q = self._physical_queues[name]
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    mix = q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                try:
+                    self._output(name, mix)
+                except Exception as exc:
+                    print(f"Salida física {name}: {exc}")
+        finally:
+            existing = self._outputs.pop(name, None)
+            if existing:
+                try:
+                    existing[1].close()
+                except Exception:
+                    pass
 
     def _output(self, name, mix):
         device = audio_config.output_device(name)
@@ -1053,6 +1091,8 @@ class BroadcastMasterBus:
                 self._output_retry[(name, device)] = time.monotonic() + 5
                 print(f"Salida {name}: {exc}")
                 return
+        if mix is None:
+            return
         try:
             existing[2].put_nowait(mix)
         except queue.Full:
@@ -1074,7 +1114,7 @@ class BroadcastMasterBus:
         gain_scratch = np.empty((self.block_size, 2), dtype=np.float32)
         while not self._stop_event.is_set():
             if time.perf_counter() >= next_report:
-                for name, stats in self._output_stats.items():
+                for name, stats in list(self._output_stats.items()):
                     snapshot = dict(stats)
                     previous = reported.get(name, {})
                     if snapshot != previous and any(snapshot.values()):
@@ -1124,7 +1164,7 @@ class BroadcastMasterBus:
             for name in audio_config.output_routes:
                 if audio_config.output_device(name) == -2:
                     if name in self._outputs:
-                        self._output(name, None)
+                        self._queue_physical_output(name, None)
                     continue
                 effects = audio_config.output_effects[name]
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
@@ -1137,7 +1177,7 @@ class BroadcastMasterBus:
                     if gain != 1.0:
                         np.multiply(output, gain, out=output)
                     np.clip(output, -1, 1, out=output)
-                    self._output(name, output)
+                    self._queue_physical_output(name, output)
                 except Exception as exc:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
@@ -1162,12 +1202,8 @@ class BroadcastMasterBus:
     def stop(self):
         self._stop_event.set()
         self._thread.join(timeout=2)
-        for _, stream, _ in self._outputs.values():
-            try:
-                stream.close()
-            except Exception:
-                pass
-        self._outputs.clear()
+        for worker in self._physical_threads:
+            worker.join(timeout=2)
         self.vst_chain.close()
         self.vst_recording.close()
         for chain in self.vst_outputs.values():
