@@ -2055,9 +2055,9 @@ class RadioScheduler(QDialog):
         scroll.setWidget(page)
         settings_layout.addWidget(scroll)
 
-        selected_times = sorted(set(old.get("times", [old.get("time", QTime.currentTime().toString("HH:mm"))])))
+        selected_times = sorted(set(old.get("times", [old["time"]] if old.get("time") else [])))
         selected_times = sorted({t.toString("HH:mm:ss") for v in selected_times for t in [QTime.fromString(v, "HH:mm" if len(v) == 5 else "HH:mm:ss")] if t.isValid()})
-        selected_days = list(old.get("days", range(7)))
+        selected_days = list(old.get("days", range(7) if index is not None else []))
         selected_dates = sorted(set(old.get("emission_dates", [])))
         txt_name = QLineEdit(old.get("name", "Nuevo Evento"))
         category = QComboBox()
@@ -2104,7 +2104,7 @@ class RadioScheduler(QDialog):
         time_button = QPushButton()
         def refresh_schedule_buttons(times=None):
             times = selected_times if times is None else times
-            day_summary = "Todos los días" if len(selected_days) == 7 else ", ".join(day_names[i] for i in selected_days)
+            day_summary = "Todos los días" if len(selected_days) == 7 else (", ".join(day_names[i] for i in selected_days) or "Ninguno")
             hour_count = len({v[:2] for v in times})
             suffixes = ", ".join(sorted({v[3:] for v in times}))
             time_summary = (", ".join(times) or "Ninguna") if len(times) <= 3 else f"{hour_count} horas seleccionadas ({len(times)} horarios), minutos y segundos: {suffixes}"
