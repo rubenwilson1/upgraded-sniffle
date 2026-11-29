@@ -7825,7 +7825,40 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 # -------------------------------------------------------------
 # 16. PUNTO DE ENTRADA PRINCIPAL
 # -------------------------------------------------------------
+def _keep_windows_audio_timing():
+    """Keep process timing independent of window visibility on Windows."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+    import atexit
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        class PowerState(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG),
+                        ("ControlMask", wintypes.ULONG),
+                        ("StateMask", wintypes.ULONG)]
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        setter = kernel.SetProcessInformation
+        setter.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        setter.restype = wintypes.BOOL
+        # Disable execution-speed throttling and ignoring timer resolution.
+        for mask in (1, 4):
+            state = PowerState(1, mask, 0)
+            if not setter(kernel.GetCurrentProcess(), 4, ctypes.byref(state), ctypes.sizeof(state)):
+                print("Audio: power timing option unavailable", mask, ctypes.get_last_error())
+    except (AttributeError, OSError) as exc:
+        print("Audio: power timing API unavailable", exc)
+    try:
+        winmm = ctypes.WinDLL("winmm")
+        if winmm.timeBeginPeriod(1) == 0:
+            atexit.register(winmm.timeEndPeriod, 1)
+    except (AttributeError, OSError) as exc:
+        print("Audio: timer resolution unavailable", exc)
+
+
 if __name__ == "__main__":
+    _keep_windows_audio_timing()
     # Reducir la espera de los hilos Python de audio durante trabajo de interfaz.
     sys.setswitchinterval(0.002)
     app = QApplication(sys.argv)
