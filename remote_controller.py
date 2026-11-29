@@ -84,7 +84,7 @@ class RemoteAudioController:
             self.server = None
             self.server_threads = []
 
-    def start_receiver(self, index, host, port, token, context=None, on_state=None):
+    def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None):
         if not 0 <= index < 10:
             raise IndexError("Recepción fuera de rango")
         with self.lock:
@@ -97,7 +97,7 @@ class RemoteAudioController:
                     if not receiver.stop_event.is_set():
                         self.bus.submit_remote_audio(index, block, RATE)
             receiver = DirectAudioReceiver(host, port, token, receive, context,
-                lambda state: on_state(state) if on_state and not receiver.stop_event.is_set() else None)
+                lambda state: on_state(state) if on_state and not receiver.stop_event.is_set() else None, fingerprint=fingerprint)
             thread = threading.Thread(target=receiver.run, daemon=True)
             self.receivers[index] = (receiver, thread)
             self.bus.set_remote_receiver(index, True)
