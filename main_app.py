@@ -5320,7 +5320,7 @@ class RadioAutomationMainWindow(QMainWindow):
         name = format_track_display(path)
         duration = format_duration(self._get_cached_duration(path, sync=True))
         track_type = self.audio_engine.track_type(path)
-        return f"{name} | {duration} | Tipo de pista: {track_type}"
+        return f"{name} | {duration} | Tipo de pista: {track_type}" + (" | Pista aleatoria" if is_random_track_entry(path) else "")
 
     def _load_sintonias_file(self, checked=False, *, append=False):
         files, _ = QFileDialog.getOpenFileNames(self, "Cargar audio en Sintonías", "", "Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac *.aiff *.aif *.wma *.opus *.m3u)")
@@ -7285,6 +7285,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _playlist_replace(self, entries, path, target):
         if target is not self.deck_principal_list:
+            if not hasattr(self, "_secondary_playing_rows"):
+                self._secondary_playing_rows = {}
             if target is self.deck_sintonias_list:
                 if not self.audio_engine.player_sintonias.is_playing:
                     self._stop_sintonias()
