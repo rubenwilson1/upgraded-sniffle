@@ -2019,12 +2019,18 @@ class RadioScheduler(QDialog):
 
     def _run_event(self):
         idx = self._selected_index()
-        if idx >= 0:
-            ev = self.audio_engine.scheduled_events[idx]
-            if ev.get("disabled", False):
-                QMessageBox.information(self, "Evento desactivado", "Active el evento antes de ejecutarlo.")
-                return
-            self.parent()._execute_immediate_event(dict(ev))
+        if idx < 0:
+            QMessageBox.warning(self, "Ejecutar evento", "Seleccione un evento válido.")
+            return
+        ev = dict(self.audio_engine.scheduled_events[idx])
+        # Manual execution is independent of the automatic scheduling switch.
+        ev["disabled"] = False
+        ev["immediate"] = True
+        ev.pop("_immediate_dispatch", None)
+        try:
+            self.parent()._execute_immediate_event(ev)
+        except Exception as exc:
+            QMessageBox.warning(self, "Error al ejecutar evento", str(exc))
 
     def _add_event_dialog(self, index=None):
         if isinstance(index, bool):
