@@ -1946,6 +1946,7 @@ class RadioScheduler(QDialog):
             self.visible_indices.append(i)
             display_str = ev["name"]
             item = QListWidgetItem(display_str)
+            item.setData(Qt.UserRole, ev.setdefault("id", uuid.uuid4().hex))
             item.setCheckState(Qt.Unchecked)
             self.list_events.addItem(item)
 
@@ -2004,8 +2005,12 @@ class RadioScheduler(QDialog):
         self._save_categories()
 
     def _selected_index(self):
-        row = self.list_events.currentRow()
-        return self.visible_indices[row] if 0 <= row < len(self.visible_indices) else -1
+        item = self.list_events.currentItem()
+        if item is None:
+            return -1
+        event_id = item.data(Qt.UserRole)
+        return next((i for i, ev in enumerate(self.audio_engine.scheduled_events)
+                     if event_id and ev.get("id") == event_id), -1)
 
     def _edit_event(self):
         idx = self._selected_index()
@@ -2025,6 +2030,7 @@ class RadioScheduler(QDialog):
         if isinstance(index, bool):
             index = None
         old = self.audio_engine.scheduled_events[index] if index is not None else {}
+        event_id = old.setdefault("id", uuid.uuid4().hex) if index is not None else uuid.uuid4().hex
         diag = QDialog(self)
         diag.setWindowTitle("Editar evento" if old else "Nuevo Evento Programado")
         outer = QVBoxLayout(diag)
@@ -2563,7 +2569,7 @@ class RadioScheduler(QDialog):
             n = txt_name.text().strip() or "Evento"
             act = combo_action.currentText()
             p = txt_file.text().strip()
-            event = {"time": t, "name": n, "action": act, "param": p}
+            event = {"id": event_id, "time": t, "name": n, "action": act, "param": p}
             event["category"] = category.currentText().strip()
             if event["category"] not in self.audio_engine.event_categories:
                 self.audio_engine.event_categories.append(event["category"])
@@ -2594,7 +2600,12 @@ class RadioScheduler(QDialog):
             if index is None:
                 self.audio_engine.scheduled_events.append(event)
             else:
-                self.audio_engine.scheduled_events[index] = event
+                target = next((i for i, ev in enumerate(self.audio_engine.scheduled_events)
+                               if ev.get("id") == event_id), -1)
+                if target < 0:
+                    QMessageBox.warning(self, "Editar evento", "El evento seleccionado ya no existe.")
+                    return
+                self.audio_engine.scheduled_events[target] = event
                 if event["disabled"]:
                     parent = self.parent()
                     for attr in ("_pending_scheduled_events", "_blocked_events", "_dtmf_events"):
