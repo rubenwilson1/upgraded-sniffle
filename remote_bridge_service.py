@@ -11,6 +11,8 @@ import win32service
 import win32serviceutil
 import servicemanager
 from remote_bridge import Bridge
+from remote_bridge_credentials import Credentials
+import hmac
 
 ROOT = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "ServiciosRadioBridge"
 
@@ -44,7 +46,8 @@ class RadioBridgeService(win32serviceutil.ServiceFramework):
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(ROOT / "remote-cert.pem"), str(ROOT / "remote-key.pem"))
         token = (ROOT / "remote-token.txt").read_text(encoding="ascii").strip()
-        bridge = Bridge(token)
+        credentials = Credentials(ROOT)
+        bridge = Bridge(token, authorize=lambda candidate: hmac.compare_digest(candidate, token.encode()) or credentials.authorize(candidate))
         clients = set()
         async def handle(reader, writer):
             task = asyncio.current_task()
