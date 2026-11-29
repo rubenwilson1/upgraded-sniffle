@@ -1,6 +1,11 @@
 name: Compilar macOS experimental
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publicar actualización de desarrollo
+        type: boolean
+        default: true
 jobs:
   build:
     strategy:
@@ -83,3 +88,15 @@ jobs:
           path: '*.dmg'
           if-no-files-found: error
           retention-days: 7
+      - name: Publicar DMG de desarrollo
+        if: inputs.publish && startsWith(github.ref, 'refs/heads/desarrollo-')
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
+        run: |
+          VERSION="$(cat dist/ServiciosRadioBroadcaster.app/Contents/MacOS/version.txt)"
+          REPO=rubenwilson1/ServiciosRadioBroadcaster-Updates
+          TAG="v$VERSION"
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "Servicios Radio Broadcaster $TAG" --notes "Versión de desarrollo." --prerelease --latest=false || gh release view "$TAG" --repo "$REPO"
+          fi
+          gh release upload "$TAG" "ServiciosRadioBroadcaster-macOS-${{ matrix.arch }}.dmg" --repo "$REPO" --clobber
