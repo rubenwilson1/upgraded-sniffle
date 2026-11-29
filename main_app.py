@@ -4508,6 +4508,10 @@ class RadioAutomationMainWindow(QMainWindow):
         stop.setFocusPolicy(Qt.NoFocus)
         stop.clicked.connect(self._stop_pisador)
         page_row.addWidget(stop)
+        edit_pisadores = QPushButton("Editar pisadores")
+        edit_pisadores.setFocusPolicy(Qt.NoFocus)
+        edit_pisadores.clicked.connect(self._manage_pisadores)
+        page_row.addWidget(edit_pisadores)
         cart_layout.addLayout(page_row)
         self._mouse_cart_slots = []
         for row in range(2):
