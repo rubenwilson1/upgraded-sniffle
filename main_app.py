@@ -7705,6 +7705,59 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger(__name__).exception("Error al activar recepción remota")
             accessibility.speak_player(f"{receiver.name}: {exc}", interrupt=True)
 
+    def _manage_remote_sources(self):
+        engine = self.audio_engine
+        router = engine.master_bus.remote_audio
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Fuentes del servidor de audio remoto")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Selecciona únicamente las fuentes que deseas transmitir."))
+        scroll = QScrollArea(dialog)
+        scroll.setWidgetResizable(True)
+        panel = QWidget()
+        items = QVBoxLayout(panel)
+        sources = [
+            ("Principal", ("deck_1_Principal", "deck_5_Principal B")),
+            ("Sintonías", ("deck_2_Sintonías",)),
+            ("Auxiliar", ("deck_3_Auxiliar",)),
+            ("Locuciones horarias", ("deck_4_Hora",)),
+            ("Toks", ("deck_90_Toks",)),
+            ("AutoIntros", ("deck_6_AutoIntro",)),
+            ("Cartuchera", ("deck_92_Pisador",)),
+            ("Retransmisión", ("relay",)),
+        ]
+        sources.extend((f"Micrófono {i}", (f"mic_{i}",)) for i in range(1, 4))
+        sources.extend((f"Línea de entrada {i}", (f"line_{i}",)) for i in range(1, 4))
+        sources.extend((f"Recepción {i+1}: {receiver.name}", (f"remote:{i+1}",))
+                       for i, receiver in enumerate(router.receivers))
+        selected = set(router.export_config()["send_sources"])
+        checks = []
+        for label, keys in sources:
+            check = QCheckBox(label)
+            check.setAccessibleName(label)
+            check.setChecked(any(key in selected for key in keys))
+            items.addWidget(check)
+            checks.append((check, keys))
+        scroll.setWidget(panel)
+        layout.addWidget(scroll)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Guardar")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Cancelar")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            new_sources = {key for check, keys in checks if check.isChecked() for key in keys}
+            if any(key.startswith("remote:") for key in new_sources):
+                if QMessageBox.question(self, "Retorno de audio",
+                    "Has seleccionado recepciones remotas para transmitir. Esto puede producir un bucle de audio. ¿Guardar igualmente?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return
+            with router._lock:
+                router.send_sources = new_sources
+            ConfigManager.save(engine)
+
     def _manage_remote_receptions(self):
         engine = self.audio_engine
         labels = {"principal": "Master 1", "master2": "Master 2",
@@ -7756,6 +7809,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         menu_tools = menu_bar.addMenu("&Herramientas")
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
+        menu_tools.addAction(QAction("Fuentes del servidor de audio remoto...", self, triggered=self._manage_remote_sources))
         remote_menu = menu_tools.addMenu("Activar o desactivar recepción remota")
         for index in range(10):
             digit = (index + 1) % 10
