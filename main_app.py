@@ -25,6 +25,7 @@ from collections import deque
 
 import numpy as np
 from remote_audio import RemoteAudioRouter
+from remote_controller import RemoteAudioController
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -1547,6 +1548,7 @@ class MultiDeckAudioEngine:
         self.dsp = ChannelEffectsBank()
         self.dtmf = DTMFGenerator()
         self.master_bus = BroadcastMasterBus(self.recorder, sample_rate=44100, block_size=1024)
+        self.remote_controller = RemoteAudioController(self.master_bus)
         self.signal_bridge = DeckSignalBridge()
 
         self.player_principal = AudioPlayerDeck("Principal", deck_num=1, signal_bridge=self.signal_bridge)
@@ -1713,6 +1715,7 @@ class MultiDeckAudioEngine:
         self.master_bus.clear_source(self.player_intro.source_id)
 
     def shutdown(self):
+        self.remote_controller.close()
         self.stop_principal()
         self.player_sintonias.stop()
         self.player_auxiliar.stop()
@@ -1891,6 +1894,7 @@ class ConfigManager:
             "tone_generator": audio_engine.tone_generator_settings,
             "event_categories": audio_engine.event_categories,
             "system": audio_engine.system_settings,
+            "remote_audio": audio_engine.master_bus.remote_audio.export_config(),
             "fades": audio_engine.fade_settings,
             "folder_fades": audio_engine.folder_fades,
             "autointros": audio_engine.intro_settings,
@@ -2033,6 +2037,7 @@ class ConfigManager:
         audio_engine.tone_generator_settings.update(data.get("tone_generator", {}))
         audio_engine.event_categories = sorted(set(data.get("event_categories", [])) - {"Todas las categorías", "Todos"})
         audio_engine.system_settings.update(data.get("system", {}))
+        audio_engine.master_bus.remote_audio.load_config(data.get("remote_audio", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.folder_fades = data.get("folder_fades", [])
         audio_engine.intro_settings.update(data.get("autointros", {}))
@@ -4742,6 +4747,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._shortcuts = []
 
         saved_playlist = ConfigManager.load(self.audio_engine)
+        QTimer.singleShot(0, self._start_configured_remote_server)
         self.audio_engine.configure_vst()
         self._startup_marks.append(("Configuración y solicitud VST", time.perf_counter() - _STARTUP_T0))
 
@@ -8492,6 +8498,21 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self.close()
         finally:
             self._force_application_exit = False
+
+    def _start_configured_remote_server(self):
+        import ssl
+        config = self.audio_engine.system_settings.get("remote_server", {})
+        try:
+            if not all(config.get(key) for key in ("certificate", "private_key", "token")):
+                return
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(config["certificate"], config["private_key"])
+            self.audio_engine.remote_controller.ensure_server(
+                config.get("host", "0.0.0.0"), int(config.get("port", 8765)),
+                context, config["token"], int(config.get("bitrate", 128000)))
+        except Exception:
+            logging.getLogger(__name__).exception("Error al iniciar servidor de audio remoto")
 
     def closeEvent(self, event):
         settings = self.audio_engine.system_settings
