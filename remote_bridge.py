@@ -8,6 +8,8 @@ import logging
 import os
 import ssl
 import re
+import time
+import uuid
 
 LOG = logging.getLogger(__name__)
 
@@ -18,6 +20,11 @@ class Bridge:
         self.token = token.encode()
         self.authorize = authorize or (lambda token: hmac.compare_digest(token, self.token))
         self.pending = {}
+        self.active = {}
+        self.total_bytes = 0
+
+    def snapshot(self):
+        return {'connections': [dict(item) for item in self.active.values()], 'pending': len(self.pending), 'total_bytes': self.total_bytes}
 
     async def handle(self, reader, writer):
         key = None
@@ -36,20 +43,25 @@ class Bridge:
             peer = self.pending.pop(opposite, None)
             if peer:
                 paired = True
+                connection_id = uuid.uuid4().hex
+                stats = {'id': connection_id, 'started': time.time(), 'sent_bytes': 0, 'received_bytes': 0}
+                self.active[connection_id] = stats
                 other_reader, other_writer, done = peer
                 try:
                     for target in (writer, other_writer):
                         target.write(b"OK\n")
                         await target.drain()
-                    async def pump(source, target):
+                    async def pump(source, target, counter):
                         while True:
                             block = await source.read(65536)
                             if not block:
                                 return
                             target.write(block)
+                            stats[counter] += len(block)
+                            self.total_bytes += len(block)
                             await asyncio.wait_for(target.drain(), 30)
-                    tasks = [asyncio.create_task(pump(reader, other_writer)),
-                             asyncio.create_task(pump(other_reader, writer))]
+                    tasks = [asyncio.create_task(pump(reader, other_writer, 'sent_bytes' if role == b'send' else 'received_bytes')),
+                             asyncio.create_task(pump(other_reader, writer, 'received_bytes' if role == b'send' else 'sent_bytes'))]
                     try:
                         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     finally:
@@ -57,6 +69,7 @@ class Bridge:
                             task.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
                 finally:
+                    self.active.pop(connection_id, None)
                     other_writer.close()
                     if not done.done():
                         done.set_result(None)
