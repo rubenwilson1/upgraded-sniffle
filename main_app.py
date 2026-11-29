@@ -4698,6 +4698,7 @@ class RadioAutomationMainWindow(QMainWindow):
     update_result = Signal(object)
     update_downloaded = Signal(object)
     podcast_ready = Signal(object)
+    remote_receiver_state = Signal(int, str)
 
     def __init__(self):
         super().__init__()
@@ -4710,6 +4711,7 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             self._settings_audio_devices = []
         self.audio_engine = MultiDeckAudioEngine()
+        self.remote_receiver_state.connect(self._announce_remote_state, Qt.QueuedConnection)
         self._startup_marks = [("Motor de audio y dispositivos", time.perf_counter() - _STARTUP_T0)]
         self.audio_engine.signal_bridge.track_finished.connect(self._on_deck_track_finished)
         self.audio_engine.signal_bridge.transition_ready.connect(self._transition_ready)
@@ -7675,6 +7677,11 @@ class RadioAutomationMainWindow(QMainWindow):
                         elif self.list_tracks.count():
                             self._play_deck(1)
 
+    def _announce_remote_state(self, index, state):
+        receiver = self.audio_engine.master_bus.remote_audio.receivers[index]
+        if receiver.enabled:
+            accessibility.speak_player(f"{receiver.name}, {state}", interrupt=True)
+
     def _toggle_remote_reception(self, index):
         engine = self.audio_engine
         controller = engine.remote_controller
@@ -7690,7 +7697,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 parsed = urllib.parse.urlsplit(address if "://" in address else "tls://" + address)
                 if not parsed.hostname or not receiver.token:
                     raise ValueError("Configura la dirección y el token de acceso")
-                controller.start_receiver(index, parsed.hostname, parsed.port or 8765, receiver.token)
+                controller.start_receiver(index, parsed.hostname, parsed.port or 8765, receiver.token,
+                    on_state=lambda state: self.remote_receiver_state.emit(index, state))
                 message = f"{receiver.name}, activada, conectando"
             accessibility.speak_player(message, interrupt=True)
         except Exception as exc:
@@ -7706,12 +7714,25 @@ class RadioAutomationMainWindow(QMainWindow):
                             for enc in encoder_manager.encoders)
         dialog = RemoteReceptionDialog(engine.master_bus.remote_audio, destinations, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            for index in range(10):
-                engine.remote_controller.stop_receiver(index)
-            engine.master_bus.remote_audio.load_config(dialog.drafts)
-            if engine.remote_controller.server and not engine.remote_controller.server.stop_event.is_set():
-                engine.master_bus.remote_audio.server_enabled = True
+            router = engine.master_bus.remote_audio
+            previous = router.export_config()
+            restart = []
+            for index, (old, new) in enumerate(zip(previous["receivers"], dialog.drafts["receivers"])):
+                if router.receivers[index].enabled and any(old.get(k) != new.get(k) for k in ("address", "token", "mode")):
+                    engine.remote_controller.stop_receiver(index)
+                    restart.append(index)
+            with router._lock:
+                for index, new in enumerate(dialog.drafts["receivers"]):
+                    receiver = router.receivers[index]
+                    receiver.name = new["name"]
+                    receiver.address = new["address"]
+                    receiver.token = new.get("token", "")
+                    receiver.mode = new["mode"]
+                    receiver.volume = new["volume"]
+                    receiver.destinations = set(new["destinations"])
             ConfigManager.save(engine)
+            for index in restart:
+                self._toggle_remote_reception(index)
 
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
