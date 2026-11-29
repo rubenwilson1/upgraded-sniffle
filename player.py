@@ -532,16 +532,18 @@ class AudioPlayerDeck:
             try:
                 target_dev = device_id if (device_id is not None and device_id >= 0) else None
 
-                try:
-                    if device_id == -2 and engine and engine.master_bus:
-                        raise LookupError('Usar frecuencia del bus')
-                    dev_info = sd.query_devices(target_dev, 'output')
-                    native_sr = int(dev_info.get('default_samplerate', 44100))
-                    max_ch = int(dev_info.get('max_output_channels', 2))
-                except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-                    native_sr = engine.master_bus.sample_rate if device_id == -2 and engine and engine.master_bus else 44100
+                if device_id == -2 and engine and engine.master_bus:
+                    native_sr = engine.master_bus.sample_rate
                     max_ch = 2
+                else:
+                    try:
+                        dev_info = sd.query_devices(target_dev, 'output')
+                        native_sr = int(dev_info.get('default_samplerate', 44100))
+                        max_ch = int(dev_info.get('max_output_channels', 2))
+                    except Exception:
+                        logging.getLogger(__name__).exception("Error consultando dispositivo de salida")
+                        native_sr = 44100
+                        max_ch = 2
 
                 # Stream native-rate long files without allocating the complete recording.
                 total_frames = 0
