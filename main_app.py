@@ -7675,6 +7675,28 @@ class RadioAutomationMainWindow(QMainWindow):
                         elif self.list_tracks.count():
                             self._play_deck(1)
 
+    def _toggle_remote_reception(self, index):
+        engine = self.audio_engine
+        controller = engine.remote_controller
+        receiver = engine.master_bus.remote_audio.receivers[index]
+        try:
+            if receiver.enabled:
+                controller.stop_receiver(index)
+                message = f"{receiver.name}, desactivada"
+            else:
+                if receiver.mode == "bridge":
+                    raise ValueError("El transporte mediante puente aún no está disponible")
+                address = receiver.address.strip()
+                parsed = urllib.parse.urlsplit(address if "://" in address else "tls://" + address)
+                if not parsed.hostname or not receiver.token:
+                    raise ValueError("Configura la dirección y el token de acceso")
+                controller.start_receiver(index, parsed.hostname, parsed.port or 8765, receiver.token)
+                message = f"{receiver.name}, activada, conectando"
+            accessibility.speak_player(message, interrupt=True)
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Error al activar recepción remota")
+            accessibility.speak_player(f"{receiver.name}: {exc}", interrupt=True)
+
     def _manage_remote_receptions(self):
         engine = self.audio_engine
         labels = {"principal": "Master 1", "master2": "Master 2",
@@ -7713,6 +7735,15 @@ class RadioAutomationMainWindow(QMainWindow):
 
         menu_tools = menu_bar.addMenu("&Herramientas")
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
+        remote_menu = menu_tools.addMenu("Activar o desactivar recepción remota")
+        for index in range(10):
+            digit = (index + 1) % 10
+            action = QAction(f"Recepción remota {index+1}", self)
+            action.setShortcut(QKeySequence(f"Shift+{digit}"))
+            action.setShortcutContext(Qt.WindowShortcut)
+            action.triggered.connect(lambda checked=False, i=index: self._toggle_remote_reception(i))
+            remote_menu.addAction(action)
+
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
         menu_tools.addAction(QAction("Detener pisador", self, shortcut=QKeySequence("Escape"), shortcutContext=Qt.WindowShortcut, triggered=self._stop_pisador))
         menu_tools.addAction(QAction("Retransmisión automática...", self, triggered=self._relay_dialog))
