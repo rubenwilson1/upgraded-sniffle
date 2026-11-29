@@ -59,10 +59,23 @@ class RadioBridgeService(win32serviceutil.ServiceFramework):
         server = await asyncio.start_server(handle, config.get("host", "0.0.0.0"),
             int(config.get("port", 8766)), ssl=context, limit=4096, ssl_handshake_timeout=10)
         logging.info("Servidor puente iniciado")
+        async def publish_status():
+            while True:
+                try:
+                    temporary = ROOT / "status.tmp"
+                    temporary.write_text(json.dumps(bridge.snapshot()), encoding="utf-8")
+                    os.replace(temporary, ROOT / "status.json")
+                except OSError:
+                    logging.exception("Error al publicar estado del puente")
+                await asyncio.sleep(2)
+        status_task = asyncio.create_task(publish_status())
         try:
             async with server:
                 await self.stop_async.wait()
         finally:
+            status_task.cancel()
+            await asyncio.gather(status_task, return_exceptions=True)
+            (ROOT / "status.json").unlink(missing_ok=True)
             server.close()
             await server.wait_closed()
             tasks = list(clients)
