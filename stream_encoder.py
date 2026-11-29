@@ -1,3 +1,4 @@
+import logging
 import os
 import sys
 import json
@@ -361,6 +362,7 @@ class Encoder:
                         self.disconnect(manual=False)
                         err = resp.splitlines()[0] if resp else "Respuesta vacía"
                         self.last_error = f"Servidor rechazó la conexión: {err}"
+                        logging.getLogger(__name__).error("Conexión %s rechazada: código %s", self.server_type, next((p for p in err.split() if p.isdigit() and len(p) == 3), "desconocido"))
                         return False, self.last_error
                 else:
                     # Shoutcast v1
@@ -369,6 +371,7 @@ class Encoder:
                     if "OK2" not in resp:
                         self.disconnect(manual=False)
                         self.last_error = "Contraseña rechazada por servidor Shoutcast"
+                        logging.getLogger(__name__).error("Autenticación Shoutcast rechazada")
                         return False, self.last_error
 
                     icy_headers = (
@@ -409,6 +412,7 @@ class Encoder:
             except Exception as e:
                 self.disconnect(manual=False)
                 self.last_error = str(e)
+                logging.getLogger(__name__).error("Fallo de encoder %s: %s (errno=%s)", self.server_type, type(e).__name__, getattr(e, "errno", None))
                 return False, str(e)
 
     def reset_peaks(self):
@@ -437,6 +441,7 @@ class Encoder:
                 self.send_pcm(pcm_data)
         except Exception as e:
             self.last_error = str(e)
+            logging.getLogger(__name__).error("Fallo de encoder %s: %s (errno=%s)", self.server_type, type(e).__name__, getattr(e, "errno", None))
             self.disconnect(manual=False)
 
     def send_pcm(self, pcm_data):
@@ -457,6 +462,7 @@ class Encoder:
                     pass
         except Exception as e:
             self.last_error = str(e)
+            logging.getLogger(__name__).error("Fallo de encoder %s: %s (errno=%s)", self.server_type, type(e).__name__, getattr(e, "errno", None))
             self.disconnect(manual=False)
 
     def disconnect(self, manual: bool = True):
