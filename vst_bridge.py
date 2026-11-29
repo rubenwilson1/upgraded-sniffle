@@ -1,4 +1,6 @@
 """Cliente de transporte para un host VST externo. No carga DLL en el proceso de emisión."""
+import logging
+import sys
 import os
 import struct
 import subprocess
@@ -77,6 +79,7 @@ class VSTBridge:
                     raise ValueError("Audio VST inválido")
                 self.responses.put_nowait(result)
         except Exception as exc:
+            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             self.last_error = str(exc)
             self.failed = True
             try:
@@ -143,6 +146,7 @@ class VSTBridge:
             try:
                 self.process.kill()
             except OSError:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
 
 def bridge_path(base, bits):
