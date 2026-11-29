@@ -1,5 +1,6 @@
 """Direct TLS transport for Opus packets. Bridge signaling is separate."""
 import hmac
+import hashlib
 import logging
 import socket
 import ssl
@@ -107,13 +108,22 @@ class DirectAudioServer:
                     pass
 
 class DirectAudioReceiver:
-    def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None):
+    def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None, fingerprint=None):
         self.host, self.port = host, int(port)
         self.token, self.on_packet = token.encode(), on_packet
         self.on_state = on_state or (lambda state: None)
-        self.context = tls_context or ssl.create_default_context()
-        if not self.context.check_hostname or self.context.verify_mode != ssl.CERT_REQUIRED:
-            raise ValueError("Se requiere validación TLS del servidor")
+        self.fingerprint = fingerprint.replace(":", "").strip().lower() if fingerprint else None
+        if self.fingerprint:
+            if len(self.fingerprint) != 64 or any(c not in "0123456789abcdef" for c in self.fingerprint):
+                raise ValueError("Huella SHA-256 inválida")
+            self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            self.context.check_hostname = False
+            self.context.verify_mode = ssl.CERT_NONE
+        else:
+            self.context = tls_context or ssl.create_default_context()
+            if not self.context.check_hostname or self.context.verify_mode != ssl.CERT_REQUIRED:
+                raise ValueError("Se requiere validación TLS del servidor")
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.stop_event = threading.Event()
 
     def run(self):
@@ -123,6 +133,10 @@ class DirectAudioReceiver:
                 self.on_state('conectando')
                 with socket.create_connection((self.host, self.port), timeout=5) as raw:
                     with self.context.wrap_socket(raw, server_hostname=self.host) as sock:
+                        if self.fingerprint:
+                            actual = hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest()
+                            if not hmac.compare_digest(actual, self.fingerprint):
+                                raise ssl.SSLError("La huella del certificado remoto no coincide")
                         write_packet(sock, self.token)
                         if read_packet(sock) != b"OK":
                             raise ValueError("Autenticación rechazada")
