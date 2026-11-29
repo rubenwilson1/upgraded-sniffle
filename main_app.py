@@ -4543,7 +4543,6 @@ class RadioPlaylistWidget(QListWidget):
 # 14. WORKER ASÍNCRONO DE DURACIONES
 # -------------------------------------------------------------
 class _DurationProbeBridge(QObject):
-    intro_music_started = Signal(object, str)
     duration_ready = Signal(str, float)
 
 
@@ -4551,6 +4550,7 @@ class _DurationProbeBridge(QObject):
 # 15. VENTANA PRINCIPAL DE EMISIÓN
 # -------------------------------------------------------------
 class RadioAutomationMainWindow(QMainWindow):
+    intro_music_started = Signal(object, str)
     relay_state = Signal(str)
     dtmf_detected = Signal()
     connection_tone_detected = Signal()
