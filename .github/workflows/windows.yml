@@ -237,12 +237,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Error publicando actualización' }
 
       - name: Publicar instalador de desarrollo
-        if: inputs.publish && startsWith(github.ref, 'refs/heads/desarrollo-')
+        if: startsWith(github.ref, 'refs/heads/desarrollo-')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
         run: |
           $version = "v$env:SRB_VERSION"
           $file = "installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe"
-          gh release create $version $file --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster $version (experimental)" --notes "Versión experimental para usuarios avanzados." --prerelease --latest=false
+          gh release view $version --repo rubenwilson1/ServiciosRadioBroadcaster-Updates 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $version $file --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --clobber
+          } else {
+            gh release create $version $file --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster $version (experimental)" --notes "Versión experimental para usuarios avanzados." --prerelease --latest=false
+          }
           if ($LASTEXITCODE -ne 0) { throw 'Error publicando actualización de desarrollo' }
