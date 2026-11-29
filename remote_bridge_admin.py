@@ -243,6 +243,24 @@ class BridgeAdmin(QDialog):
                 summary.setText(str(exc))
                 entries.clear()
                 previous[:] = [None, None]
+        def disconnect_selected():
+            item = entries.currentItem()
+            if item is None:
+                return
+            ident = item.data(256)
+            if QMessageBox.question(dialog, 'Desconectar cliente', '¿Cerrar únicamente la conexión seleccionada?', QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                if len(ident) != 32 or any(c not in '0123456789abcdef' for c in ident):
+                    raise ValueError('Identificador inválido')
+                requests = ROOT / 'disconnect'
+                requests.mkdir(exist_ok=True)
+                (requests / (ident + '.request')).touch()
+            except Exception as exc:
+                QMessageBox.warning(dialog, 'Desconectar cliente', str(exc))
+        disconnect = QPushButton('Desconectar conexión seleccionada')
+        disconnect.clicked.connect(disconnect_selected)
+        layout.addWidget(disconnect)
         timer = QTimer(dialog)
         timer.timeout.connect(refresh)
         timer.start(2000)
