@@ -2252,11 +2252,6 @@ class RadioScheduler(QDialog):
         main_form.addRow(settings_button)
         d_layout.addRow(day_button)
         d_layout.addRow(time_button)
-        immediate_settings = QCheckBox("Ejecutar evento inmediatamente")
-        immediate_settings.setChecked(immediate.isChecked())
-        immediate.toggled.connect(immediate_settings.setChecked)
-        immediate_settings.toggled.connect(immediate.setChecked)
-        d_layout.addRow(immediate_settings)
         def option_screen(parent, parent_form, title):
             child = QDialog(parent)
             child.setWindowTitle(title)
@@ -2303,8 +2298,8 @@ class RadioScheduler(QDialog):
         latency = QComboBox()
         for label, ms in (("Baja latencia (300 ms)", 300), ("Equilibrada (600 ms)", 600), ("Alta estabilidad (2 segundos)", 2000)):
             latency.addItem(label, ms)
-        index = latency.findData(old.get("relay_latency_ms", 600))
-        latency.setCurrentIndex(index if index >= 0 else 1)
+        latency_index = latency.findData(old.get("relay_latency_ms", 600))
+        latency.setCurrentIndex(latency_index if latency_index >= 0 else 1)
         latency.setAccessibleName("Latencia de retransmisión")
         relay_form.addRow("Latencia de retransmisión", latency)
         relay_url.textChanged.connect(lambda value: txt_file.setText(value) if combo_action.currentText() == "Iniciar retransmisión" else None)
