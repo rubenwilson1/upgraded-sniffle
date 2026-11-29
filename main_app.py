@@ -6942,13 +6942,17 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._send_event_metadata(ev)
                     self._protect_event(ev, "relay")
                 elif action == "Detener retransmisión":
-                    self.relay.stop_stream()
-                    self.relay_live = False
-                    if not self._pending_scheduled_events and not self._blocked_events and not self.audio_engine.player_principal.is_playing:
-                        if getattr(self, "_priority_queue", []):
-                            self._next_track_deck(1, auto_advance=True)
-                        elif self.list_tracks.count():
-                            self._play_deck(1)
+                    fades = self.audio_engine.fade_settings
+                    seconds = max(0.0, float(fades.get("out", 0))) if fades.get("enabled") and self.relay_live else 0
+                    self._resume_after_relay_stop = bool(seconds and self.relay.thread and self.relay.thread.is_alive())
+                    self.relay.stop_stream(fade_seconds=seconds)
+                    if not self._resume_after_relay_stop:
+                        self.relay_live = False
+                        if not self._pending_scheduled_events and not self._blocked_events and not self.audio_engine.player_principal.is_playing:
+                            if getattr(self, "_priority_queue", []):
+                                self._next_track_deck(1, auto_advance=True)
+                            elif self.list_tracks.count():
+                                self._play_deck(1)
                 else:
                     if action == "Insertar pista aleatoria":
                         if not os.path.isdir(param):
@@ -7608,6 +7612,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._play_deck(1)
             elif state == "stopped":
                 accessibility.speak_player("Retransmisión detenida", interrupt=True)
+                if getattr(self, "_resume_after_relay_stop", False):
+                    self._resume_after_relay_stop = False
+                    if not self._pending_scheduled_events and not self._blocked_events and not self.audio_engine.player_principal.is_playing:
+                        if getattr(self, "_priority_queue", []):
+                            self._next_track_deck(1, auto_advance=True)
+                        elif self.list_tracks.count():
+                            self._play_deck(1)
 
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
