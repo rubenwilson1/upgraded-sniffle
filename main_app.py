@@ -4867,6 +4867,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 accessibility.speak_player("Error al iniciar grabación local", interrupt=True)
 
     def _transition_ready(self, deck_num):
+        if getattr(self, "_immediate_fade_active", False):
+            return
         e = self.audio_engine
         if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not getattr(self, "_current_track_fades", e.fade_settings)["enabled"] or self.list_tracks.count() < 2:
             return
@@ -4905,6 +4907,8 @@ class RadioAutomationMainWindow(QMainWindow):
             pass
 
     def _on_deck_track_finished(self, deck_num):
+        if deck_num in (1, 2, 5) and getattr(self, "_immediate_fade_active", False):
+            return
         tok = getattr(self, "_deferred_hourly_announcement", None)
         if tok and tok[0].deck_num == deck_num and self._finish_deferred_hourly_announcement():
             return
@@ -6109,7 +6113,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if ev.get("action") in ("Insertar pista aleatoria", "Insertar rotación (.rot)"):
             ev["action"] = "Reproducir Archivo de Audio..."
         if ev.get("kind") != "Superpuesto":
-            if "Reproducir Archivo" in ev.get("action", "") and ev.get("param", "").lower().endswith(".m3u"):
+            if "_prepared_m3u_first" not in ev and "Reproducir Archivo" in ev.get("action", "") and ev.get("param", "").lower().endswith(".m3u"):
                 entries = deque(self._expand_m3u_files([ev["param"]]))
                 if not entries:
                     accessibility.speak_player("Evento inmediato: lista M3U vacía o inaccesible", interrupt=True)
@@ -6123,6 +6127,40 @@ class RadioAutomationMainWindow(QMainWindow):
                         break
                 else:
                     accessibility.speak_player("Evento inmediato: ninguna pista M3U accesible", interrupt=True)
+                    return
+            action = ev.get("action", "")
+            interrupts = ("Reproducir Archivo" in action or "Locución Horaria" in action
+                          or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF"))
+            if interrupts and not ev.get("_immediate_faded") and not self.relay_live:
+                if getattr(self, "_immediate_fade_active", False):
+                    self._pending_scheduled_events.append(ev)
+                    return
+                e = self.audio_engine
+                fades = getattr(self, "_current_track_fades", e.fade_settings)
+                seconds = float(fades.get("out", 0)) if fades.get("enabled") else 0
+                decks = [(d, d._play_token, d.volume_pct) for d in
+                         [*e.principal_decks, e.player_sintonias, e.player_intro] if d.is_playing]
+                if seconds > 0 and decks:
+                    self._immediate_fade_active = True
+                    self._intro_timer.stop()
+                    start = time.monotonic()
+                    def fade_step():
+                        fraction = min(1.0, (time.monotonic() - start) / seconds)
+                        for deck, token, volume in decks:
+                            if deck._play_token == token:
+                                deck.volume_pct = volume * (1.0 - fraction)
+                        if fraction < 1 and any(d.is_playing and d._play_token == t for d, t, v in decks):
+                            QTimer.singleShot(20, fade_step)
+                            return
+                        try:
+                            e.stop_principal()
+                            e.player_sintonias.stop()
+                        finally:
+                            for deck, token, volume in decks:
+                                deck.volume_pct = volume
+                            self._immediate_fade_active = False
+                        self._execute_immediate_event(dict(ev, _immediate_faded=True))
+                    fade_step()
                     return
             self._deferred_hourly_announcement = None
             self._automatic_time_playback = None
