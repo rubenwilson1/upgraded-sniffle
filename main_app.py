@@ -8172,8 +8172,8 @@ class RadioAutomationMainWindow(QMainWindow):
                         raise ValueError("Dirección del servidor inválida")
                 if receiver.mode == "bridge" or (receiver.mode == "automatic" and receiver.bridge_host):
                     bridge_port = int(receiver.bridge_port)
-                    if not 1 <= bridge_port <= 65535 or not all((receiver.bridge_host, receiver.bridge_fingerprint, receiver.bridge_room, receiver.fingerprint)) or not (receiver.bridge_token or (receiver.bridge_username and receiver.bridge_password)):
-                        raise ValueError("Completa los datos del puente y la huella del origen")
+                    if not 1 <= bridge_port <= 65535 or not all((receiver.bridge_host, receiver.bridge_room)) or not (receiver.bridge_token or (receiver.bridge_username and receiver.bridge_password)):
+                        raise ValueError("Completa los datos y credenciales del puente")
                     bridge = dict(host=receiver.bridge_host, port=bridge_port, token=receiver.bridge_token,
                                   fingerprint=receiver.bridge_fingerprint, room=receiver.bridge_room,
                                   username=receiver.bridge_username or None, password=receiver.bridge_password)
@@ -8213,7 +8213,7 @@ class RadioAutomationMainWindow(QMainWindow):
             form = QFormLayout(editor)
             fields = {}
             for key, label in (("host", "IP o nombre DNS del puente"), ("port", "Puerto"),
-                               ("username", "Usuario del puente"), ("password", "Contraseña del puente"), ("token", "Token anterior del puente"), ("fingerprint", "Huella SHA-256 del puente"),
+                               ("username", "Usuario del puente"), ("password", "Contraseña del puente"), ("token", "Token anterior del puente"), ("fingerprint", "Huella opcional del puente"),
                                ("room", "Identificador de conexión")):
                 field = QLineEdit(str(data.get(key, 8766 if key == "port" else "")))
                 field.setAccessibleName(label)
@@ -8229,7 +8229,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         raise ValueError("Completa la dirección, puerto y credenciales")
                     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value["room"]):
                         raise ValueError("Identificador: entre 16 y 128 caracteres alfanuméricos, guiones o subrayados")
-                    if not re.fullmatch(r"[0-9a-fA-F]{64}", value["fingerprint"].replace(":", "")):
+                    if value["fingerprint"] and not re.fullmatch(r"[0-9a-fA-F]{64}", value["fingerprint"].replace(":", "")):
                         raise ValueError("Huella SHA-256 inválida")
                     if index >= 0:
                         drafts[index] = value
