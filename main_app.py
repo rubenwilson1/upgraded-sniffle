@@ -7833,8 +7833,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     message = f"{receiver.name}, desactivada"
             else:
                 bridge = None
-                if not receiver.token:
-                    raise ValueError("Configura el token del servidor de origen")
+                if not receiver.username or not receiver.token:
+                    raise ValueError("Configura el usuario y contraseña del servidor de origen")
                 host, port = "", 8765
                 if receiver.mode != "bridge" and receiver.address.strip():
                     address = receiver.address.strip()
@@ -7852,7 +7852,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     raise ValueError("Configura la dirección del servidor o del puente")
                 controller.start_receiver(index, host, port, receiver.token,
                     on_state=lambda state: self.remote_receiver_state.emit(index, state),
-                    fingerprint=receiver.fingerprint, bridge=bridge, automatic=receiver.mode == "automatic", bitrate=receiver.bitrate)
+                    fingerprint=receiver.fingerprint, bridge=bridge, automatic=receiver.mode == "automatic", bitrate=receiver.bitrate, username=receiver.username)
                 message = f"{receiver.name}, activada, conectando"
             accessibility.speak_player(message, interrupt=True)
         except Exception as exc:
@@ -7951,6 +7951,104 @@ class RadioAutomationMainWindow(QMainWindow):
             except Exception:
                 logging.getLogger(__name__).exception("Error al iniciar túnel de emisión")
 
+    def _remote_users(self):
+        from remote_users import RemoteUsers
+        if not hasattr(self, "_remote_user_store"):
+            self._remote_user_store = RemoteUsers(os.path.join(DATA_DIR, "remote_users.json"))
+        return self._remote_user_store
+
+    def _configure_remote_port(self):
+        from PySide6.QtWidgets import QInputDialog
+        config = self.audio_engine.system_settings.setdefault("remote_server", {})
+        port, ok = QInputDialog.getInt(self, "Puerto del servidor remoto", "Puerto de escucha (se aplica al reiniciar):", int(config.get("port", 8765)), 1, 65535)
+        if ok:
+            config["port"] = port
+            ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
+            accessibility.speak_player("Puerto guardado. Reinicia esta instancia para aplicarlo.", interrupt=True)
+
+    def _manage_remote_users(self):
+        from PySide6.QtWidgets import QInputDialog
+        store = self._remote_users()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Gestionar usuarios de audio remoto")
+        layout = QVBoxLayout(dialog)
+        listing = QListWidget()
+        listing.setAccessibleName("Usuarios del servidor de esta instancia")
+        layout.addWidget(listing)
+        def selected():
+            item = listing.currentItem()
+            return item.data(Qt.UserRole) if item else None
+        def refresh():
+            current = selected()
+            listing.clear()
+            server = self.audio_engine.remote_controller.server
+            active = {}
+            if server:
+                with server.lock:
+                    for rate, _, name in server.clients.values():
+                        active.setdefault(name, []).append(str(rate // 1000))
+            for name, entry in sorted(store.read().items()):
+                item = QListWidgetItem(name + (" - Activo" if entry["enabled"] else " - Desactivado") + f" - Máximo {entry['maximum']//1000} kbps" + (" - Conexiones: " + ", ".join(active[name]) + " kbps" if name in active else " - Sin conexiones"))
+                item.setData(Qt.UserRole, name)
+                listing.addItem(item)
+                if name == current:
+                    listing.setCurrentItem(item)
+            if listing.currentRow() < 0 and listing.count():
+                listing.setCurrentRow(0)
+        def disconnect(name):
+            server = self.audio_engine.remote_controller.server
+            if server and name:
+                server.disconnect_user(name)
+        def edit(create):
+            name = None if create else selected()
+            if not create and not name:
+                return
+            entry = store.read().get(name, {})
+            editor = QDialog(dialog)
+            editor.setWindowTitle("Crear usuario" if create else "Editar usuario")
+            form = QFormLayout(editor)
+            user = QLineEdit(name or "")
+            user.setAccessibleName("Nombre de usuario")
+            user.setReadOnly(not create)
+            password = QLineEdit()
+            password.setAccessibleName("Contraseña" if create else "Nueva contraseña, dejar vacía para conservar")
+            password.setEchoMode(QLineEdit.EchoMode.Password)
+            enabled = QCheckBox("Usuario activo")
+            enabled.setChecked(entry.get("enabled", True))
+            maximum = QComboBox()
+            maximum.setAccessibleName("Bitrate máximo autorizado")
+            for rate in (32,48,64,80,96,112,128,160,192,224,256):
+                maximum.addItem(f"{rate} kbps", rate*1000)
+            maximum.setCurrentIndex(maximum.findData(entry.get("maximum", 256000)))
+            form.addRow("Usuario", user)
+            form.addRow("Contraseña", password)
+            form.addRow(enabled)
+            form.addRow("Bitrate máximo", maximum)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            buttons.accepted.connect(editor.accept)
+            buttons.rejected.connect(editor.reject)
+            form.addRow(buttons)
+            if editor.exec() == QDialog.Accepted:
+                try:
+                    store.put(user.text(), password.text(), enabled.isChecked(), maximum.currentData(), create=create)
+                    if not create:
+                        disconnect(name)
+                    refresh()
+                except Exception as exc:
+                    QMessageBox.warning(dialog, "Usuario", str(exc))
+        def remove():
+            name = selected()
+            if name and QMessageBox.question(dialog, "Eliminar usuario", "¿Eliminar " + name + "?") == QMessageBox.Yes:
+                store.remove(name)
+                disconnect(name)
+                refresh()
+        for label, callback in (("Crear usuario", lambda: edit(True)), ("Editar usuario", lambda: edit(False)), ("Eliminar usuario", remove), ("Desconectar usuario", lambda: disconnect(selected())), ("Actualizar conexiones", refresh), ("Cerrar", dialog.accept)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        refresh()
+        dialog.exec()
+
     def _show_remote_server_identity(self):
         import hashlib
         import ssl
@@ -7977,7 +8075,7 @@ class RadioAutomationMainWindow(QMainWindow):
             host = socket.gethostname()
         port = str(config.get("port", 8765))
         fields = (("Nombre local del servidor", host), ("Puerto", port),
-                  ("Token de acceso", config["token"]), ("Huella SHA-256", fingerprint))
+                  ("Huella SHA-256", fingerprint))
         for label, value in fields:
             field = QLineEdit(value)
             field.setReadOnly(True)
@@ -7988,7 +8086,7 @@ class RadioAutomationMainWindow(QMainWindow):
             copy_button = QPushButton("Copiar " + label.lower())
             copy_button.clicked.connect(lambda checked=False, v=value: QApplication.clipboard().setText(v))
             form.addRow("", copy_button)
-        layout.addWidget(QLabel("Para conexiones externas utiliza la dirección pública o DNS alcanzable. Comparte el token y la huella únicamente por un canal de confianza."))
+        layout.addWidget(QLabel("Para conexiones externas utiliza la dirección pública o DNS alcanzable. Comparte las credenciales individuales y la huella por un canal de confianza."))
         close_button = QPushButton("Cerrar")
         close_button.clicked.connect(dialog.accept)
         layout.addWidget(close_button)
@@ -8060,7 +8158,7 @@ class RadioAutomationMainWindow(QMainWindow):
             previous = router.export_config()
             restart = []
             for index, (old, new) in enumerate(zip(previous["receivers"], dialog.drafts["receivers"])):
-                if router.receivers[index].enabled and any(old.get(k) != new.get(k) for k in ("address", "token", "mode", "bitrate", "fingerprint", "bridge_host", "bridge_port", "bridge_token", "bridge_fingerprint", "bridge_room")):
+                if router.receivers[index].enabled and any(old.get(k) != new.get(k) for k in ("address", "token", "username", "mode", "bitrate", "fingerprint", "bridge_host", "bridge_port", "bridge_token", "bridge_fingerprint", "bridge_room")):
                     engine.remote_controller.stop_receiver(index)
                     restart.append(index)
             with router._lock:
@@ -8069,6 +8167,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver.name = new["name"]
                     receiver.address = new["address"]
                     receiver.token = new.get("token", "")
+                    receiver.username = new.get("username", "")
                     receiver.fingerprint = new.get("fingerprint", "")
                     for key in ("bridge_host", "bridge_port", "bridge_token", "bridge_fingerprint", "bridge_room"):
                         setattr(receiver, key, new.get(key, "8766" if key == "bridge_port" else ""))
@@ -8114,6 +8213,8 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
         menu_tools.addAction(QAction("Fuentes del servidor de audio remoto...", self, triggered=self._manage_remote_sources))
         menu_tools.addAction(QAction("Datos del servidor de audio remoto...", self, triggered=self._show_remote_server_identity))
+        menu_tools.addAction(QAction("Gestionar usuarios de audio remoto...", self, triggered=self._manage_remote_users))
+        menu_tools.addAction(QAction("Puerto del servidor de audio remoto...", self, triggered=self._configure_remote_port))
         menu_tools.addAction(QAction("Puentes de emisión remota...", self, triggered=self._manage_bridge_senders))
         remote_menu = menu_tools.addMenu("Activar o desactivar recepción remota")
         for index in range(10):
@@ -8942,7 +9043,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._remote_server_identity = dict(config)
             self.audio_engine.remote_controller.ensure_server(
                 config.get("host", "0.0.0.0"), int(config.get("port", 8765)),
-                context, config["token"], int(config.get("bitrate", 128000)))
+                context, self._remote_users(), int(config.get("bitrate", 128000)))
             self._start_configured_bridge_senders()
         except Exception:
             logging.getLogger(__name__).exception("Error al iniciar servidor de audio remoto")
