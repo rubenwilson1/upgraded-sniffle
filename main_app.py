@@ -1788,12 +1788,12 @@ class MultiDeckAudioEngine:
             folder_path = path[len("[ALEATORIA]"):].strip()
         else:
             folder_path = path if os.path.isdir(path) else os.path.dirname(path)
-        folder = os.path.normcase(os.path.abspath(folder_path))
+        folder = os.path.normcase(os.path.realpath(folder_path))
         matches = []
         for rule in self.folder_fades:
-            root = os.path.normcase(os.path.abspath(rule["folder"]))
+            root = os.path.normcase(os.path.realpath(rule["folder"]))
             try:
-                if folder == root or (rule["recursive"] and os.path.commonpath([folder,root]) == root):
+                if folder == root or (rule.get("recursive", True) and os.path.commonpath([folder,root]) == root):
                     matches.append((len(root),rule))
             except ValueError:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
@@ -1831,7 +1831,16 @@ class MultiDeckAudioEngine:
         if os.path.basename(path).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(path)) == "tonos_dtmf":
             return {"enabled":False,"in":0,"out":0,"overlap":0}
         rule = self.folder_rule(path)
-        return rule if rule and rule["enabled"] else self.fade_settings
+        return {**self.fade_settings, **rule} if rule and rule.get("enabled", True) else self.fade_settings
+
+    def playback_fade_options(self, path):
+        fades = self.fades_for(path)
+        return dict(fade_curve=fades.get("curve", "linear"),
+                    fade_in=fades["in"] if fades["enabled"] else 0,
+                    fade_out=fades["out"] if fades["enabled"] else 0,
+                    overlap=0,
+                    trim_silence=self.fade_settings.get("trim_silence", True) and not fades.get("exclude_silence", False) and self.track_type(path) == "Música",
+                    silence_db=self.fade_settings.get("silence_db", -50))
 
     def is_ducking_needed(self):
         return getattr(self, 'manual_ducking', False)
@@ -6387,6 +6396,7 @@ class RadioAutomationMainWindow(QMainWindow):
             use_dsp=audio_config.emision_use_dsp,
             send_to_broadcast=True,
             config=audio_config,
+            **self.audio_engine.playback_fade_options(resolved),
         )
 
     def _stop_sintonias(self):
@@ -6450,6 +6460,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True,
                 config=audio_config,
+                **self.audio_engine.playback_fade_options(track),
             )
         else:
             accessibility.speak_player(err_msg or "El elemento seleccionado no es un archivo de audio", interrupt=True)
