@@ -104,8 +104,8 @@ class DirectAudioServer:
             for sock in self.clients:
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
+                except (OSError, AttributeError):
+                    sock.close()
 
 class DirectAudioReceiver:
     def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None, fingerprint=None):
@@ -206,3 +206,54 @@ class BridgeAudioReceiver:
             except OSError:
                 pass
             sock.close()
+
+
+class BridgeAudioSender:
+    """Publish the existing server's encoded packets through one bridge room."""
+    def __init__(self, server, bridge):
+        self.server = server
+        self.bridge = dict(bridge)
+        self.stop_event = threading.Event()
+        self.sock = None
+
+    def run(self):
+        from remote_bridge_client import connect_bridge, InnerTLS
+        delay = 1
+        while not self.stop_event.is_set() and not self.server.stop_event.is_set():
+            tunnel = stream = None
+            try:
+                tunnel = connect_bridge(**self.bridge, role="send")
+                self.sock = tunnel
+                if self.stop_event.is_set():
+                    break
+                stream = InnerTLS(tunnel, self.server.context, server_side=True)
+                if not hmac.compare_digest(read_packet(stream), self.server.token):
+                    raise ValueError("Autenticación del receptor rechazada")
+                pending = queue.Queue(maxsize=16)
+                with self.server.lock:
+                    self.server.clients[stream] = pending
+                write_packet(stream, b"OK")
+                delay = 1
+                while not self.stop_event.is_set() and not self.server.stop_event.is_set():
+                    try:
+                        packet = pending.get(timeout=1)
+                    except queue.Empty:
+                        continue
+                    write_packet(stream, packet)
+            except Exception:
+                if not self.stop_event.is_set() and not self.server.stop_event.is_set():
+                    LOG.exception("Error de emisión mediante puente")
+            finally:
+                with self.server.lock:
+                    self.server.clients.pop(stream, None)
+                self.sock = None
+                if tunnel is not None:
+                    tunnel.close()
+            if self.stop_event.wait(delay):
+                break
+            delay = min(delay * 2, 30)
+
+    def stop(self):
+        self.stop_event.set()
+        if self.sock is not None:
+            self.sock.close()
