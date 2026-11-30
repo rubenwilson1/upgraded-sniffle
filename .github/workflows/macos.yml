@@ -34,7 +34,7 @@ jobs:
       - name: Compilar aplicación
         run: |
           python -c 'import ctypes,sys; l=ctypes.CDLL(sys.argv[1]); l.hip_decode_init; l.hip_decode1_headers; l.hip_decode_exit' "$(brew --prefix lame)/lib/libmp3lame.dylib"
-          python -m PyInstaller --noconfirm --clean --windowed --name ServiciosRadioBroadcaster --osx-bundle-identifier com.serviciosderadio.broadcaster --target-architecture ${{ matrix.arch }} --collect-all sounddevice --collect-all soundfile --add-binary "$(brew --prefix portaudio)/lib/libportaudio.2.dylib:." --add-binary "$(command -v ffmpeg):." --add-binary "$(brew --prefix lame)/lib/libmp3lame.dylib:." main_app.py
+          python -m PyInstaller --noconfirm --clean --windowed --name ServiciosRadioBroadcaster --osx-bundle-identifier com.serviciosderadio.broadcaster --target-architecture ${{ matrix.arch }} --collect-all av --collect-all sounddevice --collect-all soundfile --add-binary "$(brew --prefix portaudio)/lib/libportaudio.2.dylib:." --add-binary "$(command -v ffmpeg):." --add-binary "$(brew --prefix lame)/lib/libmp3lame.dylib:." main_app.py
           APP=dist/ServiciosRadioBroadcaster.app
           /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string "Captura de audio para emisión de radio"' "$APP/Contents/Info.plist"
           find "$APP" -name "libmp3lame*.dylib" | grep -q .
