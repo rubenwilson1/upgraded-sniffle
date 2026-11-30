@@ -109,9 +109,11 @@ class EventClipboardVisualButtons(QWidget):
 class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
-            self.label_forms(obj)
-            if isinstance(obj, QDialog) and not isinstance(obj, AudioSettingsDialog):
-                self.order_dialog(obj)
+            if not obj.property("srbAccessibleFormsPrepared"):
+                self.label_forms(obj)
+                if isinstance(obj, QDialog) and not isinstance(obj, AudioSettingsDialog):
+                    self.order_dialog(obj)
+                obj.setProperty("srbAccessibleFormsPrepared", True)
         if isinstance(obj, QCheckBox) and event.type() in (QEvent.Type.Show, QEvent.Type.FocusIn):
             self.connect_checkbox(obj)
         if isinstance(obj, QComboBox) and event.type() == QEvent.Type.FocusIn:
@@ -137,6 +139,7 @@ class AccessibleForms(QObject):
             return
         text = combo.itemText(index)
         if text:
+            combo.setProperty("srbLastSpokenIndex", index)
             accessibility.speak_player(text, interrupt=True)
 
     def connect_combo(self, combo):
@@ -147,7 +150,7 @@ class AccessibleForms(QObject):
             if combo.hasFocus() and not combo.view().isVisible():
                 self.announce_combo(combo, index)
         def highlighted(index):
-            if combo.view().isVisible():
+            if combo.view().isVisible() and index != combo.property("srbLastSpokenIndex"):
                 self.announce_combo(combo, index)
         combo.currentIndexChanged.connect(changed)
         combo.highlighted.connect(highlighted)
@@ -181,8 +184,10 @@ class AccessibleForms(QObject):
                     walk(widget.layout())
         walk(root.layout())
         unique = []
+        seen = set()
         for control in controls:
-            if control not in unique:
+            if id(control) not in seen:
+                seen.add(id(control))
                 unique.append(control)
         for first, second in zip(unique, unique[1:]):
             QWidget.setTabOrder(first, second)
