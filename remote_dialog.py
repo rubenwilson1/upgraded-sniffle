@@ -38,15 +38,13 @@ class RemoteReceptionDialog(QDialog):
         self.volume.setRange(0, 100)
         self.volume.setSuffix(" %")
         for label, widget in (("Nombre", self.name), ("Modo de conexión", self.mode), ("Dirección del servidor", self.address),
-                              ("Usuario", self.username), ("Contraseña", self.token), ("Huella SHA-256 del servidor", self.fingerprint), ("Formato de audio solicitado", self.bitrate), ("Volumen", self.volume)):
+                              ("Usuario", self.username), ("Contraseña", self.token), ("Formato de audio solicitado", self.bitrate), ("Volumen", self.volume)):
             widget.setAccessibleName(label)
             form.addRow(label, widget)
         for key, label in (("bridge_host", "IP o nombre DNS del puente"),
                            ("bridge_port", "Puerto del puente"),
                            ("bridge_username", "Usuario del puente"),
                            ("bridge_password", "Contraseña del puente"),
-                           ("bridge_token", "Token anterior del puente"),
-                           ("bridge_fingerprint", "Huella SHA-256 del puente"),
                            ("bridge_room", "Identificador de conexión")):
             field = QLineEdit()
             field.setAccessibleName(label)
@@ -106,6 +104,7 @@ class RemoteReceptionDialog(QDialog):
 
     def save_slot(self):
         self.drafts["receivers"][self.index] = {
+            **self.drafts["receivers"][self.index],
             **{key: field.text().strip() for key, field in self.bridge_fields.items()},
             "name": self.name.text().strip() or f"Recepción remota {self.index+1}",
             "address": self.address.text().strip(),
@@ -132,6 +131,7 @@ class RemoteReceptionDialog(QDialog):
         self.username.setText(data.get("username", ""))
         self.token.setText(data.get("token", "") if data.get("username") else "")
         self.fingerprint.setText(data.get("fingerprint", ""))
+        self.fingerprint.hide()
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
         self.bitrate.setCurrentIndex(max(0, self.bitrate.findData(data.get("bitrate", 128000))))
         for key, check in self.monitor_checks.items():
