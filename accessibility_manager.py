@@ -154,10 +154,34 @@ class AccessibilityManager:
 
         print(f"[ACCESSIBILITY]: {text}")
 
-    def announce_warning(self, message, mode="reader", interrupt=False):
+    def play_warning_beep(self, volume=50):
+        volume = max(0, min(100, int(volume)))
+        if not volume:
+            return
+        try:
+            import math
+            from PySide6.QtCore import QByteArray, QBuffer, QIODevice
+            from PySide6.QtMultimedia import QAudioFormat, QAudioSink
+            if getattr(self, "_beep_sink", None):
+                self._beep_sink.stop()
+            rate = 48000
+            samples = struct.pack("<" + "h" * 5760, *(int(12000 * math.sin(2 * math.pi * 880 * i / rate) * min(1, i / 240, (5759-i) / 240)) for i in range(5760)))
+            fmt = QAudioFormat()
+            fmt.setSampleRate(rate)
+            fmt.setChannelCount(1)
+            fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+            self._beep_buffer = QBuffer()
+            self._beep_buffer.setData(QByteArray(samples))
+            self._beep_buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+            self._beep_sink = QAudioSink(fmt)
+            self._beep_sink.setVolume(volume / 100.0)
+            self._beep_sink.start(self._beep_buffer)
+        except Exception as exc:
+            print(f"[ACCESSIBILITY] Error de pitido: {exc}")
+
+    def announce_warning(self, message, mode="reader", interrupt=False, beep_volume=50):
         if mode in ("beep", "beep_voice"):
-            from PySide6.QtWidgets import QApplication
-            QApplication.beep()
+            self.play_warning_beep(beep_volume)
         if mode == "reader":
             self.speak_player(message, interrupt=interrupt, reader_only=True)
         elif mode in ("voice", "beep_voice"):
