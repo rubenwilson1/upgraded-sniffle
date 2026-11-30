@@ -234,7 +234,7 @@ class AccessibleForms(QObject):
 # Módulos desacoplados
 # Resolver el perfil antes de importar módulos con configuración persistente.
 import re
-from PySide6.QtCore import QLockFile
+from PySide6.QtCore import QLockFile, QMimeData, QUrl
 _INSTALL_DIR = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
 PROFILES_ROOT = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ServiciosRadioBroadcaster", "perfiles")
 PROFILE_NAME = None
@@ -6425,8 +6425,19 @@ class RadioAutomationMainWindow(QMainWindow):
         secondary = getattr(self, "_secondary_playing_rows", {})
         playing = self._playing_row if principal else secondary.get(number, -1)
         if mode == "paste":
-            paths = getattr(self, "_track_clipboard", [])
+            mime = QApplication.clipboard().mimeData()
+            if mime is not None and mime.hasFormat("application/x-srb-tracks"):
+                try:
+                    paths = json.loads(bytes(mime.data("application/x-srb-tracks")).decode("utf-8"))
+                except (ValueError, TypeError):
+                    paths = []
+            elif mime is not None and mime.hasUrls():
+                paths = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
+                paths = [path for path in paths if os.path.isfile(path) and os.path.splitext(path)[1].lower() in VALID_AUDIO_EXTENSIONS | {".m3u", ".m3u8"}]
+            else:
+                paths = []
             if not paths:
+                accessibility.speak_player("No hay pistas válidas en el portapapeles", interrupt=True)
                 return
             row = widget.currentRow() + 1 if widget.currentRow() >= 0 else target.count()
             for offset, path in enumerate(paths):
@@ -6451,6 +6462,10 @@ class RadioAutomationMainWindow(QMainWindow):
             if not rows:
                 return
             self._track_clipboard = [widget.item(i).data(Qt.UserRole) for i in rows]
+            mime = QMimeData()
+            mime.setData("application/x-srb-tracks", json.dumps(self._track_clipboard).encode("utf-8"))
+            mime.setUrls([QUrl.fromLocalFile(path) for path in self._track_clipboard if isinstance(path, str) and os.path.isfile(path)])
+            QApplication.clipboard().setMimeData(mime)
             count = len(rows)
             if mode == "cut":
                 for row in reversed(rows):
