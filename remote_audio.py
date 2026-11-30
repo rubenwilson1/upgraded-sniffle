@@ -23,6 +23,8 @@ class ReceiverConfig:
     silence_enabled: bool = False
     silence_db: float = -55.0
     silence_seconds: float = 2.0
+    fade_in: float = 0.0
+    fade_out: float = 0.0
 
 class RemoteAudioRouter:
     """Mix explicitly selected sources only; never enable automatic return."""
@@ -110,7 +112,7 @@ class RemoteAudioRouter:
                 "send_sources": sorted(self.send_sources),
                 "receivers": [
                     {"name": x.name, "address": x.address, "token": x.token, "fingerprint": x.fingerprint, "mode": x.mode,
-                     "bridge_host": x.bridge_host, "bridge_port": x.bridge_port, "bridge_token": x.bridge_token, "bridge_fingerprint": x.bridge_fingerprint, "bridge_room": x.bridge_room, "silence_enabled": x.silence_enabled, "silence_db": x.silence_db, "silence_seconds": x.silence_seconds, "volume": x.volume, "destinations": sorted(x.destinations)}
+                     "bridge_host": x.bridge_host, "bridge_port": x.bridge_port, "bridge_token": x.bridge_token, "bridge_fingerprint": x.bridge_fingerprint, "bridge_room": x.bridge_room, "fade_in": x.fade_in, "fade_out": x.fade_out, "silence_enabled": x.silence_enabled, "silence_db": x.silence_db, "silence_seconds": x.silence_seconds, "volume": x.volume, "destinations": sorted(x.destinations)}
                     for x in self.receivers
                 ],
             }
@@ -139,6 +141,11 @@ class RemoteAudioRouter:
                 silence_seconds = max(0.1, min(60.0, float(raw.get('silence_seconds', 2))))
             except (TypeError, ValueError):
                 silence_db, silence_seconds = -55.0, 2.0
+            try:
+                fade_in = max(0.0, min(30.0, float(raw.get("fade_in", 0))))
+                fade_out = max(0.0, min(30.0, float(raw.get("fade_out", 0))))
+            except (TypeError, ValueError):
+                fade_in = fade_out = 0.0
             destinations = raw.get("destinations", [])
             restored.append(ReceiverConfig(
                 name=str(raw.get("name") or f"Recepción remota {i+1}"),
@@ -148,6 +155,7 @@ class RemoteAudioRouter:
                 bridge_token=str(raw.get("bridge_token", "")),
                 bridge_fingerprint=str(raw.get("bridge_fingerprint", "")),
                 bridge_room=str(raw.get("bridge_room", "")),
+                fade_in=fade_in, fade_out=fade_out,
                 silence_enabled=bool(raw.get('silence_enabled', False)),
                 silence_db=silence_db, silence_seconds=silence_seconds,
                 volume=volume, destinations={x for x in destinations if isinstance(x, str)}
