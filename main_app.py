@@ -8584,13 +8584,25 @@ class RadioAutomationMainWindow(QMainWindow):
             previous = router.export_config()
             restart = []
             manual_states = {}
+            changed = set()
+            def connection_key(data):
+                mode = data.get("mode", "automatic")
+                common = (mode, data.get("username", ""), data.get("token", ""), data.get("fingerprint", ""), int(data.get("bitrate", 128000)))
+                direct = (str(data.get("address", "")).strip(),) if mode != "bridge" else ()
+                bridge = tuple(str(data.get(k, "8766" if k == "bridge_port" else "")) for k in ("bridge_host", "bridge_port", "bridge_username", "bridge_password", "bridge_token", "bridge_fingerprint", "bridge_room")) if mode != "direct" else ()
+                return common + direct + bridge
             for index, (old, new) in enumerate(zip(previous["receivers"], dialog.drafts["receivers"])):
-                if router.receivers[index].enabled and any(old.get(k) != new.get(k) for k in ("address", "token", "username", "mode", "bitrate", "fingerprint", "bridge_host", "bridge_port", "bridge_username", "bridge_password", "bridge_token", "bridge_fingerprint", "bridge_room")):
+                if old == new:
+                    continue
+                changed.add(index)
+                if router.receivers[index].enabled and connection_key(old) != connection_key(new):
                     manual_states[index] = router.receivers[index].manual_active
                     engine.remote_controller.stop_receiver(index)
                     restart.append(index)
             with router._lock:
                 for index, new in enumerate(dialog.drafts["receivers"]):
+                    if index not in changed:
+                        continue
                     receiver = router.receivers[index]
                     receiver.name = new["name"]
                     receiver.address = new["address"]
@@ -8615,7 +8627,8 @@ class RadioAutomationMainWindow(QMainWindow):
                         router._silent[index] = False
                     receiver.destinations = set(new["destinations"])
             ConfigManager.save(engine)
-            for index, receiver in enumerate(router.receivers):
+            for index in changed:
+                receiver = router.receivers[index]
                 if not receiver.enabled and receiver.username and receiver.token and (receiver.address or receiver.bridge_host):
                     self._toggle_remote_reception(index, desired=manual_states.get(index, False))
 
