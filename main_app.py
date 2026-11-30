@@ -8697,6 +8697,11 @@ class RadioAutomationMainWindow(QMainWindow):
         for label, callback, shortcut in (("Nuevo", self._playlist_new, "Ctrl+Shift+N"), ("Abrir...", self._playlist_open, "Ctrl+Shift+O"), ("Guardar", self._playlist_save, "Ctrl+S"), ("Guardar como...", self._playlist_save_as, "Ctrl+Shift+S")):
             files_menu.addAction(QAction(label, self, shortcut=QKeySequence(shortcut), shortcutContext=Qt.WindowShortcut, triggered=callback))
         menu_lista.addSeparator()
+        exit_action = QAction("Cerrar el programa (sin minimizar a la bandeja)", self, triggered=self._exit_application)
+        exit_action.setShortcut(QKeySequence("Ctrl+Alt+F4"))
+        exit_action.setShortcutContext(Qt.ApplicationShortcut)
+        exit_action.setAutoRepeat(False)
+        menu_lista.addAction(exit_action)
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("O"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_files)))
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
