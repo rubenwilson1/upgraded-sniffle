@@ -26,6 +26,19 @@ def verify_pin(tls, pin):
     if not hmac.compare_digest(actual, pin):
         raise ssl.SSLError("Huella del certificado incorrecta")
 
+class CertificateTrustRequired(ssl.SSLError):
+    def __init__(self, layer, fingerprint):
+        super().__init__("Certificado pendiente de confirmación")
+        self.layer = layer
+        self.fingerprint = fingerprint
+
+def discovery_context():
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
 def connect_bridge(host, port, token="", fingerprint="", room="", role="", stop_event=None, username=None, password=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", room):
         raise ValueError("Identificador de conexión inválido")
@@ -37,7 +50,15 @@ def connect_bridge(host, port, token="", fingerprint="", room="", role="", stop_
     raw = socket.create_connection((host, int(port)), timeout=10)
     tls = None
     try:
-        tls = context.wrap_socket(raw, server_hostname=host)
+        try:
+            tls = context.wrap_socket(raw, server_hostname=host)
+        except ssl.SSLCertVerificationError:
+            if pin:
+                raise
+            raw.close()
+            with socket.create_connection((host, int(port)), timeout=10) as probe:
+                with discovery_context().wrap_socket(probe, server_hostname=host) as peer:
+                    raise CertificateTrustRequired("puente", hashlib.sha256(peer.getpeercert(binary_form=True)).hexdigest())
         if pin:
             verify_pin(tls, pin)
         if username:
@@ -77,8 +98,13 @@ class InnerTLS:
         try:
             if not server_side:
                 context, pin = context_for_pin(fingerprint or "")
+                discover = not pin and not server_hostname
+                if discover:
+                    context = discovery_context()
             self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=server_side, server_hostname=None if server_side else server_hostname)
             self._run(self.tls.do_handshake)
+            if not server_side and discover:
+                raise CertificateTrustRequired("origen", hashlib.sha256(self.tls.getpeercert(binary_form=True)).hexdigest())
             if pin:
                 verify_pin(self.tls, pin)
         except BaseException:
