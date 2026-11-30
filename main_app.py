@@ -1188,6 +1188,16 @@ class BroadcastMasterBus:
                 if sid.startswith("remote:"):
                     dry.pop(sid)
             remote_outputs = {}
+            # Count missing PCM as silence as well as quiet received blocks.
+            for index in range(10):
+                sid = f"remote:{index+1}"
+                if not self.remote_audio.receivers[index].enabled:
+                    continue
+                block = remote_blocks.get(sid)
+                if block is None:
+                    block = np.zeros((self.block_size, 2), dtype=np.float32)
+                if self.remote_audio.detect_silence(index, block, self.sample_rate):
+                    remote_blocks.pop(sid, None)
             for sid, block in remote_blocks.items():
                 for destination, routed in self.remote_audio.route_received(int(sid.split(":")[1])-1, block).items():
                     if destination in remote_outputs:
