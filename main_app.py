@@ -8288,12 +8288,45 @@ class RadioAutomationMainWindow(QMainWindow):
                 self.relay.ready.set()
                 return
             self._silence_timer.stop()
-            self.audio_engine.stop_principal()
-            self.audio_engine.player_sintonias.stop()
-            self._set_deck_status(1, getattr(self, "_relay_metadata_event", {}).get("name", "Retransmisión"), "En emisión")
-            accessibility.speak_player("Retransmisión recuperada", interrupt=True)
-            self.relay.ready.set()
+            e = self.audio_engine
+            generation = getattr(self, "_relay_transition_generation", 0) + 1
+            self._relay_transition_generation = generation
+            decks = []
+            for deck in [*e.principal_decks, e.player_sintonias, e.player_intro]:
+                if deck.is_playing:
+                    fades = e.fades_for(deck.current_track or "")
+                    seconds = min(3.5, max(0.0, float(fades.get("out", 0)))) if fades.get("enabled") else 0
+                    decks.append((deck, deck._play_token, deck.volume_pct, seconds))
+            start = time.monotonic()
+            def finish_connection():
+                valid = generation == self._relay_transition_generation and self.relay_live and not self.relay.stop_event.is_set()
+                elapsed = time.monotonic() - start
+                waiting = False
+                for deck, token, volume, seconds in decks:
+                    if deck._play_token != token:
+                        continue
+                    if not valid:
+                        deck.volume_pct = volume
+                        continue
+                    fraction = min(1.0, elapsed / seconds) if seconds else 1.0
+                    deck.volume_pct = volume * (1.0 - fraction)
+                    waiting |= fraction < 1 and deck.is_playing
+                if not valid:
+                    return
+                if waiting:
+                    QTimer.singleShot(20, finish_connection)
+                    return
+                e.stop_principal()
+                e.player_sintonias.stop()
+                e.player_intro.stop()
+                for deck, token, volume, seconds in decks:
+                    deck.volume_pct = volume
+                self._set_deck_status(1, getattr(self, "_relay_metadata_event", {}).get("name", "Retransmisión"), "En emisión")
+                accessibility.speak_player("Retransmisión recuperada", interrupt=True)
+                self.relay.ready.set()
+            finish_connection()
         elif state in ("backup", "silence", "stopped"):
+            self._relay_transition_generation = getattr(self, "_relay_transition_generation", 0) + 1
             if state == "stopped":
                 self._clear_event_tones(-1)
                 self._relay_metadata_event = {}
