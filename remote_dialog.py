@@ -25,13 +25,27 @@ class RemoteReceptionDialog(QDialog):
         self.mode = QComboBox()
         for label, value in (("Automática", "automatic"), ("Directa", "direct"), ("Puente", "bridge")):
             self.mode.addItem(label, value)
+        self.bridge_fields = {}
+        self.form = form
         self.volume = QDoubleSpinBox()
         self.volume.setRange(0, 100)
         self.volume.setSuffix(" %")
-        for label, widget in (("Nombre", self.name), ("Dirección del servidor", self.address),
-                              ("Token de acceso", self.token), ("Huella SHA-256 del servidor", self.fingerprint), ("Modo de conexión", self.mode), ("Volumen", self.volume)):
+        for label, widget in (("Nombre", self.name), ("Modo de conexión", self.mode), ("Dirección del servidor", self.address),
+                              ("Token de acceso", self.token), ("Huella SHA-256 del servidor", self.fingerprint), ("Volumen", self.volume)):
             widget.setAccessibleName(label)
             form.addRow(label, widget)
+        for key, label in (("bridge_host", "IP o nombre DNS del puente"),
+                           ("bridge_port", "Puerto del puente"),
+                           ("bridge_token", "Token de acceso al puente"),
+                           ("bridge_fingerprint", "Huella SHA-256 del puente"),
+                           ("bridge_room", "Identificador de conexión")):
+            field = QLineEdit()
+            field.setAccessibleName(label)
+            if key == "bridge_token":
+                field.setEchoMode(QLineEdit.EchoMode.Password)
+            self.bridge_fields[key] = field
+            form.addRow(label, field)
+        self.mode.currentIndexChanged.connect(self.update_mode)
         layout.addWidget(QLabel("Destinos de audio"))
         self.checks = {}
         for key, label in destinations:
@@ -48,8 +62,15 @@ class RemoteReceptionDialog(QDialog):
         self.slot.currentIndexChanged.connect(self.change_slot)
         self.load_slot()
 
+    def update_mode(self, *args):
+        mode = self.mode.currentData()
+        self.form.setRowVisible(self.address, mode != "bridge")
+        for field in self.bridge_fields.values():
+            self.form.setRowVisible(field, mode != "direct")
+
     def save_slot(self):
         self.drafts["receivers"][self.index] = {
+            **{key: field.text().strip() for key, field in self.bridge_fields.items()},
             "name": self.name.text().strip() or f"Recepción remota {self.index+1}",
             "address": self.address.text().strip(),
             "token": self.token.text(),
@@ -61,11 +82,14 @@ class RemoteReceptionDialog(QDialog):
 
     def load_slot(self):
         data = self.drafts["receivers"][self.index]
+        for key, field in self.bridge_fields.items():
+            field.setText(data.get(key, "8766" if key == "bridge_port" else ""))
         self.name.setText(data["name"])
         self.address.setText(data["address"])
         self.token.setText(data.get("token", ""))
         self.fingerprint.setText(data.get("fingerprint", ""))
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
+        self.update_mode()
         self.volume.setValue(data["volume"]*100)
         for key, check in self.checks.items():
             check.setChecked(key in data["destinations"])
