@@ -89,6 +89,11 @@ class RemoteReceptionDialog(QDialog):
                 check.setAccessibleName("Monitorización por " + label)
                 layout.addWidget(check)
                 self.monitor_checks[key] = check
+        if "recording" not in self.monitor_checks:
+            check = QCheckBox("Grabación")
+            check.setAccessibleName("Monitorización por Grabación")
+            layout.addWidget(check)
+            self.monitor_checks["recording"] = check
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Guardar")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Cancelar")
