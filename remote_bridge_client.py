@@ -26,7 +26,7 @@ def verify_pin(tls, pin):
     if not hmac.compare_digest(actual, pin):
         raise ssl.SSLError("Huella del certificado incorrecta")
 
-def connect_bridge(host, port, token, fingerprint, room, role, stop_event=None, username=None, password=None):
+def connect_bridge(host, port, token="", fingerprint="", room="", role="", stop_event=None, username=None, password=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", room):
         raise ValueError("Identificador de conexión inválido")
     if role not in ("send", "receive") or (not username and (not token or any(c.isspace() for c in token))):
