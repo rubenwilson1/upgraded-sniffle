@@ -1200,7 +1200,8 @@ class BroadcastMasterBus:
                     was_silent = self.remote_audio._silent[index]
                     silent = self.remote_audio.detect_silence(index, block, self.sample_rate)
                     notify = self.remote_audio.receivers[index].silence_enabled and was_silent != silent
-                faded = self.remote_audio.apply_fade(index, block, self.sample_rate, audible=not silent)
+                stopping = index in getattr(self, "remote_fading_out", set())
+                faded = self.remote_audio.apply_fade(index, block, self.sample_rate, audible=not silent and not stopping)
                 if sid in remote_blocks:
                     remote_blocks[sid] = faded
                 if notify:
@@ -7775,8 +7776,25 @@ class RadioAutomationMainWindow(QMainWindow):
         receiver = engine.master_bus.remote_audio.receivers[index]
         try:
             if receiver.enabled:
-                controller.stop_receiver(index)
-                message = f"{receiver.name}, desactivada"
+                bus = engine.master_bus
+                pending = getattr(bus, "remote_fading_out", None)
+                if pending is None:
+                    pending = bus.remote_fading_out = set()
+                if index in pending:
+                    return
+                if receiver.fade_out > 0:
+                    pending.add(index)
+                    original = controller.receivers.get(index)
+                    def finish():
+                        pending.discard(index)
+                        if controller.receivers.get(index) is original:
+                            controller.stop_receiver(index)
+                            accessibility.speak_player(f"{receiver.name}, desactivada", interrupt=True)
+                    QTimer.singleShot(int(receiver.fade_out * 1000), finish)
+                    message = f"{receiver.name}, fundido de salida"
+                else:
+                    controller.stop_receiver(index)
+                    message = f"{receiver.name}, desactivada"
             else:
                 bridge = None
                 if not receiver.token:
