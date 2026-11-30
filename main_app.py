@@ -971,6 +971,7 @@ class BroadcastMasterBus:
         self._output_buffer_settings = {}
         self.vst_chain = VSTChain()
         self.vst_recording = VSTChain()
+        self.vst_encoders = {}
         self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
         self._stop_event = threading.Event()
@@ -1233,6 +1234,7 @@ class BroadcastMasterBus:
             encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True) for kind in ('mic', 'line') for i in range(1, 4)}
             excluded = any(not encoder_routes.get(sid, True) for sid in wet)
             mix = mix_sources(wet, encoder_routes if excluded else None)
+            unprocessed_mix = mix.copy()
             if self.vst_enabled:
                 mix = self.vst_chain.process(mix)
             mix = np.clip(mix, -1, 1)
@@ -1280,7 +1282,14 @@ class BroadcastMasterBus:
                             base = mix if enc.processed or dry_mix is None else dry_mix
                             remote = remote_outputs.get(f"encoder:{enc.id}")
                             if remote is not None:
-                                base = np.clip(base + remote, -1, 1)
+                                if enc.processed and self.vst_enabled:
+                                    chain = self.vst_encoders.get(enc.id)
+                                    base = unprocessed_mix + remote
+                                    if chain is not None:
+                                        base = chain.process(base)
+                                    base = np.clip(base, -1, 1)
+                                else:
+                                    base = np.clip(base + remote, -1, 1)
                             enc.send_audio(base)
                     else:
                         encoder_manager.send_audio(mix, dry=dry_mix)
@@ -1295,6 +1304,8 @@ class BroadcastMasterBus:
             worker.join(timeout=2)
         self.vst_chain.close()
         self.vst_recording.close()
+        for chain in self.vst_encoders.values():
+            chain.close()
         for chain in self.vst_outputs.values():
             chain.close()
 
@@ -1690,7 +1701,22 @@ class MultiDeckAudioEngine:
                     chain.input_db = float(settings.get("input_db", 0))
                     chain.output_db = float(settings.get("output_db", 0))
                     chain.failure_callback = lambda plugin, label=label: accessibility.speak_player(f"VST {label}: {plugin} ha fallado, audio sin procesar", interrupt=True)
-                errors = self.master_bus.vst_chain.configure(entries if settings.get("enabled") else [], BASE_DIR)
+                old_chains = self.master_bus.vst_encoders
+                new_chains = {}
+                errors = []
+                if settings.get('enabled'):
+                    for enc in list(encoder_manager.encoders):
+                        if not enc.processed:
+                            continue
+                        chain = VSTChain()
+                        chain.input_db = float(settings.get('input_db', 0))
+                        chain.output_db = float(settings.get('output_db', 0))
+                        errors.extend(chain.configure(entries, BASE_DIR))
+                        new_chains[enc.id] = chain
+                self.master_bus.vst_encoders = new_chains
+                for chain in old_chains.values():
+                    chain.close()
+                errors.extend(self.master_bus.vst_chain.configure(entries if settings.get("enabled") else [], BASE_DIR))
                 errors.extend(self.master_bus.vst_recording.configure(entries if settings.get("enabled") else [], BASE_DIR))
                 for name, chain in self.master_bus.vst_outputs.items():
                     selected = settings.get("enabled") and audio_config.output_effects[name].get("vst", False) and audio_config.output_device(name) != -2
