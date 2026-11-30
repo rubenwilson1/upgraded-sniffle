@@ -64,6 +64,10 @@ class RemoteAudioController:
                             for unused in set(codecs) - active:
                                 del codecs[unused]
                             for selected in active:
+                                if selected == 1536000:
+                                    pcm = np.clip(np.nan_to_num(pending[:FRAME]), -1, 1)
+                                    server.publish(np.rint(pcm * 32767).astype('<i2').tobytes(), selected)
+                                    continue
                                 if selected not in codecs:
                                     codecs[selected] = RemoteOpusEncoder(selected)
                                 for packet in codecs[selected].encode(pending[:FRAME]):
@@ -116,11 +120,17 @@ class RemoteAudioController:
             raise IndexError("Recepción fuera de rango")
         with self.lock:
             self.stop_receiver(index)
-            decoder = RemoteOpusDecoder()
+            decoder = None if bitrate == 1536000 else RemoteOpusDecoder()
             def receive(packet):
                 if receiver.stop_event.is_set():
                     return
-                for block in decoder.decode(packet):
+                if decoder is None:
+                    if len(packet) != FRAME * 4:
+                        raise ValueError('Bloque PCM inválido')
+                    blocks = [np.frombuffer(packet, dtype='<i2').reshape(FRAME, 2).astype(np.float32) / 32768]
+                else:
+                    blocks = decoder.decode(packet)
+                for block in blocks:
                     if not receiver.stop_event.is_set():
                         self.bus.submit_remote_audio(index, block, RATE)
             def state_changed(state):
