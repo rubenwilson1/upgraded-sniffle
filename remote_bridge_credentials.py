@@ -39,5 +39,22 @@ class Credentials:
 
     def authorize(self, token):
         digest = hashlib.sha256(token).hexdigest()
-        return any(item.get("enabled") and hmac.compare_digest(digest, item["digest"])
+        return any(item.get("enabled") and item.get("digest") and hmac.compare_digest(digest, item["digest"])
                    for item in self.read().values())
+
+    def put_user(self, name, password):
+        name = name.strip()
+        if not name or len(name) > 128 or not password:
+            raise ValueError("Usuario o contraseña inválidos")
+        data = self.read()
+        salt = secrets.token_bytes(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600000)
+        data[name] = {"salt": salt.hex(), "password_digest": digest.hex(), "enabled": True}
+        self.save(data)
+
+    def authorize_user(self, name, password):
+        entry = self.read().get(name, {})
+        if not entry.get("enabled") or not entry.get("password_digest"):
+            return False
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(entry["salt"]), 600000)
+        return hmac.compare_digest(digest.hex(), entry["password_digest"])
