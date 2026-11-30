@@ -8667,10 +8667,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     listing.setCurrentItem(item)
             if listing.currentRow() < 0 and listing.count():
                 listing.setCurrentRow(0)
-        def disconnect(name):
+        def disconnect(name, maximum=None):
             server = self.audio_engine.remote_controller.server
             if server and name:
-                server.disconnect_user(name)
+                server.disconnect_user(name, maximum)
         def edit(create):
             name = None if create else selected()
             if not create and not name:
@@ -8706,8 +8706,11 @@ class RadioAutomationMainWindow(QMainWindow):
             if editor.exec() == QDialog.Accepted:
                 try:
                     store.put(user.text(), password.text(), enabled.isChecked(), maximum.currentData(), create=create)
-                    if not create and not enabled.isChecked():
-                        disconnect(name)
+                    if not create:
+                        if not enabled.isChecked() or password.text():
+                            disconnect(name)
+                        else:
+                            disconnect(name, maximum.currentData())
                     refresh()
                 except Exception as exc:
                     QMessageBox.warning(dialog, "Usuario", str(exc))
