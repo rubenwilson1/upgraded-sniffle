@@ -2372,12 +2372,9 @@ class RadioScheduler(QDialog):
         combo_action.addItems([
             "Reproducir Archivo de Audio...",
             "Reproducir podcast (RSS)",
-            "Insertar / Reproducir Locución Horaria",
-            "Iniciar Reproducción en Lista Principal",
             "Eliminar Pista Seleccionada",
             "Emitir secuencia DTMF",
             "Iniciar retransmisión",
-            "Detener retransmisión",
             "Activar recepción remota",
             "Desactivar recepción remota",
             "Activar todas las recepciones remotas",
