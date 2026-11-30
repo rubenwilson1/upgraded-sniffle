@@ -7932,6 +7932,8 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             if receiver.enabled:
                 engine.master_bus.remote_audio.set_receiver_muted(index, not receiver.muted if desired is None else not desired)
+                if receiver.muted:
+                    engine.master_bus.remote_monitor_slots.discard(index)
                 message = f"{receiver.name}, {'silenciada' if receiver.muted else 'activada'}"
             else:
                 bridge = None
@@ -7956,7 +7958,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 controller.start_receiver(index, host, port, receiver.token,
                     on_state=lambda state: self.remote_receiver_state.emit(index, state),
                     fingerprint=receiver.fingerprint, bridge=bridge, automatic=receiver.mode == "automatic", bitrate=receiver.bitrate, username=receiver.username)
-                message = f"{receiver.name}, activada, conectando"
+                message = f"{receiver.name}, {'silenciada' if receiver.muted else 'activada'}, conectando"
             accessibility.speak_player(message, interrupt=True)
         except Exception as exc:
             logging.getLogger(__name__).exception("Error al activar recepción remota")
