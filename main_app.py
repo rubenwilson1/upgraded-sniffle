@@ -7694,21 +7694,24 @@ class RadioAutomationMainWindow(QMainWindow):
                 bridge = None
                 if not receiver.token:
                     raise ValueError("Configura el token del servidor de origen")
-                if receiver.mode == "bridge":
-                    port = int(receiver.bridge_port)
-                    if not 1 <= port <= 65535 or not all((receiver.bridge_host, receiver.bridge_token, receiver.bridge_fingerprint, receiver.bridge_room, receiver.fingerprint)):
-                        raise ValueError("Completa los datos del puente y la huella del origen")
-                    bridge = dict(host=receiver.bridge_host, port=port, token=receiver.bridge_token,
-                                  fingerprint=receiver.bridge_fingerprint, room=receiver.bridge_room)
-                    host, port = "", 8765
-                else:
+                host, port = "", 8765
+                if receiver.mode != "bridge" and receiver.address.strip():
                     address = receiver.address.strip()
                     parsed = urllib.parse.urlsplit(address if "://" in address else "tls://" + address)
-                    if not parsed.hostname:
-                        raise ValueError("Configura la dirección del servidor")
                     host, port = parsed.hostname, parsed.port or 8765
+                    if not host:
+                        raise ValueError("Dirección del servidor inválida")
+                if receiver.mode == "bridge" or (receiver.mode == "automatic" and receiver.bridge_host):
+                    bridge_port = int(receiver.bridge_port)
+                    if not 1 <= bridge_port <= 65535 or not all((receiver.bridge_host, receiver.bridge_token, receiver.bridge_fingerprint, receiver.bridge_room, receiver.fingerprint)):
+                        raise ValueError("Completa los datos del puente y la huella del origen")
+                    bridge = dict(host=receiver.bridge_host, port=bridge_port, token=receiver.bridge_token,
+                                  fingerprint=receiver.bridge_fingerprint, room=receiver.bridge_room)
+                if not host and bridge is None:
+                    raise ValueError("Configura la dirección del servidor o del puente")
                 controller.start_receiver(index, host, port, receiver.token,
-                    on_state=lambda state: self.remote_receiver_state.emit(index, state), fingerprint=receiver.fingerprint, bridge=bridge)
+                    on_state=lambda state: self.remote_receiver_state.emit(index, state),
+                    fingerprint=receiver.fingerprint, bridge=bridge, automatic=receiver.mode == "automatic")
                 message = f"{receiver.name}, activada, conectando"
             accessibility.speak_player(message, interrupt=True)
         except Exception as exc:
