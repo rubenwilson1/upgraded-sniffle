@@ -1010,6 +1010,12 @@ class BroadcastMasterBus:
         if not 0 <= index < 10:
             raise IndexError("Recepción remota fuera de rango")
         if self.remote_audio.receivers[index].enabled:
+            detector = getattr(self, "remote_tone_callbacks", {}).get(index)
+            if detector is not None:
+                try:
+                    detector(audio_chunk, source_sr)
+                except Exception:
+                    logging.getLogger(__name__).exception("Error en detector remoto")
             self.submit_audio(f"remote:{index+1}", audio_chunk, source_sr)
 
     def set_remote_receiver(self, index, enabled):
@@ -3453,6 +3459,14 @@ class AudioSettingsDialog(QDialog):
             lines_tabs.addTab(group_line, f"Línea {i}")
             self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "preamp": preamp, "send_encoder": send_encoder})
 
+        remote_tone_source = QComboBox()
+        remote_tone_source.setAccessibleName("Receptor remoto para detector DTMF y MF")
+        for index in range(10):
+            remote_tone_source.addItem(f"Recepción remota {index+1}", f"remote:{index}")
+        l_lines_main.addWidget(remote_tone_source)
+        remote_tone_button = QPushButton("Configurar detector del receptor remoto")
+        remote_tone_button.clicked.connect(lambda checked=False: self.parent()._tone_detector_dialog(remote_tone_source.currentData(), self))
+        l_lines_main.addWidget(remote_tone_button)
         l_lines_main.addWidget(container_lines)
         refresh_devices = QPushButton("Actualizar dispositivos de audio")
         refresh_devices.clicked.connect(self._refresh_audio_devices)
@@ -7413,6 +7427,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
         self._tone_input = []
+        self.audio_engine.master_bus.remote_tone_callbacks = {}
         while not self._tone_messages.empty():
             try:
                 self._tone_messages.get_nowait()
@@ -7425,6 +7440,11 @@ class RadioAutomationMainWindow(QMainWindow):
             cfg = self.audio_engine.tone_detector_settings.get("lines", {}).get(str(line), {})
             if cfg.get("enabled") and cfg.get("rules"):
                 self._start_line_tone_detector(dict(cfg, device=getattr(audio_config, f"line{line}_device_id", -1)), line)
+
+        for index in range(10):
+            cfg = self.audio_engine.tone_detector_settings.get("lines", {}).get(f"remote:{index}", {})
+            if cfg.get("enabled") and cfg.get("rules"):
+                self._start_line_tone_detector(cfg, f"remote:{index}")
 
     def _start_line_tone_detector(self, cfg, line):
         if not cfg["enabled"] or not cfg["rules"]:
@@ -7490,6 +7510,22 @@ class RadioAutomationMainWindow(QMainWindow):
                                     pass
                                 st[3]=""
                                 break
+        if isinstance(line, str) and line.startswith("remote:"):
+            index = int(line.split(":")[1])
+            pending = np.empty(0, dtype=np.float32)
+            def feed(pcm, source_sr):
+                nonlocal pending
+                x = np.asarray(pcm, dtype=np.float32)
+                if x.ndim > 1:
+                    x = x.mean(axis=1)
+                if source_sr != sr and len(x):
+                    x = np.interp(np.arange(0, len(x), source_sr / sr), np.arange(len(x)), x).astype(np.float32)
+                pending = np.concatenate((pending, x))
+                while len(pending) >= n:
+                    block, pending = pending[:n], pending[n:]
+                    callback(block[:, None], n, None, None)
+            self.audio_engine.master_bus.remote_tone_callbacks[index] = feed
+            return
         try:
             stream=sd.InputStream(device=None if cfg["device"]<0 else cfg["device"],samplerate=sr,blocksize=n,channels=1,dtype="float32",callback=callback,extra_settings=_shared_audio_settings(None if cfg["device"]<0 else cfg["device"], "input"))
             self._tone_input.append(stream)
@@ -7508,6 +7544,13 @@ class RadioAutomationMainWindow(QMainWindow):
             action=rule["action"]
             if action=="Ejecutar primer evento pendiente":
                 self._run_first_pending(require_focus=False)
+            elif action in ("Activar recepción remota", "Silenciar recepción remota"):
+                index = int(rule["line"]) - 1
+                receiver = self.audio_engine.master_bus.remote_audio.receivers[index]
+                if receiver.enabled:
+                    self.audio_engine.master_bus.remote_audio.set_receiver_muted(index, action.startswith("Silenciar"))
+                elif action.startswith("Activar"):
+                    self._toggle_remote_reception(index)
             elif action!="Sin acción":
                 line=rule["line"]
                 active=self.audio_engine.line_streams[line].is_active
@@ -7516,7 +7559,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _tone_detector_dialog(self, line, settings_dialog):
         dlg=QDialog(settings_dialog)
-        dlg.setWindowTitle(f"Detector DTMF y MF de línea {line}")
+        source_name = f"Recepción remota {int(line.split(':')[1])+1}" if isinstance(line, str) else f"Línea {line}"
+        dlg.setWindowTitle(f"Detector DTMF y MF: {source_name}")
         form=QFormLayout(dlg)
         cfg=dict(enabled=False, gain=100, threshold=-35, duration=80, gap=2000, rules=[])
         cfg.update(settings_dialog.line_tone_settings.get(str(line), {}))
@@ -7559,11 +7603,16 @@ class RadioAutomationMainWindow(QMainWindow):
             code.setPlaceholderText("MF: 10;25;50 (Hz)")
             action=QComboBox()
             action.addItems(["Ejecutar primer evento pendiente","Abrir línea","Cerrar línea","Alternar línea","Sin acción"])
+            action.addItems(["Activar recepción remota", "Silenciar recepción remota"])
             action.setCurrentText(old.get("action","Ejecutar primer evento pendiente"))
             line=QSpinBox()
-            line.setRange(1,3)
+            def update_target():
+                line.setMaximum(10 if "recepción remota" in action.currentText() else 3)
+            line.setMinimum(1)
+            update_target()
             line.setValue(old.get("line",1))
-            for label,field in (("Sistema:",kind),("Secuencia:",code),("Acción:",action),("Línea de entrada:",line)):
+            action.currentTextChanged.connect(lambda _: update_target())
+            for label,field in (("Sistema:",kind),("Secuencia:",code),("Acción:",action),("Número de línea o receptor:",line)):
                 field.setAccessibleName(label)
                 f.addRow(label,field)
             buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
