@@ -47,7 +47,7 @@ class RadioBridgeService(win32serviceutil.ServiceFramework):
         context.load_cert_chain(str(ROOT / "remote-cert.pem"), str(ROOT / "remote-key.pem"))
         token = (ROOT / "remote-token.txt").read_text(encoding="ascii").strip()
         credentials = Credentials(ROOT)
-        bridge = Bridge(token, authorize=lambda candidate: hmac.compare_digest(candidate, token.encode()) or credentials.authorize(candidate))
+        bridge = Bridge(token, authorize=lambda candidate: hmac.compare_digest(candidate, token.encode()) or credentials.authorize(candidate), authorize_user=credentials.authorize_user)
         clients = set()
         async def handle(reader, writer):
             task = asyncio.current_task()
