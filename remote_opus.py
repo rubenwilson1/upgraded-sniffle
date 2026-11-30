@@ -19,7 +19,7 @@ class RemoteOpusEncoder:
         self.codec.format = "flt"
         self.codec.bit_rate = max(32000, min(256000, int(bitrate)))
         self.codec.time_base = Fraction(1, RATE)
-        self.codec.options = {"application": "audio", "frame_duration": "20"}
+        self.codec.options = {"application": "audio", "frame_duration": "20", "compression_level": "10", "vbr": "on"}
         self.codec.open()
         self.pts = 0
 
@@ -27,7 +27,13 @@ class RemoteOpusEncoder:
         block = np.asarray(pcm, dtype=np.float32)
         if block.shape != (FRAME, self.channels):
             raise ValueError("Se requiere un bloque Opus de 20 ms a 48 kHz")
-        block = np.ascontiguousarray(np.clip(np.nan_to_num(block), -1, 1))
+        # Reserve headroom for codec reconstruction peaks; avoid hard clipping.
+        block = np.nan_to_num(block, nan=0.0, posinf=0.0, neginf=0.0)
+        block = block * np.float32(0.794328)
+        peak = np.max(np.abs(block))
+        if peak > 0.95:
+            block = block * np.float32(0.95 / peak)
+        block = np.ascontiguousarray(block, dtype=np.float32)
         frame = self.av.AudioFrame.from_ndarray(
             block.reshape(1, -1), format="flt", layout=self.layout)
         frame.sample_rate = RATE
