@@ -47,6 +47,10 @@ class Credentials:
         self.save(data)
 
     def authorize(self, token):
+        if isinstance(token, str):
+            token = token.encode("utf-8")
+        if not isinstance(token, bytes) or not token:
+            return False
         digest = hashlib.sha256(token).hexdigest()
         return any(item.get("enabled") and item.get("digest") and hmac.compare_digest(digest, item["digest"])
                    for item in self.read().values())
