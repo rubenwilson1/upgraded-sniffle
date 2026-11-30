@@ -6001,6 +6001,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             self._next_track_deck(1, auto_advance=True)
         elif deck_num == 2:
+            if self.audio_engine.player_sintonias.is_playing:
+                return
+            if self.audio_engine.player_principal.is_playing or self._silence_timer.isActive() or self._hidden_event_active() or self.relay_live:
+                getattr(self, "_secondary_playing_rows", {}).pop(2, None)
+                getattr(self, "_secondary_replaced_playing", set()).discard(2)
+                self._set_deck_status(2, "Detenido")
+                return
             if self._advance_secondary_playlist(2):
                 return
             self._set_deck_status(2, "Detenido")
@@ -6066,6 +6073,9 @@ class RadioAutomationMainWindow(QMainWindow):
         selected = self.list_tracks.currentItem()
         raw_entry = self.list_tracks.get_item_path(selected) if selected else ""
 
+        # Cancel secondary continuation even if its completion signal is already queued.
+        getattr(self, "_secondary_playing_rows", {}).pop(2, None)
+        getattr(self, "_secondary_replaced_playing", set()).discard(2)
         if self.audio_engine.player_sintonias.is_playing:
             self.audio_engine.player_sintonias.stop()
             self._set_deck_status(2, "Detenido")
@@ -6493,6 +6503,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _stop_sintonias(self):
         getattr(self,"_secondary_playing_rows",{}).pop(2,None)
+        getattr(self, "_secondary_replaced_playing", set()).discard(2)
         self.audio_engine.player_sintonias.stop()
         self._set_deck_status(2, "Detenido")
         accessibility.speak_player("Detenido - Reproductor Sintonías", interrupt=True)
