@@ -82,7 +82,7 @@ class RemoteReceptionDialog(QDialog):
         layout.addWidget(QLabel("Salidas de monitorización independiente"))
         self.monitor_checks = {}
         for key, label in destinations:
-            if key in ("principal", "master2", "monitor", "monitor2"):
+            if key in ("principal", "master2", "monitor", "monitor2") or key.startswith("encoder:"):
                 check = QCheckBox(label)
                 check.setAccessibleName("Monitorización por " + label)
                 layout.addWidget(check)
