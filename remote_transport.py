@@ -108,7 +108,8 @@ class DirectAudioServer:
                     sock.close()
 
 class DirectAudioReceiver:
-    def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None, fingerprint=None):
+    def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None, fingerprint=None, single_attempt=False):
+        self.single_attempt = single_attempt
         self.host, self.port = host, int(port)
         self.token, self.on_packet = token.encode(), on_packet
         self.on_state = on_state or (lambda state: None)
@@ -148,7 +149,7 @@ class DirectAudioReceiver:
                 if not self.stop_event.is_set():
                     LOG.exception("Error de recepción remota; reintentando")
                     self.on_state("desconectada, reintentando")
-            if self.stop_event.wait(delay):
+            if self.single_attempt or self.stop_event.wait(delay):
                 break
             delay = min(delay * 2, 30)
 
@@ -257,3 +258,20 @@ class BridgeAudioSender:
         self.stop_event.set()
         if self.sock is not None:
             self.sock.close()
+
+
+class AutomaticAudioReceiver:
+    def __init__(self, direct, bridge):
+        self.direct, self.bridge = direct, bridge
+        self.stop_event = threading.Event()
+
+    def run(self):
+        if not self.stop_event.is_set():
+            self.direct.run()
+        if not self.stop_event.is_set():
+            self.bridge.run()
+
+    def stop(self):
+        self.stop_event.set()
+        self.direct.stop()
+        self.bridge.stop()
