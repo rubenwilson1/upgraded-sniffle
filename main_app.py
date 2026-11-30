@@ -1394,12 +1394,15 @@ class BroadcastMasterBus:
                     if any(not enc.processed for enc in connected):
                         dry_mix = mix_sources(dry, encoder_routes)
                         np.clip(dry_mix, -1, 1, out=dry_mix)
-                    if self.vst_encoders or remote_outputs:
+                    if self.vst_encoders or remote_outputs or monitor_remote_outputs:
                         for enc in connected:
                             base = mix_sources(wet if enc.processed else dry, encoder_routes, destination=f"encoder:{enc.id}")
                             event_deck = getattr(self, "scheduled_event_deck", None)
                             event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
                             remote = None if event_active else remote_outputs.get(f"encoder:{enc.id}")
+                            manual_remote = monitor_remote_outputs.get(f"encoder:{enc.id}")
+                            if manual_remote is not None:
+                                remote = manual_remote if remote is None else remote + manual_remote
                             chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
                             if chain is not None:
                                 if remote is not None:
