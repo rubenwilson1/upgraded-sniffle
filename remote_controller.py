@@ -6,7 +6,7 @@ import numpy as np
 from scipy.signal import resample_poly
 from math import gcd
 from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
-from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender
+from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
 LOG = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ class RemoteAudioController:
             self.server = None
             self.server_threads = []
 
-    def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None, bridge=None):
+    def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None, bridge=None, automatic=False):
         if not 0 <= index < 10:
             raise IndexError("Recepción fuera de rango")
         with self.lock:
@@ -120,7 +120,11 @@ class RemoteAudioController:
             def state_changed(state):
                 if on_state and not receiver.stop_event.is_set():
                     on_state(state)
-            if bridge is not None:
+            if bridge is not None and automatic and host:
+                direct = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, single_attempt=True)
+                fallback = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed)
+                receiver = AutomaticAudioReceiver(direct, fallback)
+            elif bridge is not None:
                 receiver = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed)
             else:
                 receiver = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint)
