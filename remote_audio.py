@@ -21,7 +21,9 @@ class ReceiverConfig:
     bitrate: int = 128000
     monitor_destinations: set = field(default_factory=set)
     enabled: bool = False
-    muted: bool = False
+    muted: bool = True
+    manual_active: bool = False
+    automatic_active: bool = False
     volume: float = 1.0
     destinations: set = field(default_factory=set)
     silence_enabled: bool = False
@@ -55,7 +57,15 @@ class RemoteAudioRouter:
         if not 0 <= index < RECEIVER_COUNT:
             raise IndexError("Recepción remota fuera de rango")
         with self._lock:
-            self.receivers[index].muted = bool(muted)
+            receiver = self.receivers[index]
+            receiver.manual_active = not bool(muted)
+            receiver.muted = not (receiver.manual_active or receiver.automatic_active)
+
+    def set_receiver_automatic(self, index, active):
+        with self._lock:
+            receiver = self.receivers[index]
+            receiver.automatic_active = bool(active)
+            receiver.muted = not (receiver.manual_active or receiver.automatic_active)
 
     def toggle_receiver(self, index):
         if not 0 <= index < RECEIVER_COUNT:
@@ -101,7 +111,7 @@ class RemoteAudioRouter:
                 self._fade_gain[index] = float(gains[-1])
             return block * gains[:, None]
 
-    def route_received(self, index, pcm):
+    def route_received(self, index, pcm, automatic_destinations=()):
         """Return destination blocks; caller supplies aligned float PCM."""
         if not 0 <= index < RECEIVER_COUNT:
             raise IndexError("Recepción remota fuera de rango")
@@ -109,7 +119,9 @@ class RemoteAudioRouter:
             receiver = self.receivers[index]
             if not receiver.enabled or receiver.muted:
                 return {}
-            destinations = tuple(receiver.destinations)
+            destinations = set(receiver.destinations) if receiver.manual_active else set()
+            if receiver.automatic_active:
+                destinations.update(automatic_destinations)
             volume = max(0.0, min(1.0, float(receiver.volume)))
         block = np.asarray(pcm, dtype=np.float32) * volume
         return {destination: block.copy() for destination in destinations}
