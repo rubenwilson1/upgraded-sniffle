@@ -25,13 +25,17 @@ class RemoteReceptionDialog(QDialog):
         self.mode = QComboBox()
         for label, value in (("Automática", "automatic"), ("Directa", "direct"), ("Puente", "bridge")):
             self.mode.addItem(label, value)
+        self.bitrate = QComboBox()
+        self.bitrate.setAccessibleName("Bitrate Opus solicitado")
+        for rate in (32,48,64,80,96,112,128,160,192,224,256):
+            self.bitrate.addItem(f"{rate} kbps", rate*1000)
         self.bridge_fields = {}
         self.form = form
         self.volume = QDoubleSpinBox()
         self.volume.setRange(0, 100)
         self.volume.setSuffix(" %")
         for label, widget in (("Nombre", self.name), ("Modo de conexión", self.mode), ("Dirección del servidor", self.address),
-                              ("Token de acceso", self.token), ("Huella SHA-256 del servidor", self.fingerprint), ("Volumen", self.volume)):
+                              ("Token de acceso", self.token), ("Huella SHA-256 del servidor", self.fingerprint), ("Bitrate Opus solicitado", self.bitrate), ("Volumen", self.volume)):
             widget.setAccessibleName(label)
             form.addRow(label, widget)
         for key, label in (("bridge_host", "IP o nombre DNS del puente"),
@@ -101,6 +105,7 @@ class RemoteReceptionDialog(QDialog):
             "token": self.token.text(),
             "fingerprint": self.fingerprint.text().strip(),
             "mode": self.mode.currentData(),
+            "bitrate": self.bitrate.currentData(),
             **{key: field.value() for key, field in self.fade_fields.items()},
             "volume": self.volume.value()/100,
             "silence_enabled": self.silence_enabled.isChecked(),
@@ -118,6 +123,7 @@ class RemoteReceptionDialog(QDialog):
         self.token.setText(data.get("token", ""))
         self.fingerprint.setText(data.get("fingerprint", ""))
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
+        self.bitrate.setCurrentIndex(max(0, self.bitrate.findData(data.get("bitrate", 128000))))
         self.update_mode()
         self.volume.setValue(data["volume"]*100)
         for key, field in self.fade_fields.items():
