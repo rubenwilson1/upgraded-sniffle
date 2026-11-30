@@ -20,6 +20,7 @@ class ReceiverConfig:
     mode: str = "automatic"
     bitrate: int = 128000
     enabled: bool = False
+    muted: bool = False
     volume: float = 1.0
     destinations: set = field(default_factory=set)
     silence_enabled: bool = False
@@ -48,6 +49,12 @@ class RemoteAudioRouter:
             self._silence_frames[index] = 0
             self._silent[index] = False
             self._fade_gain[index] = 0.0
+
+    def set_receiver_muted(self, index, muted):
+        if not 0 <= index < RECEIVER_COUNT:
+            raise IndexError("Recepción remota fuera de rango")
+        with self._lock:
+            self.receivers[index].muted = bool(muted)
 
     def toggle_receiver(self, index):
         if not 0 <= index < RECEIVER_COUNT:
@@ -80,7 +87,7 @@ class RemoteAudioRouter:
         block = np.asarray(pcm, dtype=np.float32)
         with self._lock:
             receiver = self.receivers[index]
-            target = 1.0 if audible and receiver.enabled else 0.0
+            target = 1.0 if audible and receiver.enabled and not receiver.muted else 0.0
             start = self._fade_gain[index]
             duration = receiver.fade_in if target > start else receiver.fade_out
             if duration <= 0 or start == target:
@@ -99,7 +106,7 @@ class RemoteAudioRouter:
             raise IndexError("Recepción remota fuera de rango")
         with self._lock:
             receiver = self.receivers[index]
-            if not receiver.enabled:
+            if not receiver.enabled or receiver.muted:
                 return {}
             destinations = tuple(receiver.destinations)
             volume = max(0.0, min(1.0, float(receiver.volume)))
@@ -116,7 +123,7 @@ class RemoteAudioRouter:
                 return result
             selected = set(self.send_sources)
             for i, receiver in enumerate(self.receivers, 1):
-                if not receiver.enabled:
+                if not receiver.enabled or receiver.muted:
                     selected.discard(f"remote:{i}")
         for key in selected:
             if key not in sources:
