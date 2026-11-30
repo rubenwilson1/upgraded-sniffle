@@ -2674,8 +2674,9 @@ class RadioScheduler(QDialog):
         relay_outer.addWidget(relay_done)
         relay_button.clicked.connect(relay_dialog.exec)
         silence_dialog, silence_form, silence_button = option_screen(relay_dialog, relay_form, "Detector de silencios")
-        connect_dialog, connect_form, connect_button = option_screen(relay_dialog, relay_form, "Tonos de conexión")
-        disconnect_dialog, disconnect_form, disconnect_button = option_screen(relay_dialog, relay_form, "Tonos de desconexión")
+        tones_dialog, tones_form, tones_button = option_screen(settings_dialog, d_layout, "Configurar detector de tonos")
+        connect_dialog, connect_form, connect_button = option_screen(tones_dialog, tones_form, "Tonos de conexión")
+        disconnect_dialog, disconnect_form, disconnect_button = option_screen(tones_dialog, tones_form, "Tonos de desconexión")
         silence_enabled = QCheckBox("Activar detector de silencio en retransmisión")
         silence_enabled.setChecked(old.get("silence_enabled", False))
         silence_form.addRow(silence_enabled)
@@ -2760,7 +2761,7 @@ class RadioScheduler(QDialog):
         combo_action.currentTextChanged.connect(refresh_rot_position)
         txt_file.textChanged.connect(refresh_rot_position)
         refresh_rot_position()
-        dtmf_enabled = QCheckBox("Activar detector de tonos DTMF o MF de desconexión durante la retransmisión")
+        dtmf_enabled = QCheckBox("Activar detector de tonos DTMF o MF de desconexión")
         dtmf_code = QLineEdit("*")
         dtmf_code.setAccessibleName("Secuencia DTMF de desconexión")
         dtmf_code.setMaxLength(16)
@@ -2823,20 +2824,22 @@ class RadioScheduler(QDialog):
         def refresh_action(*args):
             action = combo_action.currentText()
             relay_action = action == "Iniciar retransmisión"
+            tones_action = relay_action or action == "Activar recepción remota"
+            tones_button.setVisible(tones_action)
             relay_button.setVisible(relay_action)
             if relay_action:
                 relay_url.setText(txt_file.text())
             txt_file.setVisible(not relay_action)
             btn_browse.setVisible(not relay_action)
             mf = tone_type.currentText() == "MF"
-            tone_type.setEnabled(relay_action)
-            connection_type.setEnabled(relay_action)
+            tone_type.setEnabled(tones_action)
+            connection_type.setEnabled(tones_action)
             connection_mf = connection_type.currentText() == "MF"
             for key, spin in mf_fields:
-                spin.setEnabled(relay_action and (connection_enabled.isChecked() and connection_mf if key.startswith("mf_c") else dtmf_enabled.isChecked() and mf))
-            connection_enabled.setEnabled(relay_action)
-            connection_code.setEnabled(relay_action and connection_enabled.isChecked() and not connection_mf)
-            connection_wait.setEnabled(relay_action and connection_enabled.isChecked())
+                spin.setEnabled(tones_action and (connection_enabled.isChecked() and connection_mf if key.startswith("mf_c") else dtmf_enabled.isChecked() and mf))
+            connection_enabled.setEnabled(tones_action)
+            connection_code.setEnabled(tones_action and connection_enabled.isChecked() and not connection_mf)
+            connection_wait.setEnabled(tones_action and connection_enabled.isChecked())
             silence_enabled.setVisible(relay_action)
             silence_enabled.setEnabled(relay_action)
             for field in silence_fields.values():
@@ -2845,13 +2848,13 @@ class RadioScheduler(QDialog):
                 if label is not None:
                     label.setVisible(relay_action)
                 field.setEnabled(relay_action and silence_enabled.isChecked())
-            dtmf_enabled.setEnabled(relay_action)
-            tone_action.setEnabled(relay_action and dtmf_enabled.isChecked())
-            open_line.setEnabled(relay_action and connection_enabled.isChecked())
+            dtmf_enabled.setEnabled(tones_action)
+            tone_action.setEnabled(tones_action and dtmf_enabled.isChecked())
+            open_line.setEnabled(tones_action and connection_enabled.isChecked())
             connection_line.setEnabled(open_line.isEnabled() and open_line.isChecked())
-            close_line.setEnabled(relay_action and dtmf_enabled.isChecked())
+            close_line.setEnabled(tones_action and dtmf_enabled.isChecked())
             tone_line.setEnabled(close_line.isEnabled() and close_line.isChecked())
-            dtmf_code.setEnabled(relay_action and dtmf_enabled.isChecked() and not mf)
+            dtmf_code.setEnabled(tones_action and dtmf_enabled.isChecked() and not mf)
             labels = {"Reproducir podcast (RSS)": "URL del feed RSS", "Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
             action_form.setRowVisible(remote_slot, action in ("Activar recepción remota", "Desactivar recepción remota"))
@@ -2887,8 +2890,8 @@ class RadioScheduler(QDialog):
                 valid = 0 < len(p) <= 128 and all(c in "0123456789ABCD*#" for c in p.upper())
             elif action == "Reproducir podcast (RSS)":
                 valid = p.lower().startswith(("http://", "https://")) and bool(urllib.parse.urlsplit(p).netloc)
-            elif action == "Iniciar retransmisión":
-                valid = p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0
+            elif action in ("Iniciar retransmisión", "Activar recepción remota"):
+                valid = action == "Activar recepción remota" or (p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0)
                 values = [spin.value() for _,spin in mf_fields]
                 if connection_enabled.isChecked() and connection_type.currentText() == "MF":
                     valid = valid and 5 <= values[0] <= 100
@@ -2954,6 +2957,7 @@ class RadioScheduler(QDialog):
                 event["relay_latency_ms"] = latency.currentData()
                 event["silence_enabled"] = silence_enabled.isChecked()
                 event.update({key: field.value() for key, field in silence_fields.items()})
+            if act in ("Iniciar retransmisión", "Activar recepción remota"):
                 event["tone_action"] = tone_action.currentText()
                 event["tone_line"] = tone_line.currentData()
                 event["connection_open_line"] = open_line.isChecked()
