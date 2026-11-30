@@ -1124,6 +1124,8 @@ class IntegratedServerDialog(QDialog):
             )
         if 0 <= curr < self.list_mounts.count():
             self.list_mounts.setCurrentRow(curr)
+        elif self._rows:
+            self.list_mounts.setCurrentRow(0)
 
     def _on_start_all(self):
         self.mgr.auto_start_from_encoders(self.enc_manager)
@@ -1139,3 +1141,7 @@ class IntegratedServerDialog(QDialog):
         row = self.list_mounts.currentRow()
         if 0 <= row < len(getattr(self, "_rows", [])):
             url = self._rows[row]["url"]
+            QApplication.clipboard().setText(url)
+            accessibility.speak_player("URL copiada al portapapeles", interrupt=True)
+        else:
+            accessibility.speak_player("Seleccione un punto de montaje activo", interrupt=True)
