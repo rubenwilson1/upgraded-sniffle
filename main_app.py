@@ -1393,7 +1393,7 @@ class BroadcastMasterBus:
                         continue
                     if remote_here and sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay") and sid != event_source:
                         continue
-                    if sid == event_source or routes is None or routes.get(sid, True):
+                    if routes is None or routes.get(sid, True):
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
                         if sid == "relay":
                             gain *= self.manual_duck_gain
@@ -1406,8 +1406,7 @@ class BroadcastMasterBus:
                             mix += gain_scratch
                 return mix
             encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True) for kind in ('mic', 'line') for i in range(1, 4)}
-            excluded = any(not encoder_routes.get(sid, True) for sid in wet)
-            mix = mix_sources(wet, encoder_routes if excluded else None)
+            mix = mix_sources(wet, encoder_routes)
             unprocessed_mix = mix.copy()
             if self.vst_enabled:
                 mix = self.vst_chain.process(mix)
@@ -1582,7 +1581,7 @@ class RealtimeHardwarePassThrough:
                 if self.engine and self.engine.master_bus:
                     self.engine.master_bus.submit_audio(self.source_id, audio, self._in_sr, dry=flat, variants=variants)
 
-                if self.out_dev_id != -2:
+                if self.out_dev_id != -2 and not (self.engine and self.engine.master_bus):
                     monitor_audio = resample_stereo(audio, self._in_sr, self._out_sr) if self._in_sr != self._out_sr else audio
                     with self._buf_lock:
                         self._out_queue.append(monitor_audio)
