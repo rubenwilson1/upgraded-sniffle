@@ -7038,10 +7038,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver = receivers[index]
                     if activate and "todas" in action and not (receiver.token and (receiver.address or receiver.bridge_host)):
                         continue
-                    fading = index in getattr(self.audio_engine.master_bus, "remote_fading_out", set())
-                    if not activate and fading:
-                        continue
-                    if receiver.enabled != activate or (activate and fading):
+                    if receiver.enabled:
+                        self.audio_engine.master_bus.remote_audio.set_receiver_muted(index, not activate)
+                    elif activate:
                         self._toggle_remote_reception(index)
             except Exception:
                 logging.getLogger(__name__).exception("Error en evento de recepción remota")
@@ -7802,35 +7801,8 @@ class RadioAutomationMainWindow(QMainWindow):
         receiver = engine.master_bus.remote_audio.receivers[index]
         try:
             if receiver.enabled:
-                bus = engine.master_bus
-                pending = getattr(bus, "remote_fading_out", None)
-                if pending is None:
-                    pending = bus.remote_fading_out = set()
-                if index in pending:
-                    pending.discard(index)
-                    accessibility.speak_player(f"{receiver.name}, desconexión cancelada", interrupt=True)
-                    return
-                if receiver.fade_out > 0:
-                    pending.add(index)
-                    original = controller.receivers.get(index)
-                    tickets = getattr(bus, 'remote_fade_tickets', None)
-                    if tickets is None:
-                        tickets = bus.remote_fade_tickets = {}
-                    ticket = object()
-                    tickets[index] = ticket
-                    def finish():
-                        if index not in pending or tickets.get(index) is not ticket:
-                            return
-                        pending.discard(index)
-                        tickets.pop(index, None)
-                        if controller.receivers.get(index) is original:
-                            controller.stop_receiver(index)
-                            accessibility.speak_player(f"{receiver.name}, desactivada", interrupt=True)
-                    QTimer.singleShot(int(receiver.fade_out * 1000), finish)
-                    message = f"{receiver.name}, fundido de salida"
-                else:
-                    controller.stop_receiver(index)
-                    message = f"{receiver.name}, desactivada"
+                engine.master_bus.remote_audio.set_receiver_muted(index, not receiver.muted)
+                message = f"{receiver.name}, {'silenciada' if receiver.muted else 'activada'}"
             else:
                 bridge = None
                 if not receiver.username or not receiver.token:
@@ -7850,6 +7822,7 @@ class RadioAutomationMainWindow(QMainWindow):
                                   fingerprint=receiver.bridge_fingerprint, room=receiver.bridge_room)
                 if not host and bridge is None:
                     raise ValueError("Configura la dirección del servidor o del puente")
+                engine.master_bus.remote_audio.set_receiver_muted(index, False)
                 controller.start_receiver(index, host, port, receiver.token,
                     on_state=lambda state: self.remote_receiver_state.emit(index, state),
                     fingerprint=receiver.fingerprint, bridge=bridge, automatic=receiver.mode == "automatic", bitrate=receiver.bitrate, username=receiver.username)
