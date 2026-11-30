@@ -7272,6 +7272,10 @@ class RadioAutomationMainWindow(QMainWindow):
                         raise ValueError("Secuencia de conexión inválida")
                     self.relay.connection_detector = (LowMFSequenceDetector([ev.get("mf_c_hz",25)],ev.get("mf_c_seconds",2)) if connection_mf else DTMFDetector(connect_code)) if ev.get("connection_enabled", False) else None
                     self.relay.connection_timeout = max(1, min(1440, int(ev.get("connection_wait", 5)))) * 60
+                    self.relay.external_connection = bool(ev.get("connection_enabled") and ev.get("connection_source","url") != "url")
+                    self.relay.external_disconnect = bool(ev.get("dtmf_enabled") and ev.get("disconnect_source","url") != "url")
+                    self.relay.external_connection_ready.clear()
+                    self._arm_remote_event_tones(-1, ev, relay_event=True)
                     if not keep_relay and not self.relay.start_stream(param, -2):
                         raise ValueError("No se pudo iniciar la retransmisión")
                     self._relay_url = param
@@ -7712,7 +7716,7 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             accessibility.speak_player(f"Error de detector de línea {line}: "+str(exc),interrupt=True)
 
-    def _arm_remote_event_tones(self, index, ev):
+    def _arm_remote_event_tones(self, index, ev, relay_event=False):
         bus = self.audio_engine.master_bus
         jobs = getattr(self, "_remote_event_tones", None)
         if jobs is None:
@@ -7721,9 +7725,10 @@ class RadioAutomationMainWindow(QMainWindow):
             if key[0] == index:
                 jobs.pop(key, None)
         waiting = bool(ev.get("connection_enabled"))
-        self._set_automatic_remote(index, not waiting)
-        if not bus.remote_audio.receivers[index].enabled:
-            self._toggle_remote_reception(index, desired=False)
+        if not relay_event:
+            self._set_automatic_remote(index, not waiting)
+            if not bus.remote_audio.receivers[index].enabled:
+                self._toggle_remote_reception(index, desired=False)
         for prefix, enabled, kind, code, hz, seconds in (
             ("connection", waiting, ev.get("connection_type", "DTMF"), ev.get("connection_code", "#"), ev.get("mf_c_hz",25), ev.get("mf_c_seconds",2)),
             ("disconnect", ev.get("dtmf_enabled"), ev.get("tone_type","DTMF"), ev.get("dtmf_code","*"), ev.get("mf_d_hz",50), ev.get("mf_d_seconds",2))):
@@ -7731,10 +7736,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 continue
             source = ev.get(prefix+"_source", "remote")
             number = int(ev.get(prefix+"_source_number", index+1))
+            if relay_event and source == "url":
+                continue
             slot = number-1 if source == "remote" else (10+number-1 if source == "line" else 13)
             if not 0 <= slot <= 13 or (source == "line" and not 1 <= number <= 3):
                 continue
-            job = {"detector":None, "rate":None, "kind":kind, "code":code, "hz":hz, "seconds":seconds, "deadline":time.monotonic()+max(1,int(ev.get("connection_wait",5)))*60, "event":dict(ev)}
+            job = {"detector":None, "rate":None, "kind":kind, "code":code, "hz":hz, "seconds":seconds, "deadline":time.monotonic()+max(1,int(ev.get("connection_wait",5)))*60, "event":dict(ev), "relay_event":relay_event}
             jobs[index,prefix,slot] = job
         for slot in {key[2] for key in jobs}:
             callbacks = bus.remote_tone_callbacks if slot < 10 else getattr(self, "_external_event_tone_callbacks", {})
@@ -7753,14 +7760,14 @@ class RadioAutomationMainWindow(QMainWindow):
                     if prefix == "connection" and time.monotonic() > job["deadline"]:
                         jobs.pop(key,None)
                         continue
-                    if prefix == "disconnect" and not bus.remote_audio.receivers[target].automatic_active:
+                    if prefix == "disconnect" and not (self.relay_live if job["relay_event"] else bus.remote_audio.receivers[target].automatic_active):
                         continue
                     if job["rate"] != rate:
                         job["rate"] = rate
                         job["detector"] = LowMFSequenceDetector([job["hz"]],job["seconds"],5,rate,-50) if job["kind"]=="MF" else DTMFDetector(job["code"],rate)
                     if job["detector"].process_chunk(pcm):
                         try:
-                            self._tone_messages.put_nowait({"kind":job["kind"],"code":str(job["hz"]) if job["kind"]=="MF" else job["code"],"action":"remote_event_tone","line":target+1,"prefix":prefix,"event":job["event"]})
+                            self._tone_messages.put_nowait({"kind":job["kind"],"code":str(job["hz"]) if job["kind"]=="MF" else job["code"],"action":"remote_event_tone","line":target+1,"prefix":prefix,"event":job["event"],"relay_event":job["relay_event"]})
                         except queue.Full:
                             continue
                         jobs.pop(key,None)
@@ -7787,6 +7794,12 @@ class RadioAutomationMainWindow(QMainWindow):
             if action=="remote_event_tone":
                 ev = rule["event"]
                 connecting = rule["prefix"] == "connection"
+                if rule.get("relay_event"):
+                    if connecting:
+                        self.relay.external_connection_ready.set()
+                    else:
+                        self._dtmf_break()
+                    continue
                 self._set_automatic_remote(int(rule["line"])-1, connecting)
                 if connecting and ev.get("connection_open_line"):
                     self._set_tone_line(int(ev.get("connection_line",1)), True)
