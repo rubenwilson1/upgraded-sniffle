@@ -5,7 +5,7 @@ for rate in (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000):
         bits = rate * channels * 16
         code = bits if channels == 2 and rate in (44100, 48000) else bits + channels
         PCM_FORMATS[code] = (rate, channels)
-OPUS_FORMATS = tuple(n*1000 for n in (32,48,64,80,96,112,128,160,192,224,256))
+OPUS_FORMATS = tuple(n*1000 for n in (8,16,32,48,64,80,96,112,128,160,192,224,256))
 def wire_bitrate(code):
     if code in PCM_FORMATS:
         rate, channels = PCM_FORMATS[code]
