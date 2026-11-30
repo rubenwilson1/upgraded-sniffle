@@ -107,7 +107,7 @@ class RemoteReceptionDialog(QDialog):
     def save_slot(self):
         self.drafts["receivers"][self.index] = {
             **self.drafts["receivers"][self.index],
-            **{key: field.text().strip() for key, field in self.bridge_fields.items()},
+            **{key: field.text() if key == "bridge_password" else field.text().strip() for key, field in self.bridge_fields.items()},
             "name": self.name.text().strip() or f"Recepción remota {self.index+1}",
             "address": self.address.text().strip(),
             "token": self.token.text(),
@@ -121,7 +121,7 @@ class RemoteReceptionDialog(QDialog):
             "silence_enabled": self.silence_enabled.isChecked(),
             "silence_db": self.silence_db.value(),
             "silence_seconds": self.silence_seconds.value(),
-            "destinations": [key for key, check in self.checks.items() if check.isChecked()]
+            "destinations": [key for key, check in self.checks.items() if check.isChecked()] if self.checks else self.drafts["receivers"][self.index].get("destinations", [])
         }
 
     def load_slot(self):
