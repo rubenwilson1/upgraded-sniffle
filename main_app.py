@@ -5113,6 +5113,7 @@ class RadioAutomationMainWindow(QMainWindow):
     update_downloaded = Signal(object)
     podcast_ready = Signal(object)
     remote_receiver_state = Signal(int, str)
+    remote_sender_trust = Signal(object, str)
 
     def __init__(self):
         super().__init__()
@@ -5127,6 +5128,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._settings_selectable_devices = _selectable_audio_devices(self._settings_audio_devices) if self._settings_audio_devices else []
         self.audio_engine = MultiDeckAudioEngine()
         self.remote_receiver_state.connect(self._announce_remote_state, Qt.QueuedConnection)
+        self.remote_sender_trust.connect(self._confirm_sender_trust, Qt.QueuedConnection)
         self.audio_engine.master_bus.remote_silence_callback = self.remote_receiver_state.emit
         self._startup_marks = [("Motor de audio y dispositivos", time.perf_counter() - _STARTUP_T0)]
         self.audio_engine.signal_bridge.track_finished.connect(self._on_deck_track_finished)
@@ -8371,7 +8373,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     if answer == QMessageBox.StandardButton.Yes and receiver.enabled and not getattr(receiver, field):
                         setattr(receiver, field, pin)
                         try:
-                            ConfigManager.save(self.audio_engine)
+                            if not ConfigManager.save(self.audio_engine):
+                                raise RuntimeError("No se pudo guardar la confianza")
                         except Exception:
                             setattr(receiver, field, "")
                             raise
@@ -8547,10 +8550,39 @@ class RadioAutomationMainWindow(QMainWindow):
                     controller.stop_bridge_sender(key)
             self._start_configured_bridge_senders()
 
+    def _confirm_sender_trust(self, key, pin):
+        controller = self.audio_engine.remote_controller
+        item = controller.bridge_senders.get(key)
+        if not item or getattr(self, "_remote_trust_prompt", False):
+            return
+        bridge = next((b for b in self.audio_engine.system_settings.get("remote_bridge_senders", [])
+                       if (b["host"], int(b["port"]), b["room"]) == key), None)
+        if bridge is None or bridge.get("fingerprint"):
+            return
+        self._remote_trust_prompt = True
+        try:
+            answer = QMessageBox.question(self, "Confianza del puente de emisión",
+                f"Puente {key[0]}:{key[1]}. Comprueba la huella con el administrador:\n{pin}\n¿Confiar permanentemente?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if controller.bridge_senders.get(key) is not item:
+                return
+            controller.stop_bridge_sender(key)
+            if answer == QMessageBox.StandardButton.Yes:
+                bridge["fingerprint"] = pin
+                if not ConfigManager.save(self.audio_engine):
+                    bridge["fingerprint"] = ""
+                    QMessageBox.warning(self, "Puente", "No se pudo guardar la confianza.")
+                    return
+                controller.start_bridge_sender(bridge, lambda value, k=key: self.remote_sender_trust.emit(k, value))
+        finally:
+            self._remote_trust_prompt = False
+
     def _start_configured_bridge_senders(self):
         for bridge in self.audio_engine.system_settings.get("remote_bridge_senders", []):
             try:
-                self.audio_engine.remote_controller.start_bridge_sender(bridge)
+                key = (bridge['host'], int(bridge['port']), bridge['room'])
+                self.audio_engine.remote_controller.start_bridge_sender(bridge, lambda pin, k=key: self.remote_sender_trust.emit(k, pin))
             except Exception:
                 logging.getLogger(__name__).exception("Error al iniciar túnel de emisión")
 
