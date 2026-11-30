@@ -1200,8 +1200,9 @@ class BroadcastMasterBus:
                     was_silent = self.remote_audio._silent[index]
                     silent = self.remote_audio.detect_silence(index, block, self.sample_rate)
                     notify = self.remote_audio.receivers[index].silence_enabled and was_silent != silent
-                if silent:
-                    remote_blocks.pop(sid, None)
+                faded = self.remote_audio.apply_fade(index, block, self.sample_rate, audible=not silent)
+                if sid in remote_blocks:
+                    remote_blocks[sid] = faded
                 if notify:
                     callback = getattr(self, "remote_silence_callback", None)
                     if callback is not None:
