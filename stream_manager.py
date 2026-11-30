@@ -73,7 +73,11 @@ class PersistentURLStreamManager:
 
     def _run(self, url, device):
         latency_ms = self.latency_ms if self.latency_ms in (300, 600, 2000) else 600
-        block_bytes = 4410 * 8
+        block_frames = 2205
+        block_bytes = block_frames * 8
+        block_ms = 50
+        target_blocks = max(1, latency_ms // block_ms)
+        bus_limit_frames = max(block_frames, int(44100 * min(latency_ms, 100) / 1000))
         waiting = self.connection_detector is not None
         deadline = time.monotonic() + self.connection_timeout
         if waiting:
@@ -108,7 +112,7 @@ class PersistentURLStreamManager:
                     self.detector.reset()
                 if waiting and self.connection_detector:
                     self.connection_detector.reset()
-                blocks = queue.Queue(maxsize=max(3, latency_ms // 100 + 2))
+                blocks = queue.Queue(maxsize=target_blocks + 2)
                 def reader(p=proc, q=blocks):
                     while not self.stop_event.is_set():
                         data = p.stdout.read(block_bytes)
@@ -123,7 +127,7 @@ class PersistentURLStreamManager:
                 threading.Thread(target=reader, daemon=True).start()
                 initial = []
                 startup_deadline = time.monotonic() + (8 if fast_probe else 15)
-                for _ in range(latency_ms // 100):
+                for _ in range(target_blocks):
                     while not self.stop_event.is_set():
                         remaining = startup_deadline - time.monotonic()
                         if remaining <= 0 or (proc.poll() is not None and blocks.empty()):
@@ -146,7 +150,7 @@ class PersistentURLStreamManager:
                     self.state_callback("live")
                 if (not waiting and not self.ready.wait(5)) or self.stop_event.is_set():
                     raise RuntimeError("Retransmisión cancelada")
-                with (nullcontext(None) if device == -2 else sd.OutputStream(device=device if device >= 0 else None, samplerate=44100, channels=2, dtype="float32")) as output:
+                with (nullcontext(None) if device == -2 else sd.OutputStream(device=device if device >= 0 else None, samplerate=44100, channels=2, dtype="float32", latency="low")) as output:
                     tick = time.monotonic()
                     while not self.stop_event.is_set():
                         data = initial.pop(0) if initial else blocks.get(timeout=5)
@@ -204,7 +208,7 @@ class PersistentURLStreamManager:
                             self._fade_frames = max(0, remaining - len(audio))
                         if not self.local_break.is_set():
                             if device == -2 and hasattr(self.bus, "source_buffer_frames"):
-                                while self.bus.source_buffer_frames("relay") >= 13230 and not self.stop_event.is_set() and not self.local_break.is_set():
+                                while self.bus.source_buffer_frames("relay") >= bus_limit_frames and not self.stop_event.is_set() and not self.local_break.is_set():
                                     self.stop_event.wait(.01)
                             if not self.stop_event.is_set() and not self.local_break.is_set():
                                 self.bus.submit_audio("relay", audio, 44100)
