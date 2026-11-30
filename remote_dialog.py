@@ -45,6 +45,22 @@ class RemoteReceptionDialog(QDialog):
                 field.setEchoMode(QLineEdit.EchoMode.Password)
             self.bridge_fields[key] = field
             form.addRow(label, field)
+        self.silence_enabled = QCheckBox("Activar detector de silencio")
+        self.silence_enabled.setAccessibleName("Activar detector de silencio")
+        form.addRow(self.silence_enabled)
+        self.silence_db = QDoubleSpinBox()
+        self.silence_db.setRange(-90, -10)
+        self.silence_db.setSuffix(" dBFS")
+        self.silence_db.setAccessibleName("Umbral de silencio")
+        form.addRow("Umbral de silencio", self.silence_db)
+        self.silence_seconds = QDoubleSpinBox()
+        self.silence_seconds.setRange(0.1, 60)
+        self.silence_seconds.setSingleStep(0.1)
+        self.silence_seconds.setSuffix(" segundos")
+        self.silence_seconds.setAccessibleName("Duración del silencio")
+        form.addRow("Duración del silencio", self.silence_seconds)
+        self.silence_enabled.toggled.connect(self.silence_db.setEnabled)
+        self.silence_enabled.toggled.connect(self.silence_seconds.setEnabled)
         self.mode.currentIndexChanged.connect(self.update_mode)
         layout.addWidget(QLabel("Destinos de audio"))
         self.checks = {}
@@ -77,6 +93,9 @@ class RemoteReceptionDialog(QDialog):
             "fingerprint": self.fingerprint.text().strip(),
             "mode": self.mode.currentData(),
             "volume": self.volume.value()/100,
+            "silence_enabled": self.silence_enabled.isChecked(),
+            "silence_db": self.silence_db.value(),
+            "silence_seconds": self.silence_seconds.value(),
             "destinations": [key for key, check in self.checks.items() if check.isChecked()]
         }
 
@@ -91,6 +110,11 @@ class RemoteReceptionDialog(QDialog):
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
         self.update_mode()
         self.volume.setValue(data["volume"]*100)
+        self.silence_enabled.setChecked(data.get("silence_enabled", False))
+        self.silence_db.setValue(data.get("silence_db", -55))
+        self.silence_seconds.setValue(data.get("silence_seconds", 2))
+        self.silence_db.setEnabled(self.silence_enabled.isChecked())
+        self.silence_seconds.setEnabled(self.silence_enabled.isChecked())
         for key, check in self.checks.items():
             check.setChecked(key in data["destinations"])
 
