@@ -244,6 +244,18 @@ if sys.platform == "darwin":
     mac_data = os.path.dirname(PROFILES_ROOT)
     os.makedirs(mac_data, exist_ok=True)
     os.environ["SRB_PROFILE_DIR"] = mac_data
+if sys.platform == "win32" and getattr(sys, "frozen", False) and "--profile" not in sys.argv:
+    persistent = os.path.join(os.path.dirname(PROFILES_ROOT), "principal")
+    os.makedirs(persistent, exist_ok=True)
+    # Copy existing data once, never overwrite a newer persistent configuration.
+    for name in ("radio_config.json", "remote_users.json", "remote_identity", "pisadores.json", "server_config.json"):
+        source, dest = os.path.join(_INSTALL_DIR, name), os.path.join(persistent, name)
+        if os.path.exists(source) and not os.path.exists(dest):
+            if os.path.isdir(source):
+                shutil.copytree(source, dest)
+            else:
+                shutil.copy2(source, dest)
+    os.environ["SRB_MAIN_DATA_DIR"] = persistent
 if "--profile" in sys.argv:
     pos = sys.argv.index("--profile")
     PROFILE_NAME = sys.argv[pos + 1]
@@ -254,7 +266,7 @@ if "--profile" in sys.argv:
     os.makedirs(profile_dir, exist_ok=True)
     os.environ["SRB_PROFILE_DIR"] = profile_dir
 
-_backup_data = os.environ.get("SRB_PROFILE_DIR", _INSTALL_DIR)
+_backup_data = os.environ.get("SRB_PROFILE_DIR") or os.environ.get("SRB_MAIN_DATA_DIR") or _INSTALL_DIR
 _backup_encoder_dir = os.environ.get("SRB_PROFILE_DIR") or os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ServiciosRadioBroadcaster", "encoders")
 _backup_paths = {name: os.path.join(_backup_data, name) for name in ("radio_config.json", "pisadores.json", "server_config.json")}
 _backup_required = set(_backup_paths) | {"encoders_config.json"}
@@ -339,7 +351,7 @@ if getattr(sys, "_MEIPASS", None):
     _path_parts.insert(0, sys._MEIPASS)
 os.environ["PATH"] = os.pathsep.join(_path_parts) + os.pathsep + os.environ.get("PATH", "")
 
-DATA_DIR = os.environ.get("SRB_PROFILE_DIR", BASE_DIR)
+DATA_DIR = os.environ.get("SRB_PROFILE_DIR") or os.environ.get("SRB_MAIN_DATA_DIR") or BASE_DIR
 CONFIG_JSON_PATH = os.path.join(DATA_DIR, "radio_config.json")
 ERROR_LOG_PATH = os.path.join(DATA_DIR, "error_inicio.txt")
 VALID_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".alac", ".aiff", ".aif", ".rot"}
