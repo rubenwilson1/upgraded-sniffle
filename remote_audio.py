@@ -197,7 +197,7 @@ class RemoteAudioRouter:
             destinations = raw.get("destinations", [])
             restored.append(ReceiverConfig(
                 name=str(raw.get("name") or f"Recepción remota {i+1}"),
-                address=str(raw.get("address", "")), token=str(raw.get("token", "")), username=str(raw.get("username", "")), fingerprint=str(raw.get("fingerprint", "")), mode=mode, bitrate=bitrate, monitor_destinations={x for x in raw.get("monitor_destinations", []) if isinstance(x, str) and (x in ("principal", "master2", "monitor", "monitor2") or x.startswith("encoder:"))},
+                address=str(raw.get("address", "")), token=str(raw.get("token", "")), username=str(raw.get("username", "")), fingerprint=str(raw.get("fingerprint", "")), mode=mode, bitrate=bitrate, monitor_destinations={x for x in raw.get("monitor_destinations", []) if isinstance(x, str) and (x in ("principal", "master2", "monitor", "monitor2", "recording") or x.startswith("encoder:"))},
                 bridge_host=str(raw.get("bridge_host", "")),
                 bridge_port=str(raw.get("bridge_port", "8766")),
                 bridge_username=str(raw.get("bridge_username", "")),
