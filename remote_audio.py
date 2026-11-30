@@ -176,7 +176,7 @@ class RemoteAudioRouter:
             except (TypeError, ValueError):
                 fade_in = fade_out = 0.0
             bitrate = raw.get("bitrate", 128000)
-            if bitrate not in (32000,48000,64000,80000,96000,112000,128000,160000,192000,224000,256000):
+            if bitrate not in (32000,48000,64000,80000,96000,112000,128000,160000,192000,224000,256000,1536000):
                 bitrate = 128000
             destinations = raw.get("destinations", [])
             restored.append(ReceiverConfig(
