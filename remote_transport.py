@@ -12,20 +12,17 @@ LOG = logging.getLogger(__name__)
 MAX_PACKET = 4000
 BITRATES = tuple(n*1000 for n in (32,48,64,80,96,112,128,160,192,224,256))
 
-def authenticate(sock, token, default):
-    packet = read_packet(sock)
-    if hmac.compare_digest(packet, token):
-        return default
-    prefix, sep, supplied = packet.partition(b'\x00')
-    if not sep or not hmac.compare_digest(supplied, token):
-        raise ValueError('Autenticación rechazada')
-    rate = int(prefix)
-    if rate not in BITRATES:
-        raise ValueError('Bitrate no admitido')
-    return rate
+import json
 
-def request_token(token, bitrate):
-    return str(bitrate).encode() + b'\x00' + token
+def authenticate(sock, users, default):
+    data = json.loads(read_packet(sock).decode())
+    name, password, rate = data["user"], data["password"], data["bitrate"]
+    if rate not in BITRATES or not users.authorize(name, password, rate):
+        raise ValueError("Autenticación rechazada")
+    return rate, name
+
+def request_token(password, bitrate, username):
+    return json.dumps({"user": username, "password": password, "bitrate": bitrate}).encode()
 
 def read_exact(sock, size):
     data = bytearray()
@@ -49,10 +46,8 @@ def write_packet(sock, packet):
 
 class DirectAudioServer:
     def __init__(self, host, port, tls_context, token, bitrate=128000):
-        if not token or len(token.encode()) > MAX_PACKET:
-            raise ValueError("Token inválido")
         self.host, self.port = host, int(port)
-        self.context, self.token = tls_context, token.encode()
+        self.context, self.users = tls_context, token
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
         self.clients = {}
@@ -80,10 +75,10 @@ class DirectAudioServer:
             with raw:
                 raw.settimeout(5)
                 with self.context.wrap_socket(raw, server_side=True) as sock:
-                    rate = authenticate(sock, self.token, self.bitrate)
+                    rate, name = authenticate(sock, self.users, self.bitrate)
                     pending = queue.Queue(maxsize=16)
                     with self.lock:
-                        self.clients[sock] = (rate, pending)
+                        self.clients[sock] = (rate, pending, name)
                     write_packet(sock, b"OK")
                     while not self.stop_event.is_set():
                         try:
@@ -98,15 +93,24 @@ class DirectAudioServer:
             with self.lock:
                 self.clients.pop(sock, None)
 
+    def disconnect_user(self, name):
+        with self.lock:
+            sockets = [sock for sock, (_, _, user) in self.clients.items() if user == name]
+        for sock in sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except (OSError, AttributeError):
+                sock.close()
+
     def active_bitrates(self):
         with self.lock:
-            return {rate for rate, _ in self.clients.values()}
+            return {rate for rate, _, _ in self.clients.values()}
 
     def publish(self, packet, bitrate):
         if not 0 < len(packet) <= MAX_PACKET:
             raise ValueError("Paquete Opus inválido")
         with self.lock:
-            for rate, pending in self.clients.values():
+            for rate, pending, _ in self.clients.values():
                 if rate != bitrate:
                     continue
                 try:
@@ -130,10 +134,10 @@ class DirectAudioServer:
                     sock.close()
 
 class DirectAudioReceiver:
-    def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None, fingerprint=None, single_attempt=False, bitrate=128000):
+    def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None, fingerprint=None, single_attempt=False, bitrate=128000, username=""):
         self.single_attempt = single_attempt
         self.host, self.port = host, int(port)
-        self.token, self.on_packet = request_token(token.encode(), bitrate), on_packet
+        self.token, self.on_packet = request_token(token, bitrate, username), on_packet
         self.on_state = on_state or (lambda state: None)
         self.fingerprint = fingerprint.replace(":", "").strip().lower() if fingerprint else None
         if self.fingerprint:
@@ -193,9 +197,9 @@ class DirectAudioReceiver:
 
 
 class BridgeAudioReceiver:
-    def __init__(self, bridge, token, fingerprint, on_packet, on_state=None, bitrate=128000):
+    def __init__(self, bridge, token, fingerprint, on_packet, on_state=None, bitrate=128000, username=""):
         self.bridge = dict(bridge)
-        self.token = request_token(token.encode(), bitrate)
+        self.token = request_token(token, bitrate, username)
         self.fingerprint = fingerprint
         self.on_packet = on_packet
         self.on_state = on_state or (lambda state: None)
@@ -263,10 +267,10 @@ class BridgeAudioSender:
                 if self.stop_event.is_set():
                     break
                 stream = InnerTLS(tunnel, self.server.context, server_side=True)
-                rate = authenticate(stream, self.server.token, self.server.bitrate)
+                rate, name = authenticate(stream, self.server.users, self.server.bitrate)
                 pending = queue.Queue(maxsize=16)
                 with self.server.lock:
-                    self.server.clients[stream] = (rate, pending)
+                    self.server.clients[stream] = (rate, pending, name)
                 write_packet(stream, b"OK")
                 delay = 1
                 while not self.stop_event.is_set() and not self.server.stop_event.is_set():
