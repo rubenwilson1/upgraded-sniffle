@@ -8443,8 +8443,9 @@ class RadioAutomationMainWindow(QMainWindow):
             maximum.setAccessibleName("Bitrate máximo autorizado")
             for rate in (32,48,64,80,96,112,128,160,192,224,256):
                 maximum.addItem(f"{rate} kbps", rate*1000)
-            maximum.addItem("PCM 1411,2 kbps (44,1 kHz)", 1411200)
-            maximum.addItem("PCM 1536 kbps (48 kHz)", 1536000)
+            from remote_pcm import PCM_FORMATS, pcm_label
+            for code in PCM_FORMATS:
+                maximum.addItem(pcm_label(code), code)
             maximum.setCurrentIndex(maximum.findData(entry.get("maximum", 256000)))
             form.addRow("Usuario", user)
             form.addRow("Contraseña", password)
