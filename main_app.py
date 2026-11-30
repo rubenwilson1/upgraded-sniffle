@@ -958,7 +958,7 @@ class BroadcastMasterBus:
         self._sources = {}
         self.remote_audio = RemoteAudioRouter()
         self.remote_send_queue = queue.Queue(maxsize=4)
-        self.remote_monitor_callbacks = {}
+        self.remote_monitor_slots = set()
         self.pisador_source = None
         self.pisador_gain = 1.0
         self.pisador_duck = 1.0
@@ -1020,12 +1020,6 @@ class BroadcastMasterBus:
                     detector(audio_chunk, source_sr)
                 except Exception:
                     logging.getLogger(__name__).exception("Error en detector remoto")
-            monitor = self.remote_monitor_callbacks.get(index)
-            if monitor is not None:
-                try:
-                    monitor(audio_chunk, source_sr)
-                except Exception:
-                    logging.getLogger(__name__).exception("Error de monitor remoto")
             self.submit_audio(f"remote:{index+1}", audio_chunk, source_sr)
 
     def set_remote_receiver(self, index, enabled):
@@ -1208,6 +1202,15 @@ class BroadcastMasterBus:
                     if sid.startswith("remote:"):
                         store.pop(sid)
             remote_outputs = {}
+            monitor_remote_outputs = {}
+            for index in tuple(self.remote_monitor_slots):
+                receiver = self.remote_audio.receivers[index]
+                block = remote_blocks.get(f"remote:{index+1}")
+                if block is not None and receiver.enabled:
+                    for destination in tuple(receiver.monitor_destinations):
+                        if not receiver.muted and destination in receiver.destinations:
+                            continue
+                        monitor_remote_outputs[destination] = monitor_remote_outputs.get(destination, 0) + block * receiver.volume
             # Count missing PCM as silence as well as quiet received blocks.
             for index in range(10):
                 sid = f"remote:{index+1}"
@@ -1237,6 +1240,8 @@ class BroadcastMasterBus:
                         remote_outputs[destination] += routed
                     else:
                         remote_outputs[destination] = routed
+            for destination, block in monitor_remote_outputs.items():
+                remote_outputs[destination] = remote_outputs.get(destination, 0) + block
             if self.remote_audio.server_enabled:
                 try:
                     send = self.remote_audio.mix_for_server({**wet, **remote_blocks}, self.block_size)
@@ -7901,61 +7906,15 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _toggle_remote_monitor(self, index):
         bus = self.audio_engine.master_bus
-        streams = getattr(self, "_remote_monitor_streams", {})
-        self._remote_monitor_streams = streams
-        if index in streams:
-            bus.remote_monitor_callbacks.pop(index, None)
-            streams.pop(index).close()
+        receiver = bus.remote_audio.receivers[index]
+        if index in bus.remote_monitor_slots:
+            bus.remote_monitor_slots.discard(index)
             accessibility.speak_player(f"Monitor remoto {index+1} desactivado", interrupt=True)
-            return
-        devices = [(i, d["name"]) for i, d in _selectable_audio_devices() if d["max_output_channels"] >= 2]
-        if not devices:
-            return
-        names = [f"{i}: {name}" for i, name in devices]
-        choice = bus.remote_audio.receivers[index].monitor_device
-        if choice not in names:
-            accessibility.speak_player("Configure el dispositivo de monitorización en recepciones remotas", interrupt=True)
-            return
-        device = devices[names.index(choice)][0]
-        pending = queue.Queue(maxsize=8)
-        remainder = np.empty((0, 2), dtype=np.float32)
-        def output(outdata, frames, timing, status):
-            nonlocal remainder
-            while len(remainder) < frames:
-                try:
-                    remainder = np.concatenate((remainder, pending.get_nowait()))
-                except queue.Empty:
-                    break
-            count = min(frames, len(remainder))
-            outdata.fill(0)
-            outdata[:count] = remainder[:count]
-            remainder = remainder[count:]
-        try:
-            stream = sd.OutputStream(device=device, samplerate=48000, channels=2, dtype="float32", latency="low", callback=output, extra_settings=_shared_audio_settings(device, "output"))
-            stream.start()
-        except Exception as exc:
-            accessibility.speak_player(str(exc), interrupt=True)
-            return
-        def feed(pcm, rate):
-            block = np.asarray(pcm, dtype=np.float32)
-            if rate != 48000:
-                from scipy.signal import resample_poly
-                from math import gcd
-                divisor = gcd(rate, 48000)
-                block = resample_poly(block, 48000//divisor, rate//divisor, axis=0)
-            try:
-                pending.put_nowait(block.copy())
-            except queue.Full:
-                try:
-                    pending.get_nowait()
-                except queue.Empty:
-                    pass
-                pending.put_nowait(block.copy())
-        streams[index] = stream
-        bus.remote_monitor_callbacks[index] = feed
-        if not bus.remote_audio.receivers[index].enabled:
-            self._toggle_remote_reception(index, desired=False)
-        accessibility.speak_player(f"Monitor remoto {index+1} activado", interrupt=True)
+        elif receiver.monitor_destinations:
+            bus.remote_monitor_slots.add(index)
+            accessibility.speak_player(f"Monitor remoto {index+1} activado", interrupt=True)
+        else:
+            accessibility.speak_player("Seleccione salidas de monitorización en recepciones remotas", interrupt=True)
 
     def _start_remote_services(self):
         try:
@@ -8317,8 +8276,7 @@ class RadioAutomationMainWindow(QMainWindow):
         destinations = [(key, labels.get(key, key)) for key in audio_config.output_routes]
         destinations.extend((f"encoder:{enc.id}", f"Encoder: {enc.name}")
                             for enc in encoder_manager.encoders)
-        monitor_devices = [f"{i}: {d['name']}" for i, d in _selectable_audio_devices() if d["max_output_channels"] >= 2]
-        dialog = RemoteReceptionDialog(engine.master_bus.remote_audio, destinations, self, monitor_devices=monitor_devices)
+        dialog = RemoteReceptionDialog(engine.master_bus.remote_audio, destinations, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             router = engine.master_bus.remote_audio
             previous = router.export_config()
@@ -8339,7 +8297,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         setattr(receiver, key, new.get(key, "8766" if key == "bridge_port" else ""))
                     receiver.mode = new["mode"]
                     receiver.bitrate = new.get("bitrate", 128000)
-                    receiver.monitor_device = new.get("monitor_device", "")
+                    receiver.monitor_destinations = set(new.get("monitor_destinations", []))
                     receiver.volume = new["volume"]
                     receiver.fade_in = new.get("fade_in", 0.0)
                     receiver.fade_out = new.get("fade_out", 0.0)
@@ -9234,8 +9192,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return
         self._stop_pisador()
         self._tone_timer.stop()
-        for index in list(getattr(self, "_remote_monitor_streams", {})):
-            self._toggle_remote_monitor(index)
+        self.audio_engine.master_bus.remote_monitor_slots.clear()
         self._stop_tone_detector()
         if hasattr(self, "_tray_icon"):
             self._tray_icon.hide()
