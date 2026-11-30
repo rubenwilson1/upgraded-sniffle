@@ -153,6 +153,29 @@ class AccessibilityManager:
 
         print(f"[ACCESSIBILITY]: {text}")
 
+    def announce_warning(self, message, mode="reader", interrupt=False):
+        if mode in ("beep", "beep_voice"):
+            from PySide6.QtWidgets import QApplication
+            QApplication.beep()
+        if mode == "reader":
+            self.speak_player(message, interrupt=interrupt)
+        elif mode in ("voice", "beep_voice"):
+            if self._sapi:
+                try:
+                    self._sapi.Speak(str(message), 1 | (2 if interrupt else 0))
+                    return
+                except Exception:
+                    pass
+            try:
+                from PySide6.QtTextToSpeech import QTextToSpeech
+                if not getattr(self, "_warning_tts", None):
+                    self._warning_tts = QTextToSpeech()
+                if interrupt:
+                    self._warning_tts.stop()
+                self._warning_tts.say(str(message))
+            except Exception:
+                print(f"[ACCESSIBILITY]: {message}")
+
     def speak(self, message: str, interrupt: bool = False):
         self.speak_player(message, interrupt=interrupt)
 accessibility = AccessibilityManager()
