@@ -10,7 +10,8 @@ import queue
 
 LOG = logging.getLogger(__name__)
 MAX_PACKET = 4000
-BITRATES = tuple(n*1000 for n in (32,48,64,80,96,112,128,160,192,224,256,1536)) + (1411200,)
+from remote_pcm import PCM_FORMATS, OPUS_FORMATS
+BITRATES = OPUS_FORMATS + tuple(PCM_FORMATS)
 
 import json
 
