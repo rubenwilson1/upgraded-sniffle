@@ -8776,6 +8776,30 @@ class RadioAutomationMainWindow(QMainWindow):
                 direct = (str(data.get("address", "")).strip(),) if mode != "bridge" else ()
                 bridge = tuple(str(data.get(k, "8766" if k == "bridge_port" else "")) for k in ("bridge_host", "bridge_port", "bridge_username", "bridge_password", "bridge_token", "bridge_fingerprint", "bridge_room")) if mode != "direct" else ()
                 return common + direct + bridge
+            # Reuse only an already trusted pin for the exact same direct endpoint.
+            def direct_endpoint(data):
+                address = str(data.get("address", "")).strip()
+                if not address:
+                    return None
+                try:
+                    parsed = urllib.parse.urlsplit(address if "://" in address else "tls://" + address)
+                    return (parsed.hostname, parsed.port or 8765) if parsed.hostname else None
+                except ValueError:
+                    return None
+            for new in dialog.drafts["receivers"]:
+                if new.get("mode") != "direct" or new.get("fingerprint"):
+                    continue
+                endpoint = direct_endpoint(new)
+                if endpoint is None:
+                    continue
+                pins = {old.get("fingerprint", "").replace(":", "").strip().lower()
+                        for old in previous["receivers"]
+                        if old.get("mode") == "direct" and direct_endpoint(old) == endpoint
+                        and old.get("fingerprint")}
+                if len(pins) == 1:
+                    pin = next(iter(pins))
+                    if len(pin) == 64 and all(c in "0123456789abcdef" for c in pin):
+                        new["fingerprint"] = pin
             for index, (old, new) in enumerate(zip(previous["receivers"], dialog.drafts["receivers"])):
                 if old == new:
                     continue
