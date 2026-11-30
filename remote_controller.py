@@ -122,14 +122,14 @@ class RemoteAudioController:
             for thread in self.server_threads:
                 thread.start()
 
-    def start_bridge_sender(self, bridge):
+    def start_bridge_sender(self, bridge, on_trust=None):
         with self.lock:
             if self.server is None or self.server.stop_event.is_set():
                 raise RuntimeError('Servidor de audio no iniciado')
             key = (bridge['host'], int(bridge['port']), bridge['room'])
             if key in self.bridge_senders:
                 return
-            sender = BridgeAudioSender(self.server, bridge)
+            sender = BridgeAudioSender(self.server, bridge, on_trust)
             thread = threading.Thread(target=sender.run, daemon=True)
             self.bridge_senders[key] = (sender, thread)
             thread.start()
