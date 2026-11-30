@@ -71,5 +71,12 @@ class Credentials:
         entry = self.read().get(name, {})
         if not entry.get("enabled") or not entry.get("password_digest"):
             return False
-        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(entry["salt"]), 600000)
-        return hmac.compare_digest(digest.hex(), entry["password_digest"])
+        try:
+            salt = bytes.fromhex(entry["salt"])
+            expected = bytes.fromhex(entry["password_digest"])
+            if len(salt) != 16 or len(expected) != 32:
+                return False
+        except (KeyError, ValueError, TypeError):
+            return False
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600000)
+        return hmac.compare_digest(digest, expected)
