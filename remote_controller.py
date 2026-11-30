@@ -6,7 +6,7 @@ import numpy as np
 from scipy.signal import resample_poly
 from math import gcd
 from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
-from remote_transport import DirectAudioServer, DirectAudioReceiver
+from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender
 
 LOG = logging.getLogger(__name__)
 
@@ -16,6 +16,7 @@ class RemoteAudioController:
         self.server = None
         self.server_threads = []
         self.receivers = {}
+        self.bridge_senders = {}
         self.lock = threading.RLock()
 
     def ensure_server(self, host, port, context, token, bitrate=128000):
@@ -73,9 +74,29 @@ class RemoteAudioController:
             for thread in self.server_threads:
                 thread.start()
 
+    def start_bridge_sender(self, bridge):
+        with self.lock:
+            if self.server is None or self.server.stop_event.is_set():
+                raise RuntimeError('Servidor de audio no iniciado')
+            key = (bridge['host'], int(bridge['port']), bridge['room'])
+            if key in self.bridge_senders:
+                return
+            sender = BridgeAudioSender(self.server, bridge)
+            thread = threading.Thread(target=sender.run, daemon=True)
+            self.bridge_senders[key] = (sender, thread)
+            thread.start()
+
+    def stop_bridge_sender(self, key):
+        with self.lock:
+            item = self.bridge_senders.pop(key, None)
+            if item:
+                item[0].stop()
+
     def stop_server(self):
         with self.lock:
             self.bus.remote_audio.server_enabled = False
+            for key in list(self.bridge_senders):
+                self.stop_bridge_sender(key)
             if self.server:
                 self.server.stop()
                 for thread in self.server_threads:
@@ -84,7 +105,7 @@ class RemoteAudioController:
             self.server = None
             self.server_threads = []
 
-    def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None):
+    def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None, bridge=None):
         if not 0 <= index < 10:
             raise IndexError("Recepción fuera de rango")
         with self.lock:
@@ -96,8 +117,13 @@ class RemoteAudioController:
                 for block in decoder.decode(packet):
                     if not receiver.stop_event.is_set():
                         self.bus.submit_remote_audio(index, block, RATE)
-            receiver = DirectAudioReceiver(host, port, token, receive, context,
-                lambda state: on_state(state) if on_state and not receiver.stop_event.is_set() else None, fingerprint=fingerprint)
+            def state_changed(state):
+                if on_state and not receiver.stop_event.is_set():
+                    on_state(state)
+            if bridge is not None:
+                receiver = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed)
+            else:
+                receiver = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint)
             thread = threading.Thread(target=receiver.run, daemon=True)
             self.receivers[index] = (receiver, thread)
             self.bus.set_remote_receiver(index, True)
