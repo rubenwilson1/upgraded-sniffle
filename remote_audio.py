@@ -59,7 +59,7 @@ class RemoteAudioRouter:
         with self._lock:
             receiver = self.receivers[index]
             receiver.manual_active = not bool(muted)
-            receiver.muted = not (receiver.manual_active or receiver.automatic_active)
+            receiver.muted = not receiver.automatic_active
 
     def set_receiver_automatic(self, index, active):
         with self._lock:
@@ -119,7 +119,7 @@ class RemoteAudioRouter:
             receiver = self.receivers[index]
             if not receiver.enabled or receiver.muted:
                 return {}
-            destinations = set(receiver.destinations) if receiver.manual_active else set()
+            destinations = set()
             if receiver.automatic_active:
                 destinations.update(automatic_destinations)
             volume = max(0.0, min(1.0, float(receiver.volume)))
