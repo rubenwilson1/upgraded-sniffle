@@ -1733,7 +1733,7 @@ class MultiDeckAudioEngine:
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
         self.event_categories = []
-        self.system_settings = {"tray": False, "tray_on_close": False, "playlist_autoplay": False, "autostart": False, "development_updates": False}
+        self.system_settings = {"start_minimized": False, "tray": False, "tray_on_close": False, "playlist_autoplay": False, "autostart": False, "development_updates": False}
         self.time_fades = {"curve": "linear", "enabled": True, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_format = 24
@@ -4064,6 +4064,10 @@ class AudioSettingsDialog(QDialog):
         self.system_tray.toggled.connect(lambda checked: self.system_close_action.setEnabled(checked and self.system_tray.isEnabled()))
         system_form.addRow("Al cerrar la ventana o pulsar Alt+F4", self.system_close_action)
         system_form.addRow(self.system_autostart)
+        self.system_start_minimized = QCheckBox("Iniciar el programa minimizado")
+        self.system_start_minimized.setAccessibleName("Iniciar el programa minimizado")
+        self.system_start_minimized.setChecked(self.engine.system_settings.get("start_minimized", False))
+        system_form.addRow(self.system_start_minimized)
         self.system_playlist_autoplay = QCheckBox("Iniciar automáticamente la lista principal al abrir el programa")
         self.system_playlist_autoplay.setChecked(self.engine.system_settings.get("playlist_autoplay", False))
         system_form.addRow(self.system_playlist_autoplay)
@@ -4840,6 +4844,7 @@ class AudioSettingsDialog(QDialog):
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.currentData() if isinstance(widget, QComboBox) else widget.value()
         audio_engine.intro_settings["rules"] = [dict(rule) for rule in self.intro_rules]
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
+        audio_engine.system_settings["start_minimized"] = self.system_start_minimized.isChecked()
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
@@ -5340,7 +5345,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self.clock_timer.start()
 
         # Enfocar el Reproductor Principal al iniciar y arrancar autoconexión
-        QTimer.singleShot(80, self.deck_principal_list.setFocus)
+        if not self.audio_engine.system_settings.get("start_minimized", False):
+            QTimer.singleShot(80, self.deck_principal_list.setFocus)
         self._startup_marks.append(("Interfaz y lista principal", time.perf_counter() - _STARTUP_T0))
         QTimer.singleShot(0, self._startup_services)
 
@@ -9624,7 +9630,10 @@ if __name__ == "__main__":
     accessibility_forms = AccessibleForms(app)
     app.installEventFilter(accessibility_forms)
     window = RadioAutomationMainWindow()
-    window.show()
+    if window.audio_engine.system_settings.get("start_minimized", False):
+        window.showMinimized()
+    else:
+        window.show()
     QTimer.singleShot(0, window._autoplay_startup_playlist)
     integrated_server.start_acme_renewal(window)
     sys.exit(app.exec())
