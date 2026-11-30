@@ -5473,7 +5473,14 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _announce_current_track(self):
         e = self.audio_engine
-        if self.relay_live:
+        router = e.master_bus.remote_audio
+        with router._lock:
+            remote_names = [receiver.name for index, receiver in enumerate(router.receivers)
+                            if receiver.enabled and not receiver.muted and not router._silent[index]
+                            and (receiver.automatic_active or (receiver.manual_active and receiver.destinations))]
+        if remote_names:
+            message = "En emisión: " + ", ".join(remote_names)
+        elif self.relay_live and not self.relay.stop_event.is_set():
             message = "Retransmisión en directo"
         elif self._silence_timer.isActive():
             message = "Silencio en emisión"
