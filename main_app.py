@@ -1300,19 +1300,18 @@ class BroadcastMasterBus:
                     if any(not enc.processed for enc in connected):
                         dry_mix = mix_sources(dry, encoder_routes)
                         np.clip(dry_mix, -1, 1, out=dry_mix)
-                    if any(f"encoder:{enc.id}" in remote_outputs for enc in connected):
+                    if self.vst_encoders or any(f"encoder:{enc.id}" in remote_outputs for enc in connected):
                         for enc in connected:
                             base = mix if enc.processed or dry_mix is None else dry_mix
                             remote = remote_outputs.get(f"encoder:{enc.id}")
-                            if remote is not None:
-                                if enc.processed and self.vst_enabled:
-                                    chain = self.vst_encoders.get(enc.id)
-                                    base = unprocessed_mix + remote
-                                    if chain is not None:
-                                        base = chain.process(base)
-                                    base = np.clip(base, -1, 1)
-                                else:
-                                    base = np.clip(base + remote, -1, 1)
+                            chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
+                            if chain is not None:
+                                base = unprocessed_mix.copy()
+                                if remote is not None:
+                                    base += remote
+                                base = np.clip(chain.process(base), -1, 1)
+                            elif remote is not None:
+                                base = np.clip(base + remote, -1, 1)
                             enc.send_audio(base)
                     else:
                         encoder_manager.send_audio(mix, dry=dry_mix)
