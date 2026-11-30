@@ -1196,8 +1196,16 @@ class BroadcastMasterBus:
                 block = remote_blocks.get(sid)
                 if block is None:
                     block = np.zeros((self.block_size, 2), dtype=np.float32)
-                if self.remote_audio.detect_silence(index, block, self.sample_rate):
+                with self.remote_audio._lock:
+                    was_silent = self.remote_audio._silent[index]
+                    silent = self.remote_audio.detect_silence(index, block, self.sample_rate)
+                    notify = self.remote_audio.receivers[index].silence_enabled and was_silent != silent
+                if silent:
                     remote_blocks.pop(sid, None)
+                if notify:
+                    callback = getattr(self, "remote_silence_callback", None)
+                    if callback is not None:
+                        callback(index, "silencio detectado" if silent else "sonido recuperado")
             for sid, block in remote_blocks.items():
                 for destination, routed in self.remote_audio.route_received(int(sid.split(":")[1])-1, block).items():
                     if destination in remote_outputs:
@@ -4769,6 +4777,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._settings_audio_devices = []
         self.audio_engine = MultiDeckAudioEngine()
         self.remote_receiver_state.connect(self._announce_remote_state, Qt.QueuedConnection)
+        self.audio_engine.master_bus.remote_silence_callback = self.remote_receiver_state.emit
         self._startup_marks = [("Motor de audio y dispositivos", time.perf_counter() - _STARTUP_T0)]
         self.audio_engine.signal_bridge.track_finished.connect(self._on_deck_track_finished)
         self.audio_engine.signal_bridge.transition_ready.connect(self._transition_ready)
