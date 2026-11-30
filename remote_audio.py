@@ -14,6 +14,8 @@ class ReceiverConfig:
     fingerprint: str = ""
     bridge_host: str = ""
     bridge_port: str = "8766"
+    bridge_username: str = ""
+    bridge_password: str = ""
     bridge_token: str = ""
     bridge_fingerprint: str = ""
     bridge_room: str = ""
@@ -154,7 +156,7 @@ class RemoteAudioRouter:
                 "send_sources": sorted(self.send_sources),
                 "receivers": [
                     {"name": x.name, "address": x.address, "token": x.token, "username": x.username, "fingerprint": x.fingerprint, "mode": x.mode, "bitrate": x.bitrate, "monitor_destinations": sorted(x.monitor_destinations),
-                     "bridge_host": x.bridge_host, "bridge_port": x.bridge_port, "bridge_token": x.bridge_token, "bridge_fingerprint": x.bridge_fingerprint, "bridge_room": x.bridge_room, "fade_in": x.fade_in, "fade_out": x.fade_out, "silence_enabled": x.silence_enabled, "silence_db": x.silence_db, "silence_seconds": x.silence_seconds, "volume": x.volume, "destinations": sorted(x.destinations)}
+                     "bridge_host": x.bridge_host, "bridge_port": x.bridge_port, "bridge_username": x.bridge_username, "bridge_password": x.bridge_password, "bridge_token": x.bridge_token, "bridge_fingerprint": x.bridge_fingerprint, "bridge_room": x.bridge_room, "fade_in": x.fade_in, "fade_out": x.fade_out, "silence_enabled": x.silence_enabled, "silence_db": x.silence_db, "silence_seconds": x.silence_seconds, "volume": x.volume, "destinations": sorted(x.destinations)}
                     for x in self.receivers
                 ],
             }
@@ -197,6 +199,8 @@ class RemoteAudioRouter:
                 address=str(raw.get("address", "")), token=str(raw.get("token", "")), username=str(raw.get("username", "")), fingerprint=str(raw.get("fingerprint", "")), mode=mode, bitrate=bitrate, monitor_destinations={x for x in raw.get("monitor_destinations", []) if isinstance(x, str) and (x in ("principal", "master2", "monitor", "monitor2") or x.startswith("encoder:"))},
                 bridge_host=str(raw.get("bridge_host", "")),
                 bridge_port=str(raw.get("bridge_port", "8766")),
+                bridge_username=str(raw.get("bridge_username", "")),
+                bridge_password=str(raw.get("bridge_password", "")),
                 bridge_token=str(raw.get("bridge_token", "")),
                 bridge_fingerprint=str(raw.get("bridge_fingerprint", "")),
                 bridge_room=str(raw.get("bridge_room", "")),
