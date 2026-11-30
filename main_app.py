@@ -7208,6 +7208,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     if activate and action == "Activar recepción remota" and (ev.get("connection_enabled") or ev.get("dtmf_enabled")):
                         self._arm_remote_event_tones(index, ev)
                     else:
+                        self._clear_event_tones(index)
                         self._set_automatic_remote(index, activate)
             except Exception:
                 logging.getLogger(__name__).exception("Error en evento de recepción remota")
@@ -7577,6 +7578,7 @@ class RadioAutomationMainWindow(QMainWindow):
             QMessageBox.warning(self, "Error de instalación", str(exc))
 
     def _stop_tone_detector(self):
+        self._clear_event_tones()
         for stream in self._tone_input:
             try:
                 stream.close()
@@ -7716,14 +7718,40 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             accessibility.speak_player(f"Error de detector de línea {line}: "+str(exc),interrupt=True)
 
+    def _clear_event_tones(self, index=None):
+        jobs = getattr(self, "_remote_event_tones", {})
+        for key in list(jobs):
+            if index is None or key[0] == index:
+                jobs.pop(key, None)
+        callbacks = getattr(self, "_external_event_tone_callbacks", {})
+        streams = getattr(self, "_event_tone_streams", {})
+        for slot in list(callbacks):
+            if any(key[2] == slot for key in jobs):
+                continue
+            callbacks.pop(slot, None)
+            stream = streams.pop(slot, None)
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    logging.exception("Error cerrando detector de evento")
+            if slot == 13:
+                self.relay.external_tone_feed = None
+        remote = getattr(self.audio_engine.master_bus, "remote_tone_callbacks", {})
+        for slot, callback in list(remote.items()):
+            if getattr(callback, "_event_tone_wrapper", False) and not any(key[2] == slot for key in jobs):
+                previous = getattr(callback, "_previous_callback", None)
+                if previous is None:
+                    remote.pop(slot, None)
+                else:
+                    remote[slot] = previous
+
     def _arm_remote_event_tones(self, index, ev, relay_event=False):
         bus = self.audio_engine.master_bus
         jobs = getattr(self, "_remote_event_tones", None)
         if jobs is None:
             jobs = self._remote_event_tones = {}
-        for key in list(jobs):
-            if key[0] == index:
-                jobs.pop(key, None)
+        self._clear_event_tones(index)
         waiting = bool(ev.get("connection_enabled"))
         if not relay_event:
             self._set_automatic_remote(index, not waiting)
@@ -7758,7 +7786,6 @@ class RadioAutomationMainWindow(QMainWindow):
                     if source != slot:
                         continue
                     if prefix == "connection" and time.monotonic() > job["deadline"]:
-                        jobs.pop(key,None)
                         continue
                     if prefix == "disconnect" and not (self.relay_live if job["relay_event"] else bus.remote_audio.receivers[target].automatic_active):
                         continue
@@ -7772,18 +7799,25 @@ class RadioAutomationMainWindow(QMainWindow):
                             continue
                         jobs.pop(key,None)
             feed._event_tone_wrapper = True
+            feed._previous_callback = previous
             callbacks[slot] = feed
             if 10 <= slot < 13:
                 device = getattr(audio_config, f"line{slot-9}_device_id", -1)
                 def input_callback(indata, frames, timing, status, feed=feed):
                     feed(indata.copy(), 16000)
                 stream = sd.InputStream(device=None if device<0 else device, samplerate=16000, channels=1, dtype="float32", callback=input_callback, extra_settings=_shared_audio_settings(None if device<0 else device, "input"))
-                self._tone_input.append(stream)
                 stream.start()
+                if not hasattr(self, "_event_tone_streams"):
+                    self._event_tone_streams = {}
+                self._event_tone_streams[slot] = stream
             elif slot == 13:
                 self.relay.external_tone_feed = feed
 
     def _poll_tone_actions(self):
+        jobs = getattr(self, "_remote_event_tones", {})
+        expired = {key[0] for key, job in list(jobs.items()) if key[1] == "connection" and time.monotonic() > job["deadline"]}
+        for target in expired:
+            self._clear_event_tones(target)
         while True:
             try:
                 rule=self._tone_messages.get_nowait()
@@ -7804,6 +7838,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if connecting and ev.get("connection_open_line"):
                     self._set_tone_line(int(ev.get("connection_line",1)), True)
                 if not connecting:
+                    self._clear_event_tones(int(rule["line"])-1)
                     if ev.get("disconnect_close_line"):
                         self._set_tone_line(int(ev.get("tone_line",1)), False)
                     if ev.get("tone_action") == "Ejecutar eventos pendientes":
@@ -8016,6 +8051,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self.relay.ready.set()
         elif state in ("backup", "silence", "stopped"):
             if state == "stopped":
+                self._clear_event_tones(-1)
                 self._relay_metadata_event = {}
                 self._finish_event_recording("relay")
             if self._dtmf_active:
