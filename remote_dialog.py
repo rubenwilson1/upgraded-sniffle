@@ -30,6 +30,7 @@ class RemoteReceptionDialog(QDialog):
         self.bitrate.setAccessibleName("Formato de audio solicitado")
         for rate in (32,48,64,80,96,112,128,160,192,224,256):
             self.bitrate.addItem(f"Opus {rate} kbps", rate*1000)
+        self.bitrate.addItem("PCM 44,1 kHz estéreo 16 bits (sin compresión)", 1411200)
         self.bitrate.addItem("PCM 48 kHz estéreo 16 bits (sin compresión)", 1536000)
         self.bridge_fields = {}
         self.form = form
