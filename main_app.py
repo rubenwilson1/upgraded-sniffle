@@ -2361,28 +2361,44 @@ class RadioScheduler(QDialog):
     def _refresh_list(self, *args):
         selected = self.category_filter.currentText()
         categories = sorted(set(self.audio_engine.event_categories) | {ev.get("category", "General") for ev in self.audio_engine.scheduled_events})
-        self.category_filter.blockSignals(True)
-        self.category_filter.clear()
-        self.category_filter.addItems(categories)
-        self.category_filter.setCurrentIndex(max(0, self.category_filter.findText(selected)))
-        self.category_filter.blockSignals(False)
+        if categories != [self.category_filter.itemText(i) for i in range(self.category_filter.count())]:
+            self.category_filter.blockSignals(True)
+            try:
+                self.category_filter.clear()
+                self.category_filter.addItems(categories)
+                self.category_filter.setCurrentIndex(max(0, self.category_filter.findText(selected)))
+            finally:
+                self.category_filter.blockSignals(False)
         current = self.list_events.currentItem()
         current_id = current.data(Qt.UserRole) if current else None
-        self.list_events.clear()
+        marked = {self.list_events.item(i).data(Qt.UserRole) for i in range(self.list_events.count()) if self.list_events.item(i).checkState() == Qt.Checked}
         self.visible_indices = []
+        entries = []
         for i, ev in enumerate(self.audio_engine.scheduled_events):
-            if ev.get("category", "General") != self.category_filter.currentText():
-                continue
-            self.visible_indices.append(i)
-            display_str = ev["name"]
-            item = QListWidgetItem(display_str)
-            item.setData(Qt.UserRole, ev.setdefault("id", uuid.uuid4().hex))
-            item.setCheckState(Qt.Unchecked)
-            self.list_events.addItem(item)
-            if item.data(Qt.UserRole) == current_id:
-                self.list_events.setCurrentItem(item)
-        if self.list_events.currentRow() < 0 and self.list_events.count():
-            self.list_events.setCurrentRow(0)
+            if ev.get("category", "General") == self.category_filter.currentText():
+                self.visible_indices.append(i)
+                entries.append((ev.setdefault("id", uuid.uuid4().hex), ev["name"]))
+        old_ids = [self.list_events.item(i).data(Qt.UserRole) for i in range(self.list_events.count())]
+        if old_ids == [key for key, _ in entries]:
+            for i, (_, name) in enumerate(entries):
+                item = self.list_events.item(i)
+                if item.text() != name:
+                    item.setText(name)
+            return
+        self.list_events.setUpdatesEnabled(False)
+        try:
+            self.list_events.clear()
+            for key, name in entries:
+                item = QListWidgetItem(name)
+                item.setData(Qt.UserRole, key)
+                item.setCheckState(Qt.Checked if key in marked else Qt.Unchecked)
+                self.list_events.addItem(item)
+                if key == current_id:
+                    self.list_events.setCurrentItem(item)
+            if self.list_events.currentRow() < 0 and self.list_events.count():
+                self.list_events.setCurrentRow(0)
+        finally:
+            self.list_events.setUpdatesEnabled(True)
 
     def _save_categories(self):
         ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
@@ -4571,7 +4587,8 @@ class AudioSettingsDialog(QDialog):
             row += 1
 
     def _refresh_encoders_list(self):
-        self.list_encoders.clear()
+        entries = []
+        row = self.list_encoders.currentRow()
         for enc in encoder_manager.encoders:
             status = "[EN LÍNEA]" if enc.is_connected else "[DESCONECTADO]"
             auto_txt = " [Autoconectar]" if getattr(enc, "auto_connect", False) else ""
@@ -4583,7 +4600,16 @@ class AudioSettingsDialog(QDialog):
                 srv_info = f"Shoutcast v1 {enc.host}:{enc.port}"
             else:
                 srv_info = f"{enc.server_type} {enc.host}:{enc.port}{enc.mount}"
-            self.list_encoders.addItem(f"{status}{auto_txt} {enc.name} - {enc.codec} {enc.bitrate} kbps ({srv_info})")
+            entries.append(f"{status}{auto_txt} {enc.name} - {enc.codec} {enc.bitrate} kbps ({srv_info})")
+        if self.list_encoders.count() == len(entries):
+            for i, label in enumerate(entries):
+                if self.list_encoders.item(i).text() != label:
+                    self.list_encoders.item(i).setText(label)
+        else:
+            self.list_encoders.clear()
+            self.list_encoders.addItems(entries)
+            if entries:
+                self.list_encoders.setCurrentRow(max(0, min(row, len(entries)-1)))
 
     def _add_encoder(self):
         try:
