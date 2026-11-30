@@ -2325,6 +2325,10 @@ class RadioScheduler(QDialog):
             "Emitir secuencia DTMF",
             "Iniciar retransmisión",
             "Detener retransmisión",
+            "Activar recepción remota",
+            "Desactivar recepción remota",
+            "Activar todas las recepciones remotas",
+            "Desactivar todas las recepciones remotas",
             "Insertar pista aleatoria"
         ])
 
@@ -2582,6 +2586,12 @@ class RadioScheduler(QDialog):
         rot_dialog, rot_form, rot_button = option_screen(settings_dialog, d_layout, "Rotación")
         action_form.addRow("Acción a realizar:", combo_action)
         action_form.addRow("Parámetro de la acción:", h_f)
+        remote_slot = QComboBox()
+        remote_slot.setAccessibleName("Recepción remota")
+        for i, receiver in enumerate(self.audio_engine.master_bus.remote_audio.receivers):
+            remote_slot.addItem(f"{i+1}. {receiver.name}", str(i+1))
+        remote_slot.setCurrentIndex(max(0, remote_slot.findData(old.get("param", ""))))
+        action_form.addRow("Recepción remota:", remote_slot)
         relay_dialog = QDialog(settings_dialog)
         relay_dialog.setWindowTitle("Retransmisión")
         relay_dialog.resize(620, 520)
@@ -2791,6 +2801,7 @@ class RadioScheduler(QDialog):
             dtmf_code.setEnabled(relay_action and dtmf_enabled.isChecked() and not mf)
             labels = {"Reproducir podcast (RSS)": "URL del feed RSS", "Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
+            action_form.setRowVisible(remote_slot, action in ("Activar recepción remota", "Desactivar recepción remota"))
             txt_file.setEnabled(browse or action in labels)
             btn_browse.setEnabled(browse)
             txt_file.setAccessibleName(labels.get(action, "Archivo de audio"))
@@ -2873,6 +2884,8 @@ class RadioScheduler(QDialog):
             n = txt_name.text().strip() or "Evento"
             act = combo_action.currentText()
             p = txt_file.text().strip()
+            if act in ("Activar recepción remota", "Desactivar recepción remota"):
+                p = remote_slot.currentData()
             event = {"id": event_id, "time": t, "name": n, "action": act, "param": p}
             event["category"] = category.currentText().strip()
             if event["category"] not in self.audio_engine.event_categories:
@@ -6818,6 +6831,9 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_scheduled_event(self, ev):
         if ev.get("disabled", False):
             return
+        if ev.get("action") in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
+            self._execute_event_action(ev)
+            return
         if ev.get("immediate") and not ev.get("_immediate_dispatch"):
             self._execute_immediate_event(ev)
             return
@@ -6932,6 +6948,23 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_event_action(self, ev):
         action = ev.get("action", "")
         param = ev.get("param", "")
+
+        if action in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
+            try:
+                activate = action.startswith("Activar")
+                receivers = self.audio_engine.master_bus.remote_audio.receivers
+                indices = range(10) if "todas" in action else (int(param)-1,)
+                for index in indices:
+                    if not 0 <= index < 10:
+                        raise ValueError("Recepción fuera de rango")
+                    receiver = receivers[index]
+                    if activate and "todas" in action and not (receiver.token and (receiver.address or receiver.bridge_host)):
+                        continue
+                    if receiver.enabled != activate:
+                        self._toggle_remote_reception(index)
+            except Exception:
+                logging.getLogger(__name__).exception("Error en evento de recepción remota")
+            return
 
         if action in ("Emitir secuencia DTMF", "Iniciar retransmisión", "Detener retransmisión", "Insertar pista aleatoria", "Insertar rotación (.rot)"):
             try:
