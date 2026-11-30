@@ -7787,10 +7787,17 @@ class RadioAutomationMainWindow(QMainWindow):
             layout.addWidget(button)
         refresh()
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            def tunnel_key(item):
+                return (item["host"], int(item["port"]), item["room"])
+            desired = {tunnel_key(item): item for item in drafts}
+            if len(desired) != len(drafts):
+                QMessageBox.warning(self, "Puentes de emisión", "Hay identificadores de túnel duplicados para el mismo servidor.")
+                return
             settings["remote_bridge_senders"] = drafts
             ConfigManager.save(self.audio_engine)
-            for key in list(controller.bridge_senders):
-                controller.stop_bridge_sender(key)
+            for key, (sender, thread) in list(controller.bridge_senders.items()):
+                if key not in desired or sender.bridge != desired[key]:
+                    controller.stop_bridge_sender(key)
             self._start_configured_bridge_senders()
 
     def _start_configured_bridge_senders(self):
