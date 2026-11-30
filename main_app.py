@@ -1012,12 +1012,12 @@ class BroadcastMasterBus:
                 while sum(len(c) for c in buf) > limit and len(buf) > 1:
                     buf.popleft()
 
-    def submit_remote_audio(self, index, audio_chunk, source_sr=48000):
+    def submit_remote_audio(self, index, audio_chunk, source_sr=48000, detect=True):
         if not 0 <= index < 10:
             raise IndexError("Recepción remota fuera de rango")
         if self.remote_audio.receivers[index].enabled:
             detector = getattr(self, "remote_tone_callbacks", {}).get(index)
-            if detector is not None:
+            if detect and detector is not None:
                 try:
                     detector(audio_chunk, source_sr)
                 except Exception:
@@ -7551,6 +7551,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     continue
         sample_clock = [0.0]
+        dtmf_rules = [(rule, DTMFDetector(rule["code"], sr)) for rule in rules if rule["kind"] == "DTMF"]
         def callback(indata, frames, timing, status):
             if frames != n:
                 return
@@ -7561,6 +7562,14 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._tone_messages.put_nowait(rule)
                     except queue.Full:
                         pass
+            if remote_source:
+                for rule, detector in dtmf_rules:
+                    if detector.process_chunk(x):
+                        try:
+                            self._tone_messages.put_nowait(rule)
+                        except queue.Full:
+                            pass
+                return
             x -= x.mean()
             w = x*window
             p = abs(bank @ w)**2
@@ -7601,19 +7610,26 @@ class RadioAutomationMainWindow(QMainWindow):
                                 break
         if isinstance(line, str) and line.startswith("remote:"):
             index = int(line.split(":")[1])
+            from remote_controller import StreamingResampler
             pending = np.empty(0, dtype=np.float32)
+            converter = None
             def feed(pcm, source_sr):
-                nonlocal pending
+                nonlocal pending, converter
                 raw = np.asarray(pcm)
                 x = raw.astype(np.float32)
                 if np.issubdtype(raw.dtype, np.integer):
                     x /= max(abs(np.iinfo(raw.dtype).min), np.iinfo(raw.dtype).max)
-                if x.ndim > 1:
-                    x = x[:, int(np.argmax(np.mean(x*x, axis=0)))]
                 if not len(x):
                     return
-                if source_sr != sr:
-                    x = np.interp(np.arange(0, len(x), source_sr / sr), np.arange(len(x)), x).astype(np.float32)
+                if x.ndim == 1:
+                    x = np.column_stack((x, x))
+                if converter is None or converter.source_rate != source_sr:
+                    converter = StreamingResampler(source_sr, sr)
+                    pending = np.empty(0, dtype=np.float32)
+                x = converter.convert(x)
+                if not len(x):
+                    return
+                x = x[:, int(np.argmax(np.mean(x*x, axis=0)))]
                 pending = np.concatenate((pending, x))
                 while len(pending) >= n:
                     block, pending = pending[:n], pending[n:]
