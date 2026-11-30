@@ -101,7 +101,7 @@ class AccessibilityManager:
         except Exception:
             return False
 
-    def speak_player(self, message: str, interrupt: bool = False):
+    def speak_player(self, message: str, interrupt: bool = False, reader_only: bool = False):
         if message is None:
             return
         text = str(message).strip()
@@ -123,24 +123,25 @@ class AccessibilityManager:
         # 2. JAWS solo si realmente está abierto en pantalla
         if self._jaws and self._is_jaws_running():
             try:
-                if self._jaws.SayString(text, not interrupt):
-                    return
+                self._jaws.SayString(text, not interrupt)
+                return
             except Exception:
                 pass
 
-        # 3. accessible_output2 (detecta automáticamente lector activo o SAPI)
+        # Consultar el lector activo en cada aviso, sin seleccionar SAPI como lector.
         if self._ao2:
             try:
                 out = self._ao2.get_first_available_output()
                 if out is not None:
-                    self._ao2.speak(text, interrupt=interrupt)
-                    return
+                    identity = (type(out).__module__ + "." + type(out).__name__).lower()
+                    if not any(name in identity for name in ("sapi", "speechd", "speechdispatcher", "espeak")):
+                        out.speak(text, interrupt=interrupt)
+                        return
             except Exception:
-                try:
-                    self._ao2.speak(text, interrupt=interrupt)
-                    return
-                except Exception:
-                    pass
+                pass
+
+        if reader_only:
+            return
 
         # 4. SAPI5 directo como respaldo
         if self._sapi:
@@ -158,7 +159,7 @@ class AccessibilityManager:
             from PySide6.QtWidgets import QApplication
             QApplication.beep()
         if mode == "reader":
-            self.speak_player(message, interrupt=interrupt)
+            self.speak_player(message, interrupt=interrupt, reader_only=True)
         elif mode in ("voice", "beep_voice"):
             if self._sapi:
                 try:
