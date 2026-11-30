@@ -1235,13 +1235,15 @@ class BroadcastMasterBus:
                     if sid.startswith("remote:"):
                         store.pop(sid)
             remote_outputs = {}
+            automatic_destinations = {name for name in audio_config.output_routes if audio_config.output_device(name) != -2}
+            automatic_destinations.update(f"encoder:{enc.id}" for enc in encoder_manager.encoders)
             monitor_remote_outputs = {}
             for index in tuple(self.remote_monitor_slots):
                 receiver = self.remote_audio.receivers[index]
                 block = remote_blocks.get(f"remote:{index+1}")
-                if block is not None and receiver.enabled and not receiver.muted:
+                if block is not None and receiver.enabled:
                     for destination in tuple(receiver.monitor_destinations):
-                        if not receiver.muted and destination in receiver.destinations:
+                        if (receiver.manual_active and destination in receiver.destinations) or (receiver.automatic_active and destination in automatic_destinations):
                             continue
                         monitor_remote_outputs[destination] = monitor_remote_outputs.get(destination, 0) + block * receiver.volume
             # Count missing PCM as silence as well as quiet received blocks.
@@ -1268,7 +1270,8 @@ class BroadcastMasterBus:
                     if callback is not None:
                         callback(index, "silencio detectado" if silent else "sonido recuperado")
             for sid, block in remote_blocks.items():
-                for destination, routed in self.remote_audio.route_received(int(sid.split(":")[1])-1, block).items():
+                index = int(sid.split(":")[1])-1
+                for destination, routed in self.remote_audio.route_received(index, block, automatic_destinations).items():
                     if destination in remote_outputs:
                         remote_outputs[destination] += routed
                     else:
@@ -7143,10 +7146,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver = receivers[index]
                     if activate and "todas" in action and not (receiver.token and (receiver.address or receiver.bridge_host)):
                         continue
-                    if receiver.enabled:
-                        self.audio_engine.master_bus.remote_audio.set_receiver_muted(index, not activate)
-                    elif activate:
-                        self._toggle_remote_reception(index, desired=True)
+                    self._set_automatic_remote(index, activate)
             except Exception:
                 logging.getLogger(__name__).exception("Error en evento de recepción remota")
             return
@@ -7663,10 +7663,7 @@ class RadioAutomationMainWindow(QMainWindow):
             elif action in ("Activar recepción remota", "Silenciar recepción remota"):
                 index = int(rule["line"]) - 1
                 receiver = self.audio_engine.master_bus.remote_audio.receivers[index]
-                if receiver.enabled:
-                    self.audio_engine.master_bus.remote_audio.set_receiver_muted(index, action.startswith("Silenciar"))
-                elif action.startswith("Activar"):
-                    self._toggle_remote_reception(index)
+                self._set_automatic_remote(index, action.startswith("Activar"))
             elif action!="Sin acción":
                 line=rule["line"]
                 active=self.audio_engine.line_streams[line].is_active
@@ -7921,16 +7918,20 @@ class RadioAutomationMainWindow(QMainWindow):
             if not receiver.enabled and receiver.username and receiver.token and (receiver.address or receiver.bridge_host):
                 self._toggle_remote_reception(index, desired=False)
 
+    def _set_automatic_remote(self, index, active):
+        router = self.audio_engine.master_bus.remote_audio
+        router.set_receiver_automatic(index, active)
+        if active and not router.receivers[index].enabled:
+            self._toggle_remote_reception(index, desired=False)
+
     def _toggle_remote_reception(self, index, desired=None):
         engine = self.audio_engine
         controller = engine.remote_controller
         receiver = engine.master_bus.remote_audio.receivers[index]
         try:
             if receiver.enabled:
-                engine.master_bus.remote_audio.set_receiver_muted(index, not receiver.muted if desired is None else not desired)
-                if receiver.muted:
-                    engine.master_bus.remote_monitor_slots.discard(index)
-                message = f"{receiver.name}, {'silenciada' if receiver.muted else 'activada'}"
+                engine.master_bus.remote_audio.set_receiver_muted(index, receiver.manual_active if desired is None else not desired)
+                message = f"{receiver.name}, manual {'activada' if receiver.manual_active else 'silenciada'}"
             else:
                 bridge = None
                 if not receiver.username or not receiver.token:
