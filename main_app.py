@@ -5968,7 +5968,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return track_text, is_random, ""
 
     def _play_deck(self, deck_num, auto_advance: bool = False):
-        if not auto_advance and self._hidden_event_active():
+        if not auto_advance and (self._hidden_event_active() or self._remote_event_active()):
             self._cancel_manual_event_playback()
         self._finish_event_recording("principal")
         self._hidden_event_playback = None
@@ -6154,7 +6154,18 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
             accessibility.speak_player("No se pudieron reproducir las pistas de la Lista Principal", interrupt=True)
 
+    def _remote_event_active(self):
+        return (any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers)
+                or any(k[0] >= 0 for k in getattr(self, "_remote_event_tones", {})))
+
+    def _cancel_remote_event_playback(self):
+        self._remote_event_generation = getattr(self, "_remote_event_generation", 0) + 1
+        for index in range(10):
+            self._clear_event_tones(index)
+            self._set_automatic_remote(index, False)
+
     def _cancel_manual_event_playback(self):
+        self._cancel_remote_event_playback()
         self._hidden_event_playback = None
         self.audio_engine.master_bus.scheduled_event_deck = None
         self._event_m3u_remaining = deque()
@@ -6190,7 +6201,7 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player("Detenido - Reproductor Principal", interrupt=True)
 
     def _next_track_deck(self, deck_num, auto_advance: bool = False):
-        if not auto_advance and self._hidden_event_active():
+        if not auto_advance and (self._hidden_event_active() or self._remote_event_active()):
             self._cancel_manual_event_playback()
         # No consumir la cola mientras una retransmisión impide reproducir Principal.
         if self.relay_live or self._hidden_event_active() or self._automatic_time_is_playing():
@@ -6370,6 +6381,8 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("No hay audio cargado en el reproductor de Sintonías", interrupt=True)
             return
 
+        if queued_path is None and self._remote_event_active():
+            self._cancel_manual_event_playback()
         if self.audio_engine.player_principal.is_playing:
             self.audio_engine.stop_principal()
             self._playing_row = -1
@@ -8028,7 +8041,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         job["detector"] = LowMFSequenceDetector([job["hz"]],job["seconds"],5,rate,-50) if job["kind"]=="MF" else DTMFDetector(job["code"],rate)
                     if job["detector"].process_chunk(pcm):
                         try:
-                            self._tone_messages.put_nowait({"kind":job["kind"],"code":str(job["hz"]) if job["kind"]=="MF" else job["code"],"action":"remote_event_tone","line":target+1,"prefix":prefix,"event":job["event"],"relay_event":job["relay_event"]})
+                            self._tone_messages.put_nowait({"kind":job["kind"],"code":str(job["hz"]) if job["kind"]=="MF" else job["code"],"action":"remote_event_tone","line":target+1,"prefix":prefix,"event":job["event"],"relay_event":job["relay_event"],"generation":getattr(self, "_remote_event_generation", 0)})
                         except queue.Full:
                             continue
                         if prefix == "connection":
@@ -8061,6 +8074,8 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player(f"Tono {rule['kind']} detectado: {rule['code']}", interrupt=False)
             action=rule["action"]
             if action=="remote_event_tone":
+                if not rule.get("relay_event") and rule.get("generation", 0) != getattr(self, "_remote_event_generation", 0):
+                    continue
                 ev = rule["event"]
                 connecting = rule["prefix"] == "connection"
                 if rule.get("relay_event"):
