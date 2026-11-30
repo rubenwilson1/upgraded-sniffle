@@ -811,7 +811,8 @@ class DeckListWidget(QListWidget):
         self.setAccessibleName(deck_title)
         self._speak_timer = QTimer(self)
         self._speak_timer.setSingleShot(True)
-        self._speak_timer.setInterval(60)
+        self._speak_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._speak_timer.setInterval(10)
         self._speak_timer.timeout.connect(self._speak_if_focused)
 
     def set_tracks(self, entries):
@@ -826,6 +827,8 @@ class DeckListWidget(QListWidget):
                     self.item(i).setText(label)
             return
         marked_paths = {self.item(i).data(Qt.UserRole) for i in range(self.count()) if self.item(i).data(Qt.UserRole + 1)}
+        focused_path = self.currentItem().data(Qt.UserRole) if self.currentItem() else None
+        self.setUpdatesEnabled(False)
         self.clear()
         for path, label in entries:
             item = QListWidgetItem(label)
@@ -834,7 +837,10 @@ class DeckListWidget(QListWidget):
             item.setCheckState(Qt.Checked if path in marked_paths else Qt.Unchecked)
             self.addItem(item)
         if entries:
-            self.setCurrentRow(max(0, min(row, len(entries)-1)))
+            matching = [i for i, (path, _) in enumerate(entries) if path == focused_path]
+            selected_row = min(matching, key=lambda i: abs(i-row)) if matching else max(0, min(row, len(entries)-1))
+            self.setCurrentRow(selected_row)
+        self.setUpdatesEnabled(True)
 
     def keyboardSearch(self, search):
         pass
