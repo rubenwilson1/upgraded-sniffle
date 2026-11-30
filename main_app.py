@@ -2892,6 +2892,24 @@ class RadioScheduler(QDialog):
         connection_type.addItems(["DTMF", "MF"])
         connection_type.setCurrentText(old.get("connection_type", old.get("tone_type", "DTMF")))
         connect_form.addRow("Sistema de conexión:", connection_type)
+        detector_sources = {}
+        for prefix, form, label in (("connection", connect_form, "conexión"), ("disconnect", disconnect_form, "desconexión")):
+            source = QComboBox()
+            source.setAccessibleName("Origen de detección de " + label)
+            for title, value in (("Retransmisión URL", "url"), ("Receptor de audio remoto", "remote"), ("Línea de entrada", "line")):
+                source.addItem(title, value)
+            source.setCurrentIndex(max(0, source.findData(old.get(prefix + "_source", "url"))))
+            number = QSpinBox()
+            number.setAccessibleName("Número de receptor o línea de " + label)
+            def refresh_source(*args, source=source, number=number):
+                number.setRange(1, 10 if source.currentData() == "remote" else 3)
+                number.setEnabled(source.currentData() != "url")
+            source.currentIndexChanged.connect(refresh_source)
+            refresh_source()
+            number.setValue(int(old.get(prefix + "_source_number", 1)))
+            form.addRow("Origen de detección:", source)
+            form.addRow("Número de receptor o línea:", number)
+            detector_sources[prefix] = (source, number)
         mf_fields = []
         for key, label, default in [("mf_c_hz","MF conexión frecuencia (Hz)",25),("mf_c_seconds","MF conexión duración (segundos)",2),("mf_d_hz","MF desconexión frecuencia (Hz)",50),("mf_d_seconds","MF desconexión duración (segundos)",2)]:
             spin = QDoubleSpinBox()
@@ -3074,6 +3092,9 @@ class RadioScheduler(QDialog):
                 event["tone_type"] = tone_type.currentText()
                 event["connection_type"] = connection_type.currentText()
                 event.update({key:spin.value() for key,spin in mf_fields})
+                for prefix, (source, number) in detector_sources.items():
+                    event[prefix + "_source"] = source.currentData()
+                    event[prefix + "_source_number"] = number.value()
                 event["connection_enabled"] = connection_enabled.isChecked()
                 event["connection_code"] = connection_code.text().strip().upper()
                 event["connection_wait"] = connection_wait.value()
