@@ -106,6 +106,46 @@ class EventClipboardVisualButtons(QWidget):
                 self.callback(self.actions[index][1])
 
 
+class RemoteMonitorVisualBar(EventClipboardVisualButtons):
+    """Painted mouse controls, without individual accessible button objects."""
+    actions = tuple((f"R{i+1}", i) for i in range(10))
+
+    def __init__(self, callback, parent=None):
+        self.active = set()
+        super().__init__(callback, parent)
+
+    def sizeHint(self):
+        return QSize(440, max(28, self.fontMetrics().height() + 14))
+
+    def button_rect(self, index):
+        left = index * self.width() // 10
+        right = (index + 1) * self.width() // 10
+        return QRect(left, 0, max(0, right-left-3), self.height())
+
+    def hit(self, pos):
+        return next((i for i in range(10) if self.button_rect(i).contains(pos)), -1)
+
+    def set_active(self, slots):
+        active = set(slots)
+        if active != self.active:
+            self.active = active
+            self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        for i, (label, _) in enumerate(self.actions):
+            option = QStyleOptionButton()
+            option.initFrom(self)
+            option.rect = self.button_rect(i)
+            option.text = label
+            option.state |= QStyle.State_Sunken if i == self.pressed else QStyle.State_Raised
+            if i in self.active:
+                option.state |= QStyle.State_On
+            self.style().drawControl(QStyle.CE_PushButton, option, painter, self)
+            if i in self.active:
+                painter.fillRect(option.rect.adjusted(4, 3, -4, -option.rect.height()+6), Qt.GlobalColor.darkGreen)
+
+
 class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
@@ -5263,19 +5303,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._input_mouse_buttons.append((kind, number, button))
             inputs_layout.addWidget(group)
         main_layout.addLayout(inputs_layout)
-        remote_group = QGroupBox("Escucha de receptores remotos")
-        remote_layout = QHBoxLayout(remote_group)
-        self._remote_monitor_buttons = []
-        for index in range(10):
-            button = QPushButton(f"Receptor {index+1}")
-            button.setAccessibleName(f"Escuchar receptor remoto {index+1}")
-            button.setToolTip(f"Activar o desactivar escucha del receptor {index+1} (Shift+{(index+1)%10})")
-            button.setCheckable(True)
-            button.setFocusPolicy(Qt.NoFocus)
-            button.clicked.connect(lambda checked=False, i=index: self._toggle_remote_monitor(i))
-            remote_layout.addWidget(button)
-            self._remote_monitor_buttons.append(button)
-        main_layout.addWidget(remote_group)
+        self._remote_monitor_bar = RemoteMonitorVisualBar(self._toggle_remote_monitor)
+        main_layout.addWidget(self._remote_monitor_bar)
         cart = QGroupBox("Cartuchera de pisadores")
         cart_layout = QVBoxLayout(cart)
         page_row = QHBoxLayout()
@@ -5755,15 +5784,7 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player('Atenuador activado' if self.audio_engine.manual_ducking else 'Atenuador desactivado', interrupt=True)
 
     def _refresh_remote_monitor_buttons(self):
-        slots = self.audio_engine.master_bus.remote_monitor_slots
-        for index, button in enumerate(self._remote_monitor_buttons):
-            active = index in slots
-            if button.isChecked() != active:
-                button.setChecked(active)
-            caption = f"Receptor {index+1}" + (" - Escuchando" if active else "")
-            if button.text() != caption:
-                button.setText(caption)
-                button.setStyleSheet("QPushButton { background-color: #237a3b; color: white; }" if active else "")
+        self._remote_monitor_bar.set_active(self.audio_engine.master_bus.remote_monitor_slots)
 
     def _refresh_input_mouse_buttons(self):
         self._refresh_remote_monitor_buttons()
