@@ -1,0 +1,29 @@
+name: Build Windows Bridge
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install PySide6 cryptography pywin32 pyinstaller
+      - name: Build executables
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --name BridgeService --hidden-import win32timezone --hidden-import servicemanager remote_bridge_service.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --uac-admin --name BridgeAdmin remote_bridge_admin.py
+          python -m PyInstaller --noconfirm --clean --onedir --name BridgeProvision remote_bridge_setup.py
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" bridge_installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ServiciosRadioBridge-Setup
+          path: installer-output/ServiciosRadioBridge-Setup.exe
+          if-no-files-found: error
