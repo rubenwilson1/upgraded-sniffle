@@ -105,6 +105,7 @@ class RemoteReceptionDialog(QDialog):
             self.form.setRowVisible(field, mode != "direct")
 
     def save_slot(self):
+        previous = self.drafts["receivers"][self.index]
         self.drafts["receivers"][self.index] = {
             **self.drafts["receivers"][self.index],
             **{key: field.text() if key == "bridge_password" else field.text().strip() for key, field in self.bridge_fields.items()},
@@ -123,6 +124,12 @@ class RemoteReceptionDialog(QDialog):
             "silence_seconds": self.silence_seconds.value(),
             "destinations": [key for key, check in self.checks.items() if check.isChecked()] if self.checks else self.drafts["receivers"][self.index].get("destinations", [])
         }
+
+        current = self.drafts["receivers"][self.index]
+        if any(str(previous.get(k, "")) != str(current.get(k, "")) for k in ("bridge_host", "bridge_port")):
+            current["bridge_fingerprint"] = ""
+        if any(str(previous.get(k, "")) != str(current.get(k, "")) for k in ("address", "bridge_host", "bridge_port", "bridge_room", "mode")):
+            current["fingerprint"] = ""
 
     def load_slot(self):
         data = self.drafts["receivers"][self.index]
