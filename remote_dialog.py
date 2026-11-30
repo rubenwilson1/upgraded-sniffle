@@ -2,6 +2,8 @@
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox,
     QLineEdit, QDoubleSpinBox, QCheckBox, QDialogButtonBox, QLabel, QWidget)
 
+from remote_pcm import PCM_FORMATS, pcm_label
+
 class RemoteReceptionDialog(QDialog):
     def __init__(self, router, destinations, parent=None):
         super().__init__(parent)
@@ -30,8 +32,8 @@ class RemoteReceptionDialog(QDialog):
         self.bitrate.setAccessibleName("Formato de audio solicitado")
         for rate in (32,48,64,80,96,112,128,160,192,224,256):
             self.bitrate.addItem(f"Opus {rate} kbps", rate*1000)
-        self.bitrate.addItem("PCM 44,1 kHz estéreo 16 bits (sin compresión)", 1411200)
-        self.bitrate.addItem("PCM 48 kHz estéreo 16 bits (sin compresión)", 1536000)
+        for code in PCM_FORMATS:
+            self.bitrate.addItem(pcm_label(code), code)
         self.bridge_fields = {}
         self.form = form
         self.volume = QDoubleSpinBox()
