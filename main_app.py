@@ -971,6 +971,8 @@ class BroadcastMasterBus:
         self._output_buffer_settings = {}
         self.vst_chain = VSTChain()
         self.vst_recording = VSTChain()
+        self.vst_remote_server = VSTChain()
+        self.remote_server_use_vst = False
         self.vst_encoders = {}
         self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
@@ -1230,6 +1232,8 @@ class BroadcastMasterBus:
             if self.remote_audio.server_enabled:
                 try:
                     send = self.remote_audio.mix_for_server({**wet, **remote_blocks}, self.block_size)
+                    if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
+                        send = np.clip(self.vst_remote_server.process(send), -1, 1)
                     try:
                         self.remote_send_queue.put_nowait(send)
                     except queue.Full:
@@ -1346,6 +1350,7 @@ class BroadcastMasterBus:
             worker.join(timeout=2)
         self.vst_chain.close()
         self.vst_recording.close()
+        self.vst_remote_server.close()
         for chain in self.vst_encoders.values():
             chain.close()
         for chain in self.vst_outputs.values():
@@ -1735,7 +1740,7 @@ class MultiDeckAudioEngine:
             with self._vst_config_lock:
                 if self.master_bus._stop_event.is_set():
                     return
-                for label, chain in [("Emisión", self.master_bus.vst_chain), ("Grabación", self.master_bus.vst_recording), *self.master_bus.vst_outputs.items()]:
+                for label, chain in [("Emisión", self.master_bus.vst_chain), ("Grabación", self.master_bus.vst_recording), ("Servidor remoto", self.master_bus.vst_remote_server), *self.master_bus.vst_outputs.items()]:
                     opts = settings.get("peak_options", {}).get(str(label), {})
                     chain.protect_peaks = bool(opts.get("protect", False))
                     chain.warn_peaks = bool(opts.get("warn", False))
@@ -1765,6 +1770,7 @@ class MultiDeckAudioEngine:
                         chain.close()
                 errors.extend(self.master_bus.vst_chain.configure(entries if settings.get("enabled") else [], BASE_DIR))
                 errors.extend(self.master_bus.vst_recording.configure(entries if settings.get("enabled") else [], BASE_DIR))
+                errors.extend(self.master_bus.vst_remote_server.configure(entries if settings.get("enabled") and self.system_settings.get("remote_server", {}).get("use_vst", False) else [], BASE_DIR))
                 for name, chain in self.master_bus.vst_outputs.items():
                     selected = settings.get("enabled") and audio_config.output_effects[name].get("vst", False) and audio_config.output_device(name) != -2
                     errors.extend(chain.configure(entries if selected else [], BASE_DIR))
@@ -1773,6 +1779,7 @@ class MultiDeckAudioEngine:
                         chain.close()
                     self.master_bus.vst_chain.close()
                     self.master_bus.vst_recording.close()
+                    self.master_bus.vst_remote_server.close()
                     return
                 self.master_bus.vst_enabled = bool(settings.get("enabled")) and self.master_bus.vst_chain.has_active()
                 for path, error in errors:
@@ -8017,6 +8024,9 @@ class RadioAutomationMainWindow(QMainWindow):
         port.setAccessibleName("Puerto de escucha")
         form.addRow(enabled)
         form.addRow("Puerto de escucha:", port)
+        use_vst = QCheckBox("Enviar señal procesada por VST")
+        use_vst.setChecked(bool(config.get("use_vst", False)))
+        form.addRow(use_vst)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -8024,6 +8034,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if dialog.exec() == QDialog.Accepted:
             config["enabled"] = enabled.isChecked()
             config["port"] = port.value()
+            config["use_vst"] = use_vst.isChecked()
             ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
             accessibility.speak_player("Configuración guardada. Reinicia esta instancia para aplicarla.", interrupt=True)
 
@@ -9093,6 +9104,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
     def _start_configured_remote_server(self):
         import ssl
         config = self.audio_engine.system_settings.get("remote_server", {})
+        self.audio_engine.master_bus.remote_server_use_vst = bool(config.get("use_vst", False))
         if not config.get("enabled", False):
             return
         try:
