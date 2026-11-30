@@ -5418,6 +5418,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self._setup_global_actions()
         self._refresh_playlist_schedule()
 
+        self._restore_playlist_session()
+        self._playlist_session_timer = QTimer(self)
+        self._playlist_session_timer.timeout.connect(self._save_playlist_session)
+        self._playlist_session_timer.start(1000)
+
         self.clock_timer = QTimer(self)
         self.clock_timer.setInterval(500)
         self.clock_timer.timeout.connect(self._on_clock_tick)
@@ -5428,6 +5433,70 @@ class RadioAutomationMainWindow(QMainWindow):
             QTimer.singleShot(80, self.deck_principal_list.setFocus)
         self._startup_marks.append(("Interfaz y lista principal", time.perf_counter() - _STARTUP_T0))
         QTimer.singleShot(0, self._startup_services)
+
+    def _playlist_session_state(self):
+        decks = []
+        for target in (self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
+            principal = target is self.deck_principal_list
+            decks.append({
+                "entries": self._playlist_entries(target),
+                "path": self._playlist_file if principal else getattr(target, "_playlist_path", None),
+                "saved": list(self._playlist_saved if principal else getattr(target, "_saved_entries", ())),
+                "row": target.currentRow(),
+            })
+        return {"version": 1, "decks": decks,
+                "queue": list(getattr(self, "_priority_queue", [])),
+                "sintonias_m3u": bool(getattr(self, "_sintonias_m3u", False)),
+                "auxiliar_m3u": bool(getattr(self, "_auxiliar_m3u", False))}
+
+    def _save_playlist_session(self):
+        path = os.path.join(DATA_DIR, "playlist_session.json")
+        try:
+            state = self._playlist_session_state()
+            if state == getattr(self, "_last_playlist_session", None):
+                return True
+            with open(path + ".tmp", "w", encoding="utf-8") as stream:
+                json.dump(state, stream, ensure_ascii=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(path + ".tmp", path)
+            self._last_playlist_session = state
+            return True
+        except Exception:
+            logging.getLogger(__name__).exception("Error al guardar sesión de reproductores")
+            return False
+
+    def _restore_playlist_session(self):
+        path = os.path.join(DATA_DIR, "playlist_session.json")
+        try:
+            with open(path, encoding="utf-8") as stream:
+                state = json.load(stream)
+            decks = state["decks"]
+            if state["version"] != 1 or len(decks) != 3:
+                raise ValueError("Sesión de reproductores incompatible")
+            for deck in decks:
+                if not all(isinstance(deck.get(key), list) and all(isinstance(x, str) for x in deck[key]) for key in ("entries", "saved")):
+                    raise ValueError("Lista de sesión inválida")
+                if not isinstance(deck.get("row"), int) or (deck.get("path") is not None and not isinstance(deck["path"], str)):
+                    raise ValueError("Posición o ruta inválida")
+            if not isinstance(state.get("queue"), list) or not all(isinstance(x, str) for x in state["queue"]):
+                raise ValueError("Cola inválida")
+            for target, deck in zip((self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list), decks):
+                self._playlist_replace(deck["entries"], deck["path"], target)
+                if target is self.deck_principal_list:
+                    self._playlist_saved = tuple(deck["saved"])
+                    self.list_tracks.setCurrentRow(deck["row"])
+                else:
+                    target._saved_entries = tuple(deck["saved"])
+                target.setCurrentRow(deck["row"])
+            self._priority_queue = list(state["queue"])
+            self._sintonias_m3u = bool(state.get("sintonias_m3u"))
+            self._auxiliar_m3u = bool(state.get("auxiliar_m3u"))
+            self._last_playlist_session = self._playlist_session_state()
+        except FileNotFoundError:
+            pass
+        except Exception:
+            logging.getLogger(__name__).exception("Error al recuperar sesión de reproductores")
 
     def _startup_services(self):
         self._startup_marks.append(("Ventana mostrada", time.perf_counter() - _STARTUP_T0))
@@ -9758,7 +9827,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 and not (self.relay.thread and self.relay.thread.is_alive())
                 and not self.audio_engine.player_principal.is_playing
                 and not self._silence_timer.isActive() and not self._hidden_event_active()):
-            self.list_tracks.setCurrentRow(0)
+            row = self.deck_principal_list.currentRow()
+            self.list_tracks.setCurrentRow(row if 0 <= row < self.list_tracks.count() else 0)
             self._play_deck(1)
 
     def _exit_application(self):
@@ -9798,6 +9868,10 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._tray_icon.show()
             event.ignore()
             self.hide()
+            return
+        if not self._save_playlist_session():
+            QMessageBox.warning(self, "Error de guardado", "No se pudo guardar la sesión de los reproductores.")
+            event.ignore()
             return
         if not encoder_manager.save():
             QMessageBox.warning(self, "Error de guardado", "No se pudo guardar la configuración de los encoders. No se cerrará el programa.")
