@@ -9,6 +9,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/workflows/bridge.yml
       - name: Install dependencies
         run: python -m pip install PySide6 cryptography pywin32 pyinstaller
       - name: Validate bridge modules
