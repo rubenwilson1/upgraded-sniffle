@@ -93,6 +93,7 @@ jobs:
         run: |
           python -m compileall -q .
           if ($LASTEXITCODE -ne 0) { throw 'Error de sintaxis Python' }
+          python -c "import numpy as np; from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder; e=RemoteOpusEncoder(); d=RemoteOpusDecoder(); packets=e.encode(np.zeros((960,2),dtype=np.float32)); assert packets; assert any(d.decode(p) for p in packets)"
           python -m PyInstaller --noconfirm --clean ServiciosRadioBroadcaster.spec
       - name: Recuperar LAME verificado
         id: lame-cache
