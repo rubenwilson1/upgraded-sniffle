@@ -21,7 +21,7 @@ Name: "{group}\Administrar servidor puente"; Filename: "{app}\admin\BridgeAdmin.
 [Run]
 Filename: "{app}\admin\BridgeAdmin.exe"; Description: "Abrir administración"; Flags: postinstall skipifsilent nowait
 [UninstallRun]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""$s = Get-Service ServiciosRadioBridge -ErrorAction SilentlyContinue; if ($s) { Stop-Service -Name ServiciosRadioBridge -ErrorAction Stop; $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""$s = Get-Service ServiciosRadioBridge -ErrorAction SilentlyContinue; if ($s) {{ Stop-Service -Name ServiciosRadioBridge -ErrorAction Stop; $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }"""; Flags: runhidden waituntilterminated
 Filename: "{sys}\sc.exe"; Parameters: "delete ServiciosRadioBridge"; Flags: runhidden waituntilterminated
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Servicios Radio Bridge"""; Flags: runhidden waituntilterminated
 [Code]
