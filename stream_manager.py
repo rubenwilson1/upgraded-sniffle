@@ -215,6 +215,13 @@ class PersistentURLStreamManager:
                         fast_probe = False
                 if self._fade_requested.is_set():
                     self.stop_event.set()
+            except queue.Empty:
+                if not self.stop_event.is_set():
+                    logging.warning("Retransmisión sin datos durante 5 segundos; recuperando conexión")
+                    if not decoded:
+                        fast_probe = False
+                    if self._fade_requested.is_set():
+                        self.stop_event.set()
             except Exception:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 logging.exception("Error en retransmisión o detector de tonos tras %.2f s", time.monotonic() - started)
