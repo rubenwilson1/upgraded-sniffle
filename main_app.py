@@ -5599,6 +5599,7 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player("Preescucha: " + os.path.basename(path), interrupt=True)
 
     def _run_first_pending(self, require_focus=True):
+        self._check_pending_expiry()
         if require_focus and not (self.list_tracks.hasFocus() or self.deck_principal_list.hasFocus()):
             return
         if self._automatic_time_is_playing():
@@ -6845,42 +6846,25 @@ class RadioAutomationMainWindow(QMainWindow):
         self._automatic_time_playback = None
         return False
 
+    def _event_wait_expired(self, ev, now=None):
+        limit = int(ev.get("wait_minutes", 0)) * 60 + int(ev.get("wait_seconds", 0))
+        started = ev.get("_queued_at")
+        return bool(limit > 0 and started is not None and
+                    (time.monotonic() if now is None else now) - started >= limit)
+
     def _check_pending_expiry(self):
-        if self.audio_engine.scheduler_paused:
-            return
         now = time.monotonic()
-        forced = []
         for queue in (self._blocked_events, self._pending_scheduled_events, self._dtmf_events):
             kept = []
             for ev in queue:
-                limit = int(ev.get("wait_minutes", 0)) * 60 + int(ev.get("wait_seconds", 0))
-                started = ev.setdefault("_queued_at", now)
-                if limit and now - started >= limit:
-                    if not ev.get("disabled", False) and ev.get("expiry_action") == "Reproducir inmediatamente":
-                        if self._automatic_time_is_playing() or (self._event_lock and ev.get("kind") != "Superpuesto"):
-                            kept.append(ev)
-                        else:
-                            forced.append(ev)
-                else:
+                ev.setdefault("_queued_at", now)
+                if not self._event_wait_expired(ev, now):
                     kept.append(ev)
             queue.clear()
             queue.extend(kept)
-        if forced:
-            ev = forced.pop(0)
-            for pending in reversed(forced):
-                pending["_queued_at"] = now
-                self._pending_scheduled_events.appendleft(pending)
-            if ev.get("kind") != "Superpuesto":
-                self._automatic_time_playback = None
-            if ev.get("kind") != "Superpuesto" and self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
-                self._dtmf_active = True
-                self.relay.local_break.set()
-                self.audio_engine.master_bus.clear_source("relay")
-            self._execute_scheduled_event(ev)
-            if self._dtmf_active and not self.audio_engine.player_principal.is_playing:
-                self._dtmf_next()
 
     def _check_event_lock(self):
+        self._check_pending_expiry()
         lock = self._event_lock
         if lock:
             owner, token, deadline = lock
@@ -6958,6 +6942,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self.audio_engine.master_bus.scheduled_event_deck = self._hidden_event_playback
 
     def _execute_immediate_event(self, ev):
+        if self._event_wait_expired(ev) and not ev.get("_manual_dispatch"):
+            return
         if ev.get("disabled", False):
             return
         if self._event_lock and ev.get("kind") != "Superpuesto" and not ev.get("_manual_dispatch"):
@@ -7112,6 +7098,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._execute_scheduled_event(ready)
 
     def _execute_scheduled_event(self, ev):
+        if self._event_wait_expired(ev) and not ev.get("_manual_dispatch"):
+            return
         if ev.get("disabled", False):
             return
         if ev.get("action") in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
@@ -8054,6 +8042,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._dtmf_next()
 
     def _dtmf_next(self):
+        self._check_pending_expiry()
         if not self._dtmf_active or self._hidden_event_active():
             return
         if self._dtmf_events:
