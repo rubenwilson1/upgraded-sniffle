@@ -154,3 +154,55 @@ class DirectAudioReceiver:
 
     def stop(self):
         self.stop_event.set()
+
+
+class BridgeAudioReceiver:
+    def __init__(self, bridge, token, fingerprint, on_packet, on_state=None):
+        self.bridge = dict(bridge)
+        self.token = token.encode()
+        self.fingerprint = fingerprint
+        self.on_packet = on_packet
+        self.on_state = on_state or (lambda state: None)
+        self.stop_event = threading.Event()
+        self.sock = None
+
+    def run(self):
+        from remote_bridge_client import connect_bridge, InnerTLS
+        delay = 1
+        while not self.stop_event.is_set():
+            tunnel = None
+            try:
+                self.on_state("conectando mediante puente")
+                tunnel = connect_bridge(**self.bridge, role="receive")
+                self.sock = tunnel
+                if self.stop_event.is_set():
+                    break
+                stream = InnerTLS(tunnel, None, fingerprint=self.fingerprint)
+                write_packet(stream, self.token)
+                if read_packet(stream) != b"OK":
+                    raise ValueError("Autenticación del origen rechazada")
+                delay = 1
+                self.on_state("conectada mediante puente")
+                while not self.stop_event.is_set():
+                    self.on_packet(read_packet(stream))
+            except Exception:
+                if not self.stop_event.is_set():
+                    LOG.exception("Error de recepción mediante puente")
+                    self.on_state("desconectada, reintentando")
+            finally:
+                self.sock = None
+                if tunnel is not None:
+                    tunnel.close()
+            if self.stop_event.wait(delay):
+                break
+            delay = min(delay * 2, 30)
+
+    def stop(self):
+        self.stop_event.set()
+        sock = self.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
