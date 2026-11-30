@@ -87,7 +87,7 @@ class DirectAudioServer:
                         except queue.Empty:
                             continue
                         write_packet(sock, packet)
-        except (OSError, EOFError, ValueError):
+        except (OSError, EOFError, ValueError, KeyError, TypeError):
             if not self.stop_event.is_set():
                 LOG.exception("Conexión de audio remoto cerrada")
         finally:
@@ -225,6 +225,8 @@ class BridgeAudioReceiver:
                 write_packet(stream, self.token)
                 if read_packet(stream) != b"OK":
                     raise ValueError("Autenticación del origen rechazada")
+                # Keep the authenticated tunnel alive during audio silence.
+                stream.settimeout(None)
                 delay = 1
                 self.on_state("conectada mediante puente")
                 while not self.stop_event.is_set():
