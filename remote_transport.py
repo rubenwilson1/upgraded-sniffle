@@ -191,6 +191,22 @@ class DirectAudioReceiver:
                     LOG.exception("Error de recepción remota; reintentando")
                     if isinstance(exc, ssl.SSLCertVerificationError):
                         reason = "certificado TLS no válido: " + str(exc.verify_message)
+                        if not self.fingerprint:
+                            try:
+                                probe = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                                probe.check_hostname = False
+                                probe.verify_mode = ssl.CERT_NONE
+                                probe.minimum_version = ssl.TLSVersion.TLSv1_2
+                                with socket.create_connection((self.host, self.port), timeout=5) as raw:
+                                    with probe.wrap_socket(raw, server_hostname=self.host) as peer:
+                                        pin = hashlib.sha256(peer.getpeercert(binary_form=True)).hexdigest()
+                                if not self.stop_event.is_set():
+                                    self.on_state("certificado pendiente:directo:" + pin)
+                                    if not self.single_attempt:
+                                        self.stop_event.wait(10)
+                                    continue
+                            except Exception:
+                                LOG.exception("No se pudo consultar el certificado remoto")
                     elif isinstance(exc, ssl.SSLError):
                         reason = "error TLS: " + str(exc)
                     elif isinstance(exc, ValueError):
