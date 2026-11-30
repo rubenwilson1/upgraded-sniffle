@@ -957,7 +957,7 @@ class BroadcastMasterBus:
         self._lock = threading.Lock()
         self._sources = {}
         self.remote_audio = RemoteAudioRouter()
-        self.remote_send_queue = queue.Queue(maxsize=8)
+        self.remote_send_queue = queue.Queue(maxsize=4)
         self.pisador_source = None
         self.pisador_gain = 1.0
         self.pisador_duck = 1.0
@@ -1005,7 +1005,8 @@ class BroadcastMasterBus:
             for store, chunk in entries:
                 buf = store.setdefault(source_id, deque())
                 buf.append(chunk)
-                while sum(len(c) for c in buf) > self.sample_rate // 2 and len(buf) > 1:
+                limit = self.sample_rate // 5 if source_id.startswith('remote:') else self.sample_rate // 2
+                while sum(len(c) for c in buf) > limit and len(buf) > 1:
                     buf.popleft()
 
     def submit_remote_audio(self, index, audio_chunk, source_sr=48000):
