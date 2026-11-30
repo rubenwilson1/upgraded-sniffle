@@ -8357,22 +8357,23 @@ class RadioAutomationMainWindow(QMainWindow):
         if receiver.enabled:
             if state.startswith("certificado pendiente:"):
                 _, endpoint, pin = state.split(":", 2)
-                if receiver.fingerprint or getattr(self, "_remote_trust_prompt", False):
+                field = "bridge_fingerprint" if endpoint == "puente" else "fingerprint"
+                if getattr(receiver, field) or getattr(self, "_remote_trust_prompt", False):
                     return
                 self._remote_trust_prompt = True
                 try:
                     answer = QMessageBox.question(self, "Confianza del servidor remoto",
-                        f"{receiver.name}: {receiver.address}\nEl certificado no está reconocido. "
+                        f"{receiver.name}: certificado de {endpoint}, {receiver.bridge_host if endpoint == 'puente' else receiver.address}\nEl certificado no está reconocido. "
                         f"Comprueba esta huella con el administrador antes de confiar:\n{pin}\n"
                         "¿Confiar permanentemente en este certificado?",
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                         QMessageBox.StandardButton.No)
-                    if answer == QMessageBox.StandardButton.Yes and receiver.enabled and not receiver.fingerprint:
-                        receiver.fingerprint = pin
+                    if answer == QMessageBox.StandardButton.Yes and receiver.enabled and not getattr(receiver, field):
+                        setattr(receiver, field, pin)
                         try:
                             ConfigManager.save(self.audio_engine)
                         except Exception:
-                            receiver.fingerprint = ""
+                            setattr(receiver, field, "")
                             raise
                         manual = receiver.manual_active
                         automatic = receiver.automatic_active
