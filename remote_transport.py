@@ -15,10 +15,16 @@ BITRATES = tuple(n*1000 for n in (32,48,64,80,96,112,128,160,192,224,256,1536)) 
 import json
 
 def authenticate(sock, users, default):
-    data = json.loads(read_packet(sock).decode())
-    name, password, rate = data["user"], data["password"], data["bitrate"]
-    if rate not in BITRATES or not users.authorize(name, password, rate):
-        raise ValueError("Autenticación rechazada")
+    try:
+        data = json.loads(read_packet(sock).decode("utf-8"))
+        name, password, rate = data["user"], data["password"], data["bitrate"]
+        if not isinstance(name, str) or not isinstance(password, str) or type(rate) is not int:
+            raise ValueError("Credenciales inválidas")
+        if rate not in BITRATES or not users.authorize(name, password, rate):
+            raise ValueError("Credenciales inválidas")
+    except (ValueError, KeyError, TypeError):
+        write_packet(sock, b"ERR")
+        raise ValueError("Autenticación rechazada") from None
     return rate, name
 
 def request_token(password, bitrate, username):
