@@ -51,7 +51,8 @@ class Bridge:
                 connection_id = uuid.uuid4().hex
                 stats = {'id': connection_id, 'started': time.time(), 'sent_bytes': 0, 'received_bytes': 0}
                 self.active[connection_id] = stats
-                other_reader, other_writer, done = peer
+                other_reader, other_writer, done, ready = peer
+                ready.set_result(None)
                 self.active_writers[connection_id] = (writer, other_writer)
                 try:
                     for target in (writer, other_writer):
@@ -84,9 +85,11 @@ class Bridge:
                 if key in self.pending or len(self.pending) >= 1024:
                     return
                 done = asyncio.get_running_loop().create_future()
-                entry = (reader, writer, done)
+                ready = asyncio.get_running_loop().create_future()
+                entry = (reader, writer, done, ready)
                 self.pending[key] = entry
-                await asyncio.wait_for(asyncio.shield(done), 120)
+                await asyncio.wait_for(asyncio.shield(ready), 120)
+                await asyncio.shield(done)
         except (OSError, ValueError, asyncio.TimeoutError):
             LOG.info("Túnel cerrado")
         finally:
