@@ -73,10 +73,11 @@ class DirectAudioServer:
         sock = None
         try:
             with raw:
+                raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 raw.settimeout(5)
                 with self.context.wrap_socket(raw, server_side=True) as sock:
                     rate, name = authenticate(sock, self.users, self.bitrate)
-                    pending = queue.Queue(maxsize=16)
+                    pending = queue.Queue(maxsize=8)
                     with self.lock:
                         self.clients[sock] = (rate, pending, name)
                     write_packet(sock, b"OK")
@@ -160,6 +161,7 @@ class DirectAudioReceiver:
             try:
                 self.on_state('conectando')
                 with socket.create_connection((self.host, self.port), timeout=5) as raw:
+                    raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     with self.context.wrap_socket(raw, server_hostname=self.host) as sock:
                         self.sock = sock
                         if self.stop_event.is_set():
@@ -268,7 +270,7 @@ class BridgeAudioSender:
                     break
                 stream = InnerTLS(tunnel, self.server.context, server_side=True)
                 rate, name = authenticate(stream, self.server.users, self.server.bitrate)
-                pending = queue.Queue(maxsize=16)
+                pending = queue.Queue(maxsize=8)
                 with self.server.lock:
                     self.server.clients[stream] = (rate, pending, name)
                 write_packet(stream, b"OK")
