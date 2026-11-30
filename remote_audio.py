@@ -17,6 +17,7 @@ class ReceiverConfig:
     bridge_fingerprint: str = ""
     bridge_room: str = ""
     mode: str = "automatic"
+    bitrate: int = 128000
     enabled: bool = False
     volume: float = 1.0
     destinations: set = field(default_factory=set)
@@ -131,7 +132,7 @@ class RemoteAudioRouter:
             return {
                 "send_sources": sorted(self.send_sources),
                 "receivers": [
-                    {"name": x.name, "address": x.address, "token": x.token, "fingerprint": x.fingerprint, "mode": x.mode,
+                    {"name": x.name, "address": x.address, "token": x.token, "fingerprint": x.fingerprint, "mode": x.mode, "bitrate": x.bitrate,
                      "bridge_host": x.bridge_host, "bridge_port": x.bridge_port, "bridge_token": x.bridge_token, "bridge_fingerprint": x.bridge_fingerprint, "bridge_room": x.bridge_room, "fade_in": x.fade_in, "fade_out": x.fade_out, "silence_enabled": x.silence_enabled, "silence_db": x.silence_db, "silence_seconds": x.silence_seconds, "volume": x.volume, "destinations": sorted(x.destinations)}
                     for x in self.receivers
                 ],
@@ -166,10 +167,13 @@ class RemoteAudioRouter:
                 fade_out = max(0.0, min(30.0, float(raw.get("fade_out", 0))))
             except (TypeError, ValueError):
                 fade_in = fade_out = 0.0
+            bitrate = raw.get("bitrate", 128000)
+            if bitrate not in (32000,48000,64000,80000,96000,112000,128000,160000,192000,224000,256000):
+                bitrate = 128000
             destinations = raw.get("destinations", [])
             restored.append(ReceiverConfig(
                 name=str(raw.get("name") or f"Recepción remota {i+1}"),
-                address=str(raw.get("address", "")), token=str(raw.get("token", "")), fingerprint=str(raw.get("fingerprint", "")), mode=mode,
+                address=str(raw.get("address", "")), token=str(raw.get("token", "")), fingerprint=str(raw.get("fingerprint", "")), mode=mode, bitrate=bitrate,
                 bridge_host=str(raw.get("bridge_host", "")),
                 bridge_port=str(raw.get("bridge_port", "8766")),
                 bridge_token=str(raw.get("bridge_token", "")),
