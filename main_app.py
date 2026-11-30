@@ -25,6 +25,7 @@ from collections import deque
 
 import numpy as np
 from remote_audio import RemoteAudioRouter
+from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
 from remote_dialog import RemoteReceptionDialog
 import sounddevice as sd
@@ -8410,9 +8411,9 @@ class RadioAutomationMainWindow(QMainWindow):
             if server:
                 with server.lock:
                     for rate, _, name in server.clients.values():
-                        active.setdefault(name, []).append(str(rate // 1000))
+                        active.setdefault(name, []).append(f'{wire_bitrate(rate)/1000:g}')
             for name, entry in sorted(store.read().items()):
-                item = QListWidgetItem(name + (" - Activo" if entry["enabled"] else " - Desactivado") + f" - Máximo {entry['maximum']//1000} kbps" + (" - Conexiones: " + ", ".join(active[name]) + " kbps" if name in active else " - Sin conexiones"))
+                item = QListWidgetItem(name + (" - Activo" if entry["enabled"] else " - Desactivado") + f" - Máximo {wire_bitrate(entry['maximum'])/1000:g} kbps" + (" - Conexiones: " + ", ".join(active[name]) + " kbps" if name in active else " - Sin conexiones"))
                 item.setData(Qt.UserRole, name)
                 listing.addItem(item)
                 if name == current:
