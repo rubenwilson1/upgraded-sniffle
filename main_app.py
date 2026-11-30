@@ -2874,9 +2874,10 @@ class RadioScheduler(QDialog):
             block_form.addRow(label + ":", field)
             block_fields.append(field)
         def refresh_block_duration(*args):
-            block_infinite.setEnabled(block.isChecked())
+            active = block.isEnabled() and block.isChecked()
+            block_infinite.setEnabled(active)
             for field in block_fields:
-                field.setEnabled(block.isChecked() and not block_infinite.isChecked())
+                field.setEnabled(active and not block_infinite.isChecked())
         block.toggled.connect(refresh_block_duration)
         block_infinite.toggled.connect(refresh_block_duration)
         refresh_block_duration()
@@ -2913,7 +2914,7 @@ class RadioScheduler(QDialog):
             overlay = kind.currentText() == "Superpuesto"
             overlay_volume.setEnabled(overlay)
             block.setEnabled(not overlay)
-            minutes.setEnabled(not overlay and block.isChecked())
+            refresh_block_duration()
         kind.currentTextChanged.connect(refresh_kind)
         block.toggled.connect(refresh_kind)
         refresh_kind()
