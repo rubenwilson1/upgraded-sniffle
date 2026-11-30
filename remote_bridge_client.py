@@ -1,5 +1,6 @@
 """Outbound bridge connection with independent outer and inner TLS."""
 import socket
+import json
 import ssl
 import hashlib
 import hmac
@@ -21,10 +22,10 @@ def verify_pin(tls, pin):
     if not hmac.compare_digest(actual, pin):
         raise ssl.SSLError("Huella del certificado incorrecta")
 
-def connect_bridge(host, port, token, fingerprint, room, role, stop_event=None):
+def connect_bridge(host, port, token, fingerprint, room, role, stop_event=None, username=None, password=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", room):
         raise ValueError("Identificador de conexión inválido")
-    if role not in ("send", "receive") or not token or any(c.isspace() for c in token):
+    if role not in ("send", "receive") or (not username and (not token or any(c.isspace() for c in token))):
         raise ValueError("Credenciales del puente inválidas")
     context, pin = context_for_pin(fingerprint)
     raw = socket.create_connection((host, int(port)), timeout=10)
@@ -32,7 +33,10 @@ def connect_bridge(host, port, token, fingerprint, room, role, stop_event=None):
     try:
         tls = context.wrap_socket(raw, server_hostname=host)
         verify_pin(tls, pin)
-        tls.sendall(f"{token} {room} {role}\n".encode("ascii"))
+        if username:
+            tls.sendall((json.dumps(dict(user=username, password=password, room=room, role=role)) + "\n").encode("utf-8"))
+        else:
+            tls.sendall(f"{token} {room} {role}\n".encode("ascii"))
         tls.settimeout(0.5)
         deadline = time.monotonic() + 130
         response = bytearray()
