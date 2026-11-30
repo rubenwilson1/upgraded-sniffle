@@ -242,7 +242,7 @@ class BridgeAudioReceiver:
         self.sock = None
 
     def run(self):
-        from remote_bridge_client import connect_bridge, InnerTLS
+        from remote_bridge_client import connect_bridge, InnerTLS, CertificateTrustRequired
         delay = 1
         while not self.stop_event.is_set():
             tunnel = None
@@ -262,6 +262,10 @@ class BridgeAudioReceiver:
                 self.on_state("conectada mediante puente")
                 while not self.stop_event.is_set():
                     self.on_packet(read_packet(stream))
+            except CertificateTrustRequired as exc:
+                if not self.stop_event.is_set():
+                    self.on_state("certificado pendiente:" + exc.layer + ":" + exc.fingerprint)
+                    self.stop_event.wait(10)
             except Exception:
                 if not self.stop_event.is_set():
                     LOG.exception("Error de recepción mediante puente")
