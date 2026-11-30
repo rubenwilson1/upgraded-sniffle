@@ -1321,14 +1321,13 @@ class BroadcastMasterBus:
             automatic_destinations = {name for name in audio_config.output_routes if audio_config.output_device(name) != -2}
             automatic_destinations.update(f"encoder:{enc.id}" for enc in encoder_manager.encoders)
             monitor_remote_outputs = {}
+            monitor_candidates = []
             for index in tuple(self.remote_monitor_slots):
                 receiver = self.remote_audio.receivers[index]
                 block = remote_blocks.get(f"remote:{index+1}")
                 if block is not None and receiver.enabled:
                     for destination in tuple(receiver.monitor_destinations):
-                        if receiver.automatic_active and destination in automatic_destinations:
-                            continue
-                        monitor_remote_outputs[destination] = monitor_remote_outputs.get(destination, 0) + block * receiver.volume
+                        monitor_candidates.append((index, destination, block * receiver.volume))
             # Count missing PCM as silence as well as quiet received blocks.
             for index in range(10):
                 sid = f"remote:{index+1}"
@@ -1352,14 +1351,22 @@ class BroadcastMasterBus:
                     callback = getattr(self, "remote_silence_callback", None)
                     if callback is not None:
                         callback(index, "silencio detectado" if silent else "sonido recuperado")
+            routed_by_receiver = {}
             for sid, block in remote_blocks.items():
                 index = int(sid.split(":")[1])-1
-                for destination, routed in self.remote_audio.route_received(index, block, automatic_destinations).items():
+                routed_by_receiver[index] = self.remote_audio.route_received(index, block, automatic_destinations)
+                for destination, routed in routed_by_receiver[index].items():
                     if destination in remote_outputs:
                         remote_outputs[destination] += routed
                     else:
                         remote_outputs[destination] = routed
-            # Monitoring is local only; never use it to switch programme or encoders.
+            event_deck = getattr(self, "scheduled_event_deck", None)
+            event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
+            for index, destination, block in monitor_candidates:
+                if not event_active and destination in routed_by_receiver.get(index, {}):
+                    continue
+                monitor_remote_outputs[destination] = monitor_remote_outputs.get(destination, 0) + block
+            # Monitoring is independent of programme switching.
             if self.remote_audio.server_enabled:
                 try:
                     send = self.remote_audio.mix_for_server({**wet, **remote_blocks}, self.block_size)
@@ -8485,6 +8492,10 @@ class RadioAutomationMainWindow(QMainWindow):
             bus.remote_monitor_slots.discard(index)
             accessibility.speak_player(f"Monitor remoto {index+1} desactivado", interrupt=True)
         elif receiver.monitor_destinations:
+            if not receiver.enabled:
+                self._toggle_remote_reception(index, desired=False)
+            if not receiver.enabled:
+                return
             bus.remote_monitor_slots.add(index)
             accessibility.speak_player(f"Monitor remoto {index+1} activado", interrupt=True)
         else:
