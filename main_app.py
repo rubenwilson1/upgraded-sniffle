@@ -1265,7 +1265,7 @@ class BroadcastMasterBus:
                 block = remote_blocks.get(f"remote:{index+1}")
                 if block is not None and receiver.enabled:
                     for destination in tuple(receiver.monitor_destinations):
-                        if (receiver.manual_active and destination in receiver.destinations) or (receiver.automatic_active and destination in automatic_destinations):
+                        if receiver.automatic_active and destination in automatic_destinations:
                             continue
                         monitor_remote_outputs[destination] = monitor_remote_outputs.get(destination, 0) + block * receiver.volume
             # Count missing PCM as silence as well as quiet received blocks.
@@ -1298,8 +1298,7 @@ class BroadcastMasterBus:
                         remote_outputs[destination] += routed
                     else:
                         remote_outputs[destination] = routed
-            for destination, block in monitor_remote_outputs.items():
-                remote_outputs[destination] = remote_outputs.get(destination, 0) + block
+            # Monitoring is local only; never use it to switch programme or encoders.
             if self.remote_audio.server_enabled:
                 try:
                     send = self.remote_audio.mix_for_server({**wet, **remote_blocks}, self.block_size)
@@ -1367,6 +1366,8 @@ class BroadcastMasterBus:
                     event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
                     if name in remote_outputs and not event_active:
                         output += remote_outputs[name]
+                    if name in monitor_remote_outputs:
+                        output += monitor_remote_outputs[name]
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = np.clip(self.vst_outputs[name].process(output), -1, 1)
                     gain = 0.0 if mic_open and audio_config.mute_on_mic.get(name, False) else audio_config.output_volumes[name] / 100.0
@@ -7924,7 +7925,7 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player(f"{receiver.name}, {state}", interrupt=True)
 
     def _select_remote_reception(self, index):
-        self._toggle_remote_reception(index)
+        self._toggle_remote_monitor(index)
 
     def _toggle_remote_monitor(self, index):
         bus = self.audio_engine.master_bus
