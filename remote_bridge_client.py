@@ -31,6 +31,8 @@ def connect_bridge(host, port, token="", fingerprint="", room="", role="", stop_
         raise ValueError("Identificador de conexión inválido")
     if role not in ("send", "receive") or (username and not password) or (not username and (not token or any(c.isspace() for c in token))):
         raise ValueError("Credenciales del puente inválidas")
+    if stop_event is not None and stop_event.is_set():
+        raise ConnectionAbortedError("Conexión cancelada")
     context, pin = context_for_pin(fingerprint)
     raw = socket.create_connection((host, int(port)), timeout=10)
     tls = None
@@ -72,9 +74,9 @@ class InnerTLS:
         self.incoming = ssl.MemoryBIO()
         self.outgoing = ssl.MemoryBIO()
         pin = None
-        if not server_side:
-            context, pin = context_for_pin(fingerprint or "")
         try:
+            if not server_side:
+                context, pin = context_for_pin(fingerprint or "")
             self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=server_side, server_hostname=None if server_side else server_hostname)
             self._run(self.tls.do_handshake)
             if pin:
