@@ -3927,6 +3927,12 @@ class AudioSettingsDialog(QDialog):
         access_form.addRow(self.warning_enabled)
         access_form.addRow("Antelación:", self.warning_seconds)
         access_form.addRow("Modo de aviso:", self.warning_mode)
+        self.warning_beep_volume = QSpinBox()
+        self.warning_beep_volume.setRange(0, 100)
+        self.warning_beep_volume.setSuffix(" %")
+        self.warning_beep_volume.setAccessibleName("Volumen de los pitidos de aviso")
+        self.warning_beep_volume.setValue(int(warning.get("beep_volume", 50)))
+        access_form.addRow("Volumen de pitidos:", self.warning_beep_volume)
         ev_cfg = parent.audio_engine.event_warning
         self.event_warning_enabled = QCheckBox("Activar aviso del próximo evento programado")
         self.event_warning_enabled.setChecked(ev_cfg["enabled"])
@@ -3950,6 +3956,12 @@ class AudioSettingsDialog(QDialog):
         access_form.addRow(self.event_warning_enabled)
         self.event_warning_mode = warning_mode("Modo de aviso del próximo evento", ev_cfg.get("mode", "reader"))
         access_form.addRow("Modo de aviso:", self.event_warning_mode)
+        self.event_beep_volume = QSpinBox()
+        self.event_beep_volume.setRange(0, 100)
+        self.event_beep_volume.setSuffix(" %")
+        self.event_beep_volume.setAccessibleName("Volumen de los pitidos de aviso")
+        self.event_beep_volume.setValue(int(ev_cfg.get("beep_volume", 50)))
+        access_form.addRow("Volumen de pitidos:", self.event_beep_volume)
         self.event_warning_lead = duration_fields("Antelación del próximo evento", ev_cfg["lead"], 1, 3600)
         self.event_warning_interval = duration_fields("Intervalo de avisos del próximo evento", ev_cfg["interval"], 5, 600)
         def refresh_event_warning(*args):
@@ -3963,6 +3975,12 @@ class AudioSettingsDialog(QDialog):
         access_form.addRow(self.ads_enabled)
         self.ads_warning_mode = warning_mode("Modo de aviso de pautas", ads.get("mode", "reader"))
         access_form.addRow("Modo de aviso:", self.ads_warning_mode)
+        self.ads_beep_volume = QSpinBox()
+        self.ads_beep_volume.setRange(0, 100)
+        self.ads_beep_volume.setSuffix(" %")
+        self.ads_beep_volume.setAccessibleName("Volumen de los pitidos de aviso")
+        self.ads_beep_volume.setValue(int(ads.get("beep_volume", 50)))
+        access_form.addRow("Volumen de pitidos:", self.ads_beep_volume)
         self.ads_count = QSpinBox()
         self.ads_count.setRange(1, 4)
         self.ads_count.setValue(ads["count"])
@@ -3992,7 +4010,7 @@ class AudioSettingsDialog(QDialog):
         refresh_ads()
         access_sections = QTabWidget()
         access_sections.setAccessibleName("Apartados de accesibilidad")
-        self._split_form(access_form, access_sections, [(0, "Fin de canción"), (3, "Próximo evento"), (9, "Pautas publicitarias")])
+        self._split_form(access_form, access_sections, [(0, "Fin de canción"), (4, "Próximo evento"), (11, "Pautas publicitarias")])
         self.tabs.addTab(access_sections, "Accesibilidad")
         for title, settings, specs in (("Fundidos", self.engine.fade_settings, (("in", "Fundido de entrada (segundos)", 0, 30), ("out", "Fundido de salida (segundos)", 0, 30), ("overlap", "Solapamiento (segundos)", 0, 30))), ("AutoIntros", self.engine.intro_settings, (("volume", "Volumen (%)", 0, 100), ("chance", "Probabilidad (%)", 0, 100), ("delay", "Retraso (segundos)", 0, 30)))):
             tab = QWidget()
@@ -4823,8 +4841,8 @@ class AudioSettingsDialog(QDialog):
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
-        audio_engine.event_warning = {"mode": self.event_warning_mode.currentData(), "enabled": self.event_warning_enabled.isChecked(), "lead": (self.event_warning_lead[0].value() * 60 + self.event_warning_lead[1].value()), "interval": (self.event_warning_interval[0].value() * 60 + self.event_warning_interval[1].value())}
-        audio_engine.ad_warnings = {"mode": self.ads_warning_mode.currentData(), "enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": (self.ads_pre[0].value() * 60 + self.ads_pre[1].value()), "interval": (self.ads_interval[0].value() * 60 + self.ads_interval[1].value())}
+        audio_engine.event_warning = {"beep_volume": self.event_beep_volume.value(), "mode": self.event_warning_mode.currentData(), "enabled": self.event_warning_enabled.isChecked(), "lead": (self.event_warning_lead[0].value() * 60 + self.event_warning_lead[1].value()), "interval": (self.event_warning_interval[0].value() * 60 + self.event_warning_interval[1].value())}
+        audio_engine.ad_warnings = {"beep_volume": self.ads_beep_volume.value(), "mode": self.ads_warning_mode.currentData(), "enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": (self.ads_pre[0].value() * 60 + self.ads_pre[1].value()), "interval": (self.ads_interval[0].value() * 60 + self.ads_interval[1].value())}
         audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value(), "peak_options": self.vst_peak_options}
         for label, chain in [("Emisión", audio_engine.master_bus.vst_chain), ("Grabación", audio_engine.master_bus.vst_recording), *audio_engine.master_bus.vst_outputs.items()]:
             opts = self.vst_peak_options.get(str(label), {})
@@ -4839,7 +4857,7 @@ class AudioSettingsDialog(QDialog):
             for chain in [audio_engine.master_bus.vst_chain, audio_engine.master_bus.vst_recording, *audio_engine.master_bus.vst_outputs.values()]:
                 chain.input_db = float(audio_engine.vst_settings["input_db"])
                 chain.output_db = float(audio_engine.vst_settings["output_db"])
-        audio_engine.end_warning = {"enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "mode": self.warning_mode.currentData(), "speech": self.warning_mode.currentData() != "beep", "beep": self.warning_mode.currentData() in ("beep", "beep_voice")}
+        audio_engine.end_warning = {"beep_volume": self.warning_beep_volume.value(), "enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "mode": self.warning_mode.currentData(), "speech": self.warning_mode.currentData() != "beep", "beep": self.warning_mode.currentData() in ("beep", "beep_voice")}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.currentData() if isinstance(widget, QComboBox) else widget.value()
@@ -6688,7 +6706,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._last_end_warning = key
         mode = cfg.get("mode", "beep_voice" if cfg.get("speech") and cfg.get("beep") else "beep" if cfg.get("beep") else "reader")
         if "mode" in cfg or cfg.get("speech") or cfg.get("beep"):
-            accessibility.announce_warning(f"Fin de canción en {max(1, int(remaining + 0.99))} segundos", mode, interrupt=True)
+            accessibility.announce_warning(f"Fin de canción en {max(1, int(remaining + 0.99))} segundos", mode, interrupt=True, beep_volume=cfg.get("beep_volume", 50))
 
     @staticmethod
     def _spoken_warning_duration(remaining):
@@ -6728,7 +6746,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     messages.append(msg)
         self._ad_last = {key: val for key, val in seen.items() if key[0] > now - 7200}
         if messages:
-            accessibility.announce_warning(". ".join(messages), cfg.get("mode", "reader"), interrupt=True)
+            accessibility.announce_warning(". ".join(messages), cfg.get("mode", "reader"), interrupt=True, beep_volume=cfg.get("beep_volume", 50))
 
     def _check_next_event_warning(self):
         e = self.audio_engine
@@ -6779,7 +6797,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         self._event_warning_last = (key, stamp)
         duration = self._spoken_warning_duration(remaining)
-        accessibility.announce_warning(f"Próximo evento: {names}, en {duration}", cfg.get("mode", "reader"), interrupt=False)
+        accessibility.announce_warning(f"Próximo evento: {names}, en {duration}", cfg.get("mode", "reader"), interrupt=False, beep_volume=cfg.get("beep_volume", 50))
 
     def _check_vst_peak_warnings(self):
         bus = self.audio_engine.master_bus
