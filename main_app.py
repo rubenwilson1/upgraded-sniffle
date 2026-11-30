@@ -8019,6 +8019,8 @@ class RadioAutomationMainWindow(QMainWindow):
                         setattr(receiver, key, new.get(key, "8766" if key == "bridge_port" else ""))
                     receiver.mode = new["mode"]
                     receiver.volume = new["volume"]
+                    receiver.fade_in = new.get("fade_in", 0.0)
+                    receiver.fade_out = new.get("fade_out", 0.0)
                     receiver.silence_enabled = new.get("silence_enabled", False)
                     receiver.silence_db = new.get("silence_db", -55.0)
                     receiver.silence_seconds = new.get("silence_seconds", 2.0)
