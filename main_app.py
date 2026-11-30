@@ -5441,6 +5441,11 @@ class RadioAutomationMainWindow(QMainWindow):
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
             self._shortcuts.append(sc)
 
+    def _announce_playback_change(self, message, interrupt=True):
+        if self.isMinimized() or not self.isVisible() or not self.isActiveWindow():
+            return
+        accessibility.speak_player(message, interrupt=interrupt)
+
     def _announce_current_track(self):
         e = self.audio_engine
         if self.relay_live:
@@ -5766,7 +5771,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self.audio_engine.dtmf.play_tone(
                 key, -2, master_bus=self.audio_engine.master_bus
             )
-            accessibility.speak_player(
+            self._announce_playback_change(
                 f"Tono DTMF {key}, duración 00:01, hora {play_time_str}, Pista, En emisión en Reproductor Principal",
                 interrupt=True
             )
@@ -5819,7 +5824,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._playing_duration_sec = dur_sec
 
         self._set_deck_status(1, filename, "En emisión", dur_sec, play_time_str, is_random)
-        accessibility.speak_player(
+        self._announce_playback_change(
             f"{filename}, duración {dur_str}, hora {play_time_str}, {kind_label}, En emisión en Reproductor Principal",
             interrupt=True
         )
@@ -6103,7 +6108,7 @@ class RadioAutomationMainWindow(QMainWindow):
         play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
 
         self._set_deck_status(2, filename, "En emisión", dur_sec, play_time_str, False)
-        accessibility.speak_player(
+        self._announce_playback_change(
             f"{filename}, duración {dur_str}, hora {play_time_str}, Pista, En emisión en Reproductor Sintonías",
             interrupt=True
         )
@@ -6167,7 +6172,7 @@ class RadioAutomationMainWindow(QMainWindow):
             kind_label = "Pista aleatoria" if is_random else "Pista"
 
             self._set_deck_status(3, filename, "En emisión", dur_sec, play_time_str, is_random)
-            accessibility.speak_player(
+            self._announce_playback_change(
                 f"{filename}, duración {dur_str}, hora {play_time_str}, {kind_label}, En emisión en Reproductor Auxiliar",
                 interrupt=True
             )
@@ -6376,7 +6381,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
 
                 self._set_deck_status(1, filename, "En emisión", dur_sec, play_time_str, True)
-                accessibility.speak_player(
+                self._announce_playback_change(
                     f"{filename}, duración {dur_str}, hora {play_time_str}, Pista aleatoria, En emisión en Reproductor Principal",
                     interrupt=True
                 )
