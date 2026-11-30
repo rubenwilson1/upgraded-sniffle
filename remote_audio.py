@@ -19,7 +19,7 @@ class ReceiverConfig:
     bridge_room: str = ""
     mode: str = "automatic"
     bitrate: int = 128000
-    monitor_device: str = ""
+    monitor_destinations: set = field(default_factory=set)
     enabled: bool = False
     muted: bool = False
     volume: float = 1.0
@@ -141,7 +141,7 @@ class RemoteAudioRouter:
             return {
                 "send_sources": sorted(self.send_sources),
                 "receivers": [
-                    {"name": x.name, "address": x.address, "token": x.token, "username": x.username, "fingerprint": x.fingerprint, "mode": x.mode, "bitrate": x.bitrate, "monitor_device": x.monitor_device,
+                    {"name": x.name, "address": x.address, "token": x.token, "username": x.username, "fingerprint": x.fingerprint, "mode": x.mode, "bitrate": x.bitrate, "monitor_destinations": sorted(x.monitor_destinations),
                      "bridge_host": x.bridge_host, "bridge_port": x.bridge_port, "bridge_token": x.bridge_token, "bridge_fingerprint": x.bridge_fingerprint, "bridge_room": x.bridge_room, "fade_in": x.fade_in, "fade_out": x.fade_out, "silence_enabled": x.silence_enabled, "silence_db": x.silence_db, "silence_seconds": x.silence_seconds, "volume": x.volume, "destinations": sorted(x.destinations)}
                     for x in self.receivers
                 ],
@@ -182,7 +182,7 @@ class RemoteAudioRouter:
             destinations = raw.get("destinations", [])
             restored.append(ReceiverConfig(
                 name=str(raw.get("name") or f"Recepción remota {i+1}"),
-                address=str(raw.get("address", "")), token=str(raw.get("token", "")), username=str(raw.get("username", "")), fingerprint=str(raw.get("fingerprint", "")), mode=mode, bitrate=bitrate, monitor_device=str(raw.get("monitor_device", "")),
+                address=str(raw.get("address", "")), token=str(raw.get("token", "")), username=str(raw.get("username", "")), fingerprint=str(raw.get("fingerprint", "")), mode=mode, bitrate=bitrate, monitor_destinations={x for x in raw.get("monitor_destinations", []) if x in ("principal", "master2", "monitor", "monitor2")},
                 bridge_host=str(raw.get("bridge_host", "")),
                 bridge_port=str(raw.get("bridge_port", "8766")),
                 bridge_token=str(raw.get("bridge_token", "")),
