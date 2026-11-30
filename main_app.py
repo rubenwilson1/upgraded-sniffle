@@ -7551,7 +7551,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     continue
         sample_clock = [0.0]
-        dtmf_rules = [(rule, DTMFDetector(rule["code"], sr)) for rule in rules if rule["kind"] == "DTMF"]
+        dtmf_rules = [(rule, DTMFDetector(rule["code"], sr, duration_ms=cfg["duration"], gap_ms=cfg["gap"], threshold=cfg["threshold"])) for rule in rules if rule["kind"] == "DTMF"]
         def callback(indata, frames, timing, status):
             if frames != n:
                 return
