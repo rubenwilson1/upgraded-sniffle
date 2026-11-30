@@ -186,10 +186,18 @@ class DirectAudioReceiver:
                         self.on_state('conectada')
                         while not self.stop_event.is_set():
                             self.on_packet(read_packet(sock))
-            except Exception:
+            except Exception as exc:
                 if not self.stop_event.is_set():
                     LOG.exception("Error de recepción remota; reintentando")
-                    self.on_state("desconectada, reintentando")
+                    if isinstance(exc, ssl.SSLCertVerificationError):
+                        reason = "certificado TLS no válido: " + str(exc.verify_message)
+                    elif isinstance(exc, ssl.SSLError):
+                        reason = "error TLS: " + str(exc)
+                    elif isinstance(exc, ValueError):
+                        reason = str(exc)
+                    else:
+                        reason = str(exc)
+                    self.on_state("desconectada, " + reason + ", reintentando")
             finally:
                 self.sock = None
             if self.single_attempt or self.stop_event.wait(delay):
