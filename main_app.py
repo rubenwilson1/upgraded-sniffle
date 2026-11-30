@@ -8000,6 +8000,11 @@ class RadioAutomationMainWindow(QMainWindow):
                         setattr(receiver, key, new.get(key, "8766" if key == "bridge_port" else ""))
                     receiver.mode = new["mode"]
                     receiver.volume = new["volume"]
+                    receiver.silence_enabled = new.get("silence_enabled", False)
+                    receiver.silence_db = new.get("silence_db", -55.0)
+                    receiver.silence_seconds = new.get("silence_seconds", 2.0)
+                    router._silence_frames[index] = 0
+                    router._silent[index] = False
                     receiver.destinations = set(new["destinations"])
             ConfigManager.save(engine)
             for index in restart:
