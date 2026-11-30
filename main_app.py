@@ -1704,18 +1704,23 @@ class MultiDeckAudioEngine:
                 old_chains = self.master_bus.vst_encoders
                 new_chains = {}
                 errors = []
+                signature = repr((entries, settings.get('input_db', 0), settings.get('output_db', 0)))
                 if settings.get('enabled'):
                     for enc in list(encoder_manager.encoders):
                         if not enc.processed:
                             continue
-                        chain = VSTChain()
-                        chain.input_db = float(settings.get('input_db', 0))
-                        chain.output_db = float(settings.get('output_db', 0))
-                        errors.extend(chain.configure(entries, BASE_DIR))
+                        chain = old_chains.get(enc.id)
+                        if chain is None or getattr(chain, '_remote_signature', None) != signature:
+                            chain = VSTChain()
+                            chain.input_db = float(settings.get('input_db', 0))
+                            chain.output_db = float(settings.get('output_db', 0))
+                            errors.extend(chain.configure(entries, BASE_DIR))
+                            chain._remote_signature = signature
                         new_chains[enc.id] = chain
                 self.master_bus.vst_encoders = new_chains
-                for chain in old_chains.values():
-                    chain.close()
+                for key, chain in old_chains.items():
+                    if new_chains.get(key) is not chain:
+                        chain.close()
                 errors.extend(self.master_bus.vst_chain.configure(entries if settings.get("enabled") else [], BASE_DIR))
                 errors.extend(self.master_bus.vst_recording.configure(entries if settings.get("enabled") else [], BASE_DIR))
                 for name, chain in self.master_bus.vst_outputs.items():
