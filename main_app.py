@@ -1201,7 +1201,10 @@ class BroadcastMasterBus:
                     silent = self.remote_audio.detect_silence(index, block, self.sample_rate)
                     notify = self.remote_audio.receivers[index].silence_enabled and was_silent != silent
                 stopping = index in getattr(self, "remote_fading_out", set())
-                faded = self.remote_audio.apply_fade(index, block, self.sample_rate, audible=not silent and not stopping)
+                # Do not consume the fade-in envelope while waiting for PCM.
+                has_audio = sid in remote_blocks
+                faded = self.remote_audio.apply_fade(index, block, self.sample_rate,
+                    audible=has_audio and not silent and not stopping)
                 if sid in remote_blocks:
                     remote_blocks[sid] = faded
                 if notify:
@@ -8053,11 +8056,14 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver.volume = new["volume"]
                     receiver.fade_in = new.get("fade_in", 0.0)
                     receiver.fade_out = new.get("fade_out", 0.0)
+                    detector_changed = any(previous["receivers"][index].get(k) != new.get(k)
+                                           for k in ("silence_enabled", "silence_db", "silence_seconds"))
                     receiver.silence_enabled = new.get("silence_enabled", False)
                     receiver.silence_db = new.get("silence_db", -55.0)
                     receiver.silence_seconds = new.get("silence_seconds", 2.0)
-                    router._silence_frames[index] = 0
-                    router._silent[index] = False
+                    if detector_changed:
+                        router._silence_frames[index] = 0
+                        router._silent[index] = False
                     receiver.destinations = set(new["destinations"])
             ConfigManager.save(engine)
             for index in restart:
