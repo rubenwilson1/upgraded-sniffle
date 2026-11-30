@@ -27,16 +27,17 @@ class RemoteReceptionDialog(QDialog):
         for label, value in (("Automática", "automatic"), ("Directa", "direct"), ("Puente", "bridge")):
             self.mode.addItem(label, value)
         self.bitrate = QComboBox()
-        self.bitrate.setAccessibleName("Bitrate Opus solicitado")
+        self.bitrate.setAccessibleName("Formato de audio solicitado")
         for rate in (32,48,64,80,96,112,128,160,192,224,256):
-            self.bitrate.addItem(f"{rate} kbps", rate*1000)
+            self.bitrate.addItem(f"Opus {rate} kbps", rate*1000)
+        self.bitrate.addItem("PCM 48 kHz estéreo 16 bits (sin compresión)", 1536000)
         self.bridge_fields = {}
         self.form = form
         self.volume = QDoubleSpinBox()
         self.volume.setRange(0, 100)
         self.volume.setSuffix(" %")
         for label, widget in (("Nombre", self.name), ("Modo de conexión", self.mode), ("Dirección del servidor", self.address),
-                              ("Usuario", self.username), ("Contraseña", self.token), ("Huella SHA-256 del servidor", self.fingerprint), ("Bitrate Opus solicitado", self.bitrate), ("Volumen", self.volume)):
+                              ("Usuario", self.username), ("Contraseña", self.token), ("Huella SHA-256 del servidor", self.fingerprint), ("Formato de audio solicitado", self.bitrate), ("Volumen", self.volume)):
             widget.setAccessibleName(label)
             form.addRow(label, widget)
         for key, label in (("bridge_host", "IP o nombre DNS del puente"),
