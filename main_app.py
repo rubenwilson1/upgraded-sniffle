@@ -8006,11 +8006,26 @@ class RadioAutomationMainWindow(QMainWindow):
     def _configure_remote_port(self):
         from PySide6.QtWidgets import QInputDialog
         config = self.audio_engine.system_settings.setdefault("remote_server", {})
-        port, ok = QInputDialog.getInt(self, "Puerto del servidor remoto", "Puerto de escucha (se aplica al reiniciar):", int(config.get("port", 8765)), 1, 65535)
-        if ok:
-            config["port"] = port
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Configurar servidor de audio remoto")
+        form = QFormLayout(dialog)
+        enabled = QCheckBox("Activar servidor de audio remoto")
+        enabled.setChecked(bool(config.get("enabled", False)))
+        port = QSpinBox()
+        port.setRange(1, 65535)
+        port.setValue(int(config.get("port", 8765)))
+        port.setAccessibleName("Puerto de escucha")
+        form.addRow(enabled)
+        form.addRow("Puerto de escucha:", port)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() == QDialog.Accepted:
+            config["enabled"] = enabled.isChecked()
+            config["port"] = port.value()
             ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
-            accessibility.speak_player("Puerto guardado. Reinicia esta instancia para aplicarlo.", interrupt=True)
+            accessibility.speak_player("Configuración guardada. Reinicia esta instancia para aplicarla.", interrupt=True)
 
     def _manage_remote_users(self):
         from PySide6.QtWidgets import QInputDialog
@@ -8260,7 +8275,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools.addAction(QAction("Fuentes del servidor de audio remoto...", self, triggered=self._manage_remote_sources))
         menu_tools.addAction(QAction("Datos del servidor de audio remoto...", self, triggered=self._show_remote_server_identity))
         menu_tools.addAction(QAction("Gestionar usuarios de audio remoto...", self, triggered=self._manage_remote_users))
-        menu_tools.addAction(QAction("Puerto del servidor de audio remoto...", self, triggered=self._configure_remote_port))
+        menu_tools.addAction(QAction("Configurar servidor de audio remoto...", self, triggered=self._configure_remote_port))
         menu_tools.addAction(QAction("Puentes de emisión remota...", self, triggered=self._manage_bridge_senders))
         remote_menu = menu_tools.addMenu("Activar o desactivar recepción remota")
         for index in range(10):
@@ -9078,6 +9093,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
     def _start_configured_remote_server(self):
         import ssl
         config = self.audio_engine.system_settings.get("remote_server", {})
+        if not config.get("enabled", False):
+            return
         try:
             if not all(config.get(key) for key in ("certificate", "private_key", "token")):
                 from remote_identity import ensure_identity
