@@ -89,6 +89,9 @@ class DirectAudioServer:
                         self.clients[sock] = (rate, pending, name)
                     write_packet(sock, b"OK")
                     while not self.stop_event.is_set():
+                        with self.lock:
+                            if sock not in self.clients:
+                                break
                         try:
                             packet = pending.get(timeout=1)
                         except queue.Empty:
@@ -101,9 +104,13 @@ class DirectAudioServer:
             with self.lock:
                 self.clients.pop(sock, None)
 
-    def disconnect_user(self, name):
+    def disconnect_user(self, name, maximum=None):
+        from remote_pcm import wire_bitrate
         with self.lock:
-            sockets = [sock for sock, (_, _, user) in self.clients.items() if user == name]
+            sockets = [sock for sock, (rate, _, user) in self.clients.items()
+                       if user == name and (maximum is None or wire_bitrate(rate) > wire_bitrate(maximum))]
+            for sock in sockets:
+                self.clients.pop(sock, None)
         for sock in sockets:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -316,6 +323,9 @@ class BridgeAudioSender:
                 write_packet(stream, b"OK")
                 delay = 1
                 while not self.stop_event.is_set() and not self.server.stop_event.is_set():
+                    with self.server.lock:
+                        if stream not in self.server.clients:
+                            break
                     try:
                         packet = pending.get(timeout=1)
                     except queue.Empty:
