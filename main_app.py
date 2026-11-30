@@ -5263,6 +5263,19 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._input_mouse_buttons.append((kind, number, button))
             inputs_layout.addWidget(group)
         main_layout.addLayout(inputs_layout)
+        remote_group = QGroupBox("Escucha de receptores remotos")
+        remote_layout = QHBoxLayout(remote_group)
+        self._remote_monitor_buttons = []
+        for index in range(10):
+            button = QPushButton(f"Receptor {index+1}")
+            button.setAccessibleName(f"Escuchar receptor remoto {index+1}")
+            button.setToolTip(f"Activar o desactivar escucha del receptor {index+1} (Shift+{(index+1)%10})")
+            button.setCheckable(True)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.clicked.connect(lambda checked=False, i=index: self._toggle_remote_monitor(i))
+            remote_layout.addWidget(button)
+            self._remote_monitor_buttons.append(button)
+        main_layout.addWidget(remote_group)
         cart = QGroupBox("Cartuchera de pisadores")
         cart_layout = QVBoxLayout(cart)
         page_row = QHBoxLayout()
@@ -5741,7 +5754,19 @@ class RadioAutomationMainWindow(QMainWindow):
         self.audio_engine.master_bus.manual_ducking = self.audio_engine.manual_ducking
         accessibility.speak_player('Atenuador activado' if self.audio_engine.manual_ducking else 'Atenuador desactivado', interrupt=True)
 
+    def _refresh_remote_monitor_buttons(self):
+        slots = self.audio_engine.master_bus.remote_monitor_slots
+        for index, button in enumerate(self._remote_monitor_buttons):
+            active = index in slots
+            if button.isChecked() != active:
+                button.setChecked(active)
+            caption = f"Receptor {index+1}" + (" - Escuchando" if active else "")
+            if button.text() != caption:
+                button.setText(caption)
+                button.setStyleSheet("QPushButton { background-color: #237a3b; color: white; }" if active else "")
+
     def _refresh_input_mouse_buttons(self):
+        self._refresh_remote_monitor_buttons()
         for kind, number, button in self._input_mouse_buttons:
             streams = self.audio_engine.mic_streams if kind == "mic" else self.audio_engine.line_streams
             active = bool(streams[number].is_active)
@@ -8281,6 +8306,7 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player(f"Monitor remoto {index+1} activado", interrupt=True)
         else:
             accessibility.speak_player("Seleccione salidas de monitorización en recepciones remotas", interrupt=True)
+        self._refresh_remote_monitor_buttons()
 
     def _start_remote_services(self):
         try:
