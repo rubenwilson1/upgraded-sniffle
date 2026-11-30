@@ -8,6 +8,10 @@ import re
 import time
 
 def context_for_pin(pin):
+    if not pin:
+        context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        return context, None
     pin = pin.replace(":", "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", pin):
         raise ValueError("Huella SHA-256 inválida")
@@ -32,7 +36,8 @@ def connect_bridge(host, port, token, fingerprint, room, role, stop_event=None, 
     tls = None
     try:
         tls = context.wrap_socket(raw, server_hostname=host)
-        verify_pin(tls, pin)
+        if pin:
+            verify_pin(tls, pin)
         if username:
             tls.sendall((json.dumps(dict(user=username, password=password, room=room, role=role)) + "\n").encode("utf-8"))
         else:
@@ -62,14 +67,14 @@ def connect_bridge(host, port, token, fingerprint, room, role, stop_event=None, 
 
 class InnerTLS:
     """TLS over the already encrypted bridge socket, using memory BIOs."""
-    def __init__(self, tunnel, context, server_side=False, fingerprint=None):
+    def __init__(self, tunnel, context, server_side=False, fingerprint=None, server_hostname=None):
         self.tunnel = tunnel
         self.incoming = ssl.MemoryBIO()
         self.outgoing = ssl.MemoryBIO()
         pin = None
         if not server_side:
             context, pin = context_for_pin(fingerprint or "")
-        self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=server_side)
+        self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=server_side, server_hostname=None if server_side else server_hostname)
         try:
             self._run(self.tls.do_handshake)
             if pin:
