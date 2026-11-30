@@ -2835,11 +2835,33 @@ class RadioScheduler(QDialog):
         block = QCheckBox("Bloquear otros eventos normales")
         block.setChecked(old.get("block", False))
         block_form.addRow(block)
-        minutes = QSpinBox()
-        minutes.setRange(0, 525600)
-        minutes.setSpecialValueText("Infinito")
-        minutes.setValue(old.get("block_minutes", 0))
-        block_form.addRow("Duración máxima del bloqueo (minutos):", minutes)
+        duration = max(0, int(old.get("block_duration_seconds", int(old.get("block_minutes", 0)) * 60)))
+        days_value, remainder = divmod(duration, 86400)
+        hours_value, remainder = divmod(remainder, 3600)
+        minutes_value, seconds_value = divmod(remainder, 60)
+        block_infinite = QCheckBox("Bloqueo indefinido")
+        block_infinite.setChecked(duration == 0)
+        block_form.addRow(block_infinite)
+        block_fields = []
+        for label, maximum, value in (("Días", 36500, days_value), ("Horas", 23, hours_value),
+                                      ("Minutos", 59, minutes_value), ("Segundos", 59, seconds_value)):
+            field = QSpinBox()
+            field.setRange(0, maximum)
+            field.setValue(value)
+            field.setAccessibleName("Duración del bloqueo, " + label.lower())
+            block_form.addRow(label + ":", field)
+            block_fields.append(field)
+        def refresh_block_duration(*args):
+            block_infinite.setEnabled(block.isChecked())
+            for field in block_fields:
+                field.setEnabled(block.isChecked() and not block_infinite.isChecked())
+        block.toggled.connect(refresh_block_duration)
+        block_infinite.toggled.connect(refresh_block_duration)
+        refresh_block_duration()
+        def block_duration_seconds():
+            if block_infinite.isChecked():
+                return 0
+            return sum(field.value() * factor for field, factor in zip(block_fields, (86400, 3600, 60, 1)))
         wait_minutes = QSpinBox()
         wait_minutes.setRange(0, 60)
         wait_minutes.setSpecialValueText("0")
@@ -3075,6 +3097,9 @@ class RadioScheduler(QDialog):
             if kind.currentText() == "Normal" and block.isChecked() and not (playable or action == "Iniciar retransmisión"):
                 QMessageBox.warning(diag, "Bloqueo", "Seleccione un evento de audio o retransmisión con final detectable.")
                 return
+            if block.isChecked() and kind.currentText() == "Normal" and not block_infinite.isChecked() and not block_duration_seconds():
+                QMessageBox.warning(diag, "Bloqueo", "Introduzca una duración mayor que cero o marque Bloqueo indefinido.")
+                return
             if valid:
                 diag.accept()
             else:
@@ -3097,7 +3122,7 @@ class RadioScheduler(QDialog):
             event.update(emission_dates=list(selected_dates), days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
                          kind=kind.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
-                         block_minutes=minutes.value(), wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=False)
+                         block_duration_seconds=block_duration_seconds(), block_minutes=(block_duration_seconds() + 59) // 60, wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=False)
             if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
                 event["rot_position"] = rot_position.value() if rot_mode.currentText() == "En orden" else 0
                 event["rot_mode"] = rot_mode.currentText()
@@ -7180,9 +7205,9 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _protect_event(self, ev, owner):
         if ev.get("block"):
-            minutes = int(ev.get("block_minutes", 0))
+            duration = max(0, int(ev.get("block_duration_seconds", int(ev.get("block_minutes", 0)) * 60)))
             self._event_lock = (owner, None if owner == "relay" else owner._play_token,
-                                time.monotonic() + minutes * 60 if minutes else None)
+                                time.monotonic() + duration if duration else None)
             accessibility.speak_player("Bloqueo de eventos activado", interrupt=False)
 
     def _event_track_fades(self, path):
