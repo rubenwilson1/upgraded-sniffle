@@ -8442,7 +8442,7 @@ class RadioAutomationMainWindow(QMainWindow):
             enabled.setChecked(entry.get("enabled", True))
             maximum = QComboBox()
             maximum.setAccessibleName("Bitrate máximo autorizado")
-            for rate in (32,48,64,80,96,112,128,160,192,224,256):
+            for rate in (8,16,32,48,64,80,96,112,128,160,192,224,256):
                 maximum.addItem(f"{rate} kbps", rate*1000)
             from remote_pcm import PCM_FORMATS, pcm_label
             for code in PCM_FORMATS:
