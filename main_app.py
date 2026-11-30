@@ -1812,7 +1812,6 @@ class MultiDeckAudioEngine:
     def configure_vst(self):
         settings = dict(self.vst_settings)
         entries = [dict(p) for p in settings.get("plugins", []) if settings.get("bridge" + str(p.get("bits")), False)]
-        self.master_bus.vst_enabled = False
         def worker():
             with self._vst_config_lock:
                 if self.master_bus._stop_event.is_set():
@@ -1845,12 +1844,20 @@ class MultiDeckAudioEngine:
                 for key, chain in old_chains.items():
                     if new_chains.get(key) is not chain:
                         chain.close()
-                errors.extend(self.master_bus.vst_chain.configure(entries if settings.get("enabled") else [], BASE_DIR))
-                errors.extend(self.master_bus.vst_recording.configure(entries if settings.get("enabled") else [], BASE_DIR))
-                errors.extend(self.master_bus.vst_remote_server.configure(entries if settings.get("enabled") and self.system_settings.get("remote_server", {}).get("use_vst", False) else [], BASE_DIR))
+                def configure_changed(chain, selected_entries):
+                    signature = repr(selected_entries)
+                    if getattr(chain, "_plugin_config_signature", None) == signature:
+                        return
+                    failures = chain.configure(selected_entries, BASE_DIR)
+                    errors.extend(failures)
+                    if not failures:
+                        chain._plugin_config_signature = signature
+                configure_changed(self.master_bus.vst_chain, entries if settings.get("enabled") else [])
+                configure_changed(self.master_bus.vst_recording, entries if settings.get("enabled") else [])
+                configure_changed(self.master_bus.vst_remote_server, entries if settings.get("enabled") and self.system_settings.get("remote_server", {}).get("use_vst", False) else [])
                 for name, chain in self.master_bus.vst_outputs.items():
                     selected = settings.get("enabled") and audio_config.output_effects[name].get("vst", False) and audio_config.output_device(name) != -2
-                    errors.extend(chain.configure(entries if selected else [], BASE_DIR))
+                    configure_changed(chain, entries if selected else [])
                 if self.master_bus._stop_event.is_set():
                     for chain in self.master_bus.vst_outputs.values():
                         chain.close()
