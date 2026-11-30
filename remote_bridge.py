@@ -2,6 +2,7 @@
 Both endpoints must establish end-to-end TLS over the paired byte stream.
 """
 import asyncio
+import json
 import argparse
 import hmac
 import logging
@@ -14,11 +15,12 @@ import uuid
 LOG = logging.getLogger(__name__)
 
 class Bridge:
-    def __init__(self, token, authorize=None):
+    def __init__(self, token, authorize=None, authorize_user=None):
         if not token:
             raise ValueError("Se requiere token del puente")
         self.token = token.encode()
         self.authorize = authorize or (lambda token: hmac.compare_digest(token, self.token))
+        self.authorize_user = authorize_user
         self.pending = {}
         self.active = {}
         self.active_writers = {}
@@ -37,10 +39,19 @@ class Bridge:
         paired = False
         try:
             line = await asyncio.wait_for(reader.readline(), 10)
-            fields = line.rstrip(b"\r\n").split(b" ")
-            if len(fields) != 3 or not self.authorize(fields[0]):
-                return
-            room, role = fields[1:]
+            if line.startswith(b"{"):
+                request = json.loads(line)
+                name, password = request.get("user"), request.get("password")
+                if not isinstance(name, str) or not isinstance(password, str) or not self.authorize_user:
+                    return
+                if not await asyncio.to_thread(self.authorize_user, name, password):
+                    return
+                room, role = request["room"].encode("ascii"), request["role"].encode("ascii")
+            else:
+                fields = line.rstrip(b"\r\n").split(b" ")
+                if len(fields) != 3 or not self.authorize(fields[0]):
+                    return
+                room, role = fields[1:]
             if not re.fullmatch(rb"[A-Za-z0-9_-]{16,128}", room) or role not in (b"send", b"receive"):
                 return
             key = (room, role)
@@ -97,7 +108,7 @@ class Bridge:
                         return
                     await asyncio.wait((ready,), timeout=min(0.25, remaining))
                 await asyncio.shield(done)
-        except (OSError, ValueError, asyncio.TimeoutError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError):
             LOG.info("Túnel cerrado")
         finally:
             if key is not None and self.pending.get(key) is entry:
