@@ -7898,8 +7898,38 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player(f"{receiver.name}, {state}", interrupt=True)
 
     def _select_remote_reception(self, index):
-        # The reception shortcut controls on-air mute, not monitoring.
-        self._toggle_remote_reception(index)
+        engine = self.audio_engine
+        router = engine.master_bus.remote_audio
+        receiver = router.receivers[index]
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Salidas de {receiver.name}")
+        layout = QVBoxLayout(dialog)
+        labels = {"principal": "Master 1", "master2": "Master 2",
+                  "monitor": "Monitor 1", "monitor2": "Monitor 2"}
+        destinations = [(key, labels.get(key, key)) for key in audio_config.output_routes]
+        destinations.extend((f"encoder:{enc.id}", f"Encoder: {enc.name}")
+                            for enc in encoder_manager.encoders)
+        checks = {}
+        for key, label in destinations:
+            check = QCheckBox(label)
+            check.setAccessibleName(label)
+            check.setChecked(key in receiver.destinations)
+            layout.addWidget(check)
+            checks[key] = check
+        active = QCheckBox("Activar audio de la recepción")
+        active.setChecked(receiver.enabled and not receiver.muted)
+        layout.addWidget(active)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Aceptar")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Cancelar")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            with router._lock:
+                receiver.destinations = {key for key, check in checks.items() if check.isChecked()}
+            ConfigManager.save(engine)
+            self._toggle_remote_reception(index, desired=active.isChecked())
 
     def _toggle_remote_monitor(self, index):
         bus = self.audio_engine.master_bus
