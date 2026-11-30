@@ -84,11 +84,11 @@ class RadioBridgeService(win32serviceutil.ServiceFramework):
             await asyncio.gather(status_task, return_exceptions=True)
             (ROOT / "status.json").unlink(missing_ok=True)
             server.close()
-            await server.wait_closed()
             tasks = list(clients)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await server.wait_closed()
             logging.info("Servidor puente detenido")
 
     def SvcDoRun(self):
