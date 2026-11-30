@@ -958,6 +958,7 @@ class BroadcastMasterBus:
         self._sources = {}
         self.remote_audio = RemoteAudioRouter()
         self.remote_send_queue = queue.Queue(maxsize=4)
+        self.remote_monitor_callbacks = {}
         self.pisador_source = None
         self.pisador_gain = 1.0
         self.pisador_duck = 1.0
@@ -1019,6 +1020,12 @@ class BroadcastMasterBus:
                     detector(audio_chunk, source_sr)
                 except Exception:
                     logging.getLogger(__name__).exception("Error en detector remoto")
+            monitor = self.remote_monitor_callbacks.get(index)
+            if monitor is not None:
+                try:
+                    monitor(audio_chunk, source_sr)
+                except Exception:
+                    logging.getLogger(__name__).exception("Error de monitor remoto")
             self.submit_audio(f"remote:{index+1}", audio_chunk, source_sr)
 
     def set_remote_receiver(self, index, enabled):
@@ -7885,6 +7892,64 @@ class RadioAutomationMainWindow(QMainWindow):
         if receiver.enabled:
             accessibility.speak_player(f"{receiver.name}, {state}", interrupt=True)
 
+    def _toggle_remote_monitor(self, index):
+        bus = self.audio_engine.master_bus
+        streams = getattr(self, "_remote_monitor_streams", {})
+        self._remote_monitor_streams = streams
+        if index in streams:
+            bus.remote_monitor_callbacks.pop(index, None)
+            streams.pop(index).close()
+            accessibility.speak_player(f"Monitor remoto {index+1} desactivado", interrupt=True)
+            return
+        devices = [(i, d["name"]) for i, d in _selectable_audio_devices() if d["max_output_channels"] >= 2]
+        if not devices:
+            return
+        names = [f"{i}: {name}" for i, name in devices]
+        from PySide6.QtWidgets import QInputDialog
+        choice, ok = QInputDialog.getItem(self, "Monitor remoto", "Dispositivo de monitorización", names, 0, False)
+        if not ok:
+            return
+        device = devices[names.index(choice)][0]
+        pending = queue.Queue(maxsize=8)
+        remainder = np.empty((0, 2), dtype=np.float32)
+        def output(outdata, frames, timing, status):
+            nonlocal remainder
+            while len(remainder) < frames:
+                try:
+                    remainder = np.concatenate((remainder, pending.get_nowait()))
+                except queue.Empty:
+                    break
+            count = min(frames, len(remainder))
+            outdata.fill(0)
+            outdata[:count] = remainder[:count]
+            remainder = remainder[count:]
+        try:
+            stream = sd.OutputStream(device=device, samplerate=48000, channels=2, dtype="float32", latency="low", callback=output, extra_settings=_shared_audio_settings(device, "output"))
+            stream.start()
+        except Exception as exc:
+            accessibility.speak_player(str(exc), interrupt=True)
+            return
+        def feed(pcm, rate):
+            block = np.asarray(pcm, dtype=np.float32)
+            if rate != 48000:
+                from scipy.signal import resample_poly
+                from math import gcd
+                divisor = gcd(rate, 48000)
+                block = resample_poly(block, 48000//divisor, rate//divisor, axis=0)
+            try:
+                pending.put_nowait(block.copy())
+            except queue.Full:
+                try:
+                    pending.get_nowait()
+                except queue.Empty:
+                    pass
+                pending.put_nowait(block.copy())
+        streams[index] = stream
+        bus.remote_monitor_callbacks[index] = feed
+        if not bus.remote_audio.receivers[index].enabled:
+            self._toggle_remote_reception(index, desired=False)
+        accessibility.speak_player(f"Monitor remoto {index+1} activado", interrupt=True)
+
     def _start_remote_services(self):
         self._start_tone_detector()
         for index, receiver in enumerate(self.audio_engine.master_bus.remote_audio.receivers):
@@ -8307,13 +8372,13 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools.addAction(QAction("Gestionar usuarios de audio remoto...", self, triggered=self._manage_remote_users))
         menu_tools.addAction(QAction("Configurar servidor de audio remoto...", self, triggered=self._configure_remote_port))
         menu_tools.addAction(QAction("Puentes de emisión remota...", self, triggered=self._manage_bridge_senders))
-        remote_menu = menu_tools.addMenu("Activar o desactivar recepción remota")
+        remote_menu = menu_tools.addMenu("Monitorizar recepción remota")
         for index in range(10):
             digit = (index + 1) % 10
             action = QAction(f"Recepción remota {index+1}", self)
             action.setShortcut(QKeySequence(f"Shift+{digit}"))
             action.setShortcutContext(Qt.WindowShortcut)
-            action.triggered.connect(lambda checked=False, i=index: self._toggle_remote_reception(i))
+            action.triggered.connect(lambda checked=False, i=index: self._toggle_remote_monitor(i))
             remote_menu.addAction(action)
 
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
@@ -9157,6 +9222,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return
         self._stop_pisador()
         self._tone_timer.stop()
+        for index in list(getattr(self, "_remote_monitor_streams", {})):
+            self._toggle_remote_monitor(index)
         self._stop_tone_detector()
         if hasattr(self, "_tray_icon"):
             self._tray_icon.hide()
