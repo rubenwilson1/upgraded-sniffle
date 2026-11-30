@@ -20,6 +20,9 @@ class ReceiverConfig:
     enabled: bool = False
     volume: float = 1.0
     destinations: set = field(default_factory=set)
+    silence_enabled: bool = False
+    silence_db: float = -55.0
+    silence_seconds: float = 2.0
 
 class RemoteAudioRouter:
     """Mix explicitly selected sources only; never enable automatic return."""
@@ -29,12 +32,16 @@ class RemoteAudioRouter:
         self.server_enabled = False
         self.send_sources = set()
         self._lock = threading.RLock()
+        self._silence_frames = [0] * RECEIVER_COUNT
+        self._silent = [False] * RECEIVER_COUNT
 
     def set_receiver_enabled(self, index, enabled):
         if not 0 <= index < RECEIVER_COUNT:
             raise IndexError("Recepción remota fuera de rango")
         with self._lock:
             self.receivers[index].enabled = bool(enabled)
+            self._silence_frames[index] = 0
+            self._silent[index] = False
 
     def toggle_receiver(self, index):
         if not 0 <= index < RECEIVER_COUNT:
@@ -43,6 +50,24 @@ class RemoteAudioRouter:
             receiver = self.receivers[index]
             receiver.enabled = not receiver.enabled
             return receiver.enabled
+
+    def detect_silence(self, index, pcm, sample_rate):
+        """Return current silence state; recover on the first audible block."""
+        with self._lock:
+            receiver = self.receivers[index]
+            if not receiver.enabled or not receiver.silence_enabled:
+                self._silence_frames[index] = 0
+                self._silent[index] = False
+                return False
+            block = np.asarray(pcm, dtype=np.float32)
+            peak = float(np.max(np.abs(block))) if block.size else 0.0
+            if peak >= 10 ** (receiver.silence_db / 20):
+                self._silence_frames[index] = 0
+                self._silent[index] = False
+            else:
+                self._silence_frames[index] += len(block)
+                self._silent[index] = self._silence_frames[index] >= sample_rate * receiver.silence_seconds
+            return self._silent[index]
 
     def route_received(self, index, pcm):
         """Return destination blocks; caller supplies aligned float PCM."""
@@ -85,7 +110,7 @@ class RemoteAudioRouter:
                 "send_sources": sorted(self.send_sources),
                 "receivers": [
                     {"name": x.name, "address": x.address, "token": x.token, "fingerprint": x.fingerprint, "mode": x.mode,
-                     "bridge_host": x.bridge_host, "bridge_port": x.bridge_port, "bridge_token": x.bridge_token, "bridge_fingerprint": x.bridge_fingerprint, "bridge_room": x.bridge_room, "volume": x.volume, "destinations": sorted(x.destinations)}
+                     "bridge_host": x.bridge_host, "bridge_port": x.bridge_port, "bridge_token": x.bridge_token, "bridge_fingerprint": x.bridge_fingerprint, "bridge_room": x.bridge_room, "silence_enabled": x.silence_enabled, "silence_db": x.silence_db, "silence_seconds": x.silence_seconds, "volume": x.volume, "destinations": sorted(x.destinations)}
                     for x in self.receivers
                 ],
             }
@@ -109,6 +134,11 @@ class RemoteAudioRouter:
                 volume = max(0.0, min(1.0, float(raw.get("volume", 1.0))))
             except (TypeError, ValueError):
                 volume = 1.0
+            try:
+                silence_db = max(-90.0, min(-10.0, float(raw.get('silence_db', -55))))
+                silence_seconds = max(0.1, min(60.0, float(raw.get('silence_seconds', 2))))
+            except (TypeError, ValueError):
+                silence_db, silence_seconds = -55.0, 2.0
             destinations = raw.get("destinations", [])
             restored.append(ReceiverConfig(
                 name=str(raw.get("name") or f"Recepción remota {i+1}"),
@@ -118,6 +148,8 @@ class RemoteAudioRouter:
                 bridge_token=str(raw.get("bridge_token", "")),
                 bridge_fingerprint=str(raw.get("bridge_fingerprint", "")),
                 bridge_room=str(raw.get("bridge_room", "")),
+                silence_enabled=bool(raw.get('silence_enabled', False)),
+                silence_db=silence_db, silence_seconds=silence_seconds,
                 volume=volume, destinations={x for x in destinations if isinstance(x, str)}
                 if isinstance(destinations, list) else set()))
         sources = config.get("send_sources", [])
