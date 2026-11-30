@@ -136,6 +136,9 @@ class PersistentURLStreamManager:
                     while not self.stop_event.is_set():
                         data = initial.pop(0) if initial else blocks.get(timeout=5)
                         audio = np.frombuffer(data, dtype="<f4").reshape(-1, 2).copy()
+                        external_feed = getattr(self, "external_tone_feed", None)
+                        if external_feed:
+                            external_feed(audio, 44100)
                         if waiting:
                             if time.monotonic() >= deadline:
                                 self.stop_event.set()
