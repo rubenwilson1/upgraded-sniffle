@@ -36,6 +36,7 @@ class RemoteAudioRouter:
         self._lock = threading.RLock()
         self._silence_frames = [0] * RECEIVER_COUNT
         self._silent = [False] * RECEIVER_COUNT
+        self._fade_gain = [0.0] * RECEIVER_COUNT
 
     def set_receiver_enabled(self, index, enabled):
         if not 0 <= index < RECEIVER_COUNT:
@@ -44,6 +45,7 @@ class RemoteAudioRouter:
             self.receivers[index].enabled = bool(enabled)
             self._silence_frames[index] = 0
             self._silent[index] = False
+            self._fade_gain[index] = 0.0
 
     def toggle_receiver(self, index):
         if not 0 <= index < RECEIVER_COUNT:
@@ -70,6 +72,24 @@ class RemoteAudioRouter:
                 self._silence_frames[index] += len(block)
                 self._silent[index] = self._silence_frames[index] >= sample_rate * receiver.silence_seconds
             return self._silent[index]
+
+    def apply_fade(self, index, pcm, sample_rate, audible=True):
+        """Advance a sample-based envelope independently for each reception."""
+        block = np.asarray(pcm, dtype=np.float32)
+        with self._lock:
+            receiver = self.receivers[index]
+            target = 1.0 if audible and receiver.enabled else 0.0
+            start = self._fade_gain[index]
+            duration = receiver.fade_in if target > start else receiver.fade_out
+            if duration <= 0 or start == target:
+                self._fade_gain[index] = target
+                return block * target
+            step = 1.0 / max(1.0, duration * sample_rate)
+            direction = 1.0 if target > start else -1.0
+            gains = np.clip(start + direction * step * np.arange(1, len(block)+1), 0, 1).astype(np.float32)
+            if len(gains):
+                self._fade_gain[index] = float(gains[-1])
+            return block * gains[:, None]
 
     def route_received(self, index, pcm):
         """Return destination blocks; caller supplies aligned float PCM."""
