@@ -20,6 +20,7 @@ class RemoteReceptionDialog(QDialog):
         self.name = QLineEdit()
         self.address = QLineEdit()
         self.fingerprint = QLineEdit()
+        self.username = QLineEdit()
         self.token = QLineEdit()
         self.token.setEchoMode(QLineEdit.EchoMode.Password)
         self.mode = QComboBox()
@@ -35,7 +36,7 @@ class RemoteReceptionDialog(QDialog):
         self.volume.setRange(0, 100)
         self.volume.setSuffix(" %")
         for label, widget in (("Nombre", self.name), ("Modo de conexión", self.mode), ("Dirección del servidor", self.address),
-                              ("Token de acceso", self.token), ("Huella SHA-256 del servidor", self.fingerprint), ("Bitrate Opus solicitado", self.bitrate), ("Volumen", self.volume)):
+                              ("Usuario", self.username), ("Contraseña", self.token), ("Huella SHA-256 del servidor", self.fingerprint), ("Bitrate Opus solicitado", self.bitrate), ("Volumen", self.volume)):
             widget.setAccessibleName(label)
             form.addRow(label, widget)
         for key, label in (("bridge_host", "IP o nombre DNS del puente"),
@@ -103,6 +104,7 @@ class RemoteReceptionDialog(QDialog):
             "name": self.name.text().strip() or f"Recepción remota {self.index+1}",
             "address": self.address.text().strip(),
             "token": self.token.text(),
+            "username": self.username.text().strip(),
             "fingerprint": self.fingerprint.text().strip(),
             "mode": self.mode.currentData(),
             "bitrate": self.bitrate.currentData(),
@@ -120,7 +122,8 @@ class RemoteReceptionDialog(QDialog):
             field.setText(data.get(key, "8766" if key == "bridge_port" else ""))
         self.name.setText(data["name"])
         self.address.setText(data["address"])
-        self.token.setText(data.get("token", ""))
+        self.username.setText(data.get("username", ""))
+        self.token.setText(data.get("token", "") if data.get("username") else "")
         self.fingerprint.setText(data.get("fingerprint", ""))
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
         self.bitrate.setCurrentIndex(max(0, self.bitrate.findData(data.get("bitrate", 128000))))
