@@ -291,14 +291,15 @@ class BridgeAudioReceiver:
 
 class BridgeAudioSender:
     """Publish the existing server's encoded packets through one bridge room."""
-    def __init__(self, server, bridge):
+    def __init__(self, server, bridge, on_trust=None):
+        self.on_trust = on_trust
         self.server = server
         self.bridge = dict(bridge)
         self.stop_event = threading.Event()
         self.sock = None
 
     def run(self):
-        from remote_bridge_client import connect_bridge, InnerTLS
+        from remote_bridge_client import connect_bridge, InnerTLS, CertificateTrustRequired
         delay = 1
         while not self.stop_event.is_set() and not self.server.stop_event.is_set():
             tunnel = stream = None
@@ -320,6 +321,10 @@ class BridgeAudioSender:
                     except queue.Empty:
                         continue
                     write_packet(stream, packet)
+            except CertificateTrustRequired as exc:
+                if self.on_trust and not self.stop_event.is_set():
+                    self.on_trust(exc.fingerprint)
+                self.stop_event.wait(10)
             except Exception:
                 if not self.stop_event.is_set() and not self.server.stop_event.is_set():
                     LOG.exception("Error de emisión mediante puente")
