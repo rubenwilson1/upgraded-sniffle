@@ -4338,6 +4338,7 @@ class AudioSettingsDialog(QDialog):
         if dlg.exec() == QDialog.Accepted:
             dlg.apply_to_encoder(new_enc)
             encoder_manager.add_encoder(new_enc)
+            self.audio_engine.configure_vst()
             self._refresh_encoders_list()
             accessibility.speak_player(f"Encoder {new_enc.name} añadido", interrupt=True)
 
@@ -4350,6 +4351,7 @@ class AudioSettingsDialog(QDialog):
         dlg = EncoderEditDialog(enc, self)
         if dlg.exec() == QDialog.Accepted:
             dlg.apply_to_encoder(enc)
+            self.audio_engine.configure_vst()
             self._refresh_encoders_list()
             accessibility.speak_player(f"Encoder {enc.name} modificado", interrupt=True)
 
@@ -4359,6 +4361,7 @@ class AudioSettingsDialog(QDialog):
             accessibility.speak_player("Selecciona un encoder para eliminar", interrupt=True)
             return
         encoder_manager.remove_encoder(row)
+        self.audio_engine.configure_vst()
         self._refresh_encoders_list()
         accessibility.speak_player("Encoder eliminado", interrupt=True)
 
