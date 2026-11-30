@@ -1206,7 +1206,7 @@ class BroadcastMasterBus:
             for index in tuple(self.remote_monitor_slots):
                 receiver = self.remote_audio.receivers[index]
                 block = remote_blocks.get(f"remote:{index+1}")
-                if block is not None and receiver.enabled:
+                if block is not None and receiver.enabled and not receiver.muted:
                     for destination in tuple(receiver.monitor_destinations):
                         if not receiver.muted and destination in receiver.destinations:
                             continue
@@ -1268,7 +1268,7 @@ class BroadcastMasterBus:
             def mix_sources(blocks, routes=None, preview=False, destination=None):
                 event_deck = getattr(self, "scheduled_event_deck", None)
                 event_source = event_deck[0].source_id if event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1] else None
-                remote_here = not event_source and (destination in remote_outputs if destination is not None else remote_program)
+                remote_here = destination in remote_outputs if destination is not None else remote_program
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
                 for sid, block in blocks.items():
                     if sid == "preview" and not preview:
