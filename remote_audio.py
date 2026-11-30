@@ -11,6 +11,11 @@ class ReceiverConfig:
     address: str = ""
     token: str = ""
     fingerprint: str = ""
+    bridge_host: str = ""
+    bridge_port: str = "8766"
+    bridge_token: str = ""
+    bridge_fingerprint: str = ""
+    bridge_room: str = ""
     mode: str = "automatic"
     enabled: bool = False
     volume: float = 1.0
@@ -80,7 +85,7 @@ class RemoteAudioRouter:
                 "send_sources": sorted(self.send_sources),
                 "receivers": [
                     {"name": x.name, "address": x.address, "token": x.token, "fingerprint": x.fingerprint, "mode": x.mode,
-                     "volume": x.volume, "destinations": sorted(x.destinations)}
+                     "bridge_host": x.bridge_host, "bridge_port": x.bridge_port, "bridge_token": x.bridge_token, "bridge_fingerprint": x.bridge_fingerprint, "bridge_room": x.bridge_room, "volume": x.volume, "destinations": sorted(x.destinations)}
                     for x in self.receivers
                 ],
             }
@@ -108,6 +113,11 @@ class RemoteAudioRouter:
             restored.append(ReceiverConfig(
                 name=str(raw.get("name") or f"Recepción remota {i+1}"),
                 address=str(raw.get("address", "")), token=str(raw.get("token", "")), fingerprint=str(raw.get("fingerprint", "")), mode=mode,
+                bridge_host=str(raw.get("bridge_host", "")),
+                bridge_port=str(raw.get("bridge_port", "8766")),
+                bridge_token=str(raw.get("bridge_token", "")),
+                bridge_fingerprint=str(raw.get("bridge_fingerprint", "")),
+                bridge_room=str(raw.get("bridge_room", "")),
                 volume=volume, destinations={x for x in destinations if isinstance(x, str)}
                 if isinstance(destinations, list) else set()))
         sources = config.get("send_sources", [])
