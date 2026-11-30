@@ -79,15 +79,18 @@ class PersistentURLStreamManager:
         if waiting:
             self.connection_detector.reset()
         fast_probe = True
+        first_attempt = True
         while not self.stop_event.is_set():
             if waiting and time.monotonic() >= deadline:
                 break
-            self.state_callback("backup")
+            if not first_attempt:
+                self.state_callback("backup")
+            first_attempt = False
             proc = None
             started = time.monotonic()
             decoded = False
             try:
-                probe = ["-probesize", "8192", "-analyzeduration", "250000", "-fpsprobesize", "0"] if fast_probe else []
+                probe = ["-probesize", "32768", "-analyzeduration", "500000", "-fpsprobesize", "0"] if fast_probe else []
                 proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", *probe, "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
                 if self.stop_event.is_set():
@@ -105,7 +108,7 @@ class PersistentURLStreamManager:
                     self.detector.reset()
                 if waiting and self.connection_detector:
                     self.connection_detector.reset()
-                blocks = queue.Queue(maxsize=max(20, latency_ms // 100 + 5))
+                blocks = queue.Queue(maxsize=max(3, latency_ms // 100 + 2))
                 def reader(p=proc, q=blocks):
                     while not self.stop_event.is_set():
                         data = p.stdout.read(block_bytes)
@@ -119,10 +122,19 @@ class PersistentURLStreamManager:
                                 pass
                 threading.Thread(target=reader, daemon=True).start()
                 initial = []
+                startup_deadline = time.monotonic() + (8 if fast_probe else 15)
                 for _ in range(latency_ms // 100):
+                    while not self.stop_event.is_set():
+                        remaining = startup_deadline - time.monotonic()
+                        if remaining <= 0 or (proc.poll() is not None and blocks.empty()):
+                            raise queue.Empty
+                        try:
+                            initial.append(blocks.get(timeout=min(.2, remaining)))
+                            break
+                        except queue.Empty:
+                            continue
                     if self.stop_event.is_set():
                         break
-                    initial.append(blocks.get(timeout=5))
                 if self.stop_event.is_set():
                     break
                 decoded = True
@@ -215,19 +227,12 @@ class PersistentURLStreamManager:
             except queue.Empty:
                 if not self.stop_event.is_set():
                     logging.warning("Retransmisión sin datos durante 5 segundos; reconectando")
-                    if not waiting:
+                    if decoded and not waiting:
                         self.state_callback("silence")
                     if not decoded:
                         fast_probe = False
                 if self._fade_requested.is_set():
                     self.stop_event.set()
-            except queue.Empty:
-                if not self.stop_event.is_set():
-                    logging.warning("Retransmisión sin datos durante 5 segundos; recuperando conexión")
-                    if not decoded:
-                        fast_probe = False
-                    if self._fade_requested.is_set():
-                        self.stop_event.set()
             except Exception:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 logging.exception("Error en retransmisión o detector de tonos tras %.2f s", time.monotonic() - started)
