@@ -151,21 +151,10 @@ class BridgeAdmin(QDialog):
             if not ok:
                 return
             try:
-                token = store.create(name)
-                reveal = QDialog(dialog)
-                reveal.setWindowTitle("Nueva credencial: guarda el token ahora")
-                box = QVBoxLayout(reveal)
-                field = QLineEdit(token)
-                field.setReadOnly(True)
-                field.setAccessibleName("Token nuevo, disponible una sola vez")
-                box.addWidget(field)
-                copy = QPushButton("Copiar token")
-                copy.clicked.connect(lambda: QApplication.clipboard().setText(token))
-                box.addWidget(copy)
-                close = QPushButton("Cerrar")
-                close.clicked.connect(reveal.accept)
-                box.addWidget(close)
-                reveal.exec()
+                password, accepted = QInputDialog.getText(dialog, "Contraseña", "Contraseña del usuario", QLineEdit.EchoMode.Password)
+                if not accepted:
+                    return
+                store.put_user(name, password)
                 refresh()
             except Exception as exc:
                 QMessageBox.warning(dialog, "Credenciales", str(exc))
