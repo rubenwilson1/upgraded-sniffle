@@ -8497,6 +8497,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     value.setdefault("token", "")
                     value.setdefault("fingerprint", "")
                     value["port"] = int(value["port"])
+                    if index >= 0 and (value["host"], value["port"]) != (data["host"], int(data["port"])):
+                        value["fingerprint"] = ""
                     if not 1 <= value["port"] <= 65535 or not value["host"] or not (value["token"] or (value["username"] and value["password"])):
                         raise ValueError("Completa la dirección, puerto y credenciales")
                     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value["room"]):
