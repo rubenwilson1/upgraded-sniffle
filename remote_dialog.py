@@ -78,17 +78,19 @@ class RemoteReceptionDialog(QDialog):
             form.addRow(label, field)
             self.fade_fields[key] = field
         self.mode.currentIndexChanged.connect(self.update_mode)
-        layout.addWidget(QLabel("Destinos de audio"))
+        layout.addWidget(QLabel("Salidas de activación manual"))
         self.checks = {}
         for key, label in destinations:
+            if key in ("monitor", "monitor2"):
+                continue
             check = QCheckBox(label)
-            check.setAccessibleName(label)
+            check.setAccessibleName("Activación manual por " + label)
             layout.addWidget(check)
             self.checks[key] = check
         layout.addWidget(QLabel("Salidas de monitorización independiente"))
         self.monitor_checks = {}
         for key, label in destinations:
-            if key in ("principal", "master2", "monitor", "monitor2"):
+            if key in ("monitor", "monitor2"):
                 check = QCheckBox(label)
                 check.setAccessibleName("Monitorización por " + label)
                 layout.addWidget(check)
@@ -139,7 +141,7 @@ class RemoteReceptionDialog(QDialog):
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
         self.bitrate.setCurrentIndex(max(0, self.bitrate.findData(data.get("bitrate", 128000))))
         for key, check in self.monitor_checks.items():
-            check.setChecked(key in data.get("monitor_destinations", []))
+            check.setChecked(key in data.get("monitor_destinations", []) or key in data.get("destinations", []))
         self.update_mode()
         self.volume.setValue(data["volume"]*100)
         for key, field in self.fade_fields.items():
