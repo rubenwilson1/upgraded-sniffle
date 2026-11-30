@@ -173,6 +173,8 @@ class DirectAudioReceiver:
                         write_packet(sock, self.token)
                         if read_packet(sock) != b"OK":
                             raise ValueError("Autenticación rechazada")
+                        # Authentication has a deadline; idle audio reception does not.
+                        sock.settimeout(None)
                         delay = 1
                         self.on_state('conectada')
                         while not self.stop_event.is_set():
