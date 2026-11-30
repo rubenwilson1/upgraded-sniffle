@@ -88,7 +88,14 @@ class Bridge:
                 ready = asyncio.get_running_loop().create_future()
                 entry = (reader, writer, done, ready)
                 self.pending[key] = entry
-                await asyncio.wait_for(asyncio.shield(ready), 120)
+                deadline = asyncio.get_running_loop().time() + 120
+                while not ready.done():
+                    if reader.at_eof() or writer.is_closing():
+                        return
+                    remaining = deadline - asyncio.get_running_loop().time()
+                    if remaining <= 0:
+                        return
+                    await asyncio.wait((ready,), timeout=min(0.25, remaining))
                 await asyncio.shield(done)
         except (OSError, ValueError, asyncio.TimeoutError):
             LOG.info("Túnel cerrado")
