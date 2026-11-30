@@ -187,7 +187,7 @@ class BridgeAudioReceiver:
             tunnel = None
             try:
                 self.on_state("conectando mediante puente")
-                tunnel = connect_bridge(**self.bridge, role="receive")
+                tunnel = connect_bridge(**self.bridge, role="receive", stop_event=self.stop_event)
                 self.sock = tunnel
                 if self.stop_event.is_set():
                     break
@@ -236,7 +236,7 @@ class BridgeAudioSender:
         while not self.stop_event.is_set() and not self.server.stop_event.is_set():
             tunnel = stream = None
             try:
-                tunnel = connect_bridge(**self.bridge, role="send")
+                tunnel = connect_bridge(**self.bridge, role="send", stop_event=self.stop_event)
                 self.sock = tunnel
                 if self.stop_event.is_set():
                     break
