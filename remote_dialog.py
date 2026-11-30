@@ -61,6 +61,15 @@ class RemoteReceptionDialog(QDialog):
         form.addRow("Duración del silencio", self.silence_seconds)
         self.silence_enabled.toggled.connect(self.silence_db.setEnabled)
         self.silence_enabled.toggled.connect(self.silence_seconds.setEnabled)
+        self.fade_fields = {}
+        for key, label in (("fade_in", "Fundido de entrada"), ("fade_out", "Fundido de salida")):
+            field = QDoubleSpinBox()
+            field.setRange(0, 30)
+            field.setSingleStep(0.1)
+            field.setSuffix(" segundos")
+            field.setAccessibleName(label)
+            form.addRow(label, field)
+            self.fade_fields[key] = field
         self.mode.currentIndexChanged.connect(self.update_mode)
         layout.addWidget(QLabel("Destinos de audio"))
         self.checks = {}
@@ -92,6 +101,7 @@ class RemoteReceptionDialog(QDialog):
             "token": self.token.text(),
             "fingerprint": self.fingerprint.text().strip(),
             "mode": self.mode.currentData(),
+            **{key: field.value() for key, field in self.fade_fields.items()},
             "volume": self.volume.value()/100,
             "silence_enabled": self.silence_enabled.isChecked(),
             "silence_db": self.silence_db.value(),
@@ -110,6 +120,8 @@ class RemoteReceptionDialog(QDialog):
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
         self.update_mode()
         self.volume.setValue(data["volume"]*100)
+        for key, field in self.fade_fields.items():
+            field.setValue(data.get(key, 0))
         self.silence_enabled.setChecked(data.get("silence_enabled", False))
         self.silence_db.setValue(data.get("silence_db", -55))
         self.silence_seconds.setValue(data.get("silence_seconds", 2))
