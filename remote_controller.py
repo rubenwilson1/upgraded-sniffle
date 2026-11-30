@@ -6,6 +6,8 @@ import numpy as np
 from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
+from remote_pcm import PCM_FORMATS
+
 LOG = logging.getLogger(__name__)
 
 class StreamingResampler:
@@ -70,8 +72,7 @@ class RemoteAudioController:
                 pending = np.empty((0, 2), dtype=np.float32)
                 rate = self.bus.sample_rate
                 converter = StreamingResampler(rate, RATE)
-                pcm44_converter = StreamingResampler(RATE, 44100)
-                pcm44_pending = np.empty((0, 2), dtype=np.float32)
+                pcm_states = {}
                 try:
                     while not server.stop_event.is_set():
                         try:
@@ -84,19 +85,26 @@ class RemoteAudioController:
                             active = server.active_bitrates()
                             for unused in set(codecs) - active:
                                 del codecs[unused]
-                            pcm44_pending = np.concatenate((pcm44_pending, pcm44_converter.convert(pending[:FRAME])))
-                            pcm44 = None
-                            if len(pcm44_pending) >= 882:
-                                pcm44, pcm44_pending = pcm44_pending[:882], pcm44_pending[882:]
+                            for unused in set(pcm_states) - active:
+                                del pcm_states[unused]
                             for selected in active:
-                                if selected in (1536000, 1411200):
-                                    pcm = pending[:FRAME]
-                                    if selected == 1411200:
-                                        if pcm44 is None:
-                                            continue
-                                        pcm = pcm44
-                                    pcm = np.clip(np.nan_to_num(pcm), -1, 1)
-                                    server.publish(np.rint(pcm * 32767).astype('<i2').tobytes(), selected)
+                                if selected in PCM_FORMATS:
+                                    sample_rate, channels = PCM_FORMATS[selected]
+                                    if selected not in pcm_states:
+                                        pcm_states[selected] = (StreamingResampler(RATE, sample_rate), np.empty((0, 2), dtype=np.float32), 0)
+                                    resampler, buffered, phase = pcm_states[selected]
+                                    buffered = np.concatenate((buffered, resampler.convert(pending[:FRAME])))
+                                    while True:
+                                        frames, next_phase = divmod(sample_rate + phase, 50)
+                                        if len(buffered) < frames:
+                                            break
+                                        pcm, buffered = buffered[:frames], buffered[frames:]
+                                        phase = next_phase
+                                        if channels == 1:
+                                            pcm = pcm.mean(axis=1, keepdims=True)
+                                        pcm = np.clip(np.nan_to_num(pcm), -1, 1)
+                                        server.publish(np.rint(pcm * 32767).astype('<i2').tobytes(), selected)
+                                    pcm_states[selected] = (resampler, buffered, phase)
                                     continue
                                 if selected not in codecs:
                                     codecs[selected] = RemoteOpusEncoder(selected)
@@ -150,17 +158,18 @@ class RemoteAudioController:
             raise IndexError("Recepción fuera de rango")
         with self.lock:
             self.stop_receiver(index)
-            decoder = None if bitrate in (1536000, 1411200) else RemoteOpusDecoder()
-            source_rate = 44100 if bitrate == 1411200 else RATE
+            decoder = None if bitrate in PCM_FORMATS else RemoteOpusDecoder()
+            source_rate, channels = PCM_FORMATS.get(bitrate, (RATE, 2))
             converter = StreamingResampler(source_rate, self.bus.sample_rate)
             def receive(packet):
                 if receiver.stop_event.is_set():
                     return
                 if decoder is None:
-                    pcm_frames = 882 if bitrate == 1411200 else FRAME
-                    if len(packet) != pcm_frames * 4:
+                    valid_frames = (source_rate // 50, (source_rate + 49) // 50)
+                    if len(packet) not in tuple(n * channels * 2 for n in valid_frames):
                         raise ValueError('Bloque PCM inválido')
-                    blocks = [np.frombuffer(packet, dtype='<i2').reshape(pcm_frames, 2).astype(np.float32) / 32768]
+                    pcm = np.frombuffer(packet, dtype='<i2').reshape(-1, channels).astype(np.float32) / 32768
+                    blocks = [np.repeat(pcm, 2, axis=1) if channels == 1 else pcm]
                 else:
                     blocks = decoder.decode(packet)
                 for block in blocks:
