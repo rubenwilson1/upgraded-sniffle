@@ -1268,7 +1268,7 @@ class BroadcastMasterBus:
             def mix_sources(blocks, routes=None, preview=False, destination=None):
                 event_deck = getattr(self, "scheduled_event_deck", None)
                 event_source = event_deck[0].source_id if event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1] else None
-                remote_here = destination in remote_outputs if destination is not None else remote_program
+                remote_here = not event_source and (destination in remote_outputs if destination is not None else remote_program)
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
                 for sid, block in blocks.items():
                     if sid == "preview" and not preview:
@@ -1335,21 +1335,23 @@ class BroadcastMasterBus:
                     if any(not enc.processed for enc in connected):
                         dry_mix = mix_sources(dry, encoder_routes)
                         np.clip(dry_mix, -1, 1, out=dry_mix)
-                    if self.vst_encoders or any(f"encoder:{enc.id}" in remote_outputs for enc in connected):
+                    if self.vst_encoders or remote_outputs:
                         for enc in connected:
-                            base = mix if enc.processed or dry_mix is None else dry_mix
+                            base = mix_sources(wet if enc.processed else dry, encoder_routes, destination=f"encoder:{enc.id}")
                             event_deck = getattr(self, "scheduled_event_deck", None)
                             event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
                             remote = None if event_active else remote_outputs.get(f"encoder:{enc.id}")
                             chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
                             if chain is not None:
-                                base = unprocessed_mix.copy()
                                 if remote is not None:
                                     base += remote
                                 base = np.clip(chain.process(base), -1, 1)
-                            elif remote is not None:
-                                base = np.clip(base + remote, -1, 1)
-                            enc.send_audio(base)
+                            else:
+                                if enc.processed and self.vst_enabled:
+                                    base = self.vst_chain.process(base)
+                                if remote is not None:
+                                    base = base + remote
+                            enc.send_audio(np.clip(base, -1, 1))
                     else:
                         encoder_manager.send_audio(mix, dry=dry_mix)
             except Exception as exc:
