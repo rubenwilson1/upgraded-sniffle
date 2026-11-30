@@ -64,8 +64,11 @@ class RemoteAudioController:
                             for unused in set(codecs) - active:
                                 del codecs[unused]
                             for selected in active:
-                                if selected == 1536000:
-                                    pcm = np.clip(np.nan_to_num(pending[:FRAME]), -1, 1)
+                                if selected in (1536000, 1411200):
+                                    pcm = pending[:FRAME]
+                                    if selected == 1411200:
+                                        pcm = resample_poly(pcm, 147, 160, axis=0)
+                                    pcm = np.clip(np.nan_to_num(pcm), -1, 1)
                                     server.publish(np.rint(pcm * 32767).astype('<i2').tobytes(), selected)
                                     continue
                                 if selected not in codecs:
@@ -120,19 +123,20 @@ class RemoteAudioController:
             raise IndexError("Recepción fuera de rango")
         with self.lock:
             self.stop_receiver(index)
-            decoder = None if bitrate == 1536000 else RemoteOpusDecoder()
+            decoder = None if bitrate in (1536000, 1411200) else RemoteOpusDecoder()
             def receive(packet):
                 if receiver.stop_event.is_set():
                     return
                 if decoder is None:
-                    if len(packet) != FRAME * 4:
+                    pcm_frames = 882 if bitrate == 1411200 else FRAME
+                    if len(packet) != pcm_frames * 4:
                         raise ValueError('Bloque PCM inválido')
-                    blocks = [np.frombuffer(packet, dtype='<i2').reshape(FRAME, 2).astype(np.float32) / 32768]
+                    blocks = [np.frombuffer(packet, dtype='<i2').reshape(pcm_frames, 2).astype(np.float32) / 32768]
                 else:
                     blocks = decoder.decode(packet)
                 for block in blocks:
                     if not receiver.stop_event.is_set():
-                        self.bus.submit_remote_audio(index, block, RATE)
+                        self.bus.submit_remote_audio(index, block, 44100 if bitrate == 1411200 else RATE)
             def state_changed(state):
                 if on_state and not receiver.stop_event.is_set():
                     on_state(state)
