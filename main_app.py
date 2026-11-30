@@ -957,7 +957,9 @@ class BroadcastMasterBus:
         self._lock = threading.Lock()
         self._sources = {}
         self.remote_audio = RemoteAudioRouter()
-        self.remote_send_queue = queue.Queue(maxsize=4)
+        self.remote_send_queue = queue.Queue(maxsize=8)
+        self._remote_primed = set()
+        self._remote_last_sample = {}
         self.remote_monitor_slots = set()
         self.pisador_source = None
         self.pisador_gain = 1.0
@@ -999,7 +1001,7 @@ class BroadcastMasterBus:
             return converted[key]
         wet = convert_once(audio_chunk)
         flat = convert_once(dry) if dry is not None else wet
-        entries = [(self._sources, wet), (self._dry, flat)]
+        entries = [(self._sources, wet)] if source_id.startswith('remote:') else [(self._sources, wet), (self._dry, flat)]
         if variants is not None:
             entries.extend((self._variants[key], convert_once(value)) for key, value in variants.items())
         with self._lock:
@@ -1033,10 +1035,36 @@ class BroadcastMasterBus:
 
     def clear_source(self, source_id):
         with self._lock:
+            self._remote_primed.discard(source_id)
+            self._remote_last_sample.pop(source_id, None)
             self._sources.pop(source_id, None)
             self._dry.pop(source_id, None)
             for store in self._variants.values():
                 store.pop(source_id, None)
+
+    def _pop_remote_frames(self, sid, buf):
+        available = sum(len(chunk) for chunk in buf)
+        if sid not in self._remote_primed:
+            if available < self.block_size * 3:
+                return None
+            self._remote_primed.add(sid)
+            self._remote_last_sample.pop(sid, None)
+        if available < self.block_size:
+            self._remote_primed.discard(sid)
+            last = self._remote_last_sample.pop(sid, None)
+            if last is None:
+                return None
+            out = np.zeros((self.block_size, 2), dtype=np.float32)
+            n = min(self.block_size, max(1, self.sample_rate // 200))
+            out[:n] = np.linspace(1, 0, n, dtype=np.float32)[:, None] * last
+            return out
+        out = self._pop_frames(buf)
+        if sid not in self._remote_last_sample:
+            out = out.copy()
+            n = min(len(out), max(1, self.sample_rate // 200))
+            out[:n] *= np.linspace(0, 1, n, dtype=np.float32)[:, None]
+        self._remote_last_sample[sid] = out[-1].copy()
+        return out
 
     def _pop_frames(self, buf):
         if buf and len(buf[0]) == self.block_size:
@@ -1190,8 +1218,13 @@ class BroadcastMasterBus:
             if tick < time.perf_counter() - interval * 12:
                 tick = time.perf_counter() - interval * 4
             with self._lock:
-                wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items() if buf}
-                dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf}
+                wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items() if buf and not sid.startswith('remote:')}
+                for sid, buf in self._sources.items():
+                    if sid.startswith('remote:'):
+                        block = self._pop_remote_frames(sid, buf)
+                        if block is not None:
+                            wet[sid] = block
+                dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf and not sid.startswith('remote:')}
                 variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items() if buf} for key, store in self._variants.items()}
             remote_blocks = {sid: wet.pop(sid) for sid in tuple(wet) if sid.startswith("remote:")}
             for sid in tuple(dry):
