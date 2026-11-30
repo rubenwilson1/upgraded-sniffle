@@ -2281,6 +2281,8 @@ class RadioScheduler(QDialog):
         self.category_filter.addItems(categories)
         self.category_filter.setCurrentIndex(max(0, self.category_filter.findText(selected)))
         self.category_filter.blockSignals(False)
+        current = self.list_events.currentItem()
+        current_id = current.data(Qt.UserRole) if current else None
         self.list_events.clear()
         self.visible_indices = []
         for i, ev in enumerate(self.audio_engine.scheduled_events):
@@ -2292,6 +2294,10 @@ class RadioScheduler(QDialog):
             item.setData(Qt.UserRole, ev.setdefault("id", uuid.uuid4().hex))
             item.setCheckState(Qt.Unchecked)
             self.list_events.addItem(item)
+            if item.data(Qt.UserRole) == current_id:
+                self.list_events.setCurrentItem(item)
+        if self.list_events.currentRow() < 0 and self.list_events.count():
+            self.list_events.setCurrentRow(0)
 
     def _save_categories(self):
         ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
@@ -2370,6 +2376,7 @@ class RadioScheduler(QDialog):
         ev["disabled"] = False
         ev["immediate"] = True
         ev.pop("_immediate_dispatch", None)
+        ev["_manual_dispatch"] = True
         try:
             self.parent()._execute_immediate_event(ev)
         except Exception as exc:
@@ -6815,7 +6822,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_immediate_event(self, ev):
         if ev.get("disabled", False):
             return
-        if self._event_lock and ev.get("kind") != "Superpuesto":
+        if self._event_lock and ev.get("kind") != "Superpuesto" and not ev.get("_manual_dispatch"):
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             return
         ev = dict(ev, _immediate_dispatch=True)
@@ -7783,69 +7790,6 @@ class RadioAutomationMainWindow(QMainWindow):
         elif not self.audio_engine.player_principal.is_playing and not self._silence_timer.isActive():
             self._next_track_deck(1, auto_advance=True)
 
-    def _relay_dialog(self):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Retransmisión automática")
-        layout = QFormLayout(dialog)
-        url = QLineEdit(getattr(self, "_relay_url", ""))
-        url.setAccessibleName("URL de retransmisión")
-        layout.addRow("URL de retransmisión", url)
-        latency = QComboBox()
-        for label, ms in (("Baja latencia (300 ms)", 300), ("Equilibrada (600 ms)", 600), ("Alta estabilidad (2 segundos)", 2000)):
-            latency.addItem(label, ms)
-        index = latency.findData(getattr(self, "_manual_relay_latency_ms", 600))
-        latency.setCurrentIndex(index if index >= 0 else 1)
-        latency.setAccessibleName("Latencia de retransmisión")
-        layout.addRow("Latencia de retransmisión", latency)
-        silence_enabled = QCheckBox("Activar detector de silencio en retransmisión")
-        silence_enabled.setChecked(getattr(self, "_manual_relay_silence_enabled", False))
-        layout.addRow(silence_enabled)
-        threshold = QSpinBox()
-        threshold.setRange(-80, -10)
-        threshold.setValue(getattr(self, "_manual_relay_silence_threshold", -45))
-        threshold.setAccessibleName("Umbral de silencio en dBFS")
-        layout.addRow("Umbral de silencio (dBFS)", threshold)
-        seconds = QSpinBox()
-        seconds.setRange(1, 300)
-        seconds.setValue(getattr(self, "_manual_relay_silence_seconds", 5))
-        seconds.setAccessibleName("Tiempo de silencio en segundos")
-        layout.addRow("Tiempo de silencio (segundos)", seconds)
-        def refresh_silence():
-            threshold.setEnabled(silence_enabled.isChecked())
-            seconds.setEnabled(silence_enabled.isChecked())
-        silence_enabled.toggled.connect(refresh_silence)
-        refresh_silence()
-        start = QPushButton("Iniciar retransmisión")
-        stop = QPushButton("Detener retransmisión")
-        close = QPushButton("Cerrar")
-        layout.addRow(start)
-        layout.addRow(stop)
-        layout.addRow(close)
-        def begin():
-            value = url.text().strip()
-            if not value.lower().startswith(("http://", "https://")):
-                QMessageBox.warning(dialog, "Retransmisión", "Introduzca una URL HTTP o HTTPS.")
-                return
-            if not (self.relay.thread and self.relay.thread.is_alive()):
-                self.relay.connection_detector = None
-                self.relay.latency_ms = latency.currentData()
-                self.relay.silence_enabled = silence_enabled.isChecked()
-                self.relay.silence_threshold = threshold.value()
-                self.relay.silence_seconds = seconds.value()
-            if self.relay.start_stream(value, -2):
-                self._relay_url = value
-                self._manual_relay_latency_ms = latency.currentData()
-                self._manual_relay_silence_enabled = silence_enabled.isChecked()
-                self._manual_relay_silence_threshold = threshold.value()
-                self._manual_relay_silence_seconds = seconds.value()
-                dialog.accept()
-            else:
-                QMessageBox.information(dialog, "Retransmisión", "Ya existe una retransmisión activa.")
-        start.clicked.connect(begin)
-        stop.clicked.connect(lambda: (self._stop_focused_deck(), dialog.accept()))
-        close.clicked.connect(dialog.reject)
-        dialog.exec()
-
     def _refresh_relay_title(self):
         active = self.relay_live and not self._dtmf_active
         self.relay_title_label.setVisible(active)
@@ -8353,7 +8297,6 @@ class RadioAutomationMainWindow(QMainWindow):
 
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
         menu_tools.addAction(QAction("Detener pisador", self, shortcut=QKeySequence("Escape"), shortcutContext=Qt.WindowShortcut, triggered=self._stop_pisador))
-        menu_tools.addAction(QAction("Retransmisión automática...", self, triggered=self._relay_dialog))
         menu_tools.addAction(QAction("Reproducir Archivo de Rotación (.rot)...", self, triggered=self._play_rot_file))
         menu_tools.addAction(QAction("Guardar rotaciones...", self, triggered=self._save_rotation))
 
@@ -8779,7 +8722,7 @@ F2 abre el planificador.
 Añade eventos con hora, acción y categoría; selecciona Reproducir Archivo de Audio para emitir audio, ROT o listas M3U; edita o ejecuta manualmente un evento seleccionado.
 F3 alterna la pausa del planificador.
 H reproduce una locución horaria en segundo plano.
-Herramientas > Retransmisión automática permite introducir una URL y conectar o detener.
+La retransmisión por URL se inicia y detiene mediante eventos del planificador.
 Los eventos de retransmisión admiten detección de tonos DTMF o MF.
 F4 abre el generador DTMF.
 
