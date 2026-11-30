@@ -7015,7 +7015,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver = receivers[index]
                     if activate and "todas" in action and not (receiver.token and (receiver.address or receiver.bridge_host)):
                         continue
-                    if receiver.enabled != activate:
+                    fading = index in getattr(self.audio_engine.master_bus, "remote_fading_out", set())
+                    if not activate and fading:
+                        continue
+                    if receiver.enabled != activate or (activate and fading):
                         self._toggle_remote_reception(index)
             except Exception:
                 logging.getLogger(__name__).exception("Error en evento de recepción remota")
@@ -7781,12 +7784,22 @@ class RadioAutomationMainWindow(QMainWindow):
                 if pending is None:
                     pending = bus.remote_fading_out = set()
                 if index in pending:
+                    pending.discard(index)
+                    accessibility.speak_player(f"{receiver.name}, desconexión cancelada", interrupt=True)
                     return
                 if receiver.fade_out > 0:
                     pending.add(index)
                     original = controller.receivers.get(index)
+                    tickets = getattr(bus, 'remote_fade_tickets', None)
+                    if tickets is None:
+                        tickets = bus.remote_fade_tickets = {}
+                    ticket = object()
+                    tickets[index] = ticket
                     def finish():
+                        if index not in pending or tickets.get(index) is not ticket:
+                            return
                         pending.discard(index)
+                        tickets.pop(index, None)
                         if controller.receivers.get(index) is original:
                             controller.stop_receiver(index)
                             accessibility.speak_player(f"{receiver.name}, desactivada", interrupt=True)
