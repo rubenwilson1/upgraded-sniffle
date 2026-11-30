@@ -7892,6 +7892,13 @@ class RadioAutomationMainWindow(QMainWindow):
         if receiver.enabled:
             accessibility.speak_player(f"{receiver.name}, {state}", interrupt=True)
 
+    def _select_remote_reception(self, index):
+        receiver = self.audio_engine.master_bus.remote_audio.receivers[index]
+        if receiver.enabled and not receiver.muted:
+            self._toggle_remote_monitor(index)
+        else:
+            self._toggle_remote_reception(index)
+
     def _toggle_remote_monitor(self, index):
         bus = self.audio_engine.master_bus
         streams = getattr(self, "_remote_monitor_streams", {})
@@ -7905,11 +7912,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if not devices:
             return
         names = [f"{i}: {name}" for i, name in devices]
-        from PySide6.QtWidgets import QInputDialog
-        preferences = self.audio_engine.system_settings.setdefault("remote_monitor_devices", {})
-        preferred = preferences.get(str(index), "")
-        choice, ok = QInputDialog.getItem(self, "Monitor remoto", "Dispositivo de monitorización", names, names.index(preferred) if preferred in names else 0, False)
-        if not ok:
+        choice = bus.remote_audio.receivers[index].monitor_device
+        if choice not in names:
+            accessibility.speak_player("Configure el dispositivo de monitorización en recepciones remotas", interrupt=True)
             return
         device = devices[names.index(choice)][0]
         pending = queue.Queue(maxsize=8)
@@ -7946,7 +7951,6 @@ class RadioAutomationMainWindow(QMainWindow):
                 except queue.Empty:
                     pass
                 pending.put_nowait(block.copy())
-        preferences[str(index)] = choice
         streams[index] = stream
         bus.remote_monitor_callbacks[index] = feed
         if not bus.remote_audio.receivers[index].enabled:
@@ -7954,7 +7958,10 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player(f"Monitor remoto {index+1} activado", interrupt=True)
 
     def _start_remote_services(self):
-        self._start_tone_detector()
+        try:
+            self._start_tone_detector()
+        except Exception:
+            logging.getLogger(__name__).exception("Error al iniciar detector de tonos remoto")
         for index, receiver in enumerate(self.audio_engine.master_bus.remote_audio.receivers):
             if not receiver.enabled and receiver.username and receiver.token and (receiver.address or receiver.bridge_host):
                 self._toggle_remote_reception(index, desired=False)
@@ -8310,7 +8317,8 @@ class RadioAutomationMainWindow(QMainWindow):
         destinations = [(key, labels.get(key, key)) for key in audio_config.output_routes]
         destinations.extend((f"encoder:{enc.id}", f"Encoder: {enc.name}")
                             for enc in encoder_manager.encoders)
-        dialog = RemoteReceptionDialog(engine.master_bus.remote_audio, destinations, self)
+        monitor_devices = [f"{i}: {d['name']}" for i, d in _selectable_audio_devices() if d["max_output_channels"] >= 2]
+        dialog = RemoteReceptionDialog(engine.master_bus.remote_audio, destinations, self, monitor_devices=monitor_devices)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             router = engine.master_bus.remote_audio
             previous = router.export_config()
@@ -8331,6 +8339,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         setattr(receiver, key, new.get(key, "8766" if key == "bridge_port" else ""))
                     receiver.mode = new["mode"]
                     receiver.bitrate = new.get("bitrate", 128000)
+                    receiver.monitor_device = new.get("monitor_device", "")
                     receiver.volume = new["volume"]
                     receiver.fade_in = new.get("fade_in", 0.0)
                     receiver.fade_out = new.get("fade_out", 0.0)
@@ -8375,13 +8384,13 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools.addAction(QAction("Gestionar usuarios de audio remoto...", self, triggered=self._manage_remote_users))
         menu_tools.addAction(QAction("Configurar servidor de audio remoto...", self, triggered=self._configure_remote_port))
         menu_tools.addAction(QAction("Puentes de emisión remota...", self, triggered=self._manage_bridge_senders))
-        remote_menu = menu_tools.addMenu("Monitorizar recepción remota")
+        remote_menu = menu_tools.addMenu("Seleccionar recepción remota")
         for index in range(10):
             digit = (index + 1) % 10
             action = QAction(f"Recepción remota {index+1}", self)
             action.setShortcut(QKeySequence(f"Shift+{digit}"))
             action.setShortcutContext(Qt.WindowShortcut)
-            action.triggered.connect(lambda checked=False, i=index: self._toggle_remote_monitor(i))
+            action.triggered.connect(lambda checked=False, i=index: self._select_remote_reception(i))
             remote_menu.addAction(action)
 
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
