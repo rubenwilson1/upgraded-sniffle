@@ -2980,14 +2980,19 @@ class RadioScheduler(QDialog):
                     QMessageBox.warning(self, "Editar evento", "El evento seleccionado ya no existe.")
                     return
                 self.audio_engine.scheduled_events[target] = event
-                if event["disabled"]:
-                    parent = self.parent()
-                    for attr in ("_pending_scheduled_events", "_blocked_events", "_dtmf_events"):
-                        queue = getattr(parent, attr, None)
-                        if queue is not None:
-                            kept = [e for e in queue if e != old and not (e.get("name") == old.get("name") and e.get("time") == old.get("time") and e.get("action") == old.get("action") and e.get("category", "General") == old.get("category", "General"))]
-                            queue.clear()
-                            queue.extend(kept)
+                parent = self.parent()
+                for attr in ("_pending_scheduled_events", "_blocked_events", "_dtmf_events"):
+                    queue = getattr(parent, attr, None)
+                    if queue is not None:
+                        kept = []
+                        for queued in queue:
+                            same = queued.get("id") == event_id or queued == old
+                            if not same and not queued.get("id"):
+                                same = all(queued.get(k) == old.get(k) for k in ("name", "time", "action", "category"))
+                            if not same:
+                                kept.append(queued)
+                        queue.clear()
+                        queue.extend(kept)
             self._refresh_list()
             ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
             accessibility.speak_player(f"Evento añadido para las {t}", interrupt=True)
