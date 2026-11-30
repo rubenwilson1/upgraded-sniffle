@@ -7722,6 +7722,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 jobs.pop(key, None)
         waiting = bool(ev.get("connection_enabled"))
         self._set_automatic_remote(index, not waiting)
+        if not bus.remote_audio.receivers[index].enabled:
+            self._toggle_remote_reception(index, desired=False)
         for prefix, enabled, kind, code, hz, seconds in (
             ("connection", waiting, ev.get("connection_type", "DTMF"), ev.get("connection_code", "#"), ev.get("mf_c_hz",25), ev.get("mf_c_seconds",2)),
             ("disconnect", ev.get("dtmf_enabled"), ev.get("tone_type","DTMF"), ev.get("dtmf_code","*"), ev.get("mf_d_hz",50), ev.get("mf_d_seconds",2))):
@@ -7729,16 +7731,15 @@ class RadioAutomationMainWindow(QMainWindow):
                 continue
             source = ev.get(prefix+"_source", "remote")
             number = int(ev.get(prefix+"_source_number", index+1))
-            if source != "remote":
-                logging.warning("Origen %s pendiente de integración para evento remoto", source)
-                continue
-            slot = number-1
-            if not 0 <= slot < 10:
+            slot = number-1 if source == "remote" else (10+number-1 if source == "line" else 13)
+            if not 0 <= slot <= 13 or (source == "line" and not 1 <= number <= 3):
                 continue
             job = {"detector":None, "rate":None, "kind":kind, "code":code, "hz":hz, "seconds":seconds, "deadline":time.monotonic()+max(1,int(ev.get("connection_wait",5)))*60, "event":dict(ev)}
             jobs[index,prefix,slot] = job
         for slot in {key[2] for key in jobs}:
-            callbacks = bus.remote_tone_callbacks
+            callbacks = bus.remote_tone_callbacks if slot < 10 else getattr(self, "_external_event_tone_callbacks", {})
+            if slot >= 10:
+                self._external_event_tone_callbacks = callbacks
             previous = callbacks.get(slot)
             if getattr(previous, "_event_tone_wrapper", False):
                 continue
@@ -7765,6 +7766,15 @@ class RadioAutomationMainWindow(QMainWindow):
                         jobs.pop(key,None)
             feed._event_tone_wrapper = True
             callbacks[slot] = feed
+            if 10 <= slot < 13:
+                device = getattr(audio_config, f"line{slot-9}_device_id", -1)
+                def input_callback(indata, frames, timing, status, feed=feed):
+                    feed(indata.copy(), 16000)
+                stream = sd.InputStream(device=None if device<0 else device, samplerate=16000, channels=1, dtype="float32", callback=input_callback, extra_settings=_shared_audio_settings(None if device<0 else device, "input"))
+                self._tone_input.append(stream)
+                stream.start()
+            elif slot == 13:
+                self.relay.external_tone_feed = feed
 
     def _poll_tone_actions(self):
         while True:
