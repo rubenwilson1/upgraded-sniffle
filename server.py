@@ -893,7 +893,7 @@ class IntegratedServerDialog(QDialog):
         layout.addWidget(btns)
 
         self._timer = QTimer(self)
-        self._timer.setInterval(1000)
+        self._timer.setInterval(10000)
         self._timer.timeout.connect(self._refresh_status)
         self._timer.start()
         self._refresh_status()
@@ -1109,23 +1109,33 @@ class IntegratedServerDialog(QDialog):
 
     def _refresh_status(self):
         curr = self.list_mounts.currentRow()
-        self.list_mounts.clear()
-        self._rows = self.mgr.get_status_summary()
-        if not self._rows:
-            self.list_mounts.addItem("(No hay servidores integrados activos)")
-            return
-        for r in self._rows:
+        old_rows = getattr(self, "_rows", [])
+        selected_url = old_rows[curr]["url"] if 0 <= curr < len(old_rows) else None
+        rows = self.mgr.get_status_summary()
+        labels = []
+        for r in rows:
             estado = "EN LÍNEA" if r["running"] else "DETENIDO"
             fuente = "Emitiendo" if r["source_connected"] else "Esperando fuente"
             auth = f"HTTP Auth: SÍ ({r['users_count']} usuarios)" if r["http_auth"] else "Pública"
-            self.list_mounts.addItem(
+            labels.append(
                 f"[{estado}] {r['url']} | {r.get('https_url') or 'HTTPS desactivado'} | {r['name']} | {fuente} | "
                 f"Oyentes: {r['listeners']}/{r['max_listeners']} | {auth}"
             )
-        if 0 <= curr < self.list_mounts.count():
-            self.list_mounts.setCurrentRow(curr)
-        elif self._rows:
-            self.list_mounts.setCurrentRow(0)
+        if not labels:
+            labels = ["(No hay servidores integrados activos)"]
+        self._rows = rows
+        for index, label in enumerate(labels):
+            item = self.list_mounts.item(index)
+            if item is None:
+                self.list_mounts.addItem(label)
+            elif item.text() != label:
+                item.setText(label)
+        while self.list_mounts.count() > len(labels):
+            self.list_mounts.takeItem(self.list_mounts.count() - 1)
+        if rows:
+            target = next((i for i, row in enumerate(rows) if row["url"] == selected_url), min(max(curr, 0), len(rows)-1))
+            if self.list_mounts.currentRow() != target:
+                self.list_mounts.setCurrentRow(target)
 
     def _on_start_all(self):
         self.mgr.auto_start_from_encoders(self.enc_manager)
