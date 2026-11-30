@@ -3,7 +3,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox,
     QLineEdit, QDoubleSpinBox, QCheckBox, QDialogButtonBox, QLabel, QWidget)
 
 class RemoteReceptionDialog(QDialog):
-    def __init__(self, router, destinations, parent=None):
+    def __init__(self, router, destinations, parent=None, monitor_devices=()):
         super().__init__(parent)
         self.setWindowTitle("Recepciones de audio remoto")
         self.router = router
@@ -32,6 +32,12 @@ class RemoteReceptionDialog(QDialog):
             self.bitrate.addItem(f"Opus {rate} kbps", rate*1000)
         self.bitrate.addItem("PCM 44,1 kHz estéreo 16 bits (sin compresión)", 1411200)
         self.bitrate.addItem("PCM 48 kHz estéreo 16 bits (sin compresión)", 1536000)
+        self.monitor_device = QComboBox()
+        self.monitor_device.setAccessibleName("Dispositivo de monitorización independiente")
+        self.monitor_device.addItem("Sin monitorización independiente", "")
+        for name in monitor_devices:
+            self.monitor_device.addItem(name, name)
+        form.addRow("Dispositivo de monitorización", self.monitor_device)
         self.bridge_fields = {}
         self.form = form
         self.volume = QDoubleSpinBox()
@@ -110,6 +116,7 @@ class RemoteReceptionDialog(QDialog):
             "fingerprint": self.fingerprint.text().strip(),
             "mode": self.mode.currentData(),
             "bitrate": self.bitrate.currentData(),
+            "monitor_device": self.monitor_device.currentData(),
             **{key: field.value() for key, field in self.fade_fields.items()},
             "volume": self.volume.value()/100,
             "silence_enabled": self.silence_enabled.isChecked(),
@@ -129,6 +136,7 @@ class RemoteReceptionDialog(QDialog):
         self.fingerprint.setText(data.get("fingerprint", ""))
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
         self.bitrate.setCurrentIndex(max(0, self.bitrate.findData(data.get("bitrate", 128000))))
+        self.monitor_device.setCurrentIndex(max(0, self.monitor_device.findData(data.get("monitor_device", ""))))
         self.update_mode()
         self.volume.setValue(data["volume"]*100)
         for key, field in self.fade_fields.items():
