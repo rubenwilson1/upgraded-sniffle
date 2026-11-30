@@ -30,7 +30,7 @@ class RemoteReceptionDialog(QDialog):
             self.mode.addItem(label, value)
         self.bitrate = QComboBox()
         self.bitrate.setAccessibleName("Formato de audio solicitado")
-        for rate in (32,48,64,80,96,112,128,160,192,224,256):
+        for rate in (8,16,32,48,64,80,96,112,128,160,192,224,256):
             self.bitrate.addItem(f"Opus {rate} kbps", rate*1000)
         for code in PCM_FORMATS:
             self.bitrate.addItem(pcm_label(code), code)
