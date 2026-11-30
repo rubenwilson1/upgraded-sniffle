@@ -7691,14 +7691,24 @@ class RadioAutomationMainWindow(QMainWindow):
                 controller.stop_receiver(index)
                 message = f"{receiver.name}, desactivada"
             else:
+                bridge = None
+                if not receiver.token:
+                    raise ValueError("Configura el token del servidor de origen")
                 if receiver.mode == "bridge":
-                    raise ValueError("El transporte mediante puente aún no está disponible")
-                address = receiver.address.strip()
-                parsed = urllib.parse.urlsplit(address if "://" in address else "tls://" + address)
-                if not parsed.hostname or not receiver.token:
-                    raise ValueError("Configura la dirección y el token de acceso")
-                controller.start_receiver(index, parsed.hostname, parsed.port or 8765, receiver.token,
-                    on_state=lambda state: self.remote_receiver_state.emit(index, state), fingerprint=receiver.fingerprint)
+                    port = int(receiver.bridge_port)
+                    if not 1 <= port <= 65535 or not all((receiver.bridge_host, receiver.bridge_token, receiver.bridge_fingerprint, receiver.bridge_room, receiver.fingerprint)):
+                        raise ValueError("Completa los datos del puente y la huella del origen")
+                    bridge = dict(host=receiver.bridge_host, port=port, token=receiver.bridge_token,
+                                  fingerprint=receiver.bridge_fingerprint, room=receiver.bridge_room)
+                    host, port = "", 8765
+                else:
+                    address = receiver.address.strip()
+                    parsed = urllib.parse.urlsplit(address if "://" in address else "tls://" + address)
+                    if not parsed.hostname:
+                        raise ValueError("Configura la dirección del servidor")
+                    host, port = parsed.hostname, parsed.port or 8765
+                controller.start_receiver(index, host, port, receiver.token,
+                    on_state=lambda state: self.remote_receiver_state.emit(index, state), fingerprint=receiver.fingerprint, bridge=bridge)
                 message = f"{receiver.name}, activada, conectando"
             accessibility.speak_player(message, interrupt=True)
         except Exception as exc:
@@ -7814,7 +7824,7 @@ class RadioAutomationMainWindow(QMainWindow):
             previous = router.export_config()
             restart = []
             for index, (old, new) in enumerate(zip(previous["receivers"], dialog.drafts["receivers"])):
-                if router.receivers[index].enabled and any(old.get(k) != new.get(k) for k in ("address", "token", "mode", "fingerprint")):
+                if router.receivers[index].enabled and any(old.get(k) != new.get(k) for k in ("address", "token", "mode", "fingerprint", "bridge_host", "bridge_port", "bridge_token", "bridge_fingerprint", "bridge_room")):
                     engine.remote_controller.stop_receiver(index)
                     restart.append(index)
             with router._lock:
@@ -7824,6 +7834,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver.address = new["address"]
                     receiver.token = new.get("token", "")
                     receiver.fingerprint = new.get("fingerprint", "")
+                    for key in ("bridge_host", "bridge_port", "bridge_token", "bridge_fingerprint", "bridge_room"):
+                        setattr(receiver, key, new.get(key, "8766" if key == "bridge_port" else ""))
                     receiver.mode = new["mode"]
                     receiver.volume = new["volume"]
                     receiver.destinations = set(new["destinations"])
