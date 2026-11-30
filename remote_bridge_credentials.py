@@ -4,6 +4,7 @@ import hmac
 import json
 import secrets
 import os
+import tempfile
 from pathlib import Path
 
 class Credentials:
@@ -16,9 +17,17 @@ class Credentials:
         return json.loads(self.path.read_text(encoding="utf-8"))
 
     def save(self, data):
-        temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        os.replace(temporary, self.path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".clients-", suffix=".tmp", dir=self.path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(data, stream, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
     def create(self, name):
         name = name.strip()
@@ -53,6 +62,8 @@ class Credentials:
         self.save(data)
 
     def authorize_user(self, name, password):
+        if not isinstance(name, str) or not isinstance(password, str) or not password:
+            return False
         entry = self.read().get(name, {})
         if not entry.get("enabled") or not entry.get("password_digest"):
             return False
