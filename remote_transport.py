@@ -126,6 +126,7 @@ class DirectAudioReceiver:
                 raise ValueError("Se requiere validación TLS del servidor")
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.stop_event = threading.Event()
+        self.sock = None
 
     def run(self):
         delay = 1
@@ -134,6 +135,9 @@ class DirectAudioReceiver:
                 self.on_state('conectando')
                 with socket.create_connection((self.host, self.port), timeout=5) as raw:
                     with self.context.wrap_socket(raw, server_hostname=self.host) as sock:
+                        self.sock = sock
+                        if self.stop_event.is_set():
+                            break
                         if self.fingerprint:
                             actual = hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest()
                             if not hmac.compare_digest(actual, self.fingerprint):
@@ -149,12 +153,21 @@ class DirectAudioReceiver:
                 if not self.stop_event.is_set():
                     LOG.exception("Error de recepción remota; reintentando")
                     self.on_state("desconectada, reintentando")
+            finally:
+                self.sock = None
             if self.single_attempt or self.stop_event.wait(delay):
                 break
             delay = min(delay * 2, 30)
 
     def stop(self):
         self.stop_event.set()
+        sock = self.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
 
 
 class BridgeAudioReceiver:
