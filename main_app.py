@@ -1193,6 +1193,10 @@ class BroadcastMasterBus:
             for sid in tuple(dry):
                 if sid.startswith("remote:"):
                     dry.pop(sid)
+            for store in variants.values():
+                for sid in tuple(store):
+                    if sid.startswith("remote:"):
+                        store.pop(sid)
             remote_outputs = {}
             # Count missing PCM as silence as well as quiet received blocks.
             for index in range(10):
@@ -6513,7 +6517,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._check_event_recording()
         if not self.audio_engine.scheduler_paused:
             for pending_queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
-                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto")), None)
+                urgent = next((ev for ev in pending_queue if not getattr(self, "_immediate_fade_active", False) and ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto")), None)
                 if urgent is not None:
                     pending_queue.remove(urgent)
                     self._execute_immediate_event(urgent)
@@ -6591,7 +6595,16 @@ class RadioAutomationMainWindow(QMainWindow):
                     and (stamp.date().isoformat() in ev["emission_dates"] if ev.get("emission_dates") else stamp.weekday() in ev.get("days", range(7)))
                     for stamp in (due_seconds if ev.get("immediate") else [second_key]))
             ]
-            matching_events = [dict(ev, _queued_at=time.monotonic()) for ev in matching_events]
+            def event_key(ev):
+                return json.dumps({k: v for k, v in ev.items() if not k.startswith("_")}, sort_keys=True, default=str)
+            waiting = {event_key(ev) for pending in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events) for ev in pending}
+            unique_events = []
+            for ev in matching_events:
+                key = event_key(ev)
+                if key not in waiting:
+                    waiting.add(key)
+                    unique_events.append(dict(ev, _queued_at=time.monotonic()))
+            matching_events = unique_events
             for ev in matching_events[:]:
                 if ev.get("kind") == "Superpuesto":
                     self._execute_scheduled_event(ev)
