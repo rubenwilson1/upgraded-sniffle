@@ -7754,6 +7754,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._clear_event_tones(index)
         waiting = bool(ev.get("connection_enabled"))
         if not relay_event:
+            # Repeated activation must not mute an already active receiver.
+            waiting = waiting and not bus.remote_audio.receivers[index].automatic_active
             self._set_automatic_remote(index, not waiting)
             if not bus.remote_audio.receivers[index].enabled:
                 self._toggle_remote_reception(index, desired=False)
