@@ -4499,14 +4499,19 @@ class AudioSettingsDialog(QDialog):
             self.list_encoders.addItem(f"{status}{auto_txt} {enc.name} - {enc.codec} {enc.bitrate} kbps ({srv_info})")
 
     def _add_encoder(self):
-        new_enc = Encoder()
-        dlg = EncoderEditDialog(new_enc, self)
-        if dlg.exec() == QDialog.Accepted:
+        try:
+            new_enc = Encoder()
+            dlg = EncoderEditDialog(new_enc, self)
+            if dlg.exec() != QDialog.Accepted:
+                return
             dlg.apply_to_encoder(new_enc)
             encoder_manager.add_encoder(new_enc)
             self.audio_engine.configure_vst()
             self._refresh_encoders_list()
             accessibility.speak_player(f"Encoder {new_enc.name} añadido", interrupt=True)
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Error al añadir encoder: %s", exc)
+            QMessageBox.warning(self, "Error al añadir encoder", str(exc))
 
     def _edit_encoder(self):
         row = self.list_encoders.currentRow()
