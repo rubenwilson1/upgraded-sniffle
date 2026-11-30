@@ -6460,7 +6460,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True,
                 config=audio_config,
-                **self.audio_engine.playback_fade_options(track),
+                fade_in=0, fade_out=0, overlap=0, trim_silence=False,
             )
         else:
             accessibility.speak_player(err_msg or "El elemento seleccionado no es un archivo de audio", interrupt=True)
