@@ -277,8 +277,9 @@ class ServerPortInstance:
                 threading.Thread(target=self._dispatch_client, args=(conn, addr), daemon=True).start()
             except socket.timeout:
                 continue
-            except OSError:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            except OSError as exc:
+                if self._running and self._server_socket is not None:
+                    logging.getLogger(__name__).exception("Error aceptando conexión en puerto %s: %s", self.port, exc)
                 break
             except Exception as e:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
