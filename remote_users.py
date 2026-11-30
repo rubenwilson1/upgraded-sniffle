@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import threading
 import secrets
+from remote_pcm import wire_bitrate
 
 class RemoteUsers:
     def __init__(self, path):
@@ -51,7 +52,7 @@ class RemoteUsers:
 
     def authorize(self, name, password, bitrate):
         entry = self.read().get(name)
-        if not entry or not entry.get("enabled") or bitrate > entry["maximum"]:
+        if not entry or not entry.get("enabled") or wire_bitrate(bitrate) > wire_bitrate(entry["maximum"]):
             return False
         return hmac.compare_digest(self.digest(password, bytes.fromhex(entry["salt"])), bytes.fromhex(entry["digest"]))
 
