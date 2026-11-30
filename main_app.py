@@ -8368,11 +8368,27 @@ class RadioAutomationMainWindow(QMainWindow):
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
         if dialog.exec() == QDialog.Accepted:
+            previous = dict(config)
             config["enabled"] = enabled.isChecked()
             config["port"] = port.value()
             config["use_vst"] = use_vst.isChecked()
-            ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
-            accessibility.speak_player("Configuración guardada. Reinicia esta instancia para aplicarla.", interrupt=True)
+            if not ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items()):
+                config.clear()
+                config.update(previous)
+                QMessageBox.warning(self, "Servidor remoto", "No se pudo guardar la configuración.")
+                return
+            engine = self.audio_engine
+            engine.master_bus.remote_server_use_vst = config["use_vst"]
+            controller = engine.remote_controller
+            if not config["enabled"]:
+                if controller.server is not None:
+                    controller.stop_server()
+            elif controller.server is None or controller.server.stop_event.is_set():
+                self._start_configured_remote_server()
+            elif int(previous.get("port", 8765)) != config["port"]:
+                controller.stop_server()
+                self._start_configured_remote_server()
+            accessibility.speak_player("Configuración del servidor remoto guardada", interrupt=True)
 
     def _manage_remote_users(self):
         from PySide6.QtWidgets import QInputDialog
@@ -8441,7 +8457,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if editor.exec() == QDialog.Accepted:
                 try:
                     store.put(user.text(), password.text(), enabled.isChecked(), maximum.currentData(), create=create)
-                    if not create:
+                    if not create and not enabled.isChecked():
                         disconnect(name)
                     refresh()
                 except Exception as exc:
@@ -8567,8 +8583,10 @@ class RadioAutomationMainWindow(QMainWindow):
             router = engine.master_bus.remote_audio
             previous = router.export_config()
             restart = []
+            manual_states = {}
             for index, (old, new) in enumerate(zip(previous["receivers"], dialog.drafts["receivers"])):
                 if router.receivers[index].enabled and any(old.get(k) != new.get(k) for k in ("address", "token", "username", "mode", "bitrate", "fingerprint", "bridge_host", "bridge_port", "bridge_username", "bridge_password", "bridge_token", "bridge_fingerprint", "bridge_room")):
+                    manual_states[index] = router.receivers[index].manual_active
                     engine.remote_controller.stop_receiver(index)
                     restart.append(index)
             with router._lock:
@@ -8599,7 +8617,7 @@ class RadioAutomationMainWindow(QMainWindow):
             ConfigManager.save(engine)
             for index, receiver in enumerate(router.receivers):
                 if not receiver.enabled and receiver.username and receiver.token and (receiver.address or receiver.bridge_host):
-                    self._toggle_remote_reception(index, desired=False)
+                    self._toggle_remote_reception(index, desired=manual_states.get(index, False))
 
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
