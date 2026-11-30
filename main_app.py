@@ -257,20 +257,23 @@ if "--profile" in sys.argv:
 _backup_data = os.environ.get("SRB_PROFILE_DIR", _INSTALL_DIR)
 _backup_encoder_dir = os.environ.get("SRB_PROFILE_DIR") or os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "ServiciosRadioBroadcaster", "encoders")
 _backup_paths = {name: os.path.join(_backup_data, name) for name in ("radio_config.json", "pisadores.json", "server_config.json")}
+_backup_required = set(_backup_paths) | {"encoders_config.json"}
+for name in ("remote_users.json", "remote_identity/remote-cert.pem", "remote_identity/remote-key.pem", "remote_identity/remote-token.txt"):
+    _backup_paths[name] = os.path.join(_backup_data, name)
 _backup_paths["encoders_config.json"] = os.path.join(_backup_encoder_dir, "encoders_config.json")
 _restore_pending = os.path.join(_backup_encoder_dir, "restore_pending.zip")
 
 def _read_backup(path):
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
-        if len(names) != len(_backup_paths) or set(names) != set(_backup_paths):
+        if len(names) != len(set(names)) or not _backup_required.issubset(names) or not set(names).issubset(_backup_paths):
             raise ValueError("Copia de seguridad incompatible.")
         result = {}
         for name in names:
             if archive.getinfo(name).file_size > 64 * 1024 * 1024:
                 raise ValueError("Archivo demasiado grande.")
             raw = archive.read(name)
-            if not isinstance(json.loads(raw), list if name == "encoders_config.json" else dict):
+            if name.endswith(".json") and not isinstance(json.loads(raw), list if name == "encoders_config.json" else dict):
                 raise ValueError("Formato inválido: " + name)
             result[name] = raw
         return result
@@ -3206,8 +3209,8 @@ class AudioSettingsDialog(QDialog):
                 for name, source in _backup_paths.items():
                     if os.path.isfile(source):
                         archive.write(source, name)
-                    else:
-                        archive.writestr(name, "{}")
+                    elif name in _backup_required:
+                        archive.writestr(name, "[]" if name == "encoders_config.json" else "{}")
             _read_backup(path + ".tmp")
             os.replace(path + ".tmp", path)
             QMessageBox.information(self, "Copia de seguridad", "Copia creada correctamente. Contiene contraseñas: guárdela en un lugar seguro.")
@@ -8262,8 +8265,12 @@ class RadioAutomationMainWindow(QMainWindow):
             if len(desired) != len(drafts):
                 QMessageBox.warning(self, "Puentes de emisión", "Hay identificadores de túnel duplicados para el mismo servidor.")
                 return
+            previous = settings.get("remote_bridge_senders", [])
             settings["remote_bridge_senders"] = drafts
-            ConfigManager.save(self.audio_engine)
+            if not ConfigManager.save(self.audio_engine):
+                settings["remote_bridge_senders"] = previous
+                QMessageBox.warning(self, "Puentes de emisión", "No se pudieron guardar los túneles.")
+                return
             for key, (sender, thread) in list(controller.bridge_senders.items()):
                 if key not in desired or sender.bridge != desired[key]:
                     controller.stop_bridge_sender(key)
