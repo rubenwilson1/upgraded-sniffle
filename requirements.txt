@@ -7,3 +7,5 @@ accessible-output2; platform_system == "Windows"
 pywin32; platform_system == "Windows"
 
 cryptography>=42.0
+
+av>=14.0
