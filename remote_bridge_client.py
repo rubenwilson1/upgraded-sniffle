@@ -29,7 +29,7 @@ def verify_pin(tls, pin):
 def connect_bridge(host, port, token="", fingerprint="", room="", role="", stop_event=None, username=None, password=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", room):
         raise ValueError("Identificador de conexión inválido")
-    if role not in ("send", "receive") or (not username and (not token or any(c.isspace() for c in token))):
+    if role not in ("send", "receive") or (username and not password) or (not username and (not token or any(c.isspace() for c in token))):
         raise ValueError("Credenciales del puente inválidas")
     context, pin = context_for_pin(fingerprint)
     raw = socket.create_connection((host, int(port)), timeout=10)
@@ -74,8 +74,8 @@ class InnerTLS:
         pin = None
         if not server_side:
             context, pin = context_for_pin(fingerprint or "")
-        self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=server_side, server_hostname=None if server_side else server_hostname)
         try:
+            self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=server_side, server_hostname=None if server_side else server_hostname)
             self._run(self.tls.do_handshake)
             if pin:
                 verify_pin(self.tls, pin)
