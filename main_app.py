@@ -7715,6 +7715,91 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger(__name__).exception("Error al activar recepción remota")
             accessibility.speak_player(f"{receiver.name}: {exc}", interrupt=True)
 
+    def _manage_bridge_senders(self):
+        from PySide6.QtWidgets import QListWidget, QFormLayout, QLineEdit, QPushButton
+        import re
+        settings = self.audio_engine.system_settings
+        controller = self.audio_engine.remote_controller
+        drafts = [dict(x) for x in settings.get("remote_bridge_senders", [])]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Puentes de emisión remota")
+        layout = QVBoxLayout(dialog)
+        entries = QListWidget()
+        entries.setAccessibleName("Túneles de emisión configurados")
+        layout.addWidget(entries)
+        def refresh():
+            entries.clear()
+            for item in drafts:
+                entries.addItem(f"{item['host']}:{item['port']} — {item['room']}")
+        def edit():
+            index = entries.currentRow()
+            data = drafts[index] if index >= 0 else {}
+            editor = QDialog(dialog)
+            editor.setWindowTitle("Configurar túnel de emisión")
+            form = QFormLayout(editor)
+            fields = {}
+            for key, label in (("host", "IP o nombre DNS del puente"), ("port", "Puerto"),
+                               ("token", "Token del puente"), ("fingerprint", "Huella SHA-256 del puente"),
+                               ("room", "Identificador de conexión")):
+                field = QLineEdit(str(data.get(key, 8766 if key == "port" else "")))
+                field.setAccessibleName(label)
+                if key == "token":
+                    field.setEchoMode(QLineEdit.EchoMode.Password)
+                fields[key] = field
+                form.addRow(label, field)
+            def save():
+                try:
+                    value = {k: f.text().strip() for k, f in fields.items()}
+                    value["port"] = int(value["port"])
+                    if not 1 <= value["port"] <= 65535 or not value["host"] or not value["token"]:
+                        raise ValueError("Completa la dirección, puerto y token")
+                    if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value["room"]):
+                        raise ValueError("Identificador: entre 16 y 128 caracteres alfanuméricos, guiones o subrayados")
+                    if not re.fullmatch(r"[0-9a-fA-F]{64}", value["fingerprint"].replace(":", "")):
+                        raise ValueError("Huella SHA-256 inválida")
+                    if index >= 0:
+                        drafts[index] = value
+                    else:
+                        drafts.append(value)
+                    editor.accept()
+                except ValueError as exc:
+                    QMessageBox.warning(editor, "Puente", str(exc))
+            button = QPushButton("Guardar túnel")
+            button.clicked.connect(save)
+            form.addRow(button)
+            cancel = QPushButton("Cancelar")
+            cancel.clicked.connect(editor.reject)
+            form.addRow(cancel)
+            if editor.exec() == QDialog.DialogCode.Accepted:
+                refresh()
+        def add():
+            entries.setCurrentRow(-1)
+            edit()
+        def remove():
+            index = entries.currentRow()
+            if index >= 0:
+                drafts.pop(index)
+                refresh()
+        for label, callback in (("Añadir túnel", add), ("Editar túnel", edit), ("Eliminar túnel", remove),
+                                ("Guardar configuración", dialog.accept), ("Cancelar", dialog.reject)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        refresh()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            settings["remote_bridge_senders"] = drafts
+            ConfigManager.save(self.audio_engine)
+            for key in list(controller.bridge_senders):
+                controller.stop_bridge_sender(key)
+            self._start_configured_bridge_senders()
+
+    def _start_configured_bridge_senders(self):
+        for bridge in self.audio_engine.system_settings.get("remote_bridge_senders", []):
+            try:
+                self.audio_engine.remote_controller.start_bridge_sender(bridge)
+            except Exception:
+                logging.getLogger(__name__).exception("Error al iniciar túnel de emisión")
+
     def _show_remote_server_identity(self):
         import hashlib
         import ssl
@@ -7867,6 +7952,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
         menu_tools.addAction(QAction("Fuentes del servidor de audio remoto...", self, triggered=self._manage_remote_sources))
         menu_tools.addAction(QAction("Datos del servidor de audio remoto...", self, triggered=self._show_remote_server_identity))
+        menu_tools.addAction(QAction("Puentes de emisión remota...", self, triggered=self._manage_bridge_senders))
         remote_menu = menu_tools.addMenu("Activar o desactivar recepción remota")
         for index in range(10):
             digit = (index + 1) % 10
@@ -8695,6 +8781,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self.audio_engine.remote_controller.ensure_server(
                 config.get("host", "0.0.0.0"), int(config.get("port", 8765)),
                 context, config["token"], int(config.get("bitrate", 128000)))
+            self._start_configured_bridge_senders()
         except Exception:
             logging.getLogger(__name__).exception("Error al iniciar servidor de audio remoto")
 
