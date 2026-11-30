@@ -3,12 +3,32 @@ import logging
 import queue
 import threading
 import numpy as np
-from scipy.signal import resample_poly
-from math import gcd
 from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
 LOG = logging.getLogger(__name__)
+
+class StreamingResampler:
+    """Preserve filter history and fractional sample timing across packets."""
+    def __init__(self, source_rate, target_rate):
+        self.source_rate = source_rate
+        self.target_rate = target_rate
+        self.converter = None
+        if source_rate != target_rate:
+            import av
+            self.av = av
+            self.converter = av.AudioResampler(format="fltp", layout="stereo", rate=target_rate)
+
+    def convert(self, block):
+        if self.converter is None:
+            return block
+        frame = self.av.AudioFrame.from_ndarray(
+            np.ascontiguousarray(block.T, dtype=np.float32), format="fltp", layout="stereo")
+        frame.sample_rate = self.source_rate
+        frames = self.converter.resample(frame)
+        if not frames:
+            return np.empty((0, 2), dtype=np.float32)
+        return np.concatenate([f.to_ndarray().T for f in frames], axis=0).astype(np.float32, copy=False)
 
 class RemoteAudioController:
     def __init__(self, bus):
@@ -49,25 +69,32 @@ class RemoteAudioController:
             def encode():
                 pending = np.empty((0, 2), dtype=np.float32)
                 rate = self.bus.sample_rate
-                divisor = gcd(RATE, rate)
+                converter = StreamingResampler(rate, RATE)
+                pcm44_converter = StreamingResampler(RATE, 44100)
+                pcm44_pending = np.empty((0, 2), dtype=np.float32)
                 try:
                     while not server.stop_event.is_set():
                         try:
                             block = self.bus.remote_send_queue.get(timeout=.2)
                         except queue.Empty:
                             continue
-                        if rate != RATE:
-                            block = resample_poly(block, RATE//divisor, rate//divisor, axis=0)
+                        block = converter.convert(block)
                         pending = np.concatenate((pending, block))
                         while len(pending) >= FRAME:
                             active = server.active_bitrates()
                             for unused in set(codecs) - active:
                                 del codecs[unused]
+                            pcm44_pending = np.concatenate((pcm44_pending, pcm44_converter.convert(pending[:FRAME])))
+                            pcm44 = None
+                            if len(pcm44_pending) >= 882:
+                                pcm44, pcm44_pending = pcm44_pending[:882], pcm44_pending[882:]
                             for selected in active:
                                 if selected in (1536000, 1411200):
                                     pcm = pending[:FRAME]
                                     if selected == 1411200:
-                                        pcm = resample_poly(pcm, 147, 160, axis=0)
+                                        if pcm44 is None:
+                                            continue
+                                        pcm = pcm44
                                     pcm = np.clip(np.nan_to_num(pcm), -1, 1)
                                     server.publish(np.rint(pcm * 32767).astype('<i2').tobytes(), selected)
                                     continue
@@ -124,6 +151,8 @@ class RemoteAudioController:
         with self.lock:
             self.stop_receiver(index)
             decoder = None if bitrate in (1536000, 1411200) else RemoteOpusDecoder()
+            source_rate = 44100 if bitrate == 1411200 else RATE
+            converter = StreamingResampler(source_rate, self.bus.sample_rate)
             def receive(packet):
                 if receiver.stop_event.is_set():
                     return
@@ -136,8 +165,11 @@ class RemoteAudioController:
                     blocks = decoder.decode(packet)
                 for block in blocks:
                     if not receiver.stop_event.is_set():
-                        self.bus.submit_remote_audio(index, block, 44100 if bitrate == 1411200 else RATE)
+                        self.bus.submit_remote_audio(index, converter.convert(block), self.bus.sample_rate)
             def state_changed(state):
+                nonlocal converter
+                if state.startswith('conectada'):
+                    converter = StreamingResampler(source_rate, self.bus.sample_rate)
                 if on_state and not receiver.stop_event.is_set():
                     on_state(state)
             if bridge is not None and automatic and host:
