@@ -29,8 +29,8 @@ class RemoteAudioController:
     def start_server(self, host, port, context, token, bitrate=128000):
         with self.lock:
             self.stop_server()
-            codec = RemoteOpusEncoder(bitrate)
-            server = DirectAudioServer(host, port, context, token)
+            codecs = {}
+            server = DirectAudioServer(host, port, context, token, bitrate)
             self.server = server
             while True:
                 try:
@@ -60,8 +60,14 @@ class RemoteAudioController:
                             block = resample_poly(block, RATE//divisor, rate//divisor, axis=0)
                         pending = np.concatenate((pending, block))
                         while len(pending) >= FRAME:
-                            for packet in codec.encode(pending[:FRAME]):
-                                server.publish(packet)
+                            active = server.active_bitrates()
+                            for unused in set(codecs) - active:
+                                del codecs[unused]
+                            for selected in active:
+                                if selected not in codecs:
+                                    codecs[selected] = RemoteOpusEncoder(selected)
+                                for packet in codecs[selected].encode(pending[:FRAME]):
+                                    server.publish(packet, selected)
                             pending = pending[FRAME:]
                 except Exception:
                     LOG.exception("Error de codificación remota")
@@ -105,7 +111,7 @@ class RemoteAudioController:
             self.server = None
             self.server_threads = []
 
-    def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None, bridge=None, automatic=False):
+    def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None, bridge=None, automatic=False, bitrate=128000):
         if not 0 <= index < 10:
             raise IndexError("Recepción fuera de rango")
         with self.lock:
@@ -121,13 +127,13 @@ class RemoteAudioController:
                 if on_state and not receiver.stop_event.is_set():
                     on_state(state)
             if bridge is not None and automatic and host:
-                direct = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, single_attempt=True)
-                fallback = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed)
+                direct = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, single_attempt=True, bitrate=bitrate)
+                fallback = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed, bitrate=bitrate)
                 receiver = AutomaticAudioReceiver(direct, fallback)
             elif bridge is not None:
-                receiver = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed)
+                receiver = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed, bitrate=bitrate)
             else:
-                receiver = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint)
+                receiver = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, bitrate=bitrate)
             thread = threading.Thread(target=receiver.run, daemon=True)
             self.receivers[index] = (receiver, thread)
             self.bus.set_remote_receiver(index, True)
