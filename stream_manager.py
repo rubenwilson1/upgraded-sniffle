@@ -25,6 +25,9 @@ class PersistentURLStreamManager:
         self.local_break = threading.Event()
         self.connection_detector = None
         self.connection_timeout = 300
+        self.external_connection = False
+        self.external_disconnect = False
+        self.external_connection_ready = threading.Event()
         self.silence_enabled = False
         self.silence_threshold = -45
         self.silence_seconds = 5
@@ -143,7 +146,7 @@ class PersistentURLStreamManager:
                             if time.monotonic() >= deadline:
                                 self.stop_event.set()
                                 break
-                            if not self.connection_detector.process_chunk(audio):
+                            if not (self.external_connection_ready.is_set() if self.external_connection else self.connection_detector.process_chunk(audio)):
                                 tick += len(audio)/44100
                                 self.stop_event.wait(max(0, tick-time.monotonic()))
                                 continue
@@ -157,7 +160,7 @@ class PersistentURLStreamManager:
                             tick = time.monotonic()
                             continue
                         detector = self.detector
-                        if detector and detector.process_chunk(audio) and self.tone_callback:
+                        if detector and not self.external_disconnect and detector.process_chunk(audio) and self.tone_callback:
                             self.tone_callback()
                         if self.silence_enabled and not self.local_break.is_set():
                             power = float(np.max(np.mean(audio.astype(np.float64)**2, axis=0)))
