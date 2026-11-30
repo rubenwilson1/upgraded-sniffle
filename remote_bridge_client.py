@@ -4,6 +4,7 @@ import ssl
 import hashlib
 import hmac
 import re
+import time
 
 def context_for_pin(pin):
     pin = pin.replace(":", "").strip().lower()
@@ -20,7 +21,7 @@ def verify_pin(tls, pin):
     if not hmac.compare_digest(actual, pin):
         raise ssl.SSLError("Huella del certificado incorrecta")
 
-def connect_bridge(host, port, token, fingerprint, room, role):
+def connect_bridge(host, port, token, fingerprint, room, role, stop_event=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", room):
         raise ValueError("Identificador de conexión inválido")
     if role not in ("send", "receive") or not token or any(c.isspace() for c in token):
@@ -32,10 +33,18 @@ def connect_bridge(host, port, token, fingerprint, room, role):
         tls = context.wrap_socket(raw, server_hostname=host)
         verify_pin(tls, pin)
         tls.sendall(f"{token} {room} {role}\n".encode("ascii"))
-        tls.settimeout(130)
+        tls.settimeout(0.5)
+        deadline = time.monotonic() + 130
         response = bytearray()
         while len(response) < 3:
-            block = tls.recv(3-len(response))
+            if stop_event is not None and stop_event.is_set():
+                raise ConnectionAbortedError('Conexión cancelada')
+            if time.monotonic() >= deadline:
+                raise TimeoutError('Tiempo de espera del puente agotado')
+            try:
+                block = tls.recv(3-len(response))
+            except socket.timeout:
+                continue
             if not block:
                 raise ConnectionError("Puente desconectado")
             response.extend(block)
