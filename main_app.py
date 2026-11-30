@@ -7481,6 +7481,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not cfg["enabled"] or not cfg["rules"]:
             return
         sr, n = 16000, 640
+        remote_source = isinstance(line, str) and line.startswith("remote:")
         freqs = [697,770,852,941,1209,1336,1477,1633,700,900,1100,1300,1500,1700]
         bank = np.exp(-2j*np.pi*np.array(freqs)[:,None]*np.arange(n)/sr)
         window = np.hanning(n)
@@ -7490,10 +7491,11 @@ class RadioAutomationMainWindow(QMainWindow):
         for rule in rules:
             if rule["kind"] == "MF":
                 try:
-                    low_detectors.append((rule, LowMFSequenceDetector(parse_low_mf(rule["code"]), cfg.get("mf_duration",2.0), cfg.get("mf_gap",5.0), sr, cfg["threshold"])))
+                    low_detectors.append((rule, LowMFSequenceDetector(parse_low_mf(rule["code"]), cfg.get("mf_duration",2.0), cfg.get("mf_gap",5.0), sr, min(cfg["threshold"], -50) if remote_source else cfg["threshold"])))
                 except ValueError:
                     logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     continue
+        sample_clock = [0.0]
         def callback(indata, frames, timing, status):
             if frames != n:
                 return
@@ -7511,13 +7513,14 @@ class RadioAutomationMainWindow(QMainWindow):
             keys = {"DTMF":None,"MF":None}
             if total>0 and np.mean(x*x)>=10**(cfg["threshold"]/10):
                 lo,hi = int(np.argmax(p[:4])),int(np.argmax(p[4:8]))+4
-                if min(p[lo],p[hi])>.05*total and p[lo]>6*max(np.delete(p[:4],lo)) and p[hi]>6*max(np.delete(p[4:8],hi-4)):
+                if min(p[lo],p[hi])>.05*total and p[lo]>3*max(np.delete(p[:4],lo)) and p[hi]>3*max(np.delete(p[4:8],hi-4)):
                     keys["DTMF"]=DTMFDetector.keys[lo][hi-4]
                 ix=sorted(np.argsort(p[8:])[-2:])
                 pair=tuple(freqs[8+i] for i in ix)
                 if min(p[8+ix[0]],p[8+ix[1]])>.08*total and min(p[8+ix[0]],p[8+ix[1]])>6*max(np.delete(p[8:],ix)):
                     keys["MF"]=next((k for k,v in DTMFGeneratorDialog.MF.items() if v==pair),None)
-            now=time.monotonic()
+            sample_clock[0] += n / sr
+            now = sample_clock[0]
             for kind,key in keys.items():
                 if kind == "MF":
                     continue
@@ -7552,13 +7555,16 @@ class RadioAutomationMainWindow(QMainWindow):
                     x /= max(abs(np.iinfo(raw.dtype).min), np.iinfo(raw.dtype).max)
                 if x.ndim > 1:
                     x = x[:, int(np.argmax(np.mean(x*x, axis=0)))]
-                if source_sr != sr and len(x):
+                if not len(x):
+                    return
+                if source_sr != sr:
                     x = np.interp(np.arange(0, len(x), source_sr / sr), np.arange(len(x)), x).astype(np.float32)
                 pending = np.concatenate((pending, x))
                 while len(pending) >= n:
                     block, pending = pending[:n], pending[n:]
                     callback(block[:, None], n, None, None)
             self.audio_engine.master_bus.remote_tone_callbacks[index] = feed
+            logging.getLogger(__name__).info("Detector DTMF/MF activo en receptor %s, %s reglas", index+1, len(rules))
             return
         try:
             stream=sd.InputStream(device=None if cfg["device"]<0 else cfg["device"],samplerate=sr,blocksize=n,channels=1,dtype="float32",callback=callback,extra_settings=_shared_audio_settings(None if cfg["device"]<0 else cfg["device"], "input"))
