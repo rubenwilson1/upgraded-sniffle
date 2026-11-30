@@ -111,7 +111,7 @@ class RemoteAudioController:
             self.server = None
             self.server_threads = []
 
-    def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None, bridge=None, automatic=False, bitrate=128000):
+    def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None, bridge=None, automatic=False, bitrate=128000, username=""):
         if not 0 <= index < 10:
             raise IndexError("Recepción fuera de rango")
         with self.lock:
@@ -127,13 +127,13 @@ class RemoteAudioController:
                 if on_state and not receiver.stop_event.is_set():
                     on_state(state)
             if bridge is not None and automatic and host:
-                direct = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, single_attempt=True, bitrate=bitrate)
-                fallback = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed, bitrate=bitrate)
+                direct = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, single_attempt=True, bitrate=bitrate, username=username)
+                fallback = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed, bitrate=bitrate, username=username)
                 receiver = AutomaticAudioReceiver(direct, fallback)
             elif bridge is not None:
-                receiver = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed, bitrate=bitrate)
+                receiver = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed, bitrate=bitrate, username=username)
             else:
-                receiver = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, bitrate=bitrate)
+                receiver = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, bitrate=bitrate, username=username)
             thread = threading.Thread(target=receiver.run, daemon=True)
             self.receivers[index] = (receiver, thread)
             self.bus.set_remote_receiver(index, True)
