@@ -165,7 +165,13 @@ class RemoteAudioController:
                     blocks = decoder.decode(packet)
                 for block in blocks:
                     if not receiver.stop_event.is_set():
-                        self.bus.submit_remote_audio(index, converter.convert(block), self.bus.sample_rate)
+                        detector = getattr(self.bus, "remote_tone_callbacks", {}).get(index)
+                        if detector is not None:
+                            try:
+                                detector(block, source_rate)
+                            except Exception:
+                                LOG.exception("Error en detector remoto %s", index + 1)
+                        self.bus.submit_remote_audio(index, converter.convert(block), self.bus.sample_rate, detect=False)
             def state_changed(state):
                 nonlocal converter
                 if state.startswith('conectada'):
