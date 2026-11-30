@@ -7205,7 +7205,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver = receivers[index]
                     if activate and "todas" in action and not (receiver.token and (receiver.address or receiver.bridge_host)):
                         continue
-                    self._set_automatic_remote(index, activate)
+                    if activate and action == "Activar recepción remota" and (ev.get("connection_enabled") or ev.get("dtmf_enabled")):
+                        self._arm_remote_event_tones(index, ev)
+                    else:
+                        self._set_automatic_remote(index, activate)
             except Exception:
                 logging.getLogger(__name__).exception("Error en evento de recepción remota")
             return
@@ -7709,6 +7712,60 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             accessibility.speak_player(f"Error de detector de línea {line}: "+str(exc),interrupt=True)
 
+    def _arm_remote_event_tones(self, index, ev):
+        bus = self.audio_engine.master_bus
+        jobs = getattr(self, "_remote_event_tones", None)
+        if jobs is None:
+            jobs = self._remote_event_tones = {}
+        for key in list(jobs):
+            if key[0] == index:
+                jobs.pop(key, None)
+        waiting = bool(ev.get("connection_enabled"))
+        self._set_automatic_remote(index, not waiting)
+        for prefix, enabled, kind, code, hz, seconds in (
+            ("connection", waiting, ev.get("connection_type", "DTMF"), ev.get("connection_code", "#"), ev.get("mf_c_hz",25), ev.get("mf_c_seconds",2)),
+            ("disconnect", ev.get("dtmf_enabled"), ev.get("tone_type","DTMF"), ev.get("dtmf_code","*"), ev.get("mf_d_hz",50), ev.get("mf_d_seconds",2))):
+            if not enabled:
+                continue
+            source = ev.get(prefix+"_source", "remote")
+            number = int(ev.get(prefix+"_source_number", index+1))
+            if source != "remote":
+                logging.warning("Origen %s pendiente de integración para evento remoto", source)
+                continue
+            slot = number-1
+            if not 0 <= slot < 10:
+                continue
+            job = {"detector":None, "rate":None, "kind":kind, "code":code, "hz":hz, "seconds":seconds, "deadline":time.monotonic()+max(1,int(ev.get("connection_wait",5)))*60, "event":dict(ev)}
+            jobs[index,prefix,slot] = job
+        for slot in {key[2] for key in jobs}:
+            callbacks = bus.remote_tone_callbacks
+            previous = callbacks.get(slot)
+            if getattr(previous, "_event_tone_wrapper", False):
+                continue
+            def feed(pcm, rate, slot=slot, previous=previous):
+                if previous:
+                    previous(pcm,rate)
+                for key, job in list(jobs.items()):
+                    target, prefix, source = key
+                    if source != slot:
+                        continue
+                    if prefix == "connection" and time.monotonic() > job["deadline"]:
+                        jobs.pop(key,None)
+                        continue
+                    if prefix == "disconnect" and not bus.remote_audio.receivers[target].automatic_active:
+                        continue
+                    if job["rate"] != rate:
+                        job["rate"] = rate
+                        job["detector"] = LowMFSequenceDetector([job["hz"]],job["seconds"],5,rate,-50) if job["kind"]=="MF" else DTMFDetector(job["code"],rate)
+                    if job["detector"].process_chunk(pcm):
+                        try:
+                            self._tone_messages.put_nowait({"kind":job["kind"],"code":str(job["hz"]) if job["kind"]=="MF" else job["code"],"action":"remote_event_tone","line":target+1,"prefix":prefix,"event":job["event"]})
+                        except queue.Full:
+                            continue
+                        jobs.pop(key,None)
+            feed._event_tone_wrapper = True
+            callbacks[slot] = feed
+
     def _poll_tone_actions(self):
         while True:
             try:
@@ -7717,7 +7774,18 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             accessibility.speak_player(f"Tono {rule['kind']} detectado: {rule['code']}", interrupt=False)
             action=rule["action"]
-            if action=="Ejecutar primer evento pendiente":
+            if action=="remote_event_tone":
+                ev = rule["event"]
+                connecting = rule["prefix"] == "connection"
+                self._set_automatic_remote(int(rule["line"])-1, connecting)
+                if connecting and ev.get("connection_open_line"):
+                    self._set_tone_line(int(ev.get("connection_line",1)), True)
+                if not connecting:
+                    if ev.get("disconnect_close_line"):
+                        self._set_tone_line(int(ev.get("tone_line",1)), False)
+                    if ev.get("tone_action") == "Ejecutar eventos pendientes":
+                        self._run_first_pending(require_focus=False)
+            elif action=="Ejecutar primer evento pendiente":
                 self._run_first_pending(require_focus=False)
             elif action in ("Activar recepción remota", "Silenciar recepción remota"):
                 index = int(rule["line"]) - 1
