@@ -149,7 +149,7 @@ class RemoteReceptionDialog(QDialog):
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
         self.bitrate.setCurrentIndex(max(0, self.bitrate.findData(data.get("bitrate", 128000))))
         for key, check in self.monitor_checks.items():
-            check.setChecked(key in data.get("monitor_destinations", []) or key in data.get("destinations", []))
+            check.setChecked(key in data.get("monitor_destinations", []))
         self.update_mode()
         self.volume.setValue(data["volume"]*100)
         for key, field in self.fade_fields.items():
