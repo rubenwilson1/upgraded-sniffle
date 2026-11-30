@@ -3903,15 +3903,31 @@ class AudioSettingsDialog(QDialog):
         ev_cfg = parent.audio_engine.event_warning
         self.event_warning_enabled = QCheckBox("Activar aviso del próximo evento programado")
         self.event_warning_enabled.setChecked(ev_cfg["enabled"])
-        self.event_warning_lead = QSpinBox()
-        self.event_warning_lead.setRange(1, 3600)
-        self.event_warning_lead.setValue(ev_cfg["lead"])
-        self.event_warning_interval = QSpinBox()
-        self.event_warning_interval.setRange(5, 600)
-        self.event_warning_interval.setValue(ev_cfg["interval"])
+        def duration_fields(label, value, minimum, maximum):
+            minutes = QSpinBox()
+            seconds = QSpinBox()
+            minutes.setRange(0, maximum // 60)
+            seconds.setRange(0, 59)
+            minutes.setValue(int(value) // 60)
+            seconds.setValue(int(value) % 60)
+            minutes.setAccessibleName(label + ", minutos")
+            seconds.setAccessibleName(label + ", segundos")
+            def refresh(*args):
+                seconds.setMaximum(min(59, maximum - minutes.value() * 60))
+                seconds.setMinimum(max(0, minimum - minutes.value() * 60))
+            minutes.valueChanged.connect(refresh)
+            refresh()
+            access_form.addRow(label + " (minutos):", minutes)
+            access_form.addRow(label + " (segundos):", seconds)
+            return minutes, seconds
         access_form.addRow(self.event_warning_enabled)
-        access_form.addRow("Antelación del próximo evento (segundos):", self.event_warning_lead)
-        access_form.addRow("Intervalo de avisos del próximo evento (segundos):", self.event_warning_interval)
+        self.event_warning_lead = duration_fields("Antelación del próximo evento", ev_cfg["lead"], 1, 3600)
+        self.event_warning_interval = duration_fields("Intervalo de avisos del próximo evento", ev_cfg["interval"], 5, 600)
+        def refresh_event_warning(*args):
+            for field in self.event_warning_lead + self.event_warning_interval:
+                field.setEnabled(self.event_warning_enabled.isChecked())
+        self.event_warning_enabled.toggled.connect(refresh_event_warning)
+        refresh_event_warning()
         ads = parent.audio_engine.ad_warnings
         self.ads_enabled = QCheckBox("Activar avisos de pautas publicitarias")
         self.ads_enabled.setChecked(ads["enabled"])
@@ -3936,22 +3952,16 @@ class AudioSettingsDialog(QDialog):
             for i, row in enumerate(self.ads_rows):
                 for widget in row:
                     widget.setEnabled(self.ads_enabled.isChecked() and i < self.ads_count.value())
-            self.ads_pre.setEnabled(self.ads_enabled.isChecked())
-            self.ads_interval.setEnabled(self.ads_enabled.isChecked())
-        self.ads_pre = QSpinBox()
-        self.ads_pre.setRange(0, 600)
-        self.ads_pre.setValue(ads["prewarning"])
-        access_form.addRow("Preaviso (segundos):", self.ads_pre)
-        self.ads_interval = QSpinBox()
-        self.ads_interval.setRange(5, 600)
-        self.ads_interval.setValue(ads["interval"])
-        access_form.addRow("Intervalo de avisos (segundos):", self.ads_interval)
+            for field in self.ads_pre + self.ads_interval:
+                field.setEnabled(self.ads_enabled.isChecked())
+        self.ads_pre = duration_fields("Preaviso de pauta", ads["prewarning"], 0, 600)
+        self.ads_interval = duration_fields("Intervalo de avisos de pauta", ads["interval"], 5, 600)
         self.ads_count.valueChanged.connect(refresh_ads)
         self.ads_enabled.toggled.connect(refresh_ads)
         refresh_ads()
         access_sections = QTabWidget()
         access_sections.setAccessibleName("Apartados de accesibilidad")
-        self._split_form(access_form, access_sections, [(0, "Fin de canción"), (4, "Próximo evento"), (7, "Pautas publicitarias")])
+        self._split_form(access_form, access_sections, [(0, "Fin de canción"), (4, "Próximo evento"), (9, "Pautas publicitarias")])
         self.tabs.addTab(access_sections, "Accesibilidad")
         for title, settings, specs in (("Fundidos", self.engine.fade_settings, (("in", "Fundido de entrada (segundos)", 0, 30), ("out", "Fundido de salida (segundos)", 0, 30), ("overlap", "Solapamiento (segundos)", 0, 30))), ("AutoIntros", self.engine.intro_settings, (("volume", "Volumen (%)", 0, 100), ("chance", "Probabilidad (%)", 0, 100), ("delay", "Retraso (segundos)", 0, 30)))):
             tab = QWidget()
@@ -4768,8 +4778,8 @@ class AudioSettingsDialog(QDialog):
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
-        audio_engine.event_warning = {"enabled": self.event_warning_enabled.isChecked(), "lead": self.event_warning_lead.value(), "interval": self.event_warning_interval.value()}
-        audio_engine.ad_warnings = {"enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": self.ads_pre.value(), "interval": self.ads_interval.value()}
+        audio_engine.event_warning = {"enabled": self.event_warning_enabled.isChecked(), "lead": (self.event_warning_lead[0].value() * 60 + self.event_warning_lead[1].value()), "interval": (self.event_warning_interval[0].value() * 60 + self.event_warning_interval[1].value())}
+        audio_engine.ad_warnings = {"enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": (self.ads_pre[0].value() * 60 + self.ads_pre[1].value()), "interval": (self.ads_interval[0].value() * 60 + self.ads_interval[1].value())}
         audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value(), "peak_options": self.vst_peak_options}
         for label, chain in [("Emisión", audio_engine.master_bus.vst_chain), ("Grabación", audio_engine.master_bus.vst_recording), *audio_engine.master_bus.vst_outputs.items()]:
             opts = self.vst_peak_options.get(str(label), {})
@@ -6609,6 +6619,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if cfg["beep"]:
             QApplication.beep()
 
+    @staticmethod
+    def _spoken_warning_duration(remaining):
+        minutes, seconds = divmod(max(0, int(remaining + 0.999999)), 60)
+        return (f"{minutes} " + ("minuto" if minutes == 1 else "minutos") + " y " if minutes else "") + f"{seconds} " + ("segundo" if seconds == 1 else "segundos")
+
     def _check_ad_warnings(self):
         cfg = self.audio_engine.ad_warnings
         if not cfg["enabled"]:
@@ -6627,10 +6642,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 remaining = start - now
                 if 0 < remaining <= cfg["prewarning"]:
                     phase = "pre"
-                    msg = f"Pauta {i+1} en {int(remaining + 0.99)} segundos"
+                    msg = f"Pauta {i+1} en {self._spoken_warning_duration(remaining)}"
                 elif start <= now < end:
                     phase = "active"
-                    msg = f"Pauta {i+1} en curso, quedan {int(end-now+0.99)} segundos"
+                    msg = f"Pauta {i+1} en curso, quedan {self._spoken_warning_duration(end-now)}"
                 elif end <= now < end + 2 and key in seen:
                     phase = "end"
                     msg = f"Fin de pauta {i+1}"
@@ -6692,9 +6707,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if last and last[0] == key and stamp-last[1] < cfg["interval"]:
             return
         self._event_warning_last = (key, stamp)
-        seconds = max(1, int(remaining + 0.99))
-        minutes, seconds = divmod(seconds, 60)
-        duration = (f"{minutes} minutos y " if minutes else "") + f"{seconds} segundos"
+        duration = self._spoken_warning_duration(remaining)
         accessibility.speak_player(f"Próximo evento: {names}, en {duration}", interrupt=False)
 
     def _check_vst_peak_warnings(self):
