@@ -1247,12 +1247,18 @@ class BroadcastMasterBus:
             self.manual_duck_gain = getattr(self, "manual_duck_gain", 1.0) + (manual_target - getattr(self, "manual_duck_gain", 1.0)) * .35
             toks_deadline = self.toks_fade_deadline
             toks_gain = max(0.0, min(1.0, (toks_deadline - time.monotonic()) / 5.0)) if toks_deadline else 1.0
-            def mix_sources(blocks, routes=None, preview=False):
+            remote_program = bool(remote_outputs)
+            def mix_sources(blocks, routes=None, preview=False, destination=None):
+                event_deck = getattr(self, "scheduled_event_deck", None)
+                event_source = event_deck[0].source_id if event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1] else None
+                remote_here = destination in remote_outputs if destination is not None else remote_program
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
                 for sid, block in blocks.items():
                     if sid == "preview" and not preview:
                         continue
-                    if routes is None or routes.get(sid, True):
+                    if remote_here and sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay") and sid != event_source:
+                        continue
+                    if sid == event_source or routes is None or routes.get(sid, True):
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
                         if sid == "relay":
                             gain *= self.manual_duck_gain
@@ -1281,8 +1287,10 @@ class BroadcastMasterBus:
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
                 blocks = (wet if key == "both" else {**wet, **variants[key]}) if audio_config.output_processed[name] else dry
                 try:
-                    output = mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor"))
-                    if name in remote_outputs:
+                    output = mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor"), name)
+                    event_deck = getattr(self, "scheduled_event_deck", None)
+                    event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
+                    if name in remote_outputs and not event_active:
                         output += remote_outputs[name]
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = np.clip(self.vst_outputs[name].process(output), -1, 1)
@@ -1313,7 +1321,9 @@ class BroadcastMasterBus:
                     if self.vst_encoders or any(f"encoder:{enc.id}" in remote_outputs for enc in connected):
                         for enc in connected:
                             base = mix if enc.processed or dry_mix is None else dry_mix
-                            remote = remote_outputs.get(f"encoder:{enc.id}")
+                            event_deck = getattr(self, "scheduled_event_deck", None)
+                            event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
+                            remote = None if event_active else remote_outputs.get(f"encoder:{enc.id}")
                             chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
                             if chain is not None:
                                 base = unprocessed_mix.copy()
@@ -6778,6 +6788,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _mark_hidden_event(self):
         deck = self.audio_engine.player_principal
         self._hidden_event_playback = (deck, deck._play_token)
+        self.audio_engine.master_bus.scheduled_event_deck = self._hidden_event_playback
 
     def _execute_immediate_event(self, ev):
         if ev.get("disabled", False):
