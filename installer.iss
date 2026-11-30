@@ -18,7 +18,7 @@ OutputDir=installer-output
 OutputBaseFilename={#SetupName}
 Compression=lzma2
 SolidCompression=yes
-CloseApplications=yes
+CloseApplications=force
 RestartApplications=no
 UninstallDisplayIcon={app}\ServiciosRadioBroadcaster.exe
 [Languages]
