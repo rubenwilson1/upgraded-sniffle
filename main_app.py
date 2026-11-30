@@ -3200,8 +3200,11 @@ class AudioSettingsDialog(QDialog):
             except Exception:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 devices = []
-        out_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in _selectable_audio_devices(devices) if dev["max_output_channels"] > 0]
-        in_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in _selectable_audio_devices(devices) if dev["max_input_channels"] > 0]
+        selectable = getattr(parent, "_settings_selectable_devices", None)
+        if selectable is None:
+            selectable = _selectable_audio_devices(devices)
+        out_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in selectable if dev["max_output_channels"] > 0]
+        in_devs = [(-1, "Predeterminado del sistema")] + [(i, f"{i}: {dev['name']}") for i, dev in selectable if dev["max_input_channels"] > 0]
 
         # 1. Salidas
         tab_outputs = QWidget()
@@ -3271,7 +3274,7 @@ class AudioSettingsDialog(QDialog):
         self.preview_device = QComboBox()
         self.preview_device.setAccessibleName("Dispositivo independiente de preescucha")
         self.preview_device.addItem("Sin dispositivo", -2)
-        for index, dev in _selectable_audio_devices(devices):
+        for index, dev in selectable:
             if dev["max_output_channels"] > 0:
                 self.preview_device.addItem(dev["name"], index)
         idx = self.preview_device.findData(audio_config.preview_device_id)
@@ -3916,6 +3919,7 @@ class AudioSettingsDialog(QDialog):
             finally:
                 combo.blockSignals(blocked)
         self.parent()._settings_audio_devices = devices
+        self.parent()._settings_selectable_devices = _selectable_audio_devices(devices)
         QMessageBox.information(self, "Dispositivos de audio", "Lista actualizada. No se han reiniciado los flujos de audio.")
 
     def _restore_live_volumes(self):
@@ -4100,7 +4104,7 @@ class AudioSettingsDialog(QDialog):
         levels.addRow(consult)
         timer = QTimer(monitor)
         timer.timeout.connect(update_levels)
-        timer.start(250)
+        timer.setInterval(500)
         tabs.addTab(monitor, "Monitor de picos")
         encoder_monitor = QWidget()
         encoder_form = QFormLayout(encoder_monitor)
@@ -4143,10 +4147,20 @@ class AudioSettingsDialog(QDialog):
         encoder_form.addRow(encoder_consult)
         encoder_timer = QTimer(encoder_monitor)
         encoder_timer.timeout.connect(update_encoder_levels)
-        encoder_timer.start(250)
+        encoder_timer.setInterval(500)
         tabs.addTab(encoder_monitor, "Picos de encoders")
 
         self.tabs.addTab(tabs, "Plugins VST")
+        def sync_meter_timers(*args):
+            for page, clock in ((monitor, timer), (encoder_monitor, encoder_timer)):
+                if self.isVisible() and self.tabs.currentWidget() is tabs and tabs.currentWidget() is page:
+                    if not clock.isActive():
+                        clock.start()
+                else:
+                    clock.stop()
+        self.tabs.currentChanged.connect(sync_meter_timers)
+        tabs.currentChanged.connect(sync_meter_timers)
+        self.finished.connect(lambda *_: (timer.stop(), encoder_timer.stop()))
 
     def _intro_rules_dialog(self):
         dlg = QDialog(self)
@@ -4785,6 +4799,7 @@ class RadioAutomationMainWindow(QMainWindow):
         except Exception:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             self._settings_audio_devices = []
+        self._settings_selectable_devices = _selectable_audio_devices(self._settings_audio_devices) if self._settings_audio_devices else []
         self.audio_engine = MultiDeckAudioEngine()
         self.remote_receiver_state.connect(self._announce_remote_state, Qt.QueuedConnection)
         self.audio_engine.master_bus.remote_silence_callback = self.remote_receiver_state.emit
