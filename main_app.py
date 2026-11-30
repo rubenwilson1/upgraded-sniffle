@@ -1442,6 +1442,8 @@ class BroadcastMasterBus:
             if self.recorder and self.recorder.is_recording:
                 try:
                     record_mix = mix_sources(wet)
+                    if "recording" in monitor_remote_outputs:
+                        record_mix += monitor_remote_outputs["recording"]
                     if self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
                         record_mix = self.vst_recording.process(record_mix)
                     self.recorder.write_audio(np.clip(record_mix, -1, 1))
