@@ -1008,7 +1008,11 @@ class BroadcastMasterBus:
             for store, chunk in entries:
                 buf = store.setdefault(source_id, deque())
                 buf.append(chunk)
-                limit = self.sample_rate // 5 if source_id.startswith('remote:') else self.sample_rate // 2
+                limit = self.sample_rate // 2
+                if source_id.startswith('remote:') and sum(len(c) for c in buf) > limit:
+                    logging.getLogger(__name__).warning('Desbordamiento de buffer remoto %s', source_id)
+                    self._remote_primed.discard(source_id)
+                    self._remote_last_sample.pop(source_id, None)
                 while sum(len(c) for c in buf) > limit and len(buf) > 1:
                     buf.popleft()
 
@@ -1044,23 +1048,41 @@ class BroadcastMasterBus:
 
     def _pop_remote_frames(self, sid, buf):
         available = sum(len(chunk) for chunk in buf)
+        target = self.block_size * 4
         if sid not in self._remote_primed:
-            if available < self.block_size * 3:
+            if available < target:
                 return None
             self._remote_primed.add(sid)
-            self._remote_last_sample.pop(sid, None)
-        if available < self.block_size:
+        # Correct slow clock drift continuously rather than dropping packets.
+        correction = int(np.clip((available - target) * 0.008, -12, 12))
+        count = self.block_size + correction
+        if available < count:
             self._remote_primed.discard(sid)
             last = self._remote_last_sample.pop(sid, None)
+            logging.getLogger(__name__).warning("Buffer remoto insuficiente %s: %s muestras", sid, available)
             if last is None:
                 return None
             out = np.zeros((self.block_size, 2), dtype=np.float32)
             n = min(self.block_size, max(1, self.sample_rate // 200))
             out[:n] = np.linspace(1, 0, n, dtype=np.float32)[:, None] * last
             return out
-        out = self._pop_frames(buf)
+        raw = np.empty((count, 2), dtype=np.float32)
+        pos = 0
+        while pos < count:
+            head = buf[0]
+            n = min(len(head), count - pos)
+            raw[pos:pos+n] = head[:n]
+            pos += n
+            if n == len(head):
+                buf.popleft()
+            else:
+                buf[0] = head[n:]
+        if count != self.block_size:
+            positions = np.linspace(0, count - 1, self.block_size)
+            out = np.column_stack([np.interp(positions, np.arange(count), raw[:, ch]) for ch in range(2)]).astype(np.float32)
+        else:
+            out = raw
         if sid not in self._remote_last_sample:
-            out = out.copy()
             n = min(len(out), max(1, self.sample_rate // 200))
             out[:n] *= np.linspace(0, 1, n, dtype=np.float32)[:, None]
         self._remote_last_sample[sid] = out[-1].copy()
