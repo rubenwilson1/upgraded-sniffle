@@ -4897,7 +4897,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._tone_timer = QTimer(self)
         self._tone_timer.timeout.connect(self._poll_tone_actions)
         self._tone_timer.start(100)
-        QTimer.singleShot(1000, self._start_tone_detector)
+        QTimer.singleShot(1000, self._start_remote_services)
         self.update_result.connect(self._show_update_result)
         self.update_downloaded.connect(self._finish_update_download)
         self.podcast_ready.connect(self._finish_podcast_download)
@@ -7511,7 +7511,7 @@ class RadioAutomationMainWindow(QMainWindow):
             keys = {"DTMF":None,"MF":None}
             if total>0 and np.mean(x*x)>=10**(cfg["threshold"]/10):
                 lo,hi = int(np.argmax(p[:4])),int(np.argmax(p[4:8]))+4
-                if min(p[lo],p[hi])>.08*total and p[lo]>6*max(np.delete(p[:4],lo)) and p[hi]>6*max(np.delete(p[4:8],hi-4)):
+                if min(p[lo],p[hi])>.05*total and p[lo]>6*max(np.delete(p[:4],lo)) and p[hi]>6*max(np.delete(p[4:8],hi-4)):
                     keys["DTMF"]=DTMFDetector.keys[lo][hi-4]
                 ix=sorted(np.argsort(p[8:])[-2:])
                 pair=tuple(freqs[8+i] for i in ix)
@@ -7546,9 +7546,12 @@ class RadioAutomationMainWindow(QMainWindow):
             pending = np.empty(0, dtype=np.float32)
             def feed(pcm, source_sr):
                 nonlocal pending
-                x = np.asarray(pcm, dtype=np.float32)
+                raw = np.asarray(pcm)
+                x = raw.astype(np.float32)
+                if np.issubdtype(raw.dtype, np.integer):
+                    x /= max(abs(np.iinfo(raw.dtype).min), np.iinfo(raw.dtype).max)
                 if x.ndim > 1:
-                    x = x.mean(axis=1)
+                    x = x[:, int(np.argmax(np.mean(x*x, axis=0)))]
                 if source_sr != sr and len(x):
                     x = np.interp(np.arange(0, len(x), source_sr / sr), np.arange(len(x)), x).astype(np.float32)
                 pending = np.concatenate((pending, x))
@@ -7875,13 +7878,19 @@ class RadioAutomationMainWindow(QMainWindow):
         if receiver.enabled:
             accessibility.speak_player(f"{receiver.name}, {state}", interrupt=True)
 
-    def _toggle_remote_reception(self, index):
+    def _start_remote_services(self):
+        self._start_tone_detector()
+        for index, receiver in enumerate(self.audio_engine.master_bus.remote_audio.receivers):
+            if not receiver.enabled and receiver.username and receiver.token and (receiver.address or receiver.bridge_host):
+                self._toggle_remote_reception(index, desired=False)
+
+    def _toggle_remote_reception(self, index, desired=None):
         engine = self.audio_engine
         controller = engine.remote_controller
         receiver = engine.master_bus.remote_audio.receivers[index]
         try:
             if receiver.enabled:
-                engine.master_bus.remote_audio.set_receiver_muted(index, not receiver.muted)
+                engine.master_bus.remote_audio.set_receiver_muted(index, not receiver.muted if desired is None else not desired)
                 message = f"{receiver.name}, {'silenciada' if receiver.muted else 'activada'}"
             else:
                 bridge = None
@@ -7902,7 +7911,7 @@ class RadioAutomationMainWindow(QMainWindow):
                                   fingerprint=receiver.bridge_fingerprint, room=receiver.bridge_room)
                 if not host and bridge is None:
                     raise ValueError("Configura la dirección del servidor o del puente")
-                engine.master_bus.remote_audio.set_receiver_muted(index, False)
+                engine.master_bus.remote_audio.set_receiver_muted(index, desired is False)
                 controller.start_receiver(index, host, port, receiver.token,
                     on_state=lambda state: self.remote_receiver_state.emit(index, state),
                     fingerprint=receiver.fingerprint, bridge=bridge, automatic=receiver.mode == "automatic", bitrate=receiver.bitrate, username=receiver.username)
@@ -8258,8 +8267,9 @@ class RadioAutomationMainWindow(QMainWindow):
                         router._silent[index] = False
                     receiver.destinations = set(new["destinations"])
             ConfigManager.save(engine)
-            for index in restart:
-                self._toggle_remote_reception(index)
+            for index, receiver in enumerate(router.receivers):
+                if not receiver.enabled and receiver.username and receiver.token and (receiver.address or receiver.bridge_host):
+                    self._toggle_remote_reception(index, desired=False)
 
     def _create_menu_bar(self):
         menu_bar = self.menuBar()
