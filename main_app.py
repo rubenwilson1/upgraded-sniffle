@@ -8213,7 +8213,7 @@ class RadioAutomationMainWindow(QMainWindow):
             form = QFormLayout(editor)
             fields = {}
             for key, label in (("host", "IP o nombre DNS del puente"), ("port", "Puerto"),
-                               ("username", "Usuario del puente"), ("password", "Contraseña del puente"), ("token", "Token anterior del puente"), ("fingerprint", "Huella opcional del puente"),
+                               ("username", "Usuario del puente"), ("password", "Contraseña del puente"),
                                ("room", "Identificador de conexión")):
                 field = QLineEdit(str(data.get(key, 8766 if key == "port" else "")))
                 field.setAccessibleName(label)
@@ -8223,7 +8223,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 form.addRow(label, field)
             def save():
                 try:
-                    value = {k: f.text().strip() for k, f in fields.items()}
+                    value = {**data, **{k: (f.text() if k == "password" else f.text().strip()) for k, f in fields.items()}}
+                    value.setdefault("token", "")
+                    value.setdefault("fingerprint", "")
                     value["port"] = int(value["port"])
                     if not 1 <= value["port"] <= 65535 or not value["host"] or not (value["token"] or (value["username"] and value["password"])):
                         raise ValueError("Completa la dirección, puerto y credenciales")
