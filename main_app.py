@@ -2677,12 +2677,6 @@ class RadioScheduler(QDialog):
             remote_slot.addItem(f"{i+1}. {receiver.name}", str(i+1))
         remote_slot.setCurrentIndex(max(0, remote_slot.findData(old.get("param", ""))))
         action_form.addRow("Recepción remota:", remote_slot)
-        remote_duration = QSpinBox()
-        remote_duration.setRange(0, 86400)
-        remote_duration.setSpecialValueText("Sin límite")
-        remote_duration.setValue(int(old.get("remote_duration", 0)))
-        remote_duration.setAccessibleName("Duración de recepción remota en segundos")
-        action_form.addRow("Duración de recepción (segundos):", remote_duration)
         relay_dialog = QDialog(settings_dialog)
         relay_dialog.setWindowTitle("Retransmisión")
         relay_dialog.resize(620, 520)
@@ -2896,7 +2890,6 @@ class RadioScheduler(QDialog):
             labels = {"Reproducir podcast (RSS)": "URL del feed RSS", "Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
             action_form.setRowVisible(remote_slot, action in ("Activar recepción remota", "Desactivar recepción remota"))
-            action_form.setRowVisible(remote_duration, action == "Activar recepción remota")
             txt_file.setEnabled(browse or action in labels)
             btn_browse.setEnabled(browse)
             txt_file.setAccessibleName(labels.get(action, "Archivo de audio"))
@@ -2982,8 +2975,6 @@ class RadioScheduler(QDialog):
             if act in ("Activar recepción remota", "Desactivar recepción remota"):
                 p = remote_slot.currentData()
             event = {"id": event_id, "time": t, "name": n, "action": act, "param": p}
-            if act == "Activar recepción remota":
-                event["remote_duration"] = remote_duration.value()
             event["category"] = category.currentText().strip()
             if event["category"] not in self.audio_engine.event_categories:
                 self.audio_engine.event_categories.append(event["category"])
@@ -7100,28 +7091,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver = receivers[index]
                     if activate and "todas" in action and not (receiver.token and (receiver.address or receiver.bridge_host)):
                         continue
-                    timers = getattr(self, "_remote_event_timers", {})
-                    self._remote_event_timers = timers
-                    previous = timers.pop(index, None)
-                    if previous is not None:
-                        previous.stop()
-                        previous.deleteLater()
                     if receiver.enabled:
                         self.audio_engine.master_bus.remote_audio.set_receiver_muted(index, not activate)
                     elif activate:
                         self._toggle_remote_reception(index, desired=True)
-                    duration = int(ev.get("remote_duration", 0))
-                    if activate and duration > 0:
-                        timer = QTimer(self)
-                        timer.setSingleShot(True)
-                        def finish(i=index, t=timer):
-                            if timers.get(i) is t:
-                                timers.pop(i, None)
-                                self.audio_engine.master_bus.remote_audio.set_receiver_muted(i, True)
-                            t.deleteLater()
-                        timer.timeout.connect(finish)
-                        timers[index] = timer
-                        timer.start(min(duration, 86400) * 1000)
             except Exception:
                 logging.getLogger(__name__).exception("Error en evento de recepción remota")
             return
