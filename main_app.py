@@ -4855,6 +4855,7 @@ class RadioPlaylistWidget(QListWidget):
         self._pending_speech = ""
         self._speak_timer = QTimer(self)
         self._speak_timer.setSingleShot(True)
+        self._speak_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._speak_timer.timeout.connect(self._flush_speech)
 
     def _flush_speech(self):
@@ -4862,9 +4863,18 @@ class RadioPlaylistWidget(QListWidget):
         if self._pending_speech and (
             self.hasFocus() or self.viewport().hasFocus() or fw is self
         ):
-            accessibility.speak_player(self._pending_speech, interrupt=True)
+            message = self._pending_speech
+            self._pending_speech = ""
+            accessibility.speak_player(message, interrupt=True)
+        else:
+            self._pending_speech = ""
 
-    def _schedule_speech(self, text: str, delay_ms: int = 60):
+    def focusOutEvent(self, event):
+        self._speak_timer.stop()
+        self._pending_speech = ""
+        super().focusOutEvent(event)
+
+    def _schedule_speech(self, text: str, delay_ms: int = 10):
         self._pending_speech = text
         self._speak_timer.start(delay_ms)
 
@@ -4887,7 +4897,7 @@ class RadioPlaylistWidget(QListWidget):
             msg = self._format_spoken_item(self.currentItem())
         else:
             msg = "Lista Principal vacía"
-        self._schedule_speech(msg, delay_ms=60)
+        self._schedule_speech(msg, delay_ms=10)
 
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.StandardKey.SelectAll):
@@ -4918,7 +4928,7 @@ class RadioPlaylistWidget(QListWidget):
             super().keyPressEvent(event)
             if self.count() > 0:
                 # Omite el estado de la lista: lee únicamente los datos de la pista bajo el cursor
-                self._schedule_speech(self._format_spoken_item(self.currentItem()), delay_ms=60)
+                self._schedule_speech(self._format_spoken_item(self.currentItem()), delay_ms=10)
             return
         super().keyPressEvent(event)
 
