@@ -5149,6 +5149,12 @@ class RadioAutomationMainWindow(QMainWindow):
 
         central_widget = QWidget()
         main_layout = QVBoxLayout(central_widget)
+        self._next_event_banner = QLabel()
+        self._next_event_banner.setWordWrap(True)
+        self._next_event_banner.setFocusPolicy(Qt.NoFocus)
+        self._next_event_banner.setStyleSheet("QLabel { background: #ffe4a3; color: #382600; padding: 8px; font-weight: bold; }")
+        self._next_event_banner.hide()
+        main_layout.addWidget(self._next_event_banner)
 
         decks_layout = QHBoxLayout()
 
@@ -6751,8 +6757,9 @@ class RadioAutomationMainWindow(QMainWindow):
     def _check_next_event_warning(self):
         e = self.audio_engine
         cfg = e.event_warning
-        if not cfg["enabled"] or e.scheduler_paused:
+        if e.scheduler_paused:
             self._event_warning_last = None
+            self._next_event_banner.hide()
             return
         now = datetime.datetime.now()
         candidates = []
@@ -6764,7 +6771,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 dates = ev.get("emission_dates", [])
                 if not days and not dates:
                     continue
-                for value in ev.get("times", [ev["time"]]):
+                for value in (ev.get("times") or [ev.get("time", "")]):
                     h, m, sec = map(int, (value + ":00" if len(value) == 5 else value).split(":"))
                     if dates:
                         for date in dates:
@@ -6784,10 +6791,22 @@ class RadioAutomationMainWindow(QMainWindow):
                 continue
         if not candidates:
             self._event_warning_last = None
+            self._next_event_banner.hide()
             return
         when = min(x[0] for x in candidates)
         names = ", ".join(x[1] for x in candidates if x[0] == when)
         remaining = (when-now).total_seconds()
+        if 0 < remaining <= 300:
+            mins, secs = divmod(int(remaining + 0.999999), 60)
+            message = f"Próximo evento: {names} | {when:%H:%M:%S} | Faltan {mins:02d}:{secs:02d}"
+            if self._next_event_banner.text() != message:
+                self._next_event_banner.setText(message)
+            self._next_event_banner.show()
+        else:
+            self._next_event_banner.hide()
+        if not cfg["enabled"]:
+            self._event_warning_last = None
+            return
         if remaining > cfg["lead"]:
             return
         key = (when, names)
