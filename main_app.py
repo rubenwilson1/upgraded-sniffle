@@ -7797,7 +7797,8 @@ class RadioAutomationMainWindow(QMainWindow):
                             self._tone_messages.put_nowait({"kind":job["kind"],"code":str(job["hz"]) if job["kind"]=="MF" else job["code"],"action":"remote_event_tone","line":target+1,"prefix":prefix,"event":job["event"],"relay_event":job["relay_event"]})
                         except queue.Full:
                             continue
-                        jobs.pop(key,None)
+                        if prefix == "connection":
+                            jobs.pop(key,None)
             feed._event_tone_wrapper = True
             feed._previous_callback = previous
             callbacks[slot] = feed
@@ -7833,6 +7834,17 @@ class RadioAutomationMainWindow(QMainWindow):
                         self.relay.external_connection_ready.set()
                     else:
                         self._dtmf_break()
+                    continue
+                if not connecting and ev.get("tone_action") == "Ejecutar eventos pendientes":
+                    queues = (self._blocked_events, self._pending_scheduled_events, self._dtmf_events)
+                    if not any(not pending.get("disabled", False) for q in queues for pending in q):
+                        accessibility.speak_player("No hay eventos pendientes", interrupt=False)
+                        continue
+                    if self._automatic_time_is_playing() or self.audio_engine.scheduler_paused:
+                        continue
+                    if ev.get("disconnect_close_line"):
+                        self._set_tone_line(int(ev.get("tone_line",1)), False)
+                    self._run_first_pending(require_focus=False)
                     continue
                 self._set_automatic_remote(int(rule["line"])-1, connecting)
                 if connecting and ev.get("connection_open_line"):
