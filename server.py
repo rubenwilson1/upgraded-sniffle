@@ -698,7 +698,8 @@ class IntegratedRadioServerManager:
             except Exception as exc:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 self.last_error = f"HTTPS: {exc}"
-                return False, self.last_error
+                # A certificate failure must not stop the independent HTTP encoder.
+                return True, f"Punto de montaje {mount} activo por HTTP; {self.last_error}"
         return True, f"Punto de montaje {mount} activo en puerto {port}"
 
     def start_acme_renewal(self, parent):
