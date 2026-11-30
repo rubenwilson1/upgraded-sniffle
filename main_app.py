@@ -7898,11 +7898,8 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player(f"{receiver.name}, {state}", interrupt=True)
 
     def _select_remote_reception(self, index):
-        receiver = self.audio_engine.master_bus.remote_audio.receivers[index]
-        if receiver.enabled and not receiver.muted:
-            self._toggle_remote_monitor(index)
-        else:
-            self._toggle_remote_reception(index)
+        # The reception shortcut controls on-air mute, not monitoring.
+        self._toggle_remote_reception(index)
 
     def _toggle_remote_monitor(self, index):
         bus = self.audio_engine.master_bus
