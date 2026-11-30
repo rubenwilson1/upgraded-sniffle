@@ -5778,6 +5778,8 @@ class RadioAutomationMainWindow(QMainWindow):
         return track_text, is_random, ""
 
     def _play_deck(self, deck_num, auto_advance: bool = False):
+        if not auto_advance and self._hidden_event_active():
+            self._cancel_manual_event_playback()
         self._finish_event_recording("principal")
         self._hidden_event_playback = None
         self._silence_timer.stop()
@@ -5962,7 +5964,19 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
             accessibility.speak_player("No se pudieron reproducir las pistas de la Lista Principal", interrupt=True)
 
+    def _cancel_manual_event_playback(self):
+        self._hidden_event_playback = None
+        self.audio_engine.master_bus.scheduled_event_deck = None
+        self._event_m3u_remaining = deque()
+        self._event_lock = None
+        self._dtmf_active = False
+        self._dtmf_events.clear()
+        self.relay.local_break.clear()
+        self._finish_event_recording("principal")
+        self.audio_engine.stop_principal()
+
     def _stop_deck(self, deck_num):
+        self._cancel_manual_event_playback()
         self._finish_event_recording("principal")
         for deck in self._overlay_decks:
             self._finish_event_recording(id(deck))
@@ -5986,6 +6000,8 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player("Detenido - Reproductor Principal", interrupt=True)
 
     def _next_track_deck(self, deck_num, auto_advance: bool = False):
+        if not auto_advance and self._hidden_event_active():
+            self._cancel_manual_event_playback()
         # No consumir la cola mientras una retransmisión impide reproducir Principal.
         if self.relay_live or self._hidden_event_active() or self._automatic_time_is_playing():
             return
