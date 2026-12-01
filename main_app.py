@@ -6013,6 +6013,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 and not self.relay_live):
             self._continue_event_m3u(crossfade=True)
             return
+        self._prune_priority_queue()
         hourly = getattr(self, "_time_fade_token", None) == (e.player_principal, e.player_principal._play_token)
         if hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing and not self._event_lock and not self.relay_live and not self._pending_scheduled_events and (self.list_tracks.count() or self.deck_sintonias_list.count() or getattr(self, "_priority_queue", [])) and e.time_fades.get("overlap", 0) > 0:
             queue = getattr(self, "_priority_queue", [])
@@ -6503,6 +6504,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
                 self._execute_scheduled_event(self._pending_scheduled_events.popleft())
                 return
+        self._prune_priority_queue()
         count = self.list_tracks.count()
         if count == 0 and not getattr(self, "_priority_queue", []):
             return
@@ -6622,6 +6624,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if number == 2 and getattr(self, "_programme_deck", 1) != 2:
             return False
         row = getattr(self, "_secondary_playing_rows", {}).get(number, -1)
+        if number == 2:
+            self._prune_priority_queue()
         while number == 2 and getattr(self, "_priority_queue", []):
             origin, path = self._priority_queue.pop(0)
             logging.getLogger("programme").warning("Cola consumida por Sintonías: origen=%s, restantes=%s", origin, len(self._priority_queue))
@@ -6866,6 +6870,16 @@ class RadioAutomationMainWindow(QMainWindow):
         if not items and widget.currentItem() is not None:
             items = [widget.currentItem()]
         return [item.data(Qt.UserRole) for item in items]
+
+    def _prune_priority_queue(self):
+        queue = getattr(self, "_priority_queue", [])
+        if not queue:
+            return
+        allowed = {
+            1: {self.list_tracks.get_item_path(self.list_tracks.item(i)) for i in range(self.list_tracks.count())},
+            2: {self.deck_sintonias_list.item(i).data(Qt.UserRole) for i in range(self.deck_sintonias_list.count())},
+        }
+        queue[:] = [entry for entry in queue if isinstance(entry, (list, tuple)) and len(entry) == 2 and entry[0] in allowed and entry[1] in allowed[entry[0]]]
 
     def _queue_for_focus(self):
         widget = QApplication.focusWidget()
