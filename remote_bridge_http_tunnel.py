@@ -20,7 +20,7 @@ def receive_origin(connection, secure, credentials, registry):
     password = login.get("password")
     if (not isinstance(username, str) or not USER.fullmatch(username)
             or username in (".", "..")
-            or not credentials.authorize_user(username, password)):
+            or not credentials.authorize_distribution(username, password)):
         frames.send_control({"op": "login_result", "status": 403})
         return
     session = OriginSession(username, frames)
