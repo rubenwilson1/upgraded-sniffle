@@ -17,10 +17,10 @@ LOG = logging.getLogger(__name__)
 
 class Bridge:
     def __init__(self, token, authorize=None, authorize_user=None):
-        if not token:
-            raise ValueError("Se requiere token del puente")
-        self.token = token.encode()
-        self.authorize = authorize or (lambda token: hmac.compare_digest(token, self.token))
+        if not token and authorize is None and authorize_user is None:
+            raise ValueError("Se requiere autenticación del puente")
+        self.token = (token or "").encode()
+        self.authorize = authorize or (lambda candidate: bool(self.token) and hmac.compare_digest(candidate, self.token))
         self.authorize_user = authorize_user
         self.pending = {}
         self.active = {}
@@ -134,7 +134,9 @@ async def run(args):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(args.cert, args.key)
-    bridge = Bridge(os.environ.get("SRB_BRIDGE_TOKEN", ""))
+    from remote_bridge_credentials import Credentials
+    credentials = Credentials(args.credentials_dir)
+    bridge = Bridge(os.environ.get("SRB_BRIDGE_TOKEN", ""), authorize_user=credentials.authorize_user)
     server = await asyncio.start_server(bridge.handle, args.host, args.port,
                                         ssl=context, limit=4096, ssl_handshake_timeout=10)
     async with server:
@@ -145,6 +147,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Puente de audio remoto SRB")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--credentials-dir", default=os.environ.get("SRB_BRIDGE_CREDENTIALS_DIR", os.path.dirname(os.path.abspath(__file__))))
     parser.add_argument("--cert", required=True)
     parser.add_argument("--key", required=True)
     asyncio.run(run(parser.parse_args()))
