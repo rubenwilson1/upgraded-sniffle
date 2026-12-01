@@ -6661,7 +6661,6 @@ class RadioAutomationMainWindow(QMainWindow):
         )
 
     def _stop_sintonias(self):
-        self._programme_deck = 1
         getattr(self,"_secondary_playing_rows",{}).pop(2,None)
         getattr(self, "_secondary_replaced_playing", set()).discard(2)
         self.audio_engine.player_sintonias.stop()
