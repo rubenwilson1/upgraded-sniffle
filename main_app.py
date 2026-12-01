@@ -8736,9 +8736,9 @@ class RadioAutomationMainWindow(QMainWindow):
                         raise ValueError("Dirección del servidor inválida")
                 if receiver.mode == "bridge" or (receiver.mode == "automatic" and receiver.bridge_host):
                     bridge_port = int(receiver.bridge_port)
-                    if not 1 <= bridge_port <= 65535 or not all((receiver.bridge_host, receiver.bridge_room)) or not (receiver.bridge_token or (receiver.bridge_username and receiver.bridge_password)):
+                    if not 1 <= bridge_port <= 65535 or not all((receiver.bridge_host, receiver.bridge_room)) or not (receiver.bridge_username and receiver.bridge_password):
                         raise ValueError("Completa los datos y credenciales del puente")
-                    bridge = dict(host=receiver.bridge_host, port=bridge_port, token=receiver.bridge_token,
+                    bridge = dict(host=receiver.bridge_host, port=bridge_port,
                                   fingerprint=receiver.bridge_fingerprint, room=receiver.bridge_room,
                                   username=receiver.bridge_username or None, password=receiver.bridge_password)
                 if not host and bridge is None:
@@ -9135,7 +9135,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 mode = data.get("mode", "automatic")
                 common = (mode, data.get("username", ""), data.get("token", ""), data.get("fingerprint", ""), int(data.get("bitrate", 128000)))
                 direct = (str(data.get("address", "")).strip(),) if mode != "bridge" else ()
-                bridge = tuple(str(data.get(k, "8766" if k == "bridge_port" else "")) for k in ("bridge_host", "bridge_port", "bridge_username", "bridge_password", "bridge_token", "bridge_fingerprint", "bridge_room")) if mode != "direct" else ()
+                bridge = tuple(str(data.get(k, "8766" if k == "bridge_port" else "")) for k in ("bridge_host", "bridge_port", "bridge_username", "bridge_password", "bridge_fingerprint", "bridge_room")) if mode != "direct" else ()
                 return common + direct + bridge
             # Reuse only an already trusted pin for the exact same direct endpoint.
             def direct_endpoint(data):
@@ -9179,7 +9179,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver.token = new.get("token", "")
                     receiver.username = new.get("username", "")
                     receiver.fingerprint = new.get("fingerprint", "")
-                    for key in ("bridge_host", "bridge_port", "bridge_username", "bridge_password", "bridge_token", "bridge_fingerprint", "bridge_room"):
+                    for key in ("bridge_host", "bridge_port", "bridge_username", "bridge_password", "bridge_fingerprint", "bridge_room"):
                         setattr(receiver, key, new.get(key, "8766" if key == "bridge_port" else ""))
                     receiver.mode = new["mode"]
                     receiver.bitrate = new.get("bitrate", 128000)
