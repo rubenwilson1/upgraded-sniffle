@@ -37,5 +37,40 @@ class CredentialTests(unittest.TestCase):
             credentials.set_enabled("radio", False)
             self.assertFalse(credentials.authorize_distribution("radio", "test-password"))
 
+class AudienceTests(unittest.TestCase):
+    def test_head_and_capacity(self):
+        from remote_bridge_http_origin import OriginMountFeed
+        from unittest.mock import Mock
+        frames = Mock()
+        mount = Mock()
+        mount.http_auth_enabled = False
+        mount.reserve_remote_listener.side_effect = [200, 503]
+        feed = OriginMountFeed(frames, lambda: {"/radio": mount})
+        def request(n, head=False):
+            feed.control({"op": "authorize", "id": str(n).zfill(32),
+                          "mount": "/radio", "secure": True, "head": head})
+            return frames.send_control.call_args.args[0]["status"]
+        self.assertEqual(request(1), 200)
+        self.assertEqual(request(2), 503)
+        self.assertEqual(request(3, True), 200)
+        self.assertEqual(mount.reserve_remote_listener.call_count, 2)
+        self.assertEqual(len(feed.reservations), 1)
+        feed.release(str(1).zfill(32))
+        self.assertFalse(feed.reservations)
+        mount.release_remote_listener.assert_called_once_with(str(1).zfill(32))
+
+    def test_private_head(self):
+        from remote_bridge_http_origin import OriginMountFeed
+        from unittest.mock import Mock
+        frames, mount = Mock(), Mock()
+        mount.http_auth_enabled = True
+        mount.check_listener_credentials.return_value = False
+        feed = OriginMountFeed(frames, lambda: {"/radio": mount})
+        for secure, expected in ((False, 403), (True, 401)):
+            feed.control({"op": "authorize", "id": "0"*32, "mount": "/radio",
+                          "secure": secure, "head": True})
+            self.assertEqual(frames.send_control.call_args.args[0]["status"], expected)
+        mount.reserve_remote_listener.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
