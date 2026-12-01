@@ -1203,6 +1203,8 @@ class BroadcastMasterBus:
 
     def _output(self, name, mix):
         device = audio_config.output_device(name)
+        if device == -2 and mix is not None and name in audio_config.output_routes:
+            device = getattr(audio_config, name + '_device_id', -2)
         existing = self._outputs.get(name)
         buffer_ms = audio_config.audio_buffer_ms
         if existing and (existing[0] != device or device == -2 or self._output_buffer_settings.get(name) != buffer_ms):
@@ -1424,6 +1426,10 @@ class BroadcastMasterBus:
             mic_open = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, 4))
             for name in audio_config.output_routes:
                 if audio_config.output_device(name) == -2:
+                    if name in monitor_remote_outputs:
+                        output = np.clip(monitor_remote_outputs[name] * (audio_config.output_volumes[name] / 100.0), -1, 1)
+                        self._queue_physical_output(name, output)
+                        continue
                     if name in self._outputs:
                         self._queue_physical_output(name, None)
                     continue
