@@ -77,5 +77,26 @@ class ProgrammeTests(unittest.TestCase):
         widget.setCurrentRow.assert_called_once_with(0)
         obj._play_sintonias.assert_called_once_with(auto_advance=True)
 
+    def test_retired_principal_completion(self):
+        deck = SimpleNamespace(deck_num=1, _play_token=7, is_playing=False)
+        obj = SimpleNamespace(_programme_deck=2, _hidden_event_playback=None,
+            _automatic_time_playback=None, audio_engine=SimpleNamespace(
+                principal_decks=[deck], player_principal=deck,
+                player_sintonias=SimpleNamespace(deck_num=2),
+                player_auxiliar=SimpleNamespace(deck_num=3),
+                master_bus=SimpleNamespace(remote_audio=SimpleNamespace(receivers=[]))),
+            _advance_secondary_playlist=Mock(), _next_track_deck=Mock())
+        method("_on_deck_track_finished")(obj, 1, 7)
+        obj._advance_secondary_playlist.assert_not_called()
+        obj._next_track_deck.assert_not_called()
+
+    def test_stale_transition_token(self):
+        deck = SimpleNamespace(deck_num=1, _play_token=8)
+        obj = SimpleNamespace(audio_engine=SimpleNamespace(principal_decks=[deck],
+            player_sintonias=SimpleNamespace(deck_num=2),
+            player_auxiliar=SimpleNamespace(deck_num=3)), _next_track_deck=Mock())
+        method("_transition_ready")(obj, 1, 7)
+        obj._next_track_deck.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
