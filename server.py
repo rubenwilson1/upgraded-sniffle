@@ -1053,6 +1053,29 @@ class IntegratedServerDialog(QDialog):
         buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
         def save():
             try:
+                if enabled.isChecked() and not ca.text().strip():
+                    from remote_bridge_http_client import discover_internal_certificate, public_tls_available
+                    import hashlib
+                    from pathlib import Path
+                    endpoint = host.text().strip()
+                    if not endpoint:
+                        raise ValueError("Indique el servidor del puente")
+                    folder = Path(SERVER_CONFIG_PATH).parent / "distribution-trust"
+                    target = folder / (hashlib.sha256(f"{endpoint.lower()}:{port.value()}".encode()).hexdigest() + ".crt")
+                    if target.exists():
+                        ca.setText(str(target))
+                    elif not public_tls_available(endpoint, port.value()):
+                        pem, fingerprint = discover_internal_certificate(endpoint, port.value())
+                        answer = QMessageBox.question(dlg, "Confirmar identidad del puente",
+                            "Certificado interno recibido de " + endpoint + ".\\nSHA-256: " + fingerprint +
+                            "\\nCompruebe esta huella con el administrador del puente antes de confiar. ¿Guardar certificado?",
+                            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                        if answer != QMessageBox.Yes:
+                            return
+                        folder.mkdir(parents=True, exist_ok=True)
+                        with target.open("x", encoding="ascii") as output:
+                            output.write(pem)
+                        ca.setText(str(target))
                 self.mgr.configure_distribution(dict(enabled=enabled.isChecked(), host=host.text(),
                     port=port.value(), username=username.text(), password=password.text(), cafile=ca.text()))
             except Exception as exc:
