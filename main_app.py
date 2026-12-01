@@ -485,7 +485,7 @@ class AudioDevicesConfig:
         self.emision_use_dsp = False
 
         self.ducking_active = True
-        self.audio_buffer_ms = 500
+        self.audio_buffer_ms = 100
         self.performance_profile = 'balanced'
         self.audio_mmcss_enabled = True
         self.ducking_attenuation_pct = 30
@@ -1041,7 +1041,7 @@ class BroadcastMasterBus:
         self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
         self._stop_event = threading.Event()
-        self._physical_queues = {name: queue.Queue(maxsize=24) for name in audio_config.output_routes}
+        self._physical_queues = {name: queue.Queue(maxsize=3) for name in audio_config.output_routes}
         self._physical_threads = [threading.Thread(target=self._physical_output_loop, args=(name,), daemon=True) for name in self._physical_queues]
         for worker in self._physical_threads:
             worker.start()
@@ -1218,7 +1218,7 @@ class BroadcastMasterBus:
         if existing is None:
             if time.monotonic() < self._output_retry.get((name, device), 0):
                 return
-            reserve_ms = max(250, buffer_ms) if sys.platform == 'win32' else buffer_ms
+            reserve_ms = max(50, buffer_ms)
             reserve_blocks = max(2, int(np.ceil(reserve_ms * self.sample_rate / (1000 * self.block_size))))
             q = queue.Queue(maxsize=reserve_blocks * 2 + 4)
             stats = {'underflow': 0, 'overflow': 0, 'driver': 0}
@@ -1250,7 +1250,7 @@ class BroadcastMasterBus:
                 info = sd.query_devices(selected, "output")
                 host = sd.query_hostapis(info["hostapi"])["name"]
                 extra = sd.WasapiSettings(exclusive=False, auto_convert=True) if sys.platform == "win32" and "WASAPI" in host.upper() else None
-                stream = sd.OutputStream(device=selected, samplerate=self.sample_rate, channels=2, blocksize=0 if extra is not None else self.block_size, dtype="float32", latency=max(0.1, float(info["default_high_output_latency"])) if extra is not None else "high", callback=callback, extra_settings=extra)
+                stream = sd.OutputStream(device=selected, samplerate=self.sample_rate, channels=2, blocksize=0 if extra is not None else self.block_size, dtype="float32", latency=max(0.02, float(info["default_low_output_latency"])) if extra is not None else "low", callback=callback, extra_settings=extra)
                 stream.start()
                 existing = (device, stream, q)
                 self._outputs[name] = existing
@@ -1386,7 +1386,7 @@ class BroadcastMasterBus:
             target = self.pisador_gain if active and active.is_playing else 1.0
             self.pisador_duck += (target - self.pisador_duck) * .35
             manual_target = audio_config.ducking_attenuation_pct / 100.0 if getattr(self, "manual_ducking", False) else 1.0
-            self.manual_duck_gain = getattr(self, "manual_duck_gain", 1.0) + (manual_target - getattr(self, "manual_duck_gain", 1.0)) * .35
+            self.manual_duck_gain = getattr(self, "manual_duck_gain", 1.0) + (manual_target - getattr(self, "manual_duck_gain", 1.0)) * .8
             toks_deadline = self.toks_fade_deadline
             toks_gain = max(0.0, min(1.0, (toks_deadline - time.monotonic()) / 5.0)) if toks_deadline else 1.0
             remote_program = bool(remote_outputs)
@@ -2048,6 +2048,7 @@ class ConfigManager:
                 "emision_use_dsp": audio_config.emision_use_dsp,
                 "ducking_active": audio_config.ducking_active,
                 "audio_buffer_ms": audio_config.audio_buffer_ms,
+                "local_latency_v2": True,
                 "performance_profile": audio_config.performance_profile,
                 "audio_mmcss_enabled": audio_config.audio_mmcss_enabled,
                 "ducking_attenuation_pct": audio_config.ducking_attenuation_pct,
@@ -2208,9 +2209,11 @@ class ConfigManager:
         audio_config.performance_profile = audio.get("performance_profile", "balanced")
         if audio_config.performance_profile not in ("low", "balanced", "high"):
             audio_config.performance_profile = "balanced"
-        audio_config.audio_buffer_ms = audio.get("audio_buffer_ms", 500)
-        if audio_config.audio_buffer_ms not in (100, 250, 500, 1000, 2000):
-            audio_config.audio_buffer_ms = 500
+        audio_config.audio_buffer_ms = audio.get("audio_buffer_ms", 100)
+        if not audio.get("local_latency_v2", False) and audio_config.audio_buffer_ms == 500:
+            audio_config.audio_buffer_ms = 100
+        if audio_config.audio_buffer_ms not in (50, 75, 100, 150, 250, 500, 1000, 2000):
+            audio_config.audio_buffer_ms = 100
         audio_config.audio_mmcss_enabled = bool(audio.get("audio_mmcss_enabled", True))
         audio_config.ducking_attenuation_pct = int(audio.get("ducking_attenuation_pct", 30))
 
@@ -3730,14 +3733,14 @@ class AudioSettingsDialog(QDialog):
         performance_layout = QFormLayout(tab_performance)
         self.combo_audio_buffer = QComboBox()
         self.combo_audio_buffer.setAccessibleName("Búfer de reproducción local")
-        for ms in (100, 250, 500, 1000, 2000):
+        for ms in (50, 75, 100, 150, 250, 500, 1000, 2000):
             self.combo_audio_buffer.addItem(f"{ms} milisegundos", ms)
         self.combo_audio_buffer.setCurrentIndex(max(0, self.combo_audio_buffer.findData(audio_config.audio_buffer_ms)))
         self.combo_performance_profile = QComboBox()
         for label, key in (("Bajo consumo", "low"), ("Equilibrado", "balanced"), ("Alto rendimiento", "high")):
             self.combo_performance_profile.addItem(label, key)
         self.combo_performance_profile.setCurrentIndex(self.combo_performance_profile.findData(audio_config.performance_profile))
-        self.combo_performance_profile.currentIndexChanged.connect(lambda _: self.combo_audio_buffer.setCurrentIndex(self.combo_audio_buffer.findData({"low": 1000, "balanced": 500, "high": 250}[self.combo_performance_profile.currentData()])))
+        self.combo_performance_profile.currentIndexChanged.connect(lambda _: self.combo_audio_buffer.setCurrentIndex(self.combo_audio_buffer.findData({"low": 250, "balanced": 100, "high": 50}[self.combo_performance_profile.currentData()])))
         performance_layout.addRow("Perfil de rendimiento:", self.combo_performance_profile)
         performance_layout.addRow("Búfer de reproducción local:", self.combo_audio_buffer)
         self.chk_audio_mmcss = QCheckBox("Activar prioridad multimedia en Windows")
