@@ -57,14 +57,31 @@ class RadioBridgeService(win32serviceutil.ServiceFramework):
         server = await asyncio.start_server(handle, config.get("host", "0.0.0.0"),
             int(config.get("port", 8766)), ssl=context, limit=4096, ssl_handshake_timeout=10)
         distribution = None
-        if config.get("distribution", {}).get("enabled", False):
-            try:
-                from remote_bridge_http_service import DistributionService
-                distribution = DistributionService(config["distribution"], credentials)
-                distribution.start()
-            except Exception:
-                logging.exception("No se pudo iniciar la distribución HTTP independiente")
+        distribution_binding = None
+        async def sync_distribution():
+            nonlocal distribution, distribution_binding
+            current = json.loads((ROOT / "config.json").read_text(encoding="utf-8")).get("distribution", {})
+            desired = (current.get("host", "0.0.0.0"), int(current.get("port", 8000))) if current.get("enabled") else None
+            if desired == distribution_binding:
+                return
+            if distribution is not None:
+                await asyncio.to_thread(distribution.stop)
                 distribution = None
+                distribution_binding = None
+            if desired is not None:
+                from remote_bridge_http_service import DistributionService
+                candidate = DistributionService(current, credentials)
+                try:
+                    candidate.start()
+                except Exception:
+                    await asyncio.to_thread(candidate.stop)
+                    raise
+                distribution = candidate
+                distribution_binding = desired
+        try:
+            await sync_distribution()
+        except Exception:
+            logging.exception("No se pudo iniciar la distribución HTTP independiente")
         logging.info("Servidor puente iniciado")
         async def publish_status():
             while True:
@@ -81,16 +98,20 @@ class RadioBridgeService(win32serviceutil.ServiceFramework):
                     os.replace(temporary, ROOT / "status.json")
                 except OSError:
                     logging.exception("Error al publicar estado del puente")
+                try:
+                    await sync_distribution()
+                except Exception:
+                    logging.exception("Error actualizando distribución HTTP")
                 await asyncio.sleep(2)
         status_task = asyncio.create_task(publish_status())
         try:
             async with server:
                 await self.stop_async.wait()
         finally:
-            if distribution is not None:
-                await asyncio.to_thread(distribution.stop)
             status_task.cancel()
             await asyncio.gather(status_task, return_exceptions=True)
+            if distribution is not None:
+                await asyncio.to_thread(distribution.stop)
             (ROOT / "status.json").unlink(missing_ok=True)
             server.close()
             tasks = list(clients)
