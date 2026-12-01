@@ -1,5 +1,6 @@
 """Independent distribution service composition."""
 from remote_bridge_http_listener import DistributionListener
+from remote_bridge_http_certwatch import CertificateWatcher
 from remote_bridge_http_tls import CertificateRegistry, normalize_host
 from remote_bridge_http_sessions import OriginRegistry
 from remote_bridge_http_tunnel import receive_origin
@@ -29,6 +30,7 @@ class DistributionService:
         self.registry = OriginRegistry()
         self.certificates = CertificateRegistry()
         self.certificates.replace(config.get("certificates", []), config.get("default_host"))
+        self.watcher = CertificateWatcher(self.certificates, config.get('certificates', []), config.get('default_host'))
         self.listener = DistributionListener(config.get("host", "0.0.0.0"),
                                              config.get("port", 8000),
                                              self.certificates, self.handle)
@@ -46,6 +48,8 @@ class DistributionService:
 
     def start(self):
         self.listener.start()
+        self.watcher.start()
 
     def stop(self):
+        self.watcher.stop()
         self.listener.stop()
