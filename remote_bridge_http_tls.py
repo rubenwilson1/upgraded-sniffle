@@ -1,0 +1,76 @@
+"""TLS primitives for the independent HTTP distribution bridge."""
+import ipaddress
+import socket
+import ssl
+import threading
+from pathlib import Path
+
+
+def normalize_host(host):
+    host = host.strip().rstrip(".")
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return host.encode("idna").decode("ascii").lower()
+
+
+class CertificateRegistry:
+    """Atomically replace TLS contexts without closing existing connections."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._contexts = {}
+        self._default = None
+
+    def replace(self, entries, default_host=None):
+        contexts = {}
+        for entry in entries:
+            host = normalize_host(entry["host"])
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(str(Path(entry["certificate"])),
+                                    str(Path(entry["key"])))
+            context.set_servername_callback(self._select)
+            contexts[host] = context
+        default = contexts.get(normalize_host(default_host)) if default_host else None
+        if default is None:
+            for host, context in contexts.items():
+                try:
+                    ipaddress.ip_address(host)
+                except ValueError:
+                    continue
+                default = context
+                break
+        if default is None and contexts:
+            default = next(iter(contexts.values()))
+        with self._lock:
+            self._contexts = contexts
+            self._default = default
+
+    def _select(self, connection, server_name, initial_context):
+        if server_name:
+            with self._lock:
+                context = self._contexts.get(normalize_host(server_name))
+            if context is None:
+                return ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
+            connection.context = context
+
+    def wrap(self, connection):
+        with self._lock:
+            context = self._default
+        if context is None:
+            raise ssl.SSLError("No TLS certificate configured")
+        return context.wrap_socket(connection, server_side=True)
+
+
+def detect_tls(connection, timeout=10):
+    """Peek at the first byte without consuming the HTTP or TLS handshake."""
+    previous = connection.gettimeout()
+    try:
+        connection.settimeout(timeout)
+        first = connection.recv(1, socket.MSG_PEEK)
+        if not first:
+            raise EOFError("Empty connection")
+        return first == b"\x16"
+    finally:
+        connection.settimeout(previous)
