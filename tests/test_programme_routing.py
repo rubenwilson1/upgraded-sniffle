@@ -116,6 +116,7 @@ class ProgrammeTests(unittest.TestCase):
             player_sintonias=SimpleNamespace(deck_num=2),
             player_auxiliar=SimpleNamespace(deck_num=3)), _next_track_deck=Mock())
         obj._prune_priority_queue = Mock()
+        obj._prune_priority_queue = lambda: method("_prune_priority_queue")(obj)
         method("_transition_ready")(obj, 1, 7)
         obj._next_track_deck.assert_not_called()
 
@@ -127,6 +128,7 @@ class ProgrammeTests(unittest.TestCase):
             player_auxiliar=SimpleNamespace(deck_num=3)),
             _hidden_event_active=lambda: False, _next_track_deck=Mock(),
             _advance_secondary_playlist=Mock())
+        obj._prune_priority_queue = lambda: method("_prune_priority_queue")(obj)
         method("_transition_ready")(obj, 1, 7)
         obj._next_track_deck.assert_not_called()
         obj._advance_secondary_playlist.assert_not_called()
@@ -143,6 +145,7 @@ class ProgrammeTests(unittest.TestCase):
             _advance_secondary_playlist=Mock(return_value=True))
         obj.list_tracks.count.return_value = 3
         obj.deck_sintonias_list.count.return_value = 3
+        obj._prune_priority_queue = lambda: method("_prune_priority_queue")(obj)
         method("_transition_ready")(obj, 1, 7)
         obj._advance_secondary_playlist.assert_called_once_with(2)
         obj._next_track_deck.assert_not_called()
