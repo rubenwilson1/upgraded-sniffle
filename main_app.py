@@ -6085,8 +6085,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._programme_deck = 1
                 self._next_track_deck(1, auto_advance=True)
         elif deck_num == 3:
-            if self._advance_secondary_playlist(3):
-                return
+            getattr(self, "_secondary_playing_rows", {}).pop(3, None)
+            getattr(self, "_secondary_replaced_playing", set()).discard(3)
             self._set_deck_status(3, "Detenido")
 
     def _resolve_playable_path(self, raw_entry: str, rot_position=0, rot_random=False):
