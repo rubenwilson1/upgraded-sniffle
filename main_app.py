@@ -1028,6 +1028,7 @@ class BroadcastMasterBus:
         self.pisador_duck = 1.0
         self.toks_fade_deadline = 0.0
         self.toks_intro_source = None
+        self.toks_music_sources = frozenset()
         self._dry = {}
         self._variants = {key: {} for key in ("none", "delay", "reverb")}
         self._outputs = {}
@@ -1413,7 +1414,7 @@ class BroadcastMasterBus:
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
                         if sid == "relay":
                             gain *= self.manual_duck_gain
-                        if sid.startswith(("deck_1_", "deck_5_", "deck_2_")) or sid == self.toks_intro_source:
+                        if sid in self.toks_music_sources or sid == self.toks_intro_source:
                             gain *= toks_gain
                         if gain == 1.0:
                             mix += block
@@ -7254,6 +7255,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if toks_due and now.second < 55 and toks.get("fade_stop", False):
             rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
             if not self._event_lock and not self.relay_live and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
+                bus.toks_music_sources = frozenset(deck.source_id for deck in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias))
                 bus.toks_intro_source = self.audio_engine.player_intro.source_id
                 if not bus.toks_fade_deadline:
                     bus.toks_fade_deadline = time.monotonic() + 55 - now.second - now.microsecond / 1000000
@@ -7284,6 +7286,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._intro_timer.stop()
                     self.audio_engine.stop_principal()
                     self.audio_engine.player_sintonias.stop()
+                    self.audio_engine.player_intro.stop()
                     self._event_m3u_remaining = deque()
                     deck = self.audio_engine.player_principal
                 bus.toks_fade_deadline = 0.0
