@@ -5829,7 +5829,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _preload_playlist_item(self, item, raw):
         if not (is_random_track_entry(raw) or raw.lower().endswith(".rot") or os.path.isdir(raw)):
             return None
-        cached = item.data(Qt.UserRole + 1)
+        cached = item.data(Qt.UserRole + 20)
         if cached and cached[0] == raw and os.path.isfile(cached[1]):
             return cached[1]
         manager = self.audio_engine.rot_manager
@@ -5849,7 +5849,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     alternative = pick_random_audio_from_folder(folder)
                     if alternative:
                         path = alternative
-            item.setData(Qt.UserRole + 1, [raw, path])
+            item.setData(Qt.UserRole + 20, [raw, path])
             return path
         return None
 
@@ -6192,11 +6192,11 @@ class RadioAutomationMainWindow(QMainWindow):
             QTimer.singleShot(500, lambda: self._on_deck_track_finished(1))
             return
 
-        cached = selected.data(Qt.UserRole + 1) if selected else None
+        cached = selected.data(Qt.UserRole + 20) if selected else None
         used_preload = bool(cached and cached[0] == raw_entry and os.path.isfile(cached[1]))
         if used_preload:
             track_text, is_random, err_msg = cached[1], True, ""
-            selected.setData(Qt.UserRole + 1, None)
+            selected.setData(Qt.UserRole + 20, None)
             if raw_entry.lower().endswith(".rot"):
                 self.audio_engine.rot_manager.get_next_track_from_rot(raw_entry)
         else:
@@ -6215,7 +6215,7 @@ class RadioAutomationMainWindow(QMainWindow):
             history[key] = track_text
             self._last_random_by_folder = history
             if selected:
-                selected.setData(Qt.UserRole + 1, None)
+                selected.setData(Qt.UserRole + 20, None)
         if err_msg or not track_text:
             accessibility.speak_player(err_msg or "Elemento de audio inválido", interrupt=True)
             self._handle_auto_track_failure(count, auto_advance)
