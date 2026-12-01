@@ -1400,6 +1400,9 @@ class BroadcastMasterBus:
                         continue
                     if remote_here and sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay") and sid != event_source:
                         continue
+                    # Hardware inputs require explicit permission on routed destinations.
+                    if routes is not None and sid.startswith(("mic_", "line_")) and not routes.get(sid, False):
+                        continue
                     if routes is None or routes.get(sid, True):
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
                         if sid == "relay":
