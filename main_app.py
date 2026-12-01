@@ -1805,8 +1805,10 @@ class MultiDeckAudioEngine:
         self.scheduled_events = []
 
     def folder_rule(self, path):
-        if path.startswith("[ALEATORIA]"):
-            folder_path = path[len("[ALEATORIA]"):].strip()
+        if path.startswith(RANDOM_PREFIX):
+            folder_path = path[len(RANDOM_PREFIX):].split("?", 1)[0].strip()
+        elif path.startswith("[ALEATORIA]"):
+            folder_path = path[len("[ALEATORIA]"):].split("?", 1)[0].strip()
         else:
             folder_path = path if os.path.isdir(path) else os.path.dirname(path)
         folder = os.path.normcase(os.path.realpath(folder_path))
@@ -1852,7 +1854,7 @@ class MultiDeckAudioEngine:
         if os.path.basename(path).startswith(("DTMF_ZERO_", "MF_ZERO_")) and os.path.basename(os.path.dirname(path)) == "tonos_dtmf":
             return {"enabled":False,"in":0,"out":0,"overlap":0}
         rule = self.folder_rule(path)
-        return {**self.fade_settings, **rule} if rule and rule.get("enabled", True) else self.fade_settings
+        return {**self.fade_settings, **rule} if rule is not None else dict(self.fade_settings)
 
     def playback_fade_options(self, path):
         fades = self.fades_for(path)
@@ -5935,10 +5937,15 @@ class RadioAutomationMainWindow(QMainWindow):
                 and not self.relay_live):
             self._continue_event_m3u(crossfade=True)
             return
+        if getattr(self, "_programme_deck", 1) != 1:
+            return
         if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not getattr(self, "_current_track_fades", e.fade_settings)["enabled"] or self.list_tracks.count() < 2:
             return
         row = (self._playing_row + 1) % self.list_tracks.count()
         queue = getattr(self, "_priority_queue", [])
+        # At the cycle boundary let the current deck finish before restarting Principal.
+        if row == 0 and not queue:
+            return
         raw = queue[0] if queue else self.list_tracks.get_item_path(self.list_tracks.item(row))
         if not raw or (raw.startswith("[") and not raw.startswith(RANDOM_PREFIX) and raw != "[LOCUCIÓN HORARIA]") or os.path.basename(raw).startswith("SILENCIO_ZERO_"):
             return
