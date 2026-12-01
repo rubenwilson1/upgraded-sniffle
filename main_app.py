@@ -6178,14 +6178,8 @@ class RadioAutomationMainWindow(QMainWindow):
     def _play_deck(self, deck_num, auto_advance: bool = False, queued_path=None):
         if auto_advance and getattr(self, "_programme_deck", 1) != 1:
             return
-        self._programme_deck = 1
         if auto_advance and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
             return
-        if not auto_advance and (self._hidden_event_active() or self._remote_event_active()):
-            self._cancel_manual_event_playback()
-        self._finish_event_recording("principal")
-        self._hidden_event_playback = None
-        self._silence_timer.stop()
         if getattr(self, 'relay_live', False):
             return
         if not auto_advance:
@@ -6203,17 +6197,25 @@ class RadioAutomationMainWindow(QMainWindow):
         selected = self.list_tracks.currentItem() if queued_path is None else None
         raw_entry = queued_path if queued_path is not None else (self.list_tracks.get_item_path(selected) if selected else "")
 
-        # Cancel secondary continuation even if its completion signal is already queued.
-        getattr(self, "_secondary_playing_rows", {}).pop(2, None)
-        getattr(self, "_secondary_replaced_playing", set()).discard(2)
-        if self.audio_engine.player_sintonias.is_playing:
-            self.audio_engine.player_sintonias.stop()
-            self._set_deck_status(2, "Detenido")
+        def activate_principal():
+            self._programme_deck = 1
+            if not auto_advance and (self._hidden_event_active() or self._remote_event_active()):
+                self._cancel_manual_event_playback()
+            self._finish_event_recording("principal")
+            self._hidden_event_playback = None
+            self._silence_timer.stop()
+            # Cancel secondary continuation even if its completion signal is already queued.
+            getattr(self, "_secondary_playing_rows", {}).pop(2, None)
+            getattr(self, "_secondary_replaced_playing", set()).discard(2)
+            if self.audio_engine.player_sintonias.is_playing:
+                self.audio_engine.player_sintonias.stop()
+                self._set_deck_status(2, "Detenido")
 
         now = datetime.datetime.now()
         play_time_str = now.strftime("%H:%M:%S")
 
         if raw_entry.startswith("[SILENCIO: ") and raw_entry.endswith("]"):
+            activate_principal()
             self._intro_timer.stop()
             self.audio_engine.player_intro.stop()
             self._current_track_fades = self.audio_engine.fades_for(raw_entry)
@@ -6228,6 +6230,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
 
         if raw_entry == "[LOCUCIÓN HORARIA]":
+            activate_principal()
             self._playing_row = curr_row
             self._playing_start_dt = now
             self._playing_duration_sec = 0.0
@@ -6239,6 +6242,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
 
         if raw_entry.startswith("[DTMF: ") and raw_entry.endswith("]"):
+            activate_principal()
             key = raw_entry[7:-1]
             self._consecutive_auto_failures = 0
             self._playing_row = curr_row
@@ -6285,11 +6289,12 @@ class RadioAutomationMainWindow(QMainWindow):
             self._handle_auto_track_failure(count, auto_advance)
             return
 
-        if not (os.path.exists(track_text) or virtual_spec(track_text) is not None):
+        if not (os.path.exists(track_text) or virtual_spec(track_text) is not None or track_text.lower().startswith(('http://', 'https://', 'ftp://'))):
             accessibility.speak_player(f"Archivo no encontrado: {os.path.basename(track_text)}", interrupt=True)
             self._handle_auto_track_failure(count, auto_advance)
             return
 
+        activate_principal()
         self._consecutive_auto_failures = 0
         filename = format_track_display(track_text)
         dur_sec = self._get_cached_duration(track_text, sync=True)
