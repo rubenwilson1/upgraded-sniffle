@@ -3474,6 +3474,7 @@ class AudioSettingsDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setUpdatesEnabled(False)
         self.setWindowTitle("Configuración - Servicios Radio Broadcaster")
         area = self.screen().availableGeometry()
         self.resize(min(760, area.width()-40), min(580, area.height()-80))
@@ -4241,6 +4242,7 @@ class AudioSettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         dialog_layout.addWidget(buttons)
+        self.setUpdatesEnabled(True)
 
     def _refresh_audio_devices(self):
         if QMessageBox.question(self, "Actualizar dispositivos", "La consulta de dispositivos puede causar cortes de audio. Se recomienda realizarla fuera de emisión. ¿Continuar?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
@@ -10194,7 +10196,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         previous_switch_interval = sys.getswitchinterval()
         try:
             sys.setswitchinterval(min(previous_switch_interval, 0.001))
+            started = time.perf_counter()
             dialog = AudioSettingsDialog(self)
+            logging.getLogger(__name__).info("Construcción de opciones: %.3fs", time.perf_counter() - started)
             accepted = dialog.exec() == QDialog.Accepted
         finally:
             sys.setswitchinterval(previous_switch_interval)
