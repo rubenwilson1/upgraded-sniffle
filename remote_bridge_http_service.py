@@ -8,7 +8,7 @@ import time
 from remote_bridge_http_acme import AcmeWorker, resolve_acme_executable
 from remote_bridge_http_listener import DistributionListener
 from remote_bridge_http_certwatch import CertificateWatcher
-from remote_bridge_http_tls import CertificateRegistry, normalize_host
+from remote_bridge_http_tls import CertificateRegistry, normalize_host, internal_tunnel_context
 from remote_bridge_http_sessions import OriginRegistry
 from remote_bridge_http_tunnel import receive_origin
 from remote_bridge_http_audience import serve_audience
@@ -75,7 +75,8 @@ class DistributionService:
         self.acme = AcmeWorker(acme.get("executable", ""), automatic, root, acme_config)
         self.listener = DistributionListener(config.get("host", "0.0.0.0"),
                                              config.get("port", 8000),
-                                             self.certificates, self.handle)
+                                             self.certificates, self.handle,
+                                             internal_tunnel_context(credentials.path.parent))
 
     def watch_domains(self):
         previous = None
@@ -102,7 +103,10 @@ class DistributionService:
                 logging.getLogger(__name__).exception("Unable to publish distribution statistics")
             self.domain_stop.wait(2)
 
-    def handle(self, connection, address, secure):
+    def handle(self, connection, address, secure, internal=False):
+        if internal:
+            receive_origin(connection, secure, self.credentials, self.registry)
+            return
         first = connection.recv(1)
         if not first:
             return
