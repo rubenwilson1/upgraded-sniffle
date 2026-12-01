@@ -30,6 +30,7 @@ class OriginSession:
         self.closed = threading.Event()
         self.audience = {}
         self.pending = {}
+        self.titles = {}
 
     def authorize(self, mount, headers, secure, timeout=10):
         listener = Audience(mount)
@@ -48,6 +49,7 @@ class OriginSession:
                     if self.closed.is_set():
                         raise ConnectionError("Origin disconnected")
                     self.audience[listener.id] = listener
+                    self.titles.setdefault(mount, result.get('title', ''))
                 return result, listener
             return result, None
         finally:
@@ -65,6 +67,15 @@ class OriginSession:
                     reply.put_nowait(message)
                 except queue.Full:
                     pass
+
+    def metadata(self, mount, title):
+        if isinstance(mount, str) and isinstance(title, str):
+            with self.lock:
+                self.titles[mount] = title[:4096]
+
+    def title(self, mount):
+        with self.lock:
+            return self.titles.get(mount, "")
 
     def broadcast(self, mount, chunk):
         with self.lock:
