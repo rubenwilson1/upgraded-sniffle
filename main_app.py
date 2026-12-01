@@ -3791,35 +3791,9 @@ class AudioSettingsDialog(QDialog):
         l_att.addRow(QLabel("Nivel de música con atenuador activo:"), self.spin_duck_val)
         self.tabs.addTab(tab_att, "Ducking")
 
-        # 6. Encoders y Servidores Integrados
-        tab_encs = QWidget()
-        l_encs = QVBoxLayout(tab_encs)
-
-        self.list_encoders = QListWidget()
-        self._refresh_encoders_list()
-        l_encs.addWidget(self.list_encoders)
-
-        hb_enc_actions = QHBoxLayout()
-        btn_add_enc = QPushButton("Añadir Encoder...")
-        btn_edit_enc = QPushButton("Editar...")
-        btn_del_enc = QPushButton("Eliminar")
-        self.btn_toggle_enc = QPushButton("Conectar / Desconectar")
-        btn_view_srv = QPushButton("Servidores / Oyentes...")
-
-        btn_add_enc.clicked.connect(self._add_encoder)
-        btn_edit_enc.clicked.connect(self._edit_encoder)
-        btn_del_enc.clicked.connect(self._delete_encoder)
-        self.btn_toggle_enc.clicked.connect(self._toggle_selected_encoder)
-        btn_view_srv.clicked.connect(lambda: IntegratedServerDialog(encoder_manager, self).exec())
-
-        hb_enc_actions.addWidget(btn_add_enc)
-        hb_enc_actions.addWidget(btn_edit_enc)
-        hb_enc_actions.addWidget(btn_del_enc)
-        hb_enc_actions.addWidget(self.btn_toggle_enc)
-        hb_enc_actions.addWidget(btn_view_srv)
-        l_encs.addLayout(hb_enc_actions)
-
-        self.tabs.addTab(tab_encs, "Encoders")
+        self._encoder_placeholder = QWidget()
+        self.tabs.addTab(self._encoder_placeholder, "Encoders")
+        self.tabs.currentChanged.connect(self._ensure_encoder_tab)
 
         # 7. Grabador Local
         tab_rec = QWidget()
@@ -4285,6 +4259,49 @@ class AudioSettingsDialog(QDialog):
         for apply, initial, slider in self._live_volume_restore:
             if slider.value() != initial:
                 apply(initial)
+
+    def _ensure_encoder_tab(self, index):
+        placeholder = self._encoder_placeholder
+        if placeholder is None or self.tabs.widget(index) is not placeholder:
+            return
+        self._encoder_placeholder = None
+        page = self._build_encoder_tab()
+        self.tabs.insertTab(index, page, "Encoders")
+        self.tabs.removeTab(self.tabs.indexOf(placeholder))
+        placeholder.deleteLater()
+        self.tabs.setCurrentWidget(page)
+
+    def _build_encoder_tab(self):
+        # 6. Encoders y Servidores Integrados
+        tab_encs = QWidget()
+        l_encs = QVBoxLayout(tab_encs)
+
+        self.list_encoders = QListWidget()
+        self._refresh_encoders_list()
+        l_encs.addWidget(self.list_encoders)
+
+        hb_enc_actions = QHBoxLayout()
+        btn_add_enc = QPushButton("Añadir Encoder...")
+        btn_edit_enc = QPushButton("Editar...")
+        btn_del_enc = QPushButton("Eliminar")
+        self.btn_toggle_enc = QPushButton("Conectar / Desconectar")
+        btn_view_srv = QPushButton("Servidores / Oyentes...")
+
+        btn_add_enc.clicked.connect(self._add_encoder)
+        btn_edit_enc.clicked.connect(self._edit_encoder)
+        btn_del_enc.clicked.connect(self._delete_encoder)
+        self.btn_toggle_enc.clicked.connect(self._toggle_selected_encoder)
+        btn_view_srv.clicked.connect(lambda: IntegratedServerDialog(encoder_manager, self).exec())
+
+        hb_enc_actions.addWidget(btn_add_enc)
+        hb_enc_actions.addWidget(btn_edit_enc)
+        hb_enc_actions.addWidget(btn_del_enc)
+        hb_enc_actions.addWidget(self.btn_toggle_enc)
+        hb_enc_actions.addWidget(btn_view_srv)
+        l_encs.addLayout(hb_enc_actions)
+
+        return tab_encs
+
 
     def _ensure_vst_tab(self, index):
         if self.tabs.widget(index) is not self._vst_placeholder or self._vst_placeholder is None:
