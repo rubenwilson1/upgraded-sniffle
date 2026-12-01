@@ -111,13 +111,13 @@ class DistributionClient:
             with self.lock:
                 current = self.feed
             if current is feed:
-                self.publish(mount, chunk)
+                self.publish(mount, chunk, expected_feed=feed)
 
-    def publish(self, mount, chunk):
+    def publish(self, mount, chunk, expected_feed=None):
         with self.lock:
             feed = self.feed
             connection = self.connection
-        if feed:
+        if feed and (expected_feed is None or feed is expected_feed):
             try:
                 feed.publish(mount, chunk)
             except (OSError, EOFError):
@@ -138,3 +138,10 @@ class DistributionClient:
                 pass
         if self.thread:
             self.thread.join(timeout=12)
+        if self.sender:
+            self.sender.join(timeout=2)
+        while True:
+            try:
+                self.audio_queue.get_nowait()
+            except queue.Empty:
+                break
