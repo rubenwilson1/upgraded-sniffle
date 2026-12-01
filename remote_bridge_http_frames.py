@@ -2,6 +2,7 @@
 import json
 import struct
 import threading
+import socket
 
 HEADER = struct.Struct("!BI")
 CONTROL = 1
@@ -29,8 +30,23 @@ class TunnelFrames:
         limit = MAX_CONTROL if kind == CONTROL else MAX_AUDIO
         if not payload or len(payload) > limit:
             raise ValueError("Invalid tunnel frame size")
-        with self._write_lock:
+        if not self._write_lock.acquire(timeout=10):
+            self.connection.shutdown(socket.SHUT_RDWR)
+            raise TimeoutError("Distribution write lock stalled")
+        timer = threading.Timer(10, self._abort_write)
+        timer.daemon = True
+        timer.start()
+        try:
             self.connection.sendall(HEADER.pack(kind, len(payload)) + payload)
+        finally:
+            timer.cancel()
+            self._write_lock.release()
+
+    def _abort_write(self):
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def send_control(self, message):
         if not isinstance(message, dict):
