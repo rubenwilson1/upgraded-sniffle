@@ -3793,7 +3793,6 @@ class AudioSettingsDialog(QDialog):
 
         self._encoder_placeholder = QWidget()
         self.tabs.addTab(self._encoder_placeholder, "Encoders")
-        self.tabs.currentChanged.connect(self._ensure_encoder_tab)
 
         # 7. Grabador Local
         tab_rec = QWidget()
@@ -4186,7 +4185,6 @@ class AudioSettingsDialog(QDialog):
         self.tabs.setCurrentIndex(0)
         self._vst_placeholder = QWidget()
         self.tabs.addTab(self._vst_placeholder, "Plugins VST")
-        self.tabs.currentChanged.connect(self._ensure_vst_tab)
         self._live_volume_restore = []
         def bind_volume(slider, apply):
             initial = slider.value()
@@ -4218,6 +4216,8 @@ class AudioSettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         dialog_layout.addWidget(buttons)
+        self.tabs.currentChanged.connect(self._ensure_encoder_tab)
+        self.tabs.currentChanged.connect(self._ensure_vst_tab)
         self.setUpdatesEnabled(True)
 
     def _refresh_audio_devices(self):
