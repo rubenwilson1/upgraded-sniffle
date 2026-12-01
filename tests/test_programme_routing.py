@@ -98,5 +98,35 @@ class ProgrammeTests(unittest.TestCase):
         method("_transition_ready")(obj, 1, 7)
         obj._next_track_deck.assert_not_called()
 
+    def test_inactive_principal_transition(self):
+        deck = SimpleNamespace(deck_num=1, _play_token=7, is_playing=True)
+        obj = SimpleNamespace(_programme_deck=2, audio_engine=SimpleNamespace(
+            principal_decks=[deck], player_principal=deck,
+            player_sintonias=SimpleNamespace(deck_num=2),
+            player_auxiliar=SimpleNamespace(deck_num=3)),
+            _hidden_event_active=lambda: False, _next_track_deck=Mock(),
+            _advance_secondary_playlist=Mock())
+        method("_transition_ready")(obj, 1, 7)
+        obj._next_track_deck.assert_not_called()
+        obj._advance_secondary_playlist.assert_not_called()
+
+    def test_hourly_overlap_keeps_sintonias(self):
+        deck = SimpleNamespace(deck_num=1, _play_token=7, is_playing=True)
+        obj = SimpleNamespace(_programme_deck=2, _time_fade_token=(deck, 7),
+            _event_lock=False, relay_live=False, _pending_scheduled_events=[],
+            _priority_queue=[], list_tracks=Mock(), deck_sintonias_list=Mock(),
+            audio_engine=SimpleNamespace(principal_decks=[deck], player_principal=deck,
+                player_sintonias=SimpleNamespace(deck_num=2),
+                player_auxiliar=SimpleNamespace(deck_num=3), time_fades={"overlap": 1}),
+            _hidden_event_active=lambda: False, _next_track_deck=Mock(),
+            _advance_secondary_playlist=Mock(return_value=True))
+        obj.list_tracks.count.return_value = 3
+        obj.deck_sintonias_list.count.return_value = 3
+        method("_transition_ready")(obj, 1, 7)
+        obj._advance_secondary_playlist.assert_called_once_with(2)
+        obj._next_track_deck.assert_not_called()
+        self.assertFalse(obj._hourly_sintonias_overlap)
+        self.assertIsNone(obj._time_fade_token)
+
 if __name__ == "__main__":
     unittest.main()
