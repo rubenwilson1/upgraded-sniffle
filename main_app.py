@@ -7250,6 +7250,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 ev.setdefault("_queued_at", now)
                 if not self._event_wait_expired(ev, now):
                     kept.append(ev)
+                else:
+                    accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')}: tiempo de espera agotado. Evento descartado.", interrupt=False)
             queue.clear()
             queue.extend(kept)
 
