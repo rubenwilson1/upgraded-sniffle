@@ -143,7 +143,7 @@ class BridgeAdmin(QDialog):
             for name, data in sorted(store.read().items()):
                 if not data.get("password_digest"):
                     continue
-                entries.addItem(f"{name} — {'Activada' if data.get('enabled') else 'Desactivada'}")
+                entries.addItem(f"{name} — {'Activada' if data.get('enabled') else 'Desactivada'} — Publicación {'permitida' if data.get('distribution') else 'denegada'}")
                 entries.item(entries.count()-1).setData(256, name)
         def create():
             name, ok = QInputDialog.getText(dialog, "Nueva credencial", "Nombre de la emisora")
@@ -167,7 +167,23 @@ class BridgeAdmin(QDialog):
                 refresh()
             except Exception as exc:
                 QMessageBox.warning(dialog, "Credenciales", str(exc))
+        def publication(enabled):
+            item = entries.currentItem()
+            if item is None:
+                return
+            name = item.data(256)
+            try:
+                store.set_distribution(name, enabled)
+                refresh()
+                for index in range(entries.count()):
+                    if entries.item(index).data(256) == name:
+                        entries.setCurrentRow(index)
+                        break
+            except Exception as exc:
+                QMessageBox.warning(dialog, "Permisos de publicación", str(exc))
         for label, callback in (("Crear credencial", create),
+                                ("Permitir publicación de emisiones", lambda: publication(True)),
+                                ("Retirar permiso de publicación", lambda: publication(False)),
                                 ("Activar credencial", lambda: toggle(True)),
                                 ("Desactivar credencial", lambda: toggle(False)),
                                 ("Cerrar", dialog.accept)):
