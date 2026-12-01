@@ -1,5 +1,8 @@
 """Scheduled ACME operations using an explicitly configured lego client."""
 import logging
+import sys
+
+
 import threading
 import subprocess
 import ipaddress
@@ -8,6 +11,13 @@ from pathlib import Path
 from remote_bridge_http_tls import normalize_host
 
 log = logging.getLogger(__name__)
+
+
+def resolve_acme_executable(configured=""):
+    if configured and Path(configured).is_file():
+        return str(Path(configured).resolve())
+    bundled = Path(sys.executable).parent.parent / "acme" / "lego.exe"
+    return str(bundled) if bundled.is_file() else ""
 
 
 class AcmeWorker:
