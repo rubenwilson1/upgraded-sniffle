@@ -6194,6 +6194,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 getattr(self, "_secondary_replaced_playing", set()).discard(2)
                 self._set_deck_status(2, "Detenido")
                 return
+            if not self._event_lock and self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
+                self._execute_scheduled_event(self._pending_scheduled_events.popleft())
+                return
             if self._advance_secondary_playlist(2):
                 return
             self._set_deck_status(2, "Detenido")
@@ -7394,7 +7397,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
                 return
             if matching_events:
-                if self.relay_live and self.relay.detector is not None:
+                if (self.audio_engine.player_principal.is_playing or self.audio_engine.player_sintonias.is_playing or self._silence_timer.isActive()):
+                    self._pending_scheduled_events.extend(matching_events)
+                elif self.relay_live and self.relay.detector is not None:
                     self._pending_scheduled_events.extend(matching_events)
                 elif time_ann_started:
                     self._pending_scheduled_events.extend(matching_events)
