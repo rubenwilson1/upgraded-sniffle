@@ -1,0 +1,107 @@
+"""Persistent outbound TLS connection for integrated server distribution."""
+import logging
+import socket
+import ssl
+import threading
+from remote_bridge_http_frames import TunnelFrames, CONTROL
+from remote_bridge_http_origin import OriginMountFeed
+
+log = logging.getLogger(__name__)
+
+
+class DistributionClient:
+    def __init__(self, host, port, username, password, mounts, cafile=None):
+        self.host = host
+        self.port = int(port)
+        self.username = username
+        self.password = password
+        self.mounts = mounts
+        self.context = ssl.create_default_context(cafile=cafile)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.stop_event = threading.Event()
+        self.lock = threading.RLock()
+        self.connection = None
+        self.feed = None
+        self.thread = None
+
+    def start(self):
+        if self.thread and self.thread.is_alive():
+            return
+        self.stop_event.clear()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        delay = 1
+        while not self.stop_event.is_set():
+            raw = connection = feed = None
+            try:
+                raw = socket.create_connection((self.host, self.port), timeout=10)
+                raw.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                connection = self.context.wrap_socket(raw, server_hostname=self.host)
+                with self.lock:
+                    self.connection = connection
+                if self.stop_event.is_set():
+                    break
+                frames = TunnelFrames(connection)
+                connection.sendall(b"SRB-DISTRIBUTION/1\r\n")
+                frames.send_control({"op": "login", "username": self.username,
+                                     "password": self.password})
+                kind, reply = frames.receive()
+                if kind != CONTROL or reply.get("op") != "login_result" or reply.get("status") != 200:
+                    raise PermissionError("Distribution login rejected")
+                connection.settimeout(None)
+                feed = OriginMountFeed(frames, self.mounts)
+                with self.lock:
+                    self.feed = feed
+                delay = 1
+                while not self.stop_event.is_set():
+                    kind, message = frames.receive()
+                    if kind != CONTROL:
+                        raise ValueError("Unexpected origin frame")
+                    if message.get("op") == "ping":
+                        frames.send_control({"op": "pong"})
+                    else:
+                        feed.control(message)
+            except Exception:
+                if not self.stop_event.is_set():
+                    log.warning("Distribution tunnel disconnected", exc_info=True)
+            finally:
+                with self.lock:
+                    self.feed = None
+                    self.connection = None
+                if connection:
+                    connection.close()
+                if raw:
+                    raw.close()
+                if feed:
+                    feed.close()
+            if self.stop_event.wait(delay):
+                break
+            delay = min(delay * 2, 30)
+
+    def publish(self, mount, chunk):
+        with self.lock:
+            feed = self.feed
+            connection = self.connection
+        if feed:
+            try:
+                feed.publish(mount, chunk)
+            except (OSError, EOFError):
+                if connection:
+                    try:
+                        connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+    def stop(self):
+        self.stop_event.set()
+        with self.lock:
+            connection = self.connection
+        if connection:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        if self.thread:
+            self.thread.join(timeout=12)
