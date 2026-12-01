@@ -268,7 +268,8 @@ class BridgeAdmin(QDialog):
             layout = QVBoxLayout(dialog)
             form = QFormLayout()
             layout.addLayout(form)
-            executable = QLineEdit(acme.get("executable", ""))
+            from remote_bridge_http_acme import resolve_acme_executable
+            executable = QLineEdit(resolve_acme_executable(acme.get("executable", "")))
             executable.setAccessibleName("Ruta del cliente ACME lego")
             form.addRow("Cliente ACME lego", executable)
             browse = QPushButton("Examinar cliente ACME")
