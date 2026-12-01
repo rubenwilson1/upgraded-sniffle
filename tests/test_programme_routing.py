@@ -8,7 +8,7 @@ from unittest.mock import Mock
 tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8-sig"))
 def method(name):
     node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
-    ns = {}
+    ns = {'logging': Mock(), 'Qt': SimpleNamespace(UserRole=32)}
     exec(compile(ast.Module(body=[node], type_ignores=[]), "<programme>", "exec"), ns)
     return ns[name]
 
@@ -17,13 +17,19 @@ class ProgrammeTests(unittest.TestCase):
         tracks = Mock()
         tracks.count.return_value = 3
         tracks.currentRow.return_value = row
-        return SimpleNamespace(
-            _programme_deck=1, _playing_row=row, list_tracks=tracks,
+        tracks.get_item_path.side_effect = lambda item: 'music.mp3'
+        jingles = Mock()
+        jingles.count.return_value = 1
+        jingles.item.return_value.data.return_value = 'jingle.mp3'
+        obj = SimpleNamespace(
+            deck_sintonias_list=jingles, _programme_deck=1, _playing_row=row, list_tracks=tracks,
             _priority_queue=list(queue), relay_live=False, _event_lock=False,
             _dtmf_active=False, _pending_scheduled_events=[],
             _hidden_event_active=lambda: False, _automatic_time_is_playing=lambda: False,
             audio_engine=SimpleNamespace(master_bus=SimpleNamespace(remote_audio=SimpleNamespace(receivers=[]))),
             _play_deck=Mock(), _play_sintonias=Mock(return_value=True))
+        obj._prune_priority_queue = lambda: method('_prune_priority_queue')(obj)
+        return obj
     def test_principal_wrap(self):
         obj = self.principal(2)
         method("_next_track_deck")(obj, 1, auto_advance=True)
@@ -52,6 +58,19 @@ class ProgrammeTests(unittest.TestCase):
         obj.list_tracks.setCurrentRow.assert_called_once_with(0)
         obj._play_sintonias.assert_not_called()
 
+    def test_orphaned_jingle_does_not_switch_principal(self):
+        obj = self.principal(2, [(2, "removed.mp3")])
+        method("_next_track_deck")(obj, 1, auto_advance=True)
+        self.assertEqual(obj._priority_queue, [])
+        obj._play_sintonias.assert_not_called()
+        obj.list_tracks.setCurrentRow.assert_called_once_with(0)
+
+    def test_queue_preserves_valid_order_and_origin(self):
+        obj = self.principal(2, [(2, "removed.mp3"), (1, "music.mp3"),
+                                 (2, "jingle.mp3"), (1, "jingle.mp3")])
+        obj._prune_priority_queue()
+        self.assertEqual(obj._priority_queue, [(1, "music.mp3"), (2, "jingle.mp3")])
+
     def test_sintonias_unauthorized(self):
         obj = SimpleNamespace(_programme_deck=1)
         fn = method("_play_sintonias")
@@ -70,6 +89,7 @@ class ProgrammeTests(unittest.TestCase):
         obj = SimpleNamespace(_programme_deck=2, _secondary_playing_rows={2: 2},
                               _priority_queue=[], deck_sintonias_list=widget,
                               deck_auxiliar_list=Mock(), _play_sintonias=Mock(return_value=True))
+        obj._prune_priority_queue = lambda: method("_prune_priority_queue")(obj)
         fn = method("_advance_secondary_playlist")
         fn.__globals__.update(os=SimpleNamespace(path=SimpleNamespace(isfile=lambda p: True)),
                               Qt=SimpleNamespace(UserRole=32))
@@ -95,6 +115,7 @@ class ProgrammeTests(unittest.TestCase):
         obj = SimpleNamespace(audio_engine=SimpleNamespace(principal_decks=[deck],
             player_sintonias=SimpleNamespace(deck_num=2),
             player_auxiliar=SimpleNamespace(deck_num=3)), _next_track_deck=Mock())
+        obj._prune_priority_queue = Mock()
         method("_transition_ready")(obj, 1, 7)
         obj._next_track_deck.assert_not_called()
 
