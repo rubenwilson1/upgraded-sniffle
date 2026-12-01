@@ -1,6 +1,7 @@
 """Bridge-side reverse tunnel receiver."""
 import socket
 import threading
+import time
 from remote_bridge_http_frames import TunnelFrames, CONTROL, AUDIO, read_exact
 from remote_bridge_http_protocol import USER
 from remote_bridge_http_sessions import OriginSession
@@ -40,6 +41,7 @@ def receive_origin(connection, secure, credentials, registry):
         frames.send_control({"op": "login_result", "status": 409})
         return
     stop_check = threading.Event()
+    last_pong = [time.monotonic()]
     def check_permission():
         while not stop_check.wait(2):
             try:
@@ -47,6 +49,14 @@ def receive_origin(connection, secure, credentials, registry):
                 allowed = signature(current) == authenticated and bool(current.get("enabled") and current.get("distribution"))
             except Exception:
                 allowed = False
+            if allowed:
+                try:
+                    if time.monotonic() - last_pong[0] > 30:
+                        allowed = False
+                    else:
+                        frames.send_control({"op": "ping"})
+                except OSError:
+                    allowed = False
             if not allowed:
                 session.close()
                 try:
@@ -69,7 +79,9 @@ def receive_origin(connection, secure, credentials, registry):
                 session.authorization_result(payload)
             elif payload.get("op") == "metadata":
                 session.metadata(payload.get("mount"), payload.get("title"))
-            elif payload.get("op") != "pong":
+            elif payload.get("op") == "pong":
+                last_pong[0] = time.monotonic()
+            else:
                 raise ValueError("Unknown origin control message")
     finally:
         stop_check.set()
