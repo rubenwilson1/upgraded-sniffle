@@ -8513,11 +8513,10 @@ class RadioAutomationMainWindow(QMainWindow):
             bus.remote_monitor_slots.discard(index)
             accessibility.speak_player(f"Monitor remoto {index+1} desactivado", interrupt=True)
         elif receiver.monitor_destinations:
+            # Keep the monitor request armed while the asynchronous receiver connects.
+            bus.remote_monitor_slots.add(index)
             if not receiver.enabled:
                 self._toggle_remote_reception(index, desired=False)
-            if not receiver.enabled:
-                return
-            bus.remote_monitor_slots.add(index)
             accessibility.speak_player(f"Monitor remoto {index+1} activado", interrupt=True)
         else:
             accessibility.speak_player("Seleccione salidas de monitorización en recepciones remotas", interrupt=True)
