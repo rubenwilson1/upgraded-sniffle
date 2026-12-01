@@ -5899,7 +5899,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if not path or not (os.path.isfile(path) or virtual_spec(path) is not None or path.lower().startswith(("http://", "https://", "ftp://", "ftps://"))):
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
-        deck.play_track(path, device, audio_config.output_volumes["preview"], engine=None, use_dsp=False, send_to_broadcast=False)
+        deck.play_track(path, device, audio_config.output_volumes["preview"], engine=None, use_dsp=False, send_to_broadcast=False,
+                        on_error=lambda _error: accessibility.speak_player("No se pudo reproducir el archivo en preescucha", interrupt=True))
         accessibility.speak_player("Preescucha: " + os.path.basename(path), interrupt=True)
 
     def _run_first_pending(self, require_focus=True):
@@ -9885,8 +9886,14 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if not ok:
             return
         url = url.strip()
-        parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme.lower() not in ("http", "https", "ftp", "ftps") or not parsed.hostname:
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            valid = parsed.scheme.lower() in ("http", "https", "ftp", "ftps") and bool(parsed.hostname)
+            if valid:
+                _ = parsed.port
+        except ValueError:
+            valid = False
+        if not valid:
             QMessageBox.warning(self, "URL de audio", "Introduzca una URL válida de un archivo de audio.")
             return
         if target is self.deck_principal_list:
