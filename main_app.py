@@ -6531,14 +6531,12 @@ class RadioAutomationMainWindow(QMainWindow):
         if number == 2 and getattr(self, "_programme_deck", 1) != 2:
             return False
         row = getattr(self, "_secondary_playing_rows", {}).get(number, -1)
-        if number == 2 and getattr(self, "_priority_queue", []):
-            origin, path = self._priority_queue.pop(0)
-            if origin == 1:
-                self._programme_deck = 1
-                self._priority_queue.insert(0, [origin, path])
-                self._next_track_deck(1, auto_advance=True)
-            else:
-                self._play_sintonias(queued_path=path)
+        if number == 2:
+            self._secondary_playing_rows.pop(2, None)
+            getattr(self, "_secondary_replaced_playing", set()).discard(2)
+            self._set_deck_status(2, "Detenido")
+            self._programme_deck = 1
+            self._next_track_deck(1, auto_advance=True)
             return True
         if number != 2 and row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
             return False
@@ -6612,7 +6610,6 @@ class RadioAutomationMainWindow(QMainWindow):
         self.audio_engine.player_intro.stop()
         if self.audio_engine.player_principal.is_playing:
             self.audio_engine.stop_principal()
-            self._playing_row = -1
             self._playing_start_dt = None
             self._playing_duration_sec = 0.0
             self._set_deck_status(1, "Detenido")
