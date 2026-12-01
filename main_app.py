@@ -1428,7 +1428,11 @@ class BroadcastMasterBus:
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
                 blocks = (wet if key == "both" else {**wet, **variants[key]}) if audio_config.output_processed[name] else dry
                 try:
-                    output = mix_sources(blocks, audio_config.output_routes[name], name.startswith("monitor"), name)
+                    # Enforce input exclusions before any output processing, including DSP variants.
+                    routes = audio_config.output_routes[name]
+                    blocks = {sid: block for sid, block in blocks.items()
+                              if not sid.startswith(("mic_", "line_")) or routes.get(sid, False)}
+                    output = mix_sources(blocks, routes, name.startswith("monitor"), name)
                     event_deck = getattr(self, "scheduled_event_deck", None)
                     event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
                     if name in remote_outputs and not event_active:
@@ -2198,7 +2202,10 @@ class ConfigManager:
         audio_config.preview_enabled = bool(audio.get("preview_enabled", False))
         for name in ("principal", "monitor", "master2", "monitor2"):
             setattr(audio_config, name + "_enabled", bool(audio.get(name + "_enabled", False)))
-            audio_config.output_routes[name].update(audio.get("output_routes", {}).get(name, {}))
+            saved_routes = audio.get("output_routes", {}).get(name, {})
+            for sid in audio_config.output_routes[name]:
+                value = saved_routes.get(sid, audio_config.output_routes[name][sid])
+                audio_config.output_routes[name][sid] = value.strip().lower() in ("true", "1", "yes") if isinstance(value, str) else bool(value)
             audio_config.output_processed[name] = True
             audio_config.output_effects[name].update(audio.get("output_effects", {}).get(name, {}))
         audio_config.principal_volume = 100
