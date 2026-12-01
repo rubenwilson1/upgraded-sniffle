@@ -1118,8 +1118,8 @@ class BroadcastMasterBus:
 
     def _pop_remote_frames(self, sid, buf):
         available = sum(len(chunk) for chunk in buf)
-        # Add 100 ms of receiver jitter margin, independent of codec and sample rate.
-        target = self.block_size * 4 + self.sample_rate // 10
+        # Add 150 ms of receiver jitter margin, independent of local output latency.
+        target = self.block_size * 4 + self.sample_rate * 150 // 1000
         if sid not in self._remote_primed:
             if available < target:
                 return None
