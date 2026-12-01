@@ -5980,18 +5980,19 @@ class RadioAutomationMainWindow(QMainWindow):
                 and not self.relay_live):
             self._continue_event_m3u(crossfade=True)
             return
-        if getattr(self, "_programme_deck", 1) != 1:
-            return
         hourly = getattr(self, "_time_fade_token", None) == (e.player_principal, e.player_principal._play_token)
         if hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing and not self._event_lock and not self.relay_live and not self._pending_scheduled_events and self.list_tracks.count() and e.time_fades.get("overlap", 0) > 0:
             self._hidden_event_playback = None
             self._automatic_time_playback = None
+            self._time_fade_token = None
             self._programme_deck = 1
             self._crossfading = True
             try:
                 self._next_track_deck(1, auto_advance=True)
             finally:
                 self._crossfading = False
+            return
+        if getattr(self, "_programme_deck", 1) != 1:
             return
         if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not getattr(self, "_current_track_fades", e.fade_settings)["enabled"] or self.list_tracks.count() < 2:
             return
