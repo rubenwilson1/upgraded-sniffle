@@ -50,7 +50,7 @@ class RemoteReceptionDialog(QDialog):
                            ("bridge_room", "Identificador de conexión")):
             field = QLineEdit()
             field.setAccessibleName(label)
-            if key in ("bridge_token", "bridge_password"):
+            if key == "bridge_password":
                 field.setEchoMode(QLineEdit.EchoMode.Password)
             self.bridge_fields[key] = field
             form.addRow(label, field)
