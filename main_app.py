@@ -2308,7 +2308,6 @@ class ConfigManager:
         ta = data.get("time_announcement", {})
         audio_engine.toks_settings.update(ta.get("toks", {}))
         audio_engine.time_fades.update(ta.get("fades", {}))
-        audio_engine.time_fades.update({"enabled": True, "in": 0.0, "out": 0.0})
         audio_engine.time_announcement_folder = ta.get("folder", "")
         audio_engine.time_announcement_format = 12 if ta.get("format") == 12 else 24
         audio_engine.manual_time_folder = ta.get("manual_folder", audio_engine.time_announcement_folder)
@@ -3951,7 +3950,25 @@ class AudioSettingsDialog(QDialog):
         self.time_advance.setValue(parent.audio_engine.time_fades.get("overlap", 0))
         self.time_advance.setAccessibleName("Adelanto de la siguiente pista en segundos")
         l_time_ann.addRow("Adelanto de la siguiente pista (segundos)", self.time_advance)
+        self.time_fade_fields = {}
+        self.toks_fade_fields = {}
+        for key, label in (("in", "Fundido de entrada de locuciones"), ("out", "Fundido de salida de locuciones")):
+            spin = QDoubleSpinBox()
+            spin.setRange(0, 30)
+            spin.setDecimals(2)
+            spin.setValue(parent.audio_engine.time_fades.get(key, 0))
+            spin.setAccessibleName(label)
+            l_time_ann.addRow(label + " (segundos)", spin)
+            self.time_fade_fields[key] = spin
         toks = parent.audio_engine.toks_settings
+        for key, label in (("in", "Fundido de entrada de toks"), ("out", "Fundido de salida de toks")):
+            spin = QDoubleSpinBox()
+            spin.setRange(0, 30)
+            spin.setDecimals(2)
+            spin.setValue(toks.get("fades", {}).get(key, 0))
+            spin.setAccessibleName(label)
+            l_time_ann.addRow(label + " (segundos)", spin)
+            self.toks_fade_fields[key] = spin
         self.toks_half = QCheckBox("Emitir toks a los 29:55")
         self.toks_half.setChecked(toks["half"])
         self.toks_hour = QCheckBox("Emitir toks a los 59:55")
@@ -4970,8 +4987,8 @@ class AudioSettingsDialog(QDialog):
         audio_engine.automatic_time_minutes = list(self.auto_minutes)
         audio_engine.automatic_time_exclusions = self.auto_exclusions
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
-        audio_engine.time_fades = {"curve": "linear", "enabled": True, "in": 0.0, "out": 0.0, "overlap": self.time_advance.value()}
-        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value(), "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked()}
+        audio_engine.time_fades = {"curve": "linear", "enabled": True, "in": self.time_fade_fields["in"].value(), "out": self.time_fade_fields["out"].value(), "overlap": self.time_advance.value()}
+        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value(), "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked(), "fades": {k: v.value() for k, v in self.toks_fade_fields.items()}}
 
         ConfigManager.save(audio_engine, playlist_items=playlist_items)
         accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
@@ -6838,7 +6855,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 accessibility.speak_player("El archivo de rotación está vacío o no contiene rutas válidas", interrupt=True)
 
     def _time_fade_args(self):
-        return {"fade_curve": "linear", "fade_in": 0.0, "fade_out": 0.0, "overlap": self.audio_engine.time_fades.get("overlap", 0.0), "trim_silence": False, "silence_db": self.audio_engine.fade_settings.get("silence_db", -50.0)}
+        return {"fade_curve": "linear", "fade_in": self.audio_engine.time_fades.get("in", 0.0), "fade_out": self.audio_engine.time_fades.get("out", 0.0), "overlap": self.audio_engine.time_fades.get("overlap", 0.0), "trim_silence": False, "silence_db": self.audio_engine.fade_settings.get("silence_db", -50.0)}
 
     def _time_announcement_filename(self, now):
         hour = now.hour
@@ -7101,7 +7118,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._event_m3u_remaining = deque()
                     deck = self.audio_engine.player_principal
                 bus.toks_fade_deadline = 0.0
-                deck.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=0, fade_out=0, overlap=0)
+                deck.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=toks.get("fades", {}).get("in", 0.0), fade_out=toks.get("fades", {}).get("out", 0.0), overlap=0)
                 self._hourly_tok_playback = (deck, deck._play_token)
                 if not overlay:
                     self._mark_hidden_event()
