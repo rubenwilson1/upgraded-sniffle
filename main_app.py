@@ -5897,12 +5897,20 @@ class RadioAutomationMainWindow(QMainWindow):
         if not audio_config.preview_enabled or device in occupied or device is None or device < 0:
             accessibility.speak_player("Configure un dispositivo independiente de preescucha", interrupt=True)
             return
-        if not path or not (os.path.isfile(path) or virtual_spec(path) is not None or path.lower().startswith(("http://", "https://", "ftp://", "ftps://"))):
+        path = str(path or "").strip()
+        if not path:
+            accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
+            return
+        path, _, error = self._resolve_playable_path(path)
+        if error or not path:
+            accessibility.speak_player(error or "No hay audio disponible para preescuchar", interrupt=True)
+            return
+        if not (os.path.isfile(path) or virtual_spec(path) is not None or path.lower().startswith(("http://", "https://", "ftp://", "ftps://"))):
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
         deck.play_track(path, device, audio_config.output_volumes["preview"], engine=None, use_dsp=False, send_to_broadcast=False,
                         on_error=lambda _error: accessibility.speak_player("No se pudo reproducir el archivo en preescucha", interrupt=True))
-        accessibility.speak_player("Preescucha: " + os.path.basename(path), interrupt=True)
+        accessibility.speak_player("Preescucha: " + format_track_display(path), interrupt=True)
 
     def _run_first_pending(self, require_focus=True):
         self._check_pending_expiry()
