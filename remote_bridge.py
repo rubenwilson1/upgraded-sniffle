@@ -8,6 +8,7 @@ import hmac
 import logging
 import os
 import ssl
+import socket
 import re
 import time
 import uuid
@@ -34,6 +35,20 @@ class Bridge:
         return {'connections': [dict(item) for item in self.active.values()], 'pending': len(self.pending), 'total_bytes': self.total_bytes}
 
     async def handle(self, reader, writer):
+        sock = writer.get_extra_info("socket")
+        if sock is not None:
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                for option, value in (("TCP_KEEPIDLE", 30), ("TCP_KEEPALIVE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+                    if hasattr(socket, option):
+                        try:
+                            sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, option), value)
+                        except OSError:
+                            pass
+                if hasattr(socket, "SIO_KEEPALIVE_VALS") and hasattr(sock, "ioctl"):
+                    sock.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 30000, 10000))
+            except OSError:
+                LOG.debug("No se pudo configurar keepalive TCP")
         key = None
         entry = None
         paired = False
@@ -99,14 +114,10 @@ class Bridge:
                 ready = asyncio.get_running_loop().create_future()
                 entry = (reader, writer, done, ready)
                 self.pending[key] = entry
-                deadline = asyncio.get_running_loop().time() + 120
                 while not ready.done():
                     if reader.at_eof() or writer.is_closing():
                         return
-                    remaining = deadline - asyncio.get_running_loop().time()
-                    if remaining <= 0:
-                        return
-                    await asyncio.wait((ready,), timeout=min(0.25, remaining))
+                    await asyncio.wait((ready,), timeout=0.25)
                 await asyncio.shield(done)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError):
             LOG.info("Túnel cerrado")
