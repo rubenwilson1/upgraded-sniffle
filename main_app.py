@@ -1071,6 +1071,8 @@ class BroadcastMasterBus:
                 buf = store.setdefault(source_id, deque())
                 buf.append(chunk)
                 limit = self.sample_rate // 2
+                if source_id.startswith('remote:'):
+                    limit += self.sample_rate // 10
                 if source_id.startswith('remote:') and sum(len(c) for c in buf) > limit:
                     logging.getLogger(__name__).warning('Desbordamiento de buffer remoto %s', source_id)
                     self._remote_primed.discard(source_id)
@@ -1110,7 +1112,8 @@ class BroadcastMasterBus:
 
     def _pop_remote_frames(self, sid, buf):
         available = sum(len(chunk) for chunk in buf)
-        target = self.block_size * 4
+        # Add 100 ms of receiver jitter margin, independent of codec and sample rate.
+        target = self.block_size * 4 + self.sample_rate // 10
         if sid not in self._remote_primed:
             if available < target:
                 return None
