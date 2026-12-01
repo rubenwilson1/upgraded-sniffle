@@ -5982,6 +5982,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._intro_timer.start(int(rule["delay"] * 1000))
 
     def _on_deck_track_finished(self, deck_num):
+        if deck_num == 2 and getattr(self, "_programme_deck", 1) != 2:
+            return
         if deck_num in (1, 2, 5) and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
             return
         if deck_num in (1, 2, 5) and getattr(self, "_immediate_fade_active", False):
@@ -6430,6 +6432,8 @@ class RadioAutomationMainWindow(QMainWindow):
         return result
 
     def _advance_secondary_playlist(self, number):
+        if number == 2 and getattr(self, "_programme_deck", 1) != 2:
+            return False
         row = getattr(self, "_secondary_playing_rows", {}).get(number, -1)
         if row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
             return False
