@@ -14,9 +14,9 @@ class CertificateWatcher:
         self.stop_event = threading.Event()
         self.thread = None
 
-    def fingerprint(self):
+    def fingerprint(self, entries):
         result = []
-        for entry in self.entries:
+        for entry in entries:
             for field in ("certificate", "key"):
                 path = Path(entry[field])
                 stat = path.stat()
@@ -34,9 +34,10 @@ class CertificateWatcher:
         previous = None
         while not self.stop_event.is_set():
             try:
-                current = self.fingerprint()
+                available = [entry for entry in self.entries if Path(entry['certificate']).is_file() and Path(entry['key']).is_file()]
+                current = self.fingerprint(available)
                 if current != previous:
-                    self.registry.replace(self.entries, self.default_host)
+                    self.registry.replace(available, self.default_host)
                     previous = current
                     log.info("Distribution TLS certificates reloaded")
             except Exception:
