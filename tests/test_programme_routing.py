@@ -52,5 +52,30 @@ class ProgrammeTests(unittest.TestCase):
         obj.list_tracks.setCurrentRow.assert_called_once_with(0)
         obj._play_sintonias.assert_not_called()
 
+    def test_sintonias_unauthorized(self):
+        obj = SimpleNamespace(_programme_deck=1)
+        fn = method("_play_sintonias")
+        fn.__globals__["logging"] = Mock()
+        self.assertFalse(fn(obj))
+        self.assertEqual(obj._programme_deck, 1)
+
+    def test_sintonias_stale_advance(self):
+        obj = SimpleNamespace(_programme_deck=1)
+        self.assertFalse(method("_advance_secondary_playlist")(obj, 2))
+
+    def test_sintonias_wrap(self):
+        widget = Mock()
+        widget.count.return_value = 3
+        widget.item.return_value.data.return_value = "jingle.mp3"
+        obj = SimpleNamespace(_programme_deck=2, _secondary_playing_rows={2: 2},
+                              _priority_queue=[], deck_sintonias_list=widget,
+                              deck_auxiliar_list=Mock(), _play_sintonias=Mock(return_value=True))
+        fn = method("_advance_secondary_playlist")
+        fn.__globals__.update(os=SimpleNamespace(path=SimpleNamespace(isfile=lambda p: True)),
+                              Qt=SimpleNamespace(UserRole=32))
+        self.assertTrue(fn(obj, 2))
+        widget.setCurrentRow.assert_called_once_with(0)
+        obj._play_sintonias.assert_called_once_with(auto_advance=True)
+
 if __name__ == "__main__":
     unittest.main()
