@@ -238,7 +238,7 @@ class BridgeAdmin(QDialog):
             temporary = path.with_suffix(".distribution.tmp")
             temporary.write_text(json.dumps(config, indent=2), encoding="utf-8")
             os.replace(temporary, path)
-            QMessageBox.information(self, "Distribución", "Configuración guardada. Regla del cortafuegos actualizada. Reinicie el servicio cuando sea conveniente.")
+            QMessageBox.information(self, "Distribución", "Configuración guardada. Regla del cortafuegos actualizada. El servicio aplicará la distribución automáticamente, sin reiniciar el puente.")
         except Exception as exc:
             QMessageBox.warning(self, "Distribución", str(exc))
 
