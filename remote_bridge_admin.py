@@ -44,6 +44,7 @@ class BridgeAdmin(QDialog):
                                 ("Configurar certificados Let’s Encrypt", self.manage_acme),
                                 ("Gestionar credenciales", self.manage_credentials),
                                 ("Conexiones activas", self.show_connections),
+                                ("Estadísticas de distribución", self.show_distribution_statistics),
                                 ("Actualizar datos", self.refresh),
                                 ("Consultar registro", self.show_log),
                                 ("Cerrar", self.accept)):
@@ -54,6 +55,42 @@ class BridgeAdmin(QDialog):
         self.timer.timeout.connect(self.refresh_status)
         self.timer.start(2000)
         self.refresh()
+
+    def show_distribution_statistics(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Estadísticas de distribución")
+        layout = QVBoxLayout(dialog)
+        output = QPlainTextEdit()
+        output.setReadOnly(True)
+        output.setAccessibleName("Estadísticas de oyentes y tráfico")
+        layout.addWidget(output)
+        def refresh():
+            try:
+                data = json.loads((ROOT / "distribution-statistics.json").read_text(encoding="utf-8"))
+                if time.time() - data["updated"] > 10:
+                    raise ValueError("Estadísticas desactualizadas")
+                lines = [f"Oyentes totales: {data['listeners']}"]
+                for origin in data["origins"]:
+                    lines.append(f"Usuario: {origin['username']}; oyentes: {origin['listeners']}")
+                    for mount in origin["mounts"]:
+                        lines.append(f"  Montaje: {mount['mount']}; oyentes: {mount['listeners']}; "
+                                     f"recepción: {mount.get('received_kbps', 0):.2f} kbps; "
+                                     f"envío: {mount.get('sent_kbps', 0):.2f} kbps; "
+                                     f"recibidos: {mount.get('received_bytes', 0)} bytes; "
+                                     f"enviados: {mount.get('sent_bytes', 0)} bytes")
+                value = "\n".join(lines)
+            except Exception:
+                value = "Estadísticas no disponibles. Compruebe el servicio de distribución."
+            if output.toPlainText() != value:
+                output.setPlainText(value)
+        button = QPushButton("Actualizar estadísticas")
+        button.clicked.connect(refresh)
+        layout.addWidget(button)
+        close = QPushButton("Cerrar")
+        close.clicked.connect(dialog.accept)
+        layout.addWidget(close)
+        refresh()
+        dialog.exec()
 
     def refresh_status(self):
         try:
