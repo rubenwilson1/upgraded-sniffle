@@ -71,6 +71,9 @@ def serve_audience(connection, secure, registry, assigned_user=None, domains=Non
         if method == "HEAD":
             return
         connection.settimeout(10)
+        def send_payload(data):
+            connection.sendall(data)
+            session.record_sent(mount, len(data))
         remaining = metaint
         last_title = None
         while not listener.closed.is_set():
@@ -79,21 +82,21 @@ def serve_audience(connection, secure, registry, assigned_user=None, domains=Non
             except queue.Empty:
                 continue
             if not metaint:
-                connection.sendall(chunk)
+                send_payload(chunk)
                 continue
             while chunk:
                 part, chunk = chunk[:remaining], chunk[remaining:]
-                connection.sendall(part)
+                send_payload(part)
                 remaining -= len(part)
                 if remaining == 0:
                     title = session.title(mount)
                     if title == last_title:
-                        connection.sendall(b"\x00")
+                        send_payload(b"\x00")
                     else:
                         clean = title.replace("'", "’").replace("\x00", "")
                         payload = ("StreamTitle='" + clean + "';").encode("utf-8")[:4080]
                         blocks = (len(payload) + 15) // 16
-                        connection.sendall(bytes([blocks]) + payload.ljust(blocks * 16, b"\x00"))
+                        send_payload(bytes([blocks]) + payload.ljust(blocks * 16, b"\x00"))
                         last_title = title
                     remaining = metaint
     finally:
