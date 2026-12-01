@@ -179,5 +179,28 @@ class ProgrammeTests(unittest.TestCase):
                 self.assertAlmostEqual(gain(55, now), expected)
         self.assertEqual(gain(0, 55), 1)
 
+    def test_delayed_event_busy_on_either_programme_deck(self):
+        fn = method("_programme_track_busy")
+        for principal, sintonias, silence in [(True, False, False), (False, True, False), (False, False, True), (False, False, False)]:
+            obj = SimpleNamespace(audio_engine=SimpleNamespace(
+                player_principal=SimpleNamespace(is_playing=principal),
+                player_sintonias=SimpleNamespace(is_playing=sintonias)),
+                _silence_timer=SimpleNamespace(isActive=lambda: silence))
+            self.assertEqual(fn(obj), principal or sintonias or silence)
+
+    def test_unlocked_m3u_waits_for_current_track(self):
+        from collections import deque
+        event = {"action": "Reproducir Archivo", "param": "show.m3u", "immediate": False}
+        obj = SimpleNamespace(_event_lock=None, _blocked_events=deque([event]),
+            _pending_scheduled_events=deque(), _check_pending_expiry=Mock(),
+            audio_engine=SimpleNamespace(scheduler_paused=False),
+            _automatic_time_is_playing=lambda: False, _programme_track_busy=lambda: True,
+            _execute_scheduled_event=Mock())
+        fn = method("_check_event_lock")
+        fn.__globals__["accessibility"] = Mock()
+        self.assertFalse(fn(obj))
+        self.assertEqual(list(obj._pending_scheduled_events), [event])
+        obj._execute_scheduled_event.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
