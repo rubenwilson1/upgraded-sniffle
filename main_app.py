@@ -5945,7 +5945,12 @@ class RadioAutomationMainWindow(QMainWindow):
             else:
                 accessibility.speak_player("Error al iniciar grabación local", interrupt=True)
 
-    def _transition_ready(self, deck_num):
+    def _transition_ready(self, deck_num, play_token=None):
+        if play_token is not None:
+            engine = self.audio_engine
+            deck = next((d for d in [*engine.principal_decks, engine.player_sintonias, engine.player_auxiliar] if d.deck_num == deck_num), None)
+            if deck is None or deck._play_token != play_token:
+                return
         if getattr(self, "_immediate_fade_active", False):
             return
         e = self.audio_engine
@@ -6025,7 +6030,12 @@ class RadioAutomationMainWindow(QMainWindow):
             self._intro_volume = rule["volume"]
             self._intro_timer.start(int(rule["delay"] * 1000))
 
-    def _on_deck_track_finished(self, deck_num):
+    def _on_deck_track_finished(self, deck_num, play_token=None):
+        if play_token is not None:
+            engine = self.audio_engine
+            deck = next((d for d in [*engine.principal_decks, engine.player_sintonias, engine.player_auxiliar] if d.deck_num == deck_num), None)
+            if deck is None or deck._play_token != play_token:
+                return
         if deck_num == 2 and getattr(self, "_programme_deck", 1) != 2:
             return
         if deck_num in (1, 2, 5) and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
