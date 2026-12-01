@@ -1,20 +1,22 @@
 """Independent dual-protocol TCP listener for HTTP distribution."""
 import logging
 import socket
+import ssl
 import threading
 import time
 
-from remote_bridge_http_tls import detect_tls
+from remote_bridge_http_tls import detect_tls, TUNNEL_PREFACE
 
 log = logging.getLogger(__name__)
 
 
 class DistributionListener:
-    def __init__(self, host, port, certificates, handler):
+    def __init__(self, host, port, certificates, handler, tunnel_context=None):
         self.host = host
         self.port = int(port)
         self.certificates = certificates
         self.handler = handler
+        self.tunnel_context = tunnel_context
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._clients = set()
@@ -51,14 +53,31 @@ class DistributionListener:
         try:
             raw.settimeout(10)
             secure = detect_tls(raw)
+            internal = False
+            if not secure and self.tunnel_context and raw.recv(1, socket.MSG_PEEK) == b"S":
+                prefix = b""
+                while len(prefix) < len(TUNNEL_PREFACE):
+                    part = raw.recv(len(TUNNEL_PREFACE) - len(prefix))
+                    if not part:
+                        raise EOFError("Incomplete tunnel preface")
+                    prefix += part
+                if prefix != TUNNEL_PREFACE:
+                    raise ValueError("Invalid tunnel preface")
+                internal = secure = True
             if secure:
-                connection = self.certificates.wrap(raw)
+                connection = (self.tunnel_context.wrap_socket(raw, server_side=True)
+                              if internal else self.certificates.wrap(raw))
                 with self._lock:
                     self._clients.discard(raw)
                     self._clients.add(connection)
                 if self._stop.is_set():
                     return
-            self.handler(connection, address, secure)
+            if internal:
+                self.handler(connection, address, secure, internal=True)
+            else:
+                self.handler(connection, address, secure)
+        except ssl.SSLError:
+            log.warning("Distribution TLS negotiation failed for %s", address, exc_info=True)
         except (OSError, EOFError):
             log.debug("Distribution connection closed", exc_info=True)
         except Exception:
