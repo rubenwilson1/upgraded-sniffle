@@ -3,6 +3,7 @@ import queue
 import threading
 import uuid
 import time
+from collections import deque
 
 
 class Audience:
@@ -33,6 +34,7 @@ class OriginSession:
         self.pending = {}
         self.titles = {}
         self.traffic = {}
+        self.rate_buckets = {}
         self.started = time.monotonic()
 
     def authorize(self, mount, headers, secure, timeout=10):
@@ -83,13 +85,27 @@ class OriginSession:
     def broadcast(self, mount, chunk):
         with self.lock:
             self.traffic.setdefault(mount, [0, 0])[0] += len(chunk)
+            self._record_rate(mount, 0, len(chunk))
             listeners = [a for a in self.audience.values() if a.mount == mount]
         for listener in listeners:
             listener.push(chunk)
 
+    def _record_rate(self, mount, direction, size):
+        second = int(time.monotonic())
+        buckets = self.rate_buckets.setdefault(mount, deque(maxlen=6))
+        if not buckets or buckets[-1][0] != second:
+            buckets.append([second, 0, 0])
+        buckets[-1][direction + 1] += size
+
+    def _rates(self, mount):
+        second = int(time.monotonic())
+        buckets = [b for b in self.rate_buckets.get(mount, ()) if second - 5 <= b[0] < second]
+        return [round(sum(b[i] for b in buckets) * 8 / 5 / 1000, 2) for i in (1, 2)]
+
     def record_sent(self, mount, size):
         with self.lock:
             self.traffic.setdefault(mount, [0, 0])[1] += size
+            self._record_rate(mount, 1, size)
 
     def statistics(self):
         with self.lock:
@@ -102,6 +118,8 @@ class OriginSession:
                     "mounts": [{"mount": mount, "listeners": count,
                                 "title": self.titles.get(mount, ""),
                                 "received_bytes": self.traffic.get(mount, [0, 0])[0],
+                                "received_kbps": self._rates(mount)[0],
+                                "sent_kbps": self._rates(mount)[1],
                                 "sent_bytes": self.traffic.get(mount, [0, 0])[1]}
                                for mount, count in sorted(mounts.items())]}
 
