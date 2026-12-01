@@ -7157,6 +7157,15 @@ class RadioAutomationMainWindow(QMainWindow):
         current_hm = now.strftime("%H:%M")
         current_hms = now.strftime("%H:%M:%S")
         second_key = now.replace(microsecond=0)
+        toks = self.audio_engine.toks_settings
+        bus = self.audio_engine.master_bus
+        if 50 <= now.second < 55 and not bus.toks_fade_deadline and toks.get("fade_stop", False) and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
+            rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
+            if not self._event_lock and not self.relay_live and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
+                bus.toks_intro_source = self.audio_engine.player_intro.source_id
+                bus.toks_fade_deadline = time.monotonic() + 55 - now.second - now.microsecond / 1000000
+        if bus.toks_fade_deadline and (now.second >= 56 or now.second < 50 or now.minute not in (29, 59)):
+            bus.toks_fade_deadline = 0.0
         if second_key == getattr(self, "_last_event_second", None):
             return
         previous_second = getattr(self, "_last_event_second", None)
@@ -7168,13 +7177,6 @@ class RadioAutomationMainWindow(QMainWindow):
                 due_seconds = [previous_second + datetime.timedelta(seconds=n) for n in range(1, elapsed + 1)]
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
-        if 50 <= now.second < 55 and not bus.toks_fade_deadline and toks.get("fade_stop", False) and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
-            rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
-            if not self._event_lock and not self.relay_live and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
-                bus.toks_intro_source = self.audio_engine.player_intro.source_id
-                bus.toks_fade_deadline = time.monotonic() + 55 - now.second - now.microsecond / 1000000
-        if bus.toks_fade_deadline and (now.second >= 56 or now.second < 50 or now.minute not in (29, 59)):
-            bus.toks_fade_deadline = 0.0
         if now.second == 55 and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
             matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
