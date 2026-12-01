@@ -9215,6 +9215,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_lista.addAction(exit_action)
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("O"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_files)))
+        menu_lista.addAction(QAction("Abrir URL de audio...", self, shortcut=QKeySequence("Ctrl+U"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_audio_url)))
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
         menu_lista.addAction(QAction("Insertar silencio...", self, shortcut=QKeySequence("F5"), shortcutContext=Qt.WindowShortcut, triggered=self._insert_silence))
         menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada", self, triggered=self._menu_remove_item))
@@ -9876,6 +9877,25 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         self._playing_start_dt = None
         self._playing_duration_sec = 0.0
         accessibility.speak_player("Lista Principal vaciada", interrupt=True)
+
+    def _menu_add_audio_url(self):
+        target = self._focused_playlist()
+        url, ok = QInputDialog.getText(self, "Abrir URL de audio", "URL del archivo de audio (HTTP, HTTPS, FTP o FTPS):")
+        if not ok:
+            return
+        url = url.strip()
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme.lower() not in ("http", "https", "ftp", "ftps") or not parsed.hostname:
+            QMessageBox.warning(self, "URL de audio", "Introduzca una URL válida de un archivo de audio.")
+            return
+        if target is self.deck_principal_list:
+            self.list_tracks.add_track_path(url)
+            self._refresh_playlist_schedule()
+        else:
+            entries = [(target.item(i).data(Qt.UserRole), target.item(i).text()) for i in range(target.count())]
+            entries.append((url, self._secondary_track_label(url)))
+            target.set_tracks(entries)
+        accessibility.speak_player("URL de audio añadida", interrupt=True)
 
     def _menu_add_files(self):
         target = self._focused_playlist()
