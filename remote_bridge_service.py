@@ -45,9 +45,10 @@ class RadioBridgeService(win32serviceutil.ServiceFramework):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(str(ROOT / "remote-cert.pem"), str(ROOT / "remote-key.pem"))
-        token = (ROOT / "remote-token.txt").read_text(encoding="ascii").strip()
+        token_path = ROOT / "remote-token.txt"
+        token = token_path.read_text(encoding="ascii").strip() if token_path.exists() else ""
         credentials = Credentials(ROOT)
-        bridge = Bridge(token, authorize=lambda candidate: hmac.compare_digest(candidate, token.encode()) or credentials.authorize(candidate), authorize_user=credentials.authorize_user)
+        bridge = Bridge(token, authorize=lambda candidate: (bool(token) and hmac.compare_digest(candidate, token.encode())) or credentials.authorize(candidate), authorize_user=credentials.authorize_user)
         clients = set()
         async def handle(reader, writer):
             task = asyncio.current_task()
