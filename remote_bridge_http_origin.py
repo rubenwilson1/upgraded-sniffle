@@ -41,9 +41,14 @@ class OriginMountFeed:
                 elif ident in self.reservations:
                     status = 409
                 else:
-                    status = mount.reserve_remote_listener(ident, user, pwd, message.get("secure") is True)
+                    probe = message.get("head") is True
+                    if probe:
+                        status = (403 if not message.get("secure") else 401) if mount.http_auth_enabled and (not message.get("secure") or not mount.check_listener_credentials(user, pwd)) else 200
+                    else:
+                        status = mount.reserve_remote_listener(ident, user, pwd, message.get("secure") is True)
                     if status == 200:
-                        self.reservations[ident] = mount
+                        if not probe:
+                            self.reservations[ident] = mount
                         response.update(content_type=mount.content_type, name=mount.name,
                                         genre=mount.genre, bitrate=mount.bitrate,
                                         title=mount.title)
