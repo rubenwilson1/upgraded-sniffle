@@ -313,7 +313,7 @@ class BridgeAdmin(QDialog):
                 temporary.write_text(json.dumps(config, indent=2), encoding="utf-8")
                 os.replace(temporary, path)
                 refresh()
-                QMessageBox.information(dialog, "SSL", "Configuración guardada. Reinicie el servicio para aplicar cambios en la lista de certificados.")
+                QMessageBox.information(dialog, "SSL", "Configuración guardada. Los certificados personalizados se recargarán automáticamente.")
             except Exception as exc:
                 QMessageBox.warning(dialog, "SSL", str(exc))
         for label, callback in (("Añadir certificado", lambda: (entries.setCurrentRow(-1), change())),
