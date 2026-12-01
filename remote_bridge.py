@@ -54,19 +54,13 @@ class Bridge:
         paired = False
         try:
             line = await asyncio.wait_for(reader.readline(), 10)
-            if line.startswith(b"{"):
-                request = json.loads(line)
-                name, password = request.get("user"), request.get("password")
-                if not isinstance(name, str) or not isinstance(password, str) or not self.authorize_user:
-                    return
-                if not await asyncio.to_thread(self.authorize_user, name, password):
-                    return
-                room, role = request["room"].encode("ascii"), request["role"].encode("ascii")
-            else:
-                fields = line.rstrip(b"\r\n").split(b" ")
-                if len(fields) != 3 or not self.authorize(fields[0]):
-                    return
-                room, role = fields[1:]
+            request = json.loads(line)
+            name, password = request.get("user"), request.get("password")
+            if not isinstance(name, str) or not isinstance(password, str) or not self.authorize_user:
+                return
+            if not await asyncio.to_thread(self.authorize_user, name, password):
+                return
+            room, role = request["room"].encode("ascii"), request["role"].encode("ascii")
             if not re.fullmatch(rb"[A-Za-z0-9_-]{16,128}", room) or role not in (b"send", b"receive"):
                 return
             key = (room, role)
@@ -136,7 +130,7 @@ async def run(args):
     context.load_cert_chain(args.cert, args.key)
     from remote_bridge_credentials import Credentials
     credentials = Credentials(args.credentials_dir)
-    bridge = Bridge(os.environ.get("SRB_BRIDGE_TOKEN", ""), authorize_user=credentials.authorize_user)
+    bridge = Bridge("", authorize_user=credentials.authorize_user)
     server = await asyncio.start_server(bridge.handle, args.host, args.port,
                                         ssl=context, limit=4096, ssl_handshake_timeout=10)
     async with server:
