@@ -286,6 +286,22 @@ def read_audio_file(file_path):
         if source.total > 44100*300:
             raise ValueError("Use reproducción por bloques para pistas virtuales largas")
         return source.read(0,source.total),44100
+    if file_path.lower().startswith(("http://", "https://", "ftp://", "ftps://")):
+        exe = find_ffmpeg()
+        if not exe:
+            raise RuntimeError("FFmpeg no disponible para archivos remotos")
+        try:
+            result = subprocess.run([exe, "-nostdin", "-v", "error", "-rw_timeout", "15000000",
+                                     "-i", file_path, "-vn", "-ac", "2", "-ar", "44100",
+                                     "-f", "f32le", "pipe:1"],
+                                    capture_output=True, check=True, timeout=120,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (subprocess.SubprocessError, OSError):
+            raise RuntimeError("No se pudo descargar o decodificar el archivo remoto") from None
+        data = np.frombuffer(result.stdout, dtype="<f4").reshape(-1, 2)
+        if not len(data):
+            raise RuntimeError("Archivo remoto sin audio")
+        return data, 44100
     global _preload_cache
     try:
         key = (os.path.abspath(file_path), os.stat(file_path).st_mtime_ns, os.path.getsize(file_path))
