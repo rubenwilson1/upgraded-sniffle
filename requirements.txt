@@ -9,3 +9,4 @@ pywin32; platform_system == "Windows"
 cryptography>=42.0
 
 av>=14.0
+keyring>=25.0
