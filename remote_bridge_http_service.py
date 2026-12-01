@@ -50,15 +50,26 @@ class DistributionService:
         available = [entry for entry in entries if Path(entry["certificate"]).is_file()
                      and Path(entry["key"]).is_file()]
         self.certificates.replace(available, config.get("default_host"))
-        automatic_hosts = {normalize_host(entry["host"]) for entry in automatic}
-        automatic_entries = [entry for entry in entries if normalize_host(entry["host"]) in automatic_hosts]
+        def current_config():
+            return json.loads(self.config_path.read_text(encoding="utf-8")).get("distribution", {})
+        def acme_config():
+            current = current_config().get("acme", {})
+            return (current.get("executable", ""), [entry for entry in current.get("entries", [])
+                    if entry.get("enabled") and current.get("executable")],
+                    Path(current.get("root") or credentials.path.parent / "acme"))
         def certificate_config():
-            current = json.loads(self.config_path.read_text(encoding="utf-8")).get("distribution", {})
+            current = current_config()
+            _, active, folder_root = acme_config()
+            hosts = {normalize_host(entry["host"]) for entry in active}
             custom = [entry for entry in current.get("certificates", [])
-                      if normalize_host(entry["host"]) not in automatic_hosts]
-            return custom + automatic_entries, current.get("default_host")
+                      if normalize_host(entry["host"]) not in hosts]
+            for host in sorted(hosts):
+                folder = folder_root / host.replace(":", "_") / "certificates"
+                custom.append(dict(host=host, certificate=str(folder / (host + ".crt")),
+                                   key=str(folder / (host + ".key"))))
+            return custom, current.get("default_host")
         self.watcher = CertificateWatcher(self.certificates, entries, config.get("default_host"), certificate_config)
-        self.acme = AcmeWorker(acme["executable"], automatic, root) if automatic and acme.get("executable") else None
+        self.acme = AcmeWorker(acme.get("executable", ""), automatic, root, acme_config)
         self.listener = DistributionListener(config.get("host", "0.0.0.0"),
                                              config.get("port", 8000),
                                              self.certificates, self.handle)
