@@ -1,0 +1,46 @@
+"""Bridge-side reverse tunnel receiver."""
+import socket
+from remote_bridge_http_frames import TunnelFrames, CONTROL, AUDIO, read_exact
+from remote_bridge_http_protocol import USER
+from remote_bridge_http_sessions import OriginSession
+
+MAGIC = b"SRB-DISTRIBUTION/1\r\n"
+
+
+def receive_origin(connection, secure, credentials, registry):
+    if not secure:
+        raise PermissionError("Origin tunnel requires TLS")
+    if read_exact(connection, len(MAGIC)) != MAGIC:
+        raise ValueError("Invalid distribution handshake")
+    frames = TunnelFrames(connection)
+    kind, login = frames.receive()
+    if kind != CONTROL or login.get("op") != "login":
+        raise ValueError("Expected origin login")
+    username = login.get("username")
+    password = login.get("password")
+    if (not isinstance(username, str) or not USER.fullmatch(username)
+            or username in (".", "..")
+            or not credentials.authorize_user(username, password)):
+        frames.send_control({"op": "login_result", "status": 403})
+        return
+    session = OriginSession(username, frames)
+    try:
+        registry.register(session)
+    except ValueError:
+        frames.send_control({"op": "login_result", "status": 409})
+        return
+    try:
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        frames.send_control({"op": "login_result", "status": 200})
+        connection.settimeout(None)
+        while not session.closed.is_set():
+            kind, payload = frames.receive()
+            if kind == AUDIO:
+                mount, chunk = payload
+                session.broadcast(mount, chunk)
+            elif payload.get("op") == "authorization_result":
+                session.authorization_result(payload)
+            elif payload.get("op") != "pong":
+                raise ValueError("Unknown origin control message")
+    finally:
+        registry.remove(session)
