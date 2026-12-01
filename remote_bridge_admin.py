@@ -40,6 +40,7 @@ class BridgeAdmin(QDialog):
                                 ("Cambiar puerto", self.change_port),
                                 ("Configurar puerto de distribución", self.configure_distribution),
                                 ("Gestionar dominios de distribución", self.manage_domains),
+                                ("Gestionar certificados SSL", self.manage_certificates),
                                 ("Gestionar credenciales", self.manage_credentials),
                                 ("Conexiones activas", self.show_connections),
                                 ("Actualizar datos", self.refresh),
@@ -167,6 +168,66 @@ class BridgeAdmin(QDialog):
             QMessageBox.information(self, "Distribución", "Configuración guardada. Reinicie el servicio cuando sea conveniente y permita el puerto TCP en el cortafuegos.")
         except Exception as exc:
             QMessageBox.warning(self, "Distribución", str(exc))
+
+    def manage_certificates(self):
+        from PySide6.QtWidgets import QFileDialog
+        from remote_bridge_http_tls import normalize_host
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Certificados SSL de distribución")
+        layout = QVBoxLayout(dialog)
+        entries = QListWidget()
+        entries.setAccessibleName("Certificados SSL por dominio o IP")
+        layout.addWidget(entries)
+        path = ROOT / "config.json"
+        def read():
+            return json.loads(path.read_text(encoding="utf-8"))
+        def refresh():
+            entries.clear()
+            for item in read().get("distribution", {}).get("certificates", []):
+                entries.addItem(item["host"] + " — " + item["certificate"])
+                entries.item(entries.count()-1).setData(256, item["host"])
+        def change(remove=False):
+            try:
+                config = read()
+                distribution = config.setdefault("distribution", {})
+                certificates = distribution.setdefault("certificates", [])
+                selected = entries.currentItem()
+                old = selected.data(256) if selected else None
+                if remove:
+                    if not old or QMessageBox.question(dialog, "Eliminar certificado", "¿Eliminar la asociación seleccionada?") != QMessageBox.StandardButton.Yes:
+                        return
+                    certificates[:] = [item for item in certificates if item["host"] != old]
+                else:
+                    host, ok = QInputDialog.getText(dialog, "Certificado SSL", "Dominio o dirección IP", text=old or "")
+                    if not ok:
+                        return
+                    host = normalize_host(host)
+                    cert, _ = QFileDialog.getOpenFileName(dialog, "Seleccionar certificado", "", "Certificados (*.pem *.crt);;Todos (*)")
+                    if not cert:
+                        return
+                    key, _ = QFileDialog.getOpenFileName(dialog, "Seleccionar clave privada", "", "Claves (*.pem *.key);;Todos (*)")
+                    if not key:
+                        return
+                    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    context.load_cert_chain(cert, key)
+                    certificates[:] = [item for item in certificates if item["host"] not in (old, host)]
+                    certificates.append(dict(host=host, certificate=cert, key=key))
+                temporary = path.with_suffix(".certificates.tmp")
+                temporary.write_text(json.dumps(config, indent=2), encoding="utf-8")
+                os.replace(temporary, path)
+                refresh()
+                QMessageBox.information(dialog, "SSL", "Configuración guardada. Reinicie el servicio para aplicar cambios en la lista de certificados.")
+            except Exception as exc:
+                QMessageBox.warning(dialog, "SSL", str(exc))
+        for label, callback in (("Añadir certificado", lambda: (entries.setCurrentRow(-1), change())),
+                                ("Editar certificado", lambda: change()),
+                                ("Eliminar certificado", lambda: change(True)),
+                                ("Cerrar", dialog.accept)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        refresh()
+        dialog.exec()
 
     def manage_domains(self):
         from remote_bridge_http_tls import normalize_host
