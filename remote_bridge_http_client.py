@@ -4,6 +4,7 @@ import queue
 import socket
 import ssl
 import threading
+from remote_bridge_http_tls import TUNNEL_PREFACE, TUNNEL_NAME
 from remote_bridge_http_frames import TunnelFrames, CONTROL
 from remote_bridge_http_origin import OriginMountFeed
 
@@ -17,7 +18,10 @@ class DistributionClient:
         self.username = username
         self.password = password
         self.mounts = mounts
+        self.internal = bool(cafile)
         self.context = ssl.create_default_context(cafile=cafile)
+        if self.internal:
+            self.context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.stop_event = threading.Event()
         self.lock = threading.RLock()
@@ -43,7 +47,9 @@ class DistributionClient:
             try:
                 raw = socket.create_connection((self.host, self.port), timeout=10)
                 raw.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                connection = self.context.wrap_socket(raw, server_hostname=self.host)
+                if self.internal:
+                    raw.sendall(TUNNEL_PREFACE)
+                connection = self.context.wrap_socket(raw, server_hostname=TUNNEL_NAME if self.internal else self.host)
                 with self.lock:
                     self.connection = connection
                 if self.stop_event.is_set():
