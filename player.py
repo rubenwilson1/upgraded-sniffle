@@ -545,6 +545,7 @@ class AudioPlayerDeck:
             completed_normally = False
             mmcss = None
             underflows = 0
+            remote_temp = None
             try:
                 target_dev = device_id if (device_id is not None and device_id >= 0) else None
 
@@ -561,6 +562,31 @@ class AudioPlayerDeck:
                         native_sr = 44100
                         max_ch = 2
 
+                # Decode remote files to a temporary seekable WAV, not a RAM buffer.
+                if file_path.lower().startswith(("http://", "https://", "ftp://", "ftps://")):
+                    import tempfile
+                    remote_temp = tempfile.TemporaryDirectory(prefix="srb-audio-")
+                    local_path = os.path.join(remote_temp.name, "audio.wav")
+                    exe = find_ffmpeg()
+                    if not exe:
+                        raise RuntimeError("FFmpeg no disponible")
+                    proc = subprocess.Popen([exe, "-nostdin", "-v", "error", "-rw_timeout", "15000000",
+                                             "-i", file_path, "-vn", "-ac", "2", "-ar", str(native_sr),
+                                             "-c:a", "pcm_f32le", "-y", local_path],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    try:
+                        while proc.poll() is None:
+                            if my_token != self._play_token or self.stop_requested.wait(0.1):
+                                return
+                        if proc.returncode:
+                            raise RuntimeError("No se pudo descargar o decodificar el archivo remoto")
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+                        proc.wait()
+                else:
+                    local_path = file_path
                 # Stream native-rate long files without allocating the complete recording.
                 total_frames = 0
                 spec = virtual_spec(file_path)
@@ -570,7 +596,7 @@ class AudioPlayerDeck:
                 try:
                     if virtual is not None:
                         raise LookupError("Pista virtual")
-                    candidate = sf.SoundFile(file_path)
+                    candidate = sf.SoundFile(local_path)
                     if candidate.frames * candidate.channels * 4 > 32 * 1024 * 1024:
                         file_stream = candidate
                         samplerate = candidate.samplerate
@@ -626,7 +652,7 @@ class AudioPlayerDeck:
                     samplerate = native_sr
                     total_frames = virtual.total
                 elif file_stream is None:
-                    data, samplerate = read_audio_file(file_path)
+                    data, samplerate = read_audio_file(local_path)
                     data = ensure_stereo_float32(data)
                     if not len(data):
                         raise RuntimeError('Archivo sin audio')
@@ -776,7 +802,7 @@ class AudioPlayerDeck:
 
             except Exception as e:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-                print(f"Error en reproducción de {file_path}: {e}")
+                print(f"Error en reproducción: {e}")
                 if on_error is not None and my_token == self._play_token and not self.stop_requested.is_set():
                     on_error(str(e))
                 if not self.stop_requested.is_set():
@@ -784,6 +810,8 @@ class AudioPlayerDeck:
             finally:
                 if file_stream is not None:
                     file_stream.close()
+                if remote_temp is not None:
+                    remote_temp.cleanup()
                 if mmcss:
                     mmcss[0].AvRevertMmThreadCharacteristics(mmcss[1])
                 if underflows:
