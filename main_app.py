@@ -6545,6 +6545,13 @@ class RadioAutomationMainWindow(QMainWindow):
             else:
                 self._play_sintonias(queued_path=path)
             return True
+        if number == 2 and getattr(self, "_sintonias_from_queue", False):
+            self._sintonias_from_queue = False
+            self._programme_deck = 1
+            self._secondary_playing_rows.pop(2, None)
+            self._set_deck_status(2, "Detenido")
+            self._next_track_deck(1, auto_advance=True)
+            return True
         if number != 2 and row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
             return False
         getattr(self, "_secondary_replaced_playing", set()).discard(number)
@@ -6611,6 +6618,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
         if queued_path is None and self._remote_event_active():
             self._cancel_manual_event_playback()
+        if not auto_advance:
+            self._sintonias_from_queue = queued_path is not None
         self._programme_deck = 2
         self._silence_timer.stop()
         self._intro_timer.stop()
