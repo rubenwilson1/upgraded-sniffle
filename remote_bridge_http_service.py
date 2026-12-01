@@ -1,5 +1,8 @@
 """Independent distribution service composition."""
 from pathlib import Path
+import json
+import logging
+import threading
 from remote_bridge_http_acme import AcmeWorker
 from remote_bridge_http_listener import DistributionListener
 from remote_bridge_http_certwatch import CertificateWatcher
@@ -29,6 +32,9 @@ class DistributionService:
     def __init__(self, config, credentials):
         self.credentials = credentials
         self.domains = {normalize_host(host): user for host, user in config.get('domains', {}).items()}
+        self.config_path = credentials.path.parent / 'config.json'
+        self.domain_stop = threading.Event()
+        self.domain_thread = None
         self.registry = OriginRegistry()
         self.certificates = CertificateRegistry()
         entries = list(config.get("certificates", []))
@@ -50,6 +56,22 @@ class DistributionService:
                                              config.get("port", 8000),
                                              self.certificates, self.handle)
 
+    def watch_domains(self):
+        previous = None
+        while not self.domain_stop.is_set():
+            try:
+                stamp = self.config_path.stat().st_mtime_ns
+                if stamp != previous:
+                    config = json.loads(self.config_path.read_text(encoding="utf-8"))
+                    domains = config.get("distribution", {}).get("domains", {})
+                    updated = {normalize_host(host): user for host, user in domains.items()
+                               if isinstance(user, str) and user}
+                    self.domains = updated
+                    previous = stamp
+            except Exception:
+                logging.getLogger(__name__).exception("Unable to reload distribution domains")
+            self.domain_stop.wait(2)
+
     def handle(self, connection, address, secure):
         first = connection.recv(1)
         if not first:
@@ -63,11 +85,17 @@ class DistributionService:
 
     def start(self):
         self.listener.start()
+        self.domain_stop.clear()
+        self.domain_thread = threading.Thread(target=self.watch_domains, daemon=True)
+        self.domain_thread.start()
         self.watcher.start()
         if self.acme:
             self.acme.start()
 
     def stop(self):
+        self.domain_stop.set()
+        if self.domain_thread:
+            self.domain_thread.join(timeout=3)
         if self.acme:
             self.acme.stop()
         self.watcher.stop()
