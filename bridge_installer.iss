@@ -16,6 +16,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Source: "dist\BridgeService\*"; DestDir: "{app}\service"; Flags: recursesubdirs ignoreversion
 Source: "dist\BridgeAdmin\*"; DestDir: "{app}\admin"; Flags: recursesubdirs ignoreversion
 Source: "dist\BridgeProvision\*"; DestDir: "{app}\provision"; Flags: recursesubdirs ignoreversion
+Source: "dist\lego\*"; DestDir: "{app}\acme"; Flags: recursesubdirs ignoreversion
 [Icons]
 Name: "{group}\Administrar servidor puente"; Filename: "{app}\admin\BridgeAdmin.exe"
 [Run]
