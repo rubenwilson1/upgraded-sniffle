@@ -6009,7 +6009,22 @@ class RadioAutomationMainWindow(QMainWindow):
         if hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing and not self._event_lock and not self.relay_live and not self._pending_scheduled_events and (self.list_tracks.count() or self.deck_sintonias_list.count() or getattr(self, "_priority_queue", [])) and e.time_fades.get("overlap", 0) > 0:
             queue = getattr(self, "_priority_queue", [])
             if queue and queue[0][0] == 1 and getattr(self, "_programme_deck", 1) == 2:
-                # Let the announcement finish before a queued Principal action that may be non-audio.
+                _, path = queue[0]
+                # Only overlap playable audio; leave special actions for normal completion.
+                resolved, _, error = self._resolve_playable_path(path)
+                if error or not resolved or not (os.path.isfile(resolved) or resolved.lower().startswith(("http://", "https://", "ftp://"))):
+                    return
+                previous_deck = e.player_principal
+                self._crossfading = True
+                try:
+                    self._play_deck(1, queued_path=path)
+                    if e.player_principal is not previous_deck:
+                        queue.pop(0)
+                        self._hidden_event_playback = None
+                        self._automatic_time_playback = None
+                        self._time_fade_token = None
+                finally:
+                    self._crossfading = False
                 return
             if getattr(self, "_programme_deck", 1) == 2 or (queue and queue[0][0] == 2):
                 if getattr(self, "_programme_deck", 1) != 2:
@@ -6230,7 +6245,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         def activate_principal():
             self._programme_deck = 1
-            if not auto_advance and (self._hidden_event_active() or self._remote_event_active()):
+            if not auto_advance and not self._crossfading and (self._hidden_event_active() or self._remote_event_active()):
                 self._cancel_manual_event_playback()
             self._finish_event_recording("principal")
             self._hidden_event_playback = None
