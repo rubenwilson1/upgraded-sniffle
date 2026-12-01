@@ -10,7 +10,17 @@ concurrency:
   group: official-windows
   cancel-in-progress: false
 jobs:
+  programme-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verificar reproducción y cola
+        run: python -m unittest discover -s tests -p test_programme_routing.py -v
   bridges:
+    needs: programme-regression
     runs-on: windows-latest
     strategy:
       fail-fast: false
