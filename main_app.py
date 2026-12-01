@@ -8613,10 +8613,10 @@ class RadioAutomationMainWindow(QMainWindow):
                                   username=receiver.bridge_username or None, password=receiver.bridge_password)
                 if not host and bridge is None:
                     raise ValueError("Configura la dirección del servidor o del puente")
-                engine.master_bus.remote_audio.set_receiver_muted(index, desired is False)
                 controller.start_receiver(index, host, port, receiver.token,
                     on_state=lambda state: self.remote_receiver_state.emit(index, state),
                     fingerprint=receiver.fingerprint, bridge=bridge, automatic=receiver.mode == "automatic", bitrate=receiver.bitrate, username=receiver.username)
+                engine.master_bus.remote_audio.set_receiver_muted(index, desired is False)
                 message = f"{receiver.name}, {'silenciada' if receiver.muted else 'activada'}, conectando"
             accessibility.speak_player(message, interrupt=True)
         except Exception as exc:
