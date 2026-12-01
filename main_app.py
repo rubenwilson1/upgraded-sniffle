@@ -5650,8 +5650,9 @@ class RadioAutomationMainWindow(QMainWindow):
             item = self.list_tracks.item(idx)
             raw_path = self.list_tracks.get_item_path(item)
             playing = idx == self._playing_row and self.audio_engine.player_principal.is_playing
-            preload = self._preload_playlist_item(item, raw_path) if offset <= 1 or idx == self.list_tracks.currentRow() else None
-            display_path = preload or raw_path
+            preload = self._preload_playlist_item(item, raw_path) if not playing and (offset <= 1 or idx == self.list_tracks.currentRow()) else None
+            display_path = getattr(self, "_playing_resolved_path", None) if playing else None
+            display_path = display_path or preload or raw_path
             clean_name = format_track_display(display_path)
             is_rand = is_random_track_entry(raw_path)
             if raw_path.startswith("[ALEATORIA]"):
@@ -6407,11 +6408,12 @@ class RadioAutomationMainWindow(QMainWindow):
             trim_silence=e.fade_settings.get("trim_silence", True) and not fades.get("exclude_silence", False) and e.track_type(track_text) == "Música",
             silence_db=e.fade_settings.get("silence_db", -50),
         )
+        self._playing_resolved_path = track_text
         # Preload the likely next local file without consuming the queue.
         queue = getattr(self, '_priority_queue', [])
         if queue:
             next_path = queue[0][1]
-        elif self.list_tracks.count() > 1:
+        elif self.list_tracks.count() and curr_row >= 0:
             next_item = self.list_tracks.item((curr_row + 1) % self.list_tracks.count())
             next_raw = self.list_tracks.get_item_path(next_item)
             next_path = self._preload_playlist_item(next_item, next_raw) or next_raw
