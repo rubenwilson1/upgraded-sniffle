@@ -6149,6 +6149,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             if self.audio_engine.player_principal.is_playing:
                 return
+            interrupted_programme = bool(self._hidden_event_playback) or getattr(self, "_automatic_time_playback", None) is not None
+            if getattr(self, "_programme_deck", 1) == 2 and not interrupted_programme:
+                # A retired Principal deck must never advance Sintonías.
+                return
             if self._hidden_event_playback and getattr(self, "_event_m3u_remaining", None):
                 if self._continue_event_m3u():
                     return
@@ -6509,7 +6513,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         next_row = (curr_row + 1) % count if curr_row >= 0 else 0
         self.list_tracks.setCurrentRow(next_row)
-        self._play_deck(deck_num, auto_advance=auto_advance)
+        # Normal playlist wrap is always Principal, independent of UI focus.
+        self._play_deck(1, auto_advance=auto_advance)
 
     def _restore_m3u_tone(self, spec):
         entry = "[SRB-TONE:"+json.dumps(spec, ensure_ascii=True, separators=(",",":"))+"]"
