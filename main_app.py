@@ -2230,7 +2230,7 @@ class ConfigManager:
             setattr(audio_config, f"mic{i}_device_id", m.get("device_id", -1))
             setattr(audio_config, f"mic{i}_volume", int(m.get("volume", 100)))
             setattr(audio_config, f"mic{i}_use_dsp", bool(m.get("use_dsp", True)))
-            setattr(audio_config, f"mic{i}_send_encoder", bool(m.get("send_encoder", True)))
+            setattr(audio_config, f"mic{i}_send_encoder", (m.get("send_encoder", True).strip().lower() in ("true", "1", "yes") if isinstance(m.get("send_encoder", True), str) else bool(m.get("send_encoder", True))))
             setattr(audio_config, f"mic{i}_preamp_db", max(-24, min(24, int(m.get("preamp_db", 0)))))
 
         lines = audio.get("lines", {})
@@ -2239,7 +2239,7 @@ class ConfigManager:
             setattr(audio_config, f"line{i}_device_id", ln.get("device_id", -1))
             setattr(audio_config, f"line{i}_volume", int(ln.get("volume", 100)))
             setattr(audio_config, f"line{i}_use_dsp", bool(ln.get("use_dsp", True)))
-            setattr(audio_config, f"line{i}_send_encoder", bool(ln.get("send_encoder", True)))
+            setattr(audio_config, f"line{i}_send_encoder", (ln.get("send_encoder", True).strip().lower() in ("true", "1", "yes") if isinstance(ln.get("send_encoder", True), str) else bool(ln.get("send_encoder", True))))
             setattr(audio_config, f"line{i}_preamp_db", max(-24, min(24, int(ln.get("preamp_db", 0)))))
 
         dsp = data.get("dsp", {})
