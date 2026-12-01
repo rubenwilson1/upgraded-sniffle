@@ -749,7 +749,7 @@ class AudioPlayerDeck:
                         self.stop_requested.wait(max(0.0, deadline - time.perf_counter()))
                     pos += len(chunk)
                     self.position_seconds = pos / samplerate
-                    if effective_overlap > 0 and not transition_sent and total_frames - pos <= max(0.0, effective_overlap - reserve) * samplerate and self.signal_bridge is not None:
+                    if effective_overlap > 0 and not transition_sent and total_frames - pos <= (effective_overlap + reserve) * samplerate and self.signal_bridge is not None:
                         transition_sent = True
                         self.signal_bridge.transition_ready.emit(self.deck_num, my_token)
 
