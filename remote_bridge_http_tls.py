@@ -1,5 +1,6 @@
 """TLS primitives for the independent HTTP distribution bridge."""
 import ipaddress
+import datetime
 import socket
 import ssl
 import threading
@@ -21,9 +22,11 @@ class CertificateRegistry:
         self._lock = threading.RLock()
         self._contexts = {}
         self._default = None
+        self._validity = {}
 
     def replace(self, entries, default_host=None):
         contexts = {}
+        validity = {}
         for entry in entries:
             host = normalize_host(entry["host"])
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -32,6 +35,13 @@ class CertificateRegistry:
                                     str(Path(entry["key"])))
             context.set_servername_callback(self._select)
             contexts[host] = context
+            from cryptography import x509
+            cert = x509.load_pem_x509_certificate(Path(entry["certificate"]).read_bytes())
+            san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            names = [normalize_host(n) for n in san.get_values_for_type(x509.DNSName)]
+            names += [str(n) for n in san.get_values_for_type(x509.IPAddress)]
+            if host in names:
+                validity[host] = (cert.not_valid_before_utc, cert.not_valid_after_utc)
         default = contexts.get(normalize_host(default_host)) if default_host else None
         if default is None:
             for host, context in contexts.items():
@@ -46,6 +56,13 @@ class CertificateRegistry:
         with self._lock:
             self._contexts = contexts
             self._default = default
+            self._validity = validity
+
+    def valid_for(self, host):
+        with self._lock:
+            dates = self._validity.get(normalize_host(host))
+        now = datetime.datetime.now(datetime.timezone.utc)
+        return bool(dates and dates[0] <= now < dates[1])
 
     def _select(self, connection, server_name, initial_context):
         if server_name:
