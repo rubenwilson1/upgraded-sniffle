@@ -10203,8 +10203,12 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         finally:
             sys.setswitchinterval(previous_switch_interval)
         if accepted:
+            previous_tones = json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True)
+            previous_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, 4))
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
-            self._start_tone_detector()
+            current_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, 4))
+            if previous_tones != json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True) or previous_line_devices != current_line_devices:
+                self._start_tone_detector()
             self._configure_update_timer()
             deck = self.audio_engine.player_principal
             if deck.is_playing and not self._hidden_event_active() and not self.relay_live:
