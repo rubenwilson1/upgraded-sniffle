@@ -53,6 +53,7 @@ class DistributionClient:
         self.thread = None
         self.audio_queue = queue.Queue(maxsize=256)
         self.sender = None
+        self.certificate_warning = False
 
     def start(self):
         if self.thread and self.thread.is_alive():
@@ -73,6 +74,7 @@ class DistributionClient:
                 if self.internal:
                     raw.sendall(TUNNEL_PREFACE)
                 connection = self.context.wrap_socket(raw, server_hostname=TUNNEL_NAME if self.internal else self.host)
+                self.certificate_warning = False
                 with self.lock:
                     self.connection = connection
                 if self.stop_event.is_set():
@@ -99,6 +101,13 @@ class DistributionClient:
                         feed.control(message)
             except ssl.SSLCertVerificationError:
                 if not self.stop_event.is_set():
+                    if not self.certificate_warning:
+                        self.certificate_warning = True
+                        try:
+                            from accessibility_manager import accessibility
+                            accessibility.speak_player("Certificado del puente no válido. Compruebe o renueve la confianza en distribución.", reader_only=True)
+                        except Exception:
+                            log.exception("No se pudo anunciar el error de certificado")
                     log.error("Certificado del puente no válido o cambiado. Compruebe o renueve la confianza desde la configuración de distribución.", exc_info=True)
             except Exception:
                 if not self.stop_event.is_set():
