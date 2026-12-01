@@ -7601,6 +7601,12 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
             return
         action = ev.get("action", "")
+        if not overlay and ("Reproducir Archivo" in action or "Locución Horaria" in action
+                            or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Iniciar retransmisión")):
+            router = self.audio_engine.master_bus.remote_audio
+            for index, receiver in enumerate(router.receivers):
+                if receiver.automatic_active:
+                    self._set_automatic_remote(index, False, resume=False)
         if (not overlay and self.relay_live and self.relay.thread and self.relay.thread.is_alive()
                 and ("Reproducir Archivo" in action or "Locución Horaria" in action
                      or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF"))):
