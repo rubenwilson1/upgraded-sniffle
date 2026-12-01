@@ -6007,7 +6007,20 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         hourly = getattr(self, "_time_fade_token", None) == (e.player_principal, e.player_principal._play_token)
         if hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing and not self._event_lock and not self.relay_live and not self._pending_scheduled_events and self.list_tracks.count() and e.time_fades.get("overlap", 0) > 0:
-            if getattr(self, "_programme_deck", 1) != 1:
+            if getattr(self, "_programme_deck", 1) == 2:
+                queue = getattr(self, "_priority_queue", [])
+                if queue and queue[0][0] != 2:
+                    return
+                if not queue and not self.deck_sintonias_list.count():
+                    return
+                self._hourly_sintonias_overlap = True
+                try:
+                    if self._advance_secondary_playlist(2):
+                        self._hidden_event_playback = None
+                        self._automatic_time_playback = None
+                        self._time_fade_token = None
+                finally:
+                    self._hourly_sintonias_overlap = False
                 return
             self._hidden_event_playback = None
             self._automatic_time_playback = None
@@ -6126,7 +6139,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._execute_scheduled_event(next_ev)
                 return
             if getattr(self, "_programme_deck", 1) == 2:
-                self._advance_secondary_playlist(2)
+                if not self.audio_engine.player_sintonias.is_playing:
+                    self._advance_secondary_playlist(2)
             else:
                 self._next_track_deck(1, auto_advance=True)
         elif deck_num == 2:
@@ -6641,7 +6655,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._silence_timer.stop()
         self._intro_timer.stop()
         self.audio_engine.player_intro.stop()
-        if self.audio_engine.player_principal.is_playing:
+        if self.audio_engine.player_principal.is_playing and not getattr(self, "_hourly_sintonias_overlap", False):
             self.audio_engine.stop_principal()
             self._playing_start_dt = None
             self._playing_duration_sec = 0.0
