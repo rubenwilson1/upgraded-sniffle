@@ -3,6 +3,8 @@ from pathlib import Path
 import json
 import logging
 import threading
+import os
+import time
 from remote_bridge_http_acme import AcmeWorker
 from remote_bridge_http_listener import DistributionListener
 from remote_bridge_http_certwatch import CertificateWatcher
@@ -88,6 +90,15 @@ class DistributionService:
                     previous = stamp
             except Exception:
                 logging.getLogger(__name__).exception("Unable to reload distribution domains")
+            try:
+                path = self.config_path.parent / "distribution-statistics.json"
+                temporary = path.with_suffix(".tmp")
+                snapshot = self.registry.statistics()
+                snapshot["updated"] = time.time()
+                temporary.write_text(json.dumps(snapshot, ensure_ascii=False), encoding="utf-8")
+                os.replace(temporary, path)
+            except Exception:
+                logging.getLogger(__name__).exception("Unable to publish distribution statistics")
             self.domain_stop.wait(2)
 
     def handle(self, connection, address, secure):
@@ -118,3 +129,4 @@ class DistributionService:
             self.acme.stop()
         self.watcher.stop()
         self.listener.stop()
+        (self.config_path.parent / 'distribution-statistics.json').unlink(missing_ok=True)
