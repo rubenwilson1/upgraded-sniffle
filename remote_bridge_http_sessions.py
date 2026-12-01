@@ -2,6 +2,7 @@
 import queue
 import threading
 import uuid
+import time
 
 
 class Audience:
@@ -31,6 +32,8 @@ class OriginSession:
         self.audience = {}
         self.pending = {}
         self.titles = {}
+        self.traffic = {}
+        self.started = time.monotonic()
 
     def authorize(self, mount, headers, secure, timeout=10):
         listener = Audience(mount)
@@ -79,19 +82,27 @@ class OriginSession:
 
     def broadcast(self, mount, chunk):
         with self.lock:
+            self.traffic.setdefault(mount, [0, 0])[0] += len(chunk)
             listeners = [a for a in self.audience.values() if a.mount == mount]
         for listener in listeners:
             listener.push(chunk)
 
+    def record_sent(self, mount, size):
+        with self.lock:
+            self.traffic.setdefault(mount, [0, 0])[1] += size
+
     def statistics(self):
         with self.lock:
-            mounts = {}
+            mounts = {mount: 0 for mount in self.traffic}
             for listener in self.audience.values():
                 if not listener.closed.is_set():
                     mounts[listener.mount] = mounts.get(listener.mount, 0) + 1
             return {"username": self.username, "listeners": sum(mounts.values()),
+                    "uptime_seconds": time.monotonic() - self.started,
                     "mounts": [{"mount": mount, "listeners": count,
-                                "title": self.titles.get(mount, "")}
+                                "title": self.titles.get(mount, ""),
+                                "received_bytes": self.traffic.get(mount, [0, 0])[0],
+                                "sent_bytes": self.traffic.get(mount, [0, 0])[1]}
                                for mount, count in sorted(mounts.items())]}
 
     def release(self, listener):
