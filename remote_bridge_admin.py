@@ -24,15 +24,13 @@ class BridgeAdmin(QDialog):
         form = QFormLayout()
         layout.addLayout(form)
         self.fields = {}
-        for label in ("Estado del servicio", "Puerto", "Token de acceso", "Huella SHA-256"):
+        for label in ("Estado del servicio", "Puerto", "Huella SHA-256"):
             field = QLineEdit()
             field.setReadOnly(True)
             field.setAccessibleName(label)
-            if label == "Token de acceso":
-                field.setEchoMode(QLineEdit.EchoMode.Password)
             form.addRow(label, field)
             self.fields[label] = field
-            if label in ("Token de acceso", "Huella SHA-256"):
+            if label == "Huella SHA-256":
                 button = QPushButton("Copiar " + label.lower())
                 button.clicked.connect(lambda checked=False, f=field: QApplication.clipboard().setText(f.text()))
                 form.addRow("", button)
@@ -71,7 +69,6 @@ class BridgeAdmin(QDialog):
         try:
             config = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
             self.fields["Puerto"].setText(str(config.get("port", 8766)))
-            self.fields["Token de acceso"].setText((ROOT / "remote-token.txt").read_text(encoding="ascii").strip())
             cert = (ROOT / "remote-cert.pem").read_text(encoding="ascii")
             self.fields["Huella SHA-256"].setText(hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).hexdigest())
         except Exception as exc:
@@ -144,6 +141,8 @@ class BridgeAdmin(QDialog):
         def refresh():
             entries.clear()
             for name, data in sorted(store.read().items()):
+                if not data.get("password_digest"):
+                    continue
                 entries.addItem(f"{name} — {'Activada' if data.get('enabled') else 'Desactivada'}")
                 entries.item(entries.count()-1).setData(256, name)
         def create():
