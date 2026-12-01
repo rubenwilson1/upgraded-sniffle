@@ -8758,7 +8758,7 @@ class RadioAutomationMainWindow(QMainWindow):
         import re
         settings = self.audio_engine.system_settings
         controller = self.audio_engine.remote_controller
-        drafts = [dict(x) for x in settings.get("remote_bridge_senders", [])]
+        drafts = [{k: v for k, v in x.items() if k != "token"} for x in settings.get("remote_bridge_senders", [])]
         dialog = QDialog(self)
         dialog.setWindowTitle("Puentes de emisión remota")
         layout = QVBoxLayout(dialog)
@@ -8788,12 +8788,12 @@ class RadioAutomationMainWindow(QMainWindow):
             def save():
                 try:
                     value = {**data, **{k: (f.text() if k == "password" else f.text().strip()) for k, f in fields.items()}}
-                    value.setdefault("token", "")
+                    value.pop("token", None)
                     value.setdefault("fingerprint", "")
                     value["port"] = int(value["port"])
                     if index >= 0 and (value["host"], value["port"]) != (data["host"], int(data["port"])):
                         value["fingerprint"] = ""
-                    if not 1 <= value["port"] <= 65535 or not value["host"] or not (value["token"] or (value["username"] and value["password"])):
+                    if not 1 <= value["port"] <= 65535 or not value["host"] or not (value["username"] and value["password"]):
                         raise ValueError("Completa la dirección, puerto y credenciales")
                     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value["room"]):
                         raise ValueError("Identificador: entre 16 y 128 caracteres alfanuméricos, guiones o subrayados")
@@ -8876,6 +8876,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _start_configured_bridge_senders(self):
         for bridge in self.audio_engine.system_settings.get("remote_bridge_senders", []):
+            bridge.pop("token", None)
             try:
                 key = (bridge['host'], int(bridge['port']), bridge['room'])
                 self.audio_engine.remote_controller.start_bridge_sender(bridge, lambda pin, k=key: self.remote_sender_trust.emit(k, pin))
