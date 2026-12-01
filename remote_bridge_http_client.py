@@ -1,5 +1,6 @@
 """Persistent outbound TLS connection for integrated server distribution."""
 import logging
+import hashlib
 import queue
 import socket
 import ssl
@@ -9,6 +10,28 @@ from remote_bridge_http_frames import TunnelFrames, CONTROL
 from remote_bridge_http_origin import OriginMountFeed
 
 log = logging.getLogger(__name__)
+
+
+def discover_internal_certificate(host, port):
+    # Discovery alone is not authentication; never send credentials here.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    with socket.create_connection((host, port), timeout=5) as raw:
+        raw.sendall(TUNNEL_PREFACE)
+        with context.wrap_socket(raw, server_hostname=TUNNEL_NAME) as connection:
+            der = connection.getpeercert(binary_form=True)
+    return ssl.DER_cert_to_PEM_cert(der), hashlib.sha256(der).hexdigest()
+
+
+def public_tls_available(host, port):
+    try:
+        with socket.create_connection((host, port), timeout=5) as raw:
+            with ssl.create_default_context().wrap_socket(raw, server_hostname=host):
+                return True
+    except OSError:
+        return False
 
 
 class DistributionClient:
