@@ -121,5 +121,35 @@ class CertificateTests(unittest.TestCase):
                 registry.replace([dict(entry, host="other.example.com")])
             self.assertTrue(registry.valid_for("radio.example.com"))
 
+class InternalTunnelTests(unittest.TestCase):
+    def test_internal_tls_without_public_certificate(self):
+        import ssl
+        from pathlib import Path
+        from remote_bridge_http_tls import CertificateRegistry, internal_tunnel_context, TUNNEL_NAME, TUNNEL_PREFACE
+        from remote_bridge_http_listener import DistributionListener
+        with tempfile.TemporaryDirectory() as root:
+            context = internal_tunnel_context(root)
+            cert = Path(root) / "distribution-tunnel.crt"
+            original = cert.read_bytes()
+            internal_tunnel_context(root)
+            self.assertEqual(cert.read_bytes(), original)
+            def handler(connection, address, secure, internal=False):
+                connection.sendall(b"OK" if secure and internal else b"HTTP")
+            listener = DistributionListener("127.0.0.1", 0, CertificateRegistry(), handler, context)
+            listener.start()
+            try:
+                port = listener._socket.getsockname()[1]
+                client = ssl.create_default_context(cafile=str(cert))
+                client.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+                    raw.sendall(TUNNEL_PREFACE)
+                    with client.wrap_socket(raw, server_hostname=TUNNEL_NAME) as tls:
+                        self.assertEqual(tls.recv(2), b"OK")
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+                    raw.sendall(b"GET / HTTP/1.0\\r\\n\\r\\n")
+                    self.assertEqual(raw.recv(4), b"HTTP")
+            finally:
+                listener.stop()
+
 if __name__ == "__main__":
     unittest.main()
