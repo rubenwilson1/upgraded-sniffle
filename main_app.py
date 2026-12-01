@@ -6293,6 +6293,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if origin_rule is not None and e.folder_rule(track_text) is None:
             fades = {**e.fade_settings, **origin_rule}
         self._current_track_fades = dict(fades)
+        self._current_fade_origin = raw_entry
         if self._crossfading:
             e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
         else:
@@ -9989,6 +9990,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             if deck.is_playing and not self._hidden_event_active() and not self.relay_live:
                 is_time = getattr(self, "_time_fade_token", None) == (deck, deck._play_token)
                 fades = self.audio_engine.time_fades if is_time else self.audio_engine.fades_for(deck.current_track)
+                if not is_time and self.audio_engine.folder_rule(deck.current_track) is None:
+                    origin = getattr(self, '_current_fade_origin', '')
+                    rule = self.audio_engine.folder_rule(origin) if origin else None
+                    if rule is not None:
+                        fades = {**self.audio_engine.fade_settings, **rule}
                 self._current_track_fades = dict(fades)
                 deck.fade_curve = fades.get("curve", self.audio_engine.fade_settings.get("curve", "linear"))
                 deck.fade_parameters = tuple(float(fades[k]) if fades["enabled"] else 0.0 for k in ("in", "out", "overlap"))
