@@ -5879,14 +5879,15 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Preescucha detenida", interrupt=True)
             return
         focused = QApplication.focusWidget()
-        if focused is self.deck_principal_list:
-            item = self.deck_principal_list.currentItem()
+        target = next((w for w in (self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list) if focused is w or (focused is not None and w.isAncestorOf(focused))), None)
+        if target is not None:
+            item = target.currentItem()
             path = item.data(Qt.UserRole) if item else ""
         elif self.list_tracks.hasFocus():
             item = self.list_tracks.currentItem()
             path = self.list_tracks.get_item_path(item) if item else ""
         else:
-            accessibility.speak_player("Seleccione una pista de la lista principal", interrupt=True)
+            accessibility.speak_player("Seleccione una pista del reproductor activo", interrupt=True)
             return
         device = audio_config.preview_device_id
         occupied = {audio_config.output_device(name) for name in ("principal", "master2", "monitor", "monitor2")}
@@ -5895,7 +5896,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not audio_config.preview_enabled or device in occupied or device is None or device < 0:
             accessibility.speak_player("Configure un dispositivo independiente de preescucha", interrupt=True)
             return
-        if not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
+        if not path or not (os.path.isfile(path) or virtual_spec(path) is not None or path.lower().startswith(("http://", "https://", "ftp://", "ftps://"))):
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
         deck.play_track(path, device, audio_config.output_volumes["preview"], engine=None, use_dsp=False, send_to_broadcast=False)
