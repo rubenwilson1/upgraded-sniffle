@@ -202,5 +202,38 @@ class ProgrammeTests(unittest.TestCase):
         self.assertEqual(list(obj._pending_scheduled_events), [event])
         obj._execute_scheduled_event.assert_not_called()
 
+    def test_options_restore_thread_interval_on_cancel_or_failure(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                system = Mock()
+                system.getswitchinterval.return_value = .005
+                dialog = Mock()
+                dialog.exec.return_value = 0
+                factory = Mock(return_value=dialog)
+                if fail:
+                    factory.side_effect = RuntimeError("construction")
+                fn = method("_show_settings_dialog")
+                fn.__globals__.update(sys=system, AudioSettingsDialog=factory,
+                    QDialog=SimpleNamespace(Accepted=1), time=Mock())
+                if fail:
+                    with self.assertRaises(RuntimeError):
+                        fn(SimpleNamespace())
+                else:
+                    fn(SimpleNamespace())
+                    dialog.save_settings.assert_not_called()
+                self.assertEqual([c.args[0] for c in system.setswitchinterval.call_args_list], [.001, .005])
+
+    def test_lazy_tabs_ignore_other_pages_and_already_loaded(self):
+        for name, attr, builder in (("_ensure_vst_tab", "_vst_placeholder", "_build_vst_tab"),
+                                    ("_ensure_encoder_tab", "_encoder_placeholder", "_build_encoder_tab")):
+            fn = method(name)
+            obj = SimpleNamespace(tabs=Mock())
+            setattr(obj, builder, Mock())
+            for placeholder in (object(), None):
+                setattr(obj, attr, placeholder)
+                obj.tabs.widget.return_value = object()
+                fn(obj, 0)
+                getattr(obj, builder).assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
