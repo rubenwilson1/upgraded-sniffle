@@ -93,6 +93,7 @@ class MountPointState:
         self.started_at = None
         self.lock = threading.Lock()
         self.listeners = []
+        self.remote_listeners = set()
         self.burst_buffer = deque(maxlen=40)
 
     def check_listener_credentials(self, user, pwd) -> bool:
@@ -103,9 +104,26 @@ class MountPointState:
         expected = self.http_auth_users.get(user)
         return expected is not None and expected == pwd
 
+    def reserve_remote_listener(self, listener_id, user=None, pwd=None, secure=False):
+        with self.lock:
+            if self.http_auth_enabled and (not secure or not self.check_listener_credentials(user, pwd)):
+                return 403 if not secure else 401
+            if listener_id in self.remote_listeners:
+                return 409
+            if len(self.listeners) + len(self.remote_listeners) >= self.max_listeners:
+                return 503
+            self.remote_listeners.add(listener_id)
+            return 200
+
+    def release_remote_listener(self, listener_id):
+        with self.lock:
+            self.remote_listeners.discard(listener_id)
+
     def add_listener(self, max_queue=80):
         q = queue.Queue(maxsize=max_queue)
         with self.lock:
+            if len(self.listeners) + len(self.remote_listeners) >= self.max_listeners:
+                return None
             for chunk in self.burst_buffer:
                 try:
                     q.put_nowait(chunk)
@@ -143,7 +161,7 @@ class MountPointState:
 
     def listener_count(self) -> int:
         with self.lock:
-            return len(self.listeners)
+            return len(self.listeners) + len(self.remote_listeners)
 
 
 class ServerPortInstance:
@@ -466,6 +484,11 @@ class ServerPortInstance:
             conn.close()
             return
 
+        q = mount_state.add_listener() if method != "HEAD" else None
+        if method != "HEAD" and q is None:
+            conn.sendall(b"HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\n\r\n")
+            conn.close()
+            return
         metaint = 8192 if headers.get("icy-metadata") == "1" else 0
         conn.sendall((
             "HTTP/1.0 200 OK\r\n"
@@ -484,7 +507,6 @@ class ServerPortInstance:
             conn.close()
             return
 
-        q = mount_state.add_listener()
         remaining = metaint
         last_title = None
         conn.settimeout(10.0)
