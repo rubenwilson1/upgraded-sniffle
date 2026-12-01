@@ -4768,9 +4768,20 @@ class AudioSettingsDialog(QDialog):
         if row < 0 or row >= len(encoder_manager.encoders):
             accessibility.speak_player("Selecciona un encoder para eliminar", interrupt=True)
             return
-        encoder_manager.remove_encoder(row)
-        self.audio_engine.configure_vst()
+        try:
+            encoder_manager.remove_encoder(row)
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Error al eliminar encoder")
+            QMessageBox.warning(self, "Error al eliminar encoder", str(exc))
+            self._refresh_encoders_list()
+            return
         self._refresh_encoders_list()
+        try:
+            self.audio_engine.configure_vst()
+        except Exception as exc:
+            logging.getLogger(__name__).exception("Error actualizando VST tras eliminar encoder")
+            QMessageBox.warning(self, "Encoder eliminado; error de VST", str(exc))
+            return
         accessibility.speak_player("Encoder eliminado", interrupt=True)
 
     def _toggle_selected_encoder(self):
