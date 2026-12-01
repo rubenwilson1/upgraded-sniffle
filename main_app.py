@@ -1012,6 +1012,10 @@ class RotFileManager:
 # 7. BUS MEZCLADOR MAESTRO (GRABACIÓN + STREAMING SIN COLISIONES)
 # -------------------------------------------------------------
 class BroadcastMasterBus:
+    @staticmethod
+    def _toks_fade_gain(deadline, now):
+        return max(0.0, min(1.0, (deadline - now) / 5.0)) if deadline else 1.0
+
     def __init__(self, recorder, sample_rate=44100, block_size=1024):
         self.recorder = recorder
         self.sample_rate = sample_rate
@@ -1395,7 +1399,7 @@ class BroadcastMasterBus:
             manual_target = audio_config.ducking_attenuation_pct / 100.0 if getattr(self, "manual_ducking", False) else 1.0
             self.manual_duck_gain = getattr(self, "manual_duck_gain", 1.0) + (manual_target - getattr(self, "manual_duck_gain", 1.0)) * .8
             toks_deadline = self.toks_fade_deadline
-            toks_gain = max(0.0, min(1.0, (toks_deadline - time.monotonic()) / 5.0)) if toks_deadline else 1.0
+            toks_gain = self._toks_fade_gain(toks_deadline, time.monotonic())
             remote_program = bool(remote_outputs)
             def mix_sources(blocks, routes=None, preview=False, destination=None):
                 event_deck = getattr(self, "scheduled_event_deck", None)
