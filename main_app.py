@@ -6006,6 +6006,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             self._next_track_deck(1, auto_advance=True)
         elif deck_num == 2:
+            if getattr(self, "_programme_deck", 1) != 2:
+                return
             if self.audio_engine.player_sintonias.is_playing:
                 return
             if self.audio_engine.player_principal.is_playing or self._silence_timer.isActive() or self._hidden_event_active() or self.relay_live:
@@ -6017,6 +6019,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             self._set_deck_status(2, "Detenido")
             if getattr(self, "_priority_queue", []) and not self.audio_engine.player_principal.is_playing and not self._event_lock and not self._pending_scheduled_events and not self._dtmf_active and not self.relay_live:
+                self._programme_deck = 1
                 self._next_track_deck(1, auto_advance=True)
         elif deck_num == 3:
             if self._advance_secondary_playlist(3):
@@ -6056,6 +6059,9 @@ class RadioAutomationMainWindow(QMainWindow):
         return track_text, is_random, ""
 
     def _play_deck(self, deck_num, auto_advance: bool = False):
+        if auto_advance and getattr(self, "_programme_deck", 1) != 1:
+            return
+        self._programme_deck = 1
         if auto_advance and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
             return
         if not auto_advance and (self._hidden_event_active() or self._remote_event_active()):
@@ -6295,6 +6301,8 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player("Detenido - Reproductor Principal", interrupt=True)
 
     def _next_track_deck(self, deck_num, auto_advance: bool = False):
+        if auto_advance and getattr(self, "_programme_deck", 1) != 1:
+            return
         if auto_advance and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
             return
         if not auto_advance and (self._hidden_event_active() or self._remote_event_active()):
@@ -6425,7 +6433,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if os.path.isfile(path) or virtual_spec(path) is not None or is_random_track_entry(path):
                 widget.setCurrentRow(next_row)
                 if number==2:
-                    self._play_sintonias()
+                    self._play_sintonias(auto_advance=True)
                 else:
                     self._play_auxiliar_selection()
                 return True
@@ -6466,7 +6474,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 interrupt=True
             )
 
-    def _play_sintonias(self, checked=False, queued_path=None):
+    def _play_sintonias(self, checked=False, queued_path=None, auto_advance=False):
+        if auto_advance and getattr(self, "_programme_deck", 1) != 2:
+            return
         item = self.deck_sintonias_list.currentItem()
         if queued_path is not None:
             self.current_sintonias_file = queued_path
@@ -6479,6 +6489,10 @@ class RadioAutomationMainWindow(QMainWindow):
 
         if queued_path is None and self._remote_event_active():
             self._cancel_manual_event_playback()
+        self._programme_deck = 2
+        self._silence_timer.stop()
+        self._intro_timer.stop()
+        self.audio_engine.player_intro.stop()
         if self.audio_engine.player_principal.is_playing:
             self.audio_engine.stop_principal()
             self._playing_row = -1
@@ -6512,6 +6526,7 @@ class RadioAutomationMainWindow(QMainWindow):
         )
 
     def _stop_sintonias(self):
+        self._programme_deck = 1
         getattr(self,"_secondary_playing_rows",{}).pop(2,None)
         getattr(self, "_secondary_replaced_playing", set()).discard(2)
         self.audio_engine.player_sintonias.stop()
@@ -8559,6 +8574,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if resume and should_resume:
                 def resume_programme():
                     if not any(r.automatic_active for r in router.receivers) and not e.player_principal.is_playing and not e.player_sintonias.is_playing and not self.relay_live:
+                        self._programme_deck = 1
                         self._next_track_deck(1, auto_advance=True)
                 QTimer.singleShot(0, resume_programme)
 
