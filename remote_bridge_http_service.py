@@ -41,7 +41,8 @@ class DistributionService:
         if first == b"S":
             receive_origin(stream, secure, self.credentials, self.registry)
         else:
-            serve_audience(stream, secure, self.registry, domains=self.domains)
+            serve_audience(stream, secure, self.registry, domains=self.domains,
+                           certificates=self.certificates, public_port=self.listener.port)
 
     def start(self):
         self.listener.start()
