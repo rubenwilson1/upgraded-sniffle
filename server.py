@@ -589,8 +589,35 @@ class IntegratedRadioServerManager:
         self.default_max_listeners = 100
         self.tls_configs = {}
         self.distribution_client = None
+        self.distribution_config = {}
         self.last_error = ""
         self.load_config()
+
+    def configure_distribution(self, config):
+        clean = dict(enabled=bool(config.get("enabled")),
+                     host=str(config.get("host", "")).strip(),
+                     port=int(config.get("port", 8000)),
+                     username=str(config.get("username", "")).strip(),
+                     password=str(config.get("password", "")),
+                     cafile=str(config.get("cafile", "")).strip())
+        if not 1 <= clean["port"] <= 65535:
+            raise ValueError("Puerto de distribución inválido")
+        if clean["enabled"] and not all(clean[k] for k in ("host", "username", "password")):
+            raise ValueError("Indique servidor, usuario y contraseña")
+        self.distribution_config = clean
+        self.save_config()
+        self.stop_distribution()
+        if clean["enabled"] and self.is_running:
+            self.ensure_distribution()
+
+    def ensure_distribution(self):
+        cfg = self.distribution_config
+        if cfg.get("enabled") and self.distribution_client is None:
+            try:
+                self.start_distribution(cfg["host"], cfg.get("port", 8000),
+                                        cfg["username"], cfg["password"], cfg.get("cafile") or None)
+            except Exception:
+                logging.getLogger(__name__).exception("Error iniciando distribución remota")
 
     def distribution_mounts(self):
         with self._lock:
@@ -706,6 +733,7 @@ class IntegratedRadioServerManager:
             self.default_bind_host = str(data.get("default_bind_host", "0.0.0.0"))
             self.default_max_listeners = max(1, int(data.get("default_max_listeners", 100)))
             self.tls_configs = data.get("tls", {})
+            self.distribution_config = dict(data.get("distribution", {}))
             if isinstance(data.get("encoders"), dict):
                 self._encoder_configs = data["encoders"]
         except Exception as e:
@@ -718,6 +746,7 @@ class IntegratedRadioServerManager:
             "default_max_listeners": self.default_max_listeners,
             "encoders": self._encoder_configs,
             "tls": self.tls_configs,
+            "distribution": self.distribution_config,
         }
         try:
             tmp = path + ".tmp"
@@ -881,9 +910,12 @@ class IntegratedRadioServerManager:
                 ok, _ = self.start_for_encoder(enc, cfg)
                 if ok:
                     started += 1
+        if started:
+            self.ensure_distribution()
         return started > 0, f"{started} servidor(es) iniciado(s)"
 
     def stop_all(self):
+        self.stop_distribution()
         with self._lock:
             servers = list(self._port_servers.values())
             self._port_servers.clear()
