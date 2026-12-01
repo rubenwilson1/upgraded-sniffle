@@ -5491,7 +5491,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 "row": target.currentRow(),
             })
         return {"version": 1, "decks": decks,
-                "queue": list(getattr(self, "_priority_queue", [])),
+                "queue": [],  # La cola es temporal; no restaurar solicitudes antiguas.
                 "sintonias_m3u": bool(getattr(self, "_sintonias_m3u", False)),
                 "auxiliar_m3u": bool(getattr(self, "_auxiliar_m3u", False))}
 
@@ -5535,7 +5535,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 else:
                     target._saved_entries = tuple(deck["saved"])
                 target.setCurrentRow(deck["row"])
-            self._priority_queue = [x if isinstance(x, list) else [1, x] for x in state["queue"]]
+            self._priority_queue = []
             self._sintonias_m3u = bool(state.get("sintonias_m3u"))
             self._auxiliar_m3u = bool(state.get("auxiliar_m3u"))
             self._last_playlist_session = self._playlist_session_state()
