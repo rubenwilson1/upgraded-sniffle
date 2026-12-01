@@ -49,10 +49,24 @@ class AcmeWorker:
             args.extend(["--profile", "shortlived"])
         cert = folder / "certificates" / (host + ".crt")
         args.extend(["renew", "--days", "2" if is_ip else "30"] if cert.exists() else ["run"])
-        result = subprocess.run(args, capture_output=True, timeout=600,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if result.returncode:
-            raise RuntimeError(result.stderr.decode("utf-8", errors="replace")[-2000:])
+        import time
+        with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as proc:
+            deadline = time.monotonic() + 600
+            while True:
+                if self.stopping.is_set() or time.monotonic() >= deadline:
+                    proc.kill()
+                    proc.communicate()
+                    if self.stopping.is_set():
+                        return
+                    raise TimeoutError("ACME operation timed out")
+                try:
+                    _, stderr = proc.communicate(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            if proc.returncode:
+                raise RuntimeError(stderr.decode("utf-8", errors="replace")[-2000:])
 
     def run(self):
         previous = None
