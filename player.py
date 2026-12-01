@@ -121,6 +121,13 @@ def is_random_track_entry(track_path: str) -> bool:
     """Determina si una entrada corresponde a pista aleatoria (.rot o carpeta aleatoria)."""
     if not track_path:
         return False
+    if track_path.lower().startswith(("http://", "https://", "ftp://", "ftps://")):
+        from urllib.parse import urlsplit, unquote
+        try:
+            parsed = urlsplit(track_path)
+            return unquote(parsed.path.rstrip("/").rsplit("/", 1)[-1]) or parsed.hostname or "Archivo remoto"
+        except ValueError:
+            return "Archivo remoto"
     if track_path.startswith(RANDOM_PREFIX):
         return True
     if track_path.lower().endswith(".rot"):
