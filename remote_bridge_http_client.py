@@ -97,6 +97,9 @@ class DistributionClient:
                         frames.send_control({"op": "pong"})
                     else:
                         feed.control(message)
+            except ssl.SSLCertVerificationError:
+                if not self.stop_event.is_set():
+                    log.error("Certificado del puente no válido o cambiado. Compruebe o renueve la confianza desde la configuración de distribución.", exc_info=True)
             except Exception:
                 if not self.stop_event.is_set():
                     log.warning("Distribution tunnel disconnected", exc_info=True)
