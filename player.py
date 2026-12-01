@@ -137,6 +137,42 @@ def is_random_track_entry(track_path: str) -> bool:
     return False
 
 
+def store_remote_credentials(url):
+    from urllib.parse import urlsplit, urlunsplit, unquote
+    import hashlib
+    parsed = urlsplit(url)
+    if parsed.username is None:
+        return url
+    import keyring
+    host = parsed.netloc.rsplit("@", 1)[-1]
+    clean = urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment))
+    account = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+    import json
+    keyring.set_password("Servicios Radio Broadcaster", account,
+                         json.dumps([unquote(parsed.username), unquote(parsed.password or "")]))
+    return clean
+
+
+def resolve_remote_credentials(url):
+    from urllib.parse import urlsplit, urlunsplit, quote
+    import hashlib
+    import json
+    parsed = urlsplit(url)
+    if parsed.username is not None:
+        return url
+    try:
+        import keyring
+        secret = keyring.get_password("Servicios Radio Broadcaster",
+                                     hashlib.sha256(url.encode("utf-8")).hexdigest())
+    except Exception:
+        return url
+    if not secret:
+        return url
+    user, password = json.loads(secret)
+    netloc = quote(user, safe="") + ":" + quote(password, safe="") + "@" + parsed.netloc
+    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+
+
 def format_track_display(track_path: str) -> str:
     """Devuelve solo el nombre del archivo o carpeta (sin ruta) o estado limpio."""
     if not track_path or track_path == "Detenido":
@@ -299,7 +335,7 @@ def read_audio_file(file_path):
             raise RuntimeError("FFmpeg no disponible para archivos remotos")
         try:
             result = subprocess.run([exe, "-nostdin", "-v", "error", "-rw_timeout", "15000000",
-                                     "-i", file_path, "-vn", "-ac", "2", "-ar", "44100",
+                                     "-i", resolve_remote_credentials(file_path), "-vn", "-ac", "2", "-ar", "44100",
                                      "-f", "f32le", "pipe:1"],
                                     capture_output=True, check=True, timeout=120,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -578,7 +614,7 @@ class AudioPlayerDeck:
                     if not exe:
                         raise RuntimeError("FFmpeg no disponible")
                     proc = subprocess.Popen([exe, "-nostdin", "-v", "error", "-rw_timeout", "15000000",
-                                             "-i", file_path, "-vn", "-ac", "2", "-ar", str(native_sr),
+                                             "-i", resolve_remote_credentials(file_path), "-vn", "-ac", "2", "-ar", str(native_sr),
                                              "-c:a", "pcm_f32le", "-y", local_path],
                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
