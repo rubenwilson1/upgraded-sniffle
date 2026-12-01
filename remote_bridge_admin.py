@@ -185,6 +185,20 @@ class BridgeAdmin(QDialog):
         except Exception as exc:
             QMessageBox.warning(self, "Distribución", str(exc))
 
+    def acme_firewall(self, enabled):
+        name = "Servicios Radio Bridge ACME HTTP-01"
+        command = ["netsh", "advfirewall", "firewall"]
+        if enabled:
+            result = subprocess.run(command + ["set", "rule", "name=" + name, "new",
+                "dir=in", "action=allow", "protocol=TCP", "localport=80", "enable=yes"],
+                capture_output=True)
+            if result.returncode:
+                subprocess.run(command + ["add", "rule", "name=" + name, "dir=in",
+                    "action=allow", "protocol=TCP", "localport=80", "enable=yes"],
+                    capture_output=True, check=True)
+        else:
+            subprocess.run(command + ["delete", "rule", "name=" + name], capture_output=True)
+
     def manage_acme(self):
         from PySide6.QtWidgets import QFileDialog, QCheckBox, QDialogButtonBox
         from remote_bridge_http_tls import normalize_host
@@ -273,6 +287,7 @@ class BridgeAdmin(QDialog):
                 return
             if any(item.get("enabled") for item in records) and not Path(executable.text()).is_file():
                 raise ValueError("Seleccione un cliente ACME válido")
+            self.acme_firewall(any(item.get("enabled") for item in records))
             acme.update(executable=executable.text(), entries=records)
             temporary = path.with_suffix(".acme.tmp")
             temporary.write_text(json.dumps(config, indent=2), encoding="utf-8")
