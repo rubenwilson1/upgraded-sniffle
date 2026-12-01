@@ -7,10 +7,11 @@ log = logging.getLogger(__name__)
 
 
 class CertificateWatcher:
-    def __init__(self, registry, entries, default_host=None):
+    def __init__(self, registry, entries, default_host=None, config_provider=None):
         self.registry = registry
         self.entries = list(entries)
         self.default_host = default_host
+        self.config_provider = config_provider
         self.stop_event = threading.Event()
         self.thread = None
 
@@ -34,10 +35,11 @@ class CertificateWatcher:
         previous = None
         while not self.stop_event.is_set():
             try:
-                available = [entry for entry in self.entries if Path(entry['certificate']).is_file() and Path(entry['key']).is_file()]
-                current = self.fingerprint(available)
+                entries, default_host = self.config_provider() if self.config_provider else (self.entries, self.default_host)
+                available = [entry for entry in entries if Path(entry['certificate']).is_file() and Path(entry['key']).is_file()]
+                current = (default_host, tuple(entry['host'] for entry in available), self.fingerprint(available))
                 if current != previous:
-                    self.registry.replace(available, self.default_host)
+                    self.registry.replace(available, default_host)
                     previous = current
                     log.info("Distribution TLS certificates reloaded")
             except Exception:
