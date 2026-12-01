@@ -2,6 +2,7 @@
 import logging
 import socket
 import threading
+import time
 
 from remote_bridge_http_tls import detect_tls
 
@@ -75,7 +76,7 @@ class DistributionListener:
         if self._socket is not None:
             self._socket.close()
         if self._thread is not None:
-            self._thread.join()
+            self._thread.join(timeout=1)
         with self._lock:
             clients = list(self._clients)
         for connection in clients:
@@ -86,5 +87,6 @@ class DistributionListener:
             connection.close()
         with self._lock:
             workers = list(self._workers)
+        deadline = time.monotonic() + 2
         for worker in workers:
-            worker.join(timeout=2)
+            worker.join(timeout=max(0, deadline - time.monotonic()))
