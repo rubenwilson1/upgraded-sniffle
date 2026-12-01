@@ -39,6 +39,7 @@ class BridgeAdmin(QDialog):
                                 ("Reiniciar servicio", lambda: self.control("restart")),
                                 ("Cambiar puerto", self.change_port),
                                 ("Configurar puerto de distribución", self.configure_distribution),
+                                ("Gestionar dominios de distribución", self.manage_domains),
                                 ("Gestionar credenciales", self.manage_credentials),
                                 ("Conexiones activas", self.show_connections),
                                 ("Actualizar datos", self.refresh),
@@ -166,6 +167,66 @@ class BridgeAdmin(QDialog):
             QMessageBox.information(self, "Distribución", "Configuración guardada. Reinicie el servicio cuando sea conveniente y permita el puerto TCP en el cortafuegos.")
         except Exception as exc:
             QMessageBox.warning(self, "Distribución", str(exc))
+
+    def manage_domains(self):
+        from remote_bridge_http_tls import normalize_host
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Dominios de distribución")
+        layout = QVBoxLayout(dialog)
+        entries = QListWidget()
+        entries.setAccessibleName("Dominios y usuarios asociados")
+        layout.addWidget(entries)
+        path = ROOT / "config.json"
+        def read():
+            return json.loads(path.read_text(encoding="utf-8"))
+        def refresh():
+            entries.clear()
+            for host, user in sorted(read().get("distribution", {}).get("domains", {}).items()):
+                entries.addItem(f"{host} — {user}")
+                entries.item(entries.count()-1).setData(256, host)
+        def change(remove=False):
+            try:
+                config = read()
+                domains = config.setdefault("distribution", {}).setdefault("domains", {})
+                item = entries.currentItem()
+                old = item.data(256) if item else None
+                if remove:
+                    if not old:
+                        return
+                    if QMessageBox.question(dialog, "Eliminar dominio", f"¿Eliminar {old}?") != QMessageBox.StandardButton.Yes:
+                        return
+                    domains.pop(old, None)
+                else:
+                    host, ok = QInputDialog.getText(dialog, "Dominio", "Dominio o subdominio", text=old or "")
+                    if not ok:
+                        return
+                    host = normalize_host(host)
+                    users = sorted(name for name, data in Credentials(ROOT).read().items() if data.get("password_digest"))
+                    if not users:
+                        raise ValueError("Cree primero una credencial")
+                    user, ok = QInputDialog.getItem(dialog, "Usuario", "Usuario asociado", users, 0, False)
+                    if not ok:
+                        return
+                    if host in domains and host != old:
+                        raise ValueError("El dominio ya está asociado")
+                    if old and old != host:
+                        domains.pop(old, None)
+                    domains[host] = user
+                temporary = path.with_suffix(".domains.tmp")
+                temporary.write_text(json.dumps(config, indent=2), encoding="utf-8")
+                os.replace(temporary, path)
+                refresh()
+            except Exception as exc:
+                QMessageBox.warning(dialog, "Dominios", str(exc))
+        for label, callback in (("Añadir dominio", lambda: (entries.clearSelection(), entries.setCurrentRow(-1), change())),
+                                ("Editar dominio seleccionado", lambda: change()),
+                                ("Eliminar dominio seleccionado", lambda: change(True)),
+                                ("Cerrar", dialog.accept)):
+            button = QPushButton(label)
+            button.clicked.connect(callback)
+            layout.addWidget(button)
+        refresh()
+        dialog.exec()
 
     def manage_credentials(self):
         store = Credentials(ROOT)
