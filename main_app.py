@@ -1410,7 +1410,7 @@ class BroadcastMasterBus:
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
                         if sid == "relay":
                             gain *= self.manual_duck_gain
-                        if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") or sid == self.toks_intro_source:
+                        if sid.startswith(("deck_1_", "deck_5_", "deck_2_")) or sid == self.toks_intro_source:
                             gain *= toks_gain
                         if gain == 1.0:
                             mix += block
@@ -7166,12 +7166,18 @@ class RadioAutomationMainWindow(QMainWindow):
         second_key = now.replace(microsecond=0)
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
-        if 50 <= now.second < 55 and not bus.toks_fade_deadline and toks.get("fade_stop", False) and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
+        # Arm the fade ahead of time; the audio mixer follows a monotonic deadline
+        # independently of the GUI clock tick at second 50.
+        toks_due = (now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])
+        if toks_due and now.second < 55 and toks.get("fade_stop", False):
             rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
             if not self._event_lock and not self.relay_live and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
                 bus.toks_intro_source = self.audio_engine.player_intro.source_id
-                bus.toks_fade_deadline = time.monotonic() + 55 - now.second - now.microsecond / 1000000
-        if bus.toks_fade_deadline and (now.second >= 56 or now.second < 50 or now.minute not in (29, 59)):
+                if not bus.toks_fade_deadline:
+                    bus.toks_fade_deadline = time.monotonic() + 55 - now.second - now.microsecond / 1000000
+            else:
+                bus.toks_fade_deadline = 0.0
+        elif not toks_due or not toks.get("fade_stop", False) or now.second >= 56:
             bus.toks_fade_deadline = 0.0
         if second_key == getattr(self, "_last_event_second", None):
             return
