@@ -5756,6 +5756,24 @@ class RadioAutomationMainWindow(QMainWindow):
         self.audio_engine.player_toks.stop()
         self._stop_deck(1)
 
+    def _toggle_stop_after_track(self):
+        focus = QApplication.focusWidget()
+        if focus not in (self.list_tracks, self.deck_principal_list, self.deck_sintonias_list):
+            return
+        number = 2 if focus is self.deck_sintonias_list else 1
+        e = self.audio_engine
+        deck = e.player_sintonias if number == 2 else e.player_principal
+        if getattr(self, "_programme_deck", 1) != number or not deck.is_playing:
+            accessibility.speak_player("No hay una pista en reproducción en este reproductor", interrupt=True)
+            return
+        target = (deck.deck_num, deck._play_token)
+        if getattr(self, "_stop_after_track", None) == target:
+            self._stop_after_track = None
+            accessibility.speak_player("Parada automática cancelada", interrupt=True)
+        else:
+            self._stop_after_track = target
+            accessibility.speak_player("Parada automática al finalizar la pista", interrupt=True)
+
     def _setup_global_actions(self):
         for index, key in enumerate("1234567890"):
             for prefix, callback in (("Ctrl+", self._select_pisador_page), ("", self._play_pisador)):
@@ -5787,6 +5805,7 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("Shift+P", self._toggle_playlist_preview),
                               ("Shift+T", self._announce_current_track),
                               ("S", self._stop_focused_deck),
+                              ("B", self._toggle_stop_after_track),
                               ("H", self._play_hour_background),
                               ("N", lambda: self._next_track_deck(1)),
                               ("Q", self._queue_marked),
@@ -5946,6 +5965,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 accessibility.speak_player("Error al iniciar grabación local", interrupt=True)
 
     def _transition_ready(self, deck_num, play_token=None):
+        if play_token is not None and getattr(self, "_stop_after_track", None) == (deck_num, play_token):
+            return
         if play_token is not None:
             engine = self.audio_engine
             deck = next((d for d in [*engine.principal_decks, engine.player_sintonias, engine.player_auxiliar] if d.deck_num == deck_num), None)
@@ -6043,6 +6064,17 @@ class RadioAutomationMainWindow(QMainWindow):
         if deck_num in (1, 2, 5) and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
             return
         if deck_num in (1, 2, 5) and getattr(self, "_immediate_fade_active", False):
+            return
+        if play_token is not None and getattr(self, "_stop_after_track", None) == (deck_num, play_token):
+            self._stop_after_track = None
+            self._silence_timer.stop()
+            self._intro_timer.stop()
+            self.audio_engine.player_intro.stop()
+            self._finish_event_recording("principal")
+            self._hidden_event_playback = None
+            getattr(self, "_secondary_playing_rows", {}).pop(2, None)
+            self._set_deck_status(2 if deck_num == 2 else 1, "Detenido")
+            accessibility.speak_player("Parada automática ejecutada", interrupt=False)
             return
         tok = getattr(self, "_deferred_hourly_announcement", None)
         if tok and tok[0].deck_num == deck_num and self._finish_deferred_hourly_announcement():
