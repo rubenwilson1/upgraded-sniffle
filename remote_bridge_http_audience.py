@@ -1,5 +1,7 @@
 """Public listener endpoint for the distribution bridge."""
 import queue
+import select
+import ssl
 from urllib.parse import urlsplit
 from remote_bridge_http_tls import normalize_host
 from remote_bridge_http_protocol import read_request, route_mount
@@ -80,6 +82,18 @@ def serve_audience(connection, secure, registry, assigned_user=None, domains=Non
             try:
                 chunk = listener.audio.get(timeout=1)
             except queue.Empty:
+                readable, _, _ = select.select([connection], [], [], 0)
+                if readable:
+                    try:
+                        connection.settimeout(0.1)
+                        if not connection.recv(1):
+                            break
+                        # Streaming requests do not accept further client data.
+                        break
+                    except (TimeoutError, ssl.SSLWantReadError):
+                        pass
+                    finally:
+                        connection.settimeout(10)
                 continue
             if not metaint:
                 send_payload(chunk)
