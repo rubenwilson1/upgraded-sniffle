@@ -734,6 +734,10 @@ class IntegratedRadioServerManager:
             self.default_max_listeners = max(1, int(data.get("default_max_listeners", 100)))
             self.tls_configs = data.get("tls", {})
             self.distribution_config = dict(data.get("distribution", {}))
+            from distribution_secrets import recover
+            self.distribution_config["password"] = recover(self.distribution_config)
+            if data.get("distribution", {}).get("password"):
+                self.save_config(path)
             if isinstance(data.get("encoders"), dict):
                 self._encoder_configs = data["encoders"]
         except Exception as e:
@@ -746,9 +750,15 @@ class IntegratedRadioServerManager:
             "default_max_listeners": self.default_max_listeners,
             "encoders": self._encoder_configs,
             "tls": self.tls_configs,
-            "distribution": self.distribution_config,
+            "distribution": dict(self.distribution_config),
         }
         try:
+            from distribution_secrets import protect
+            distribution = data["distribution"]
+            password = distribution.pop("password", "")
+            distribution.pop("password_dpapi", None)
+            distribution.pop("password_keyring", None)
+            distribution.update(protect(password, path))
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=4, ensure_ascii=False)
@@ -756,6 +766,7 @@ class IntegratedRadioServerManager:
         except Exception as e:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             print(f"Error guardando server_config.json: {e}")
+            raise
 
     def start_for_encoder(self, enc, cfg_override=None):
         key = self._encoder_key(enc)
