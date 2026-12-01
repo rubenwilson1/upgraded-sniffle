@@ -7033,8 +7033,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         self.audio_engine.player_hora.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, **self._time_fade_args())
 
-    def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False, hidden=False):
-        now = datetime.datetime.now()
+    def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False, hidden=False, scheduled_time=None):
+        now = scheduled_time if scheduled_time is not None else datetime.datetime.now()
         filename = self._time_announcement_filename(now)
         play_time_str = now.strftime("%H:%M:%S")
         if not hidden:
@@ -7272,7 +7272,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 due_seconds = [previous_second + datetime.timedelta(seconds=n) for n in range(1, elapsed + 1)]
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
-        if now.second == 55 and ((now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])):
+        if any(stamp.second == 55 and ((stamp.minute == 29 and toks["half"]) or (stamp.minute == 59 and toks["hour"])) for stamp in due_seconds):
             matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
@@ -7305,6 +7305,7 @@ class RadioAutomationMainWindow(QMainWindow):
             tok = getattr(self, "_hourly_tok_playback", None)
             if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
                 self._deferred_hourly_announcement = tok
+                self._deferred_hourly_time = now
                 time_ann_started = True
             else:
                 time_ann_started = self._start_automatic_hourly_announcement()
@@ -7362,8 +7363,8 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._pending_scheduled_events.extend(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
 
-    def _start_automatic_hourly_announcement(self):
-        played = self._play_time_announcement_action(hidden=True)
+    def _start_automatic_hourly_announcement(self, scheduled_time=None):
+        played = self._play_time_announcement_action(hidden=True, scheduled_time=scheduled_time)
         if played:
             deck = self.audio_engine.player_principal
             self._automatic_time_playback = (deck, deck._play_token)
@@ -7380,7 +7381,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if deck.is_playing:
             return False
         self._deferred_hourly_announcement = None
-        return self._start_automatic_hourly_announcement()
+        scheduled_time = getattr(self, "_deferred_hourly_time", None)
+        self._deferred_hourly_time = None
+        return self._start_automatic_hourly_announcement(scheduled_time)
 
     def _automatic_time_is_playing(self):
         state = getattr(self, "_automatic_time_playback", None)
