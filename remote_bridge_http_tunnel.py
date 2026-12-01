@@ -19,11 +19,20 @@ def receive_origin(connection, secure, credentials, registry):
         raise ValueError("Expected origin login")
     username = login.get("username")
     password = login.get("password")
+    initial = credentials.read().get(username, {}) if isinstance(username, str) else {}
     if (not isinstance(username, str) or not USER.fullmatch(username)
             or username in (".", "..")
             or not credentials.authorize_distribution(username, password)):
         frames.send_control({"op": "login_result", "status": 403})
         return
+    def signature(entry):
+        return (entry.get("salt"), entry.get("password_digest"),
+                bool(entry.get("enabled")), bool(entry.get("distribution")))
+    authenticated = signature(initial)
+    if signature(credentials.read().get(username, {})) != authenticated:
+        frames.send_control({"op": "login_result", "status": 403})
+        return
+    del password, login
     session = OriginSession(username, frames)
     try:
         registry.register(session)
@@ -34,7 +43,8 @@ def receive_origin(connection, secure, credentials, registry):
     def check_permission():
         while not stop_check.wait(2):
             try:
-                allowed = credentials.authorize_distribution(username, password)
+                current = credentials.read().get(username, {})
+                allowed = signature(current) == authenticated and bool(current.get("enabled") and current.get("distribution"))
             except Exception:
                 allowed = False
             if not allowed:
