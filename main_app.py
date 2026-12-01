@@ -6232,7 +6232,11 @@ class RadioAutomationMainWindow(QMainWindow):
         )
 
         e = self.audio_engine
+        # Preserve the configured origin folder even when a random entry resolves to a nested file.
+        origin_rule = e.folder_rule(raw_entry) if raw_entry.startswith(RANDOM_PREFIX) or os.path.isdir(raw_entry) else None
         fades = e.fades_for(track_text)
+        if origin_rule is not None and e.folder_rule(track_text) is None:
+            fades = {**e.fade_settings, **origin_rule}
         self._current_track_fades = dict(fades)
         if self._crossfading:
             e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
