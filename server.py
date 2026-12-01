@@ -981,6 +981,9 @@ class IntegratedServerDialog(QDialog):
         hb.addWidget(btn_stop)
         hb.addWidget(btn_copy)
         layout.addLayout(hb)
+        distribution = QPushButton("Configurar distribución mediante puente")
+        distribution.clicked.connect(self._configure_distribution)
+        layout.addWidget(distribution)
 
         btns = QDialogButtonBox(QDialogButtonBox.Close, Qt.Horizontal, self)
         btns.rejected.connect(self.accept)
@@ -991,6 +994,51 @@ class IntegratedServerDialog(QDialog):
         self._timer.timeout.connect(self._refresh_status)
         self._timer.start()
         self._refresh_status()
+
+    def _configure_distribution(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Distribución mediante puente")
+        form = QFormLayout(dlg)
+        cfg = self.mgr.distribution_config
+        enabled = QCheckBox("Activar distribución mediante puente")
+        enabled.setChecked(bool(cfg.get("enabled")))
+        form.addRow(enabled)
+        host = QLineEdit(cfg.get("host", ""))
+        port = QSpinBox()
+        port.setRange(1, 65535)
+        port.setValue(int(cfg.get("port", 8000)))
+        username = QLineEdit(cfg.get("username", ""))
+        password = QLineEdit(cfg.get("password", ""))
+        password.setEchoMode(QLineEdit.Password)
+        ca = QLineEdit(cfg.get("cafile", ""))
+        for label, field in (("Servidor del puente", host), ("Puerto de distribución", port),
+                             ("Usuario", username), ("Contraseña", password),
+                             ("Certificado de confianza opcional", ca)):
+            field.setAccessibleName(label)
+            form.addRow(label + ":", field)
+        browse = QPushButton("Examinar certificado de confianza")
+        def choose():
+            path, _ = QFileDialog.getOpenFileName(dlg, "Certificado de confianza", "", "Certificados (*.pem *.crt);;Todos (*)")
+            if path:
+                ca.setText(path)
+        browse.clicked.connect(choose)
+        form.addRow(browse)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Save).setText("Guardar")
+        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        def save():
+            try:
+                self.mgr.configure_distribution(dict(enabled=enabled.isChecked(), host=host.text(),
+                    port=port.value(), username=username.text(), password=password.text(), cafile=ca.text()))
+            except Exception as exc:
+                QMessageBox.warning(dlg, "Distribución", str(exc))
+                return
+            dlg.accept()
+        buttons.accepted.connect(save)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        enabled.setFocus()
+        dlg.exec()
 
     def _configure_tls(self, encoder_port=None, draft=None):
         dlg = QDialog(self)
