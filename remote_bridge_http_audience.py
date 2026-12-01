@@ -41,23 +41,44 @@ def serve_audience(connection, secure, registry, assigned_user=None):
         if status != 200:
             respond(connection, status, {"WWW-Authenticate": 'Basic realm="Radio"'} if status == 401 and secure else {})
             return
+        metaint = 8192 if headers.get('icy-metadata') == '1' else 0
         respond(connection, 200, {
             "Content-Type": result.get("content_type", "audio/mpeg"),
             "icy-name": result.get("name", ""),
             "icy-genre": result.get("genre", ""),
             "icy-br": result.get("bitrate", ""),
             "Cache-Control": "no-cache, no-store",
-            "Access-Control-Allow-Origin": "*"
+            "Access-Control-Allow-Origin": "*",
+            **({"icy-metaint": metaint} if metaint else {})
         })
         if method == "HEAD":
             return
         connection.settimeout(10)
+        remaining = metaint
+        last_title = None
         while not listener.closed.is_set():
             try:
                 chunk = listener.audio.get(timeout=1)
             except queue.Empty:
                 continue
-            connection.sendall(chunk)
+            if not metaint:
+                connection.sendall(chunk)
+                continue
+            while chunk:
+                part, chunk = chunk[:remaining], chunk[remaining:]
+                connection.sendall(part)
+                remaining -= len(part)
+                if remaining == 0:
+                    title = session.title(mount)
+                    if title == last_title:
+                        connection.sendall(b"\x00")
+                    else:
+                        clean = title.replace("'", "’").replace("\x00", "")
+                        payload = ("StreamTitle='" + clean + "';").encode("utf-8")[:4080]
+                        blocks = (len(payload) + 15) // 16
+                        connection.sendall(bytes([blocks]) + payload.ljust(blocks * 16, b"\x00"))
+                        last_title = title
+                    remaining = metaint
     finally:
         if listener is not None:
             session.release(listener)
