@@ -7194,6 +7194,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             if self._event_lock:
                 self._blocked_events.extend(matching_events)
+                for ev in matching_events:
+                    accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
                 return
             if matching_events:
                 if self.relay_live and self.relay.detector is not None:
@@ -7265,6 +7267,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._event_lock = None
                 accessibility.speak_player("Bloqueo de eventos finalizado", interrupt=False)
         if not self._event_lock and self._blocked_events and not self.audio_engine.scheduler_paused and not self._automatic_time_is_playing():
+            for ev in self._blocked_events:
+                accessibility.speak_player(f"Evento desbloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
             if self.relay_live and self.relay.detector is not None:
                 self._pending_scheduled_events.extend(self._blocked_events)
                 self._blocked_events.clear()
@@ -7340,6 +7344,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if self._event_lock and ev.get("kind") != "Superpuesto" and not ev.get("_manual_dispatch"):
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
+            accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
             return
         ev = dict(ev, _immediate_dispatch=True)
         # Immediate insertion of audio must play it, not just enqueue it.
@@ -7503,12 +7508,14 @@ class RadioAutomationMainWindow(QMainWindow):
         if ev.get("action") == "Reproducir podcast (RSS)":
             if self._event_lock and ev.get("kind") != "Superpuesto":
                 self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
+                accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
             else:
                 self._download_podcast_event(dict(ev))
             return
         overlay = ev.get("kind") == "Superpuesto"
         if not overlay and self._event_lock:
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
+            accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
             return
         action = ev.get("action", "")
         if (not overlay and self.relay_live and self.relay.thread and self.relay.thread.is_alive()
