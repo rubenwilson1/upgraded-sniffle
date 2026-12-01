@@ -5838,7 +5838,9 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("Ctrl+Delete", self._clear_focused_playlist),
                               ("Delete", self._delete_focused_track)):
             sc = QShortcut(QKeySequence(key), self)
-            sc.setContext(Qt.WindowShortcut if key in ("Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+Delete") else Qt.ApplicationShortcut)
+            sc.setContext(Qt.WindowShortcut if key in ("Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+Delete", "Q", "Shift+Q") else Qt.ApplicationShortcut)
+            if key in ("Q", "Shift+Q"):
+                sc.setAutoRepeat(False)
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
             self._shortcuts.append(sc)
 
@@ -6669,6 +6671,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 widget.setFocus()
                 accessibility.speak_player(f"{len(files)} pistas añadidas al Reproductor Sintonías", interrupt=True)
                 return
+            queue = getattr(self, "_priority_queue", [])
+            queue[:] = [entry for entry in queue if entry[0] != 2]
             self.deck_sintonias_list.set_tracks(entries)
             f = self.deck_sintonias_list.currentItem().data(Qt.UserRole)
             self.current_sintonias_file = f
@@ -6879,7 +6883,8 @@ class RadioAutomationMainWindow(QMainWindow):
         paths = self._marked_paths()
         if paths:
             origin = 2 if QApplication.focusWidget() is self.deck_sintonias_list else 1
-            queue.extend([origin, path] for path in paths)
+            queue.extend([origin, path] for path in paths if path)
+            logging.getLogger("programme").warning("Cola: orden Q, origen=%s, total=%s", origin, len(queue))
             accessibility.speak_player(f"{len(paths)} pistas añadidas a la cola de {name}. Total {len(queue)}", interrupt=True)
 
     def _unqueue_marked(self):
@@ -9614,6 +9619,8 @@ class RadioAutomationMainWindow(QMainWindow):
             if not hasattr(self, "_secondary_playing_rows"):
                 self._secondary_playing_rows = {}
             if target is self.deck_sintonias_list:
+                queue = getattr(self, "_priority_queue", [])
+                queue[:] = [entry for entry in queue if entry[0] != 2]
                 if not self.audio_engine.player_sintonias.is_playing:
                     self._stop_sintonias()
                 self._secondary_playing_rows[2] = -1
@@ -9638,7 +9645,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if not self.audio_engine.player_principal.is_playing:
             self._playing_start_dt = None
             self._playing_duration_sec = 0.0
-        self._priority_queue = []
+        queue = getattr(self, "_priority_queue", [])
+        self._priority_queue = [entry for entry in queue if entry[0] != 1]
         self.list_tracks.clear()
         for entry in entries:
             self.list_tracks.add_track_path(entry)
