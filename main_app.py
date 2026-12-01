@@ -8077,6 +8077,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 break
 
     def _start_tone_detector(self):
+        bus = self.audio_engine.master_bus
+        wrappers = {slot: cb for slot, cb in getattr(bus, 'remote_tone_callbacks', {}).items() if getattr(cb, '_event_tone_wrapper', False)}
         self._stop_tone_detector()
         for line in range(1, 4):
             cfg = self.audio_engine.tone_detector_settings.get("lines", {}).get(str(line), {})
@@ -8087,6 +8089,9 @@ class RadioAutomationMainWindow(QMainWindow):
             cfg = self.audio_engine.tone_detector_settings.get("lines", {}).get(f"remote:{index}", {})
             if cfg.get("enabled") and cfg.get("rules"):
                 self._start_line_tone_detector(cfg, f"remote:{index}")
+        for slot, wrapper in wrappers.items():
+            wrapper._previous_callback = bus.remote_tone_callbacks.get(slot)
+            bus.remote_tone_callbacks[slot] = wrapper
 
     def _start_line_tone_detector(self, cfg, line):
         if not cfg["enabled"] or not cfg["rules"]:
@@ -8263,7 +8268,9 @@ class RadioAutomationMainWindow(QMainWindow):
             previous = callbacks.get(slot)
             if getattr(previous, "_event_tone_wrapper", False):
                 continue
-            def feed(pcm, rate, slot=slot, previous=previous):
+            def feed(pcm, rate, slot=slot):
+                previous = (bus.remote_tone_callbacks if slot < 10 else self._external_event_tone_callbacks).get(slot)
+                previous = getattr(previous, '_previous_callback', None)
                 if previous:
                     previous(pcm,rate)
                 for key, job in list(jobs.items()):
