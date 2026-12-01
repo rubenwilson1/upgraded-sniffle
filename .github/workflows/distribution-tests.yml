@@ -1,0 +1,23 @@
+name: Distribution tests
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'remote_bridge_http_*.py'
+      - 'remote_bridge_credentials.py'
+      - 'test_distribution_transport.py'
+      - '.github/workflows/distribution-tests.yml'
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install "cryptography>=42"
+      - run: python -m unittest -v test_distribution_transport
+      - run: python -m compileall -q .
