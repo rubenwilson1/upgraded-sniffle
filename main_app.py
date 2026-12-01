@@ -5524,7 +5524,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     raise ValueError("Lista de sesión inválida")
                 if not isinstance(deck.get("row"), int) or (deck.get("path") is not None and not isinstance(deck["path"], str)):
                     raise ValueError("Posición o ruta inválida")
-            if not isinstance(state.get("queue"), list) or not all(isinstance(x, str) for x in state["queue"]):
+            if not isinstance(state.get("queue"), list) or not all(isinstance(x, str) or (isinstance(x, list) and len(x) == 2 and x[0] in (1, 2) and isinstance(x[1], str)) for x in state["queue"]):
                 raise ValueError("Cola inválida")
             for target, deck in zip((self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list), decks):
                 self._playlist_replace(deck["entries"], deck["path"], target)
@@ -5534,7 +5534,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 else:
                     target._saved_entries = tuple(deck["saved"])
                 target.setCurrentRow(deck["row"])
-            self._priority_queue = list(state["queue"])
+            self._priority_queue = [x if isinstance(x, list) else [1, x] for x in state["queue"]]
             self._sintonias_m3u = bool(state.get("sintonias_m3u"))
             self._auxiliar_m3u = bool(state.get("auxiliar_m3u"))
             self._last_playlist_session = self._playlist_session_state()
@@ -5979,7 +5979,9 @@ class RadioAutomationMainWindow(QMainWindow):
         # At the cycle boundary let the current deck finish before restarting Principal.
         if row == 0 and not queue:
             return
-        raw = queue[0] if queue else self.list_tracks.get_item_path(self.list_tracks.item(row))
+        if queue and queue[0][0] == 2:
+            return
+        raw = queue[0][1] if queue else self.list_tracks.get_item_path(self.list_tracks.item(row))
         if not raw or (raw.startswith("[") and not raw.startswith(RANDOM_PREFIX) and raw != "[LOCUCIÓN HORARIA]") or os.path.basename(raw).startswith("SILENCIO_ZERO_"):
             return
         self._crossfading = True
@@ -6286,7 +6288,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # Preload the likely next local file without consuming the queue.
         queue = getattr(self, '_priority_queue', [])
         if queue:
-            next_path = queue[0]
+            next_path = queue[0][1]
         elif self.list_tracks.count() > 1:
             next_item = self.list_tracks.item((curr_row + 1) % self.list_tracks.count())
             next_raw = self.list_tracks.get_item_path(next_item)
@@ -6389,8 +6391,16 @@ class RadioAutomationMainWindow(QMainWindow):
         curr_row = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
         queue = getattr(self, "_priority_queue", [])
         if queue:
-            path = queue.pop(0)
-            self._play_deck(deck_num, auto_advance=auto_advance, queued_path=path)
+            origin, path = queue.pop(0)
+            if origin == 2:
+                self._play_sintonias(queued_path=path)
+            else:
+                row = next((i for i in range(count) if self.list_tracks.get_item_path(self.list_tracks.item(i)) == path), -1)
+                if row >= 0:
+                    self.list_tracks.setCurrentRow(row)
+                    self._play_deck(1, auto_advance=auto_advance)
+                else:
+                    self._play_deck(1, auto_advance=auto_advance, queued_path=path)
             return
         next_row = (curr_row + 1) % count if curr_row >= 0 else 0
         self.list_tracks.setCurrentRow(next_row)
@@ -6487,11 +6497,21 @@ class RadioAutomationMainWindow(QMainWindow):
         if number == 2 and getattr(self, "_programme_deck", 1) != 2:
             return False
         row = getattr(self, "_secondary_playing_rows", {}).get(number, -1)
-        if row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
+        if number == 2 and getattr(self, "_priority_queue", []):
+            origin, path = self._priority_queue.pop(0)
+            if origin == 1:
+                self._programme_deck = 1
+                self._priority_queue.insert(0, [origin, path])
+                self._next_track_deck(1, auto_advance=True)
+            else:
+                self._play_sintonias(queued_path=path)
+            return True
+        if number != 2 and row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
             return False
         getattr(self, "_secondary_replaced_playing", set()).discard(number)
         widget = self.deck_sintonias_list if number == 2 else self.deck_auxiliar_list
-        for next_row in range(row+1,widget.count()):
+        rows = [(row + offset + 1) % widget.count() for offset in range(widget.count())] if number == 2 else range(row+1, widget.count())
+        for next_row in rows:
             path=widget.item(next_row).data(Qt.UserRole)
             if os.path.isfile(path) or virtual_spec(path) is not None or is_random_track_entry(path):
                 widget.setCurrentRow(next_row)
@@ -6576,7 +6596,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         if not hasattr(self,"_secondary_playing_rows"):
             self._secondary_playing_rows={}
-        self._secondary_playing_rows[2]=self.deck_sintonias_list.currentRow() if getattr(self,"_sintonias_m3u",False) and queued_path is None else -1
+        self._secondary_playing_rows[2] = next((i for i in range(self.deck_sintonias_list.count()) if self.deck_sintonias_list.item(i).data(Qt.UserRole) == queued_path), -1) if queued_path is not None else self.deck_sintonias_list.currentRow()
         self.audio_engine.player_sintonias.play_track(
             resolved,
             -2,
@@ -6730,7 +6750,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         paths = self._marked_paths()
         if paths:
-            queue.extend(paths)
+            origin = 2 if QApplication.focusWidget() is self.deck_sintonias_list else 1
+            queue.extend([origin, path] for path in paths)
             accessibility.speak_player(f"{len(paths)} pistas añadidas a la cola de {name}. Total {len(queue)}", interrupt=True)
 
     def _unqueue_marked(self):
@@ -6739,7 +6760,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         paths = set(self._marked_paths())
         old_count = len(queue)
-        queue[:] = [path for path in queue if path not in paths]
+        origin = 2 if QApplication.focusWidget() is self.deck_sintonias_list else 1
+        queue[:] = [entry for entry in queue if entry[0] != origin or entry[1] not in paths]
         accessibility.speak_player(f"{old_count - len(queue)} pistas retiradas de la cola de {name}", interrupt=True)
 
     def _playlist_clipboard(self, mode):
@@ -9801,7 +9823,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             other = self.deck_sintonias_list if principal else self.list_tracks
             remaining = {other.item(i).data(Qt.UserRole) for i in range(other.count())}
             queue = getattr(self, "_priority_queue", [])
-            queue[:] = [path for path in queue if path not in paths or path in remaining]
+            queue[:] = [entry for entry in queue if entry[0] != number or entry[1] not in paths]
         accessibility.speak_player(f"Lista {name} vaciada", interrupt=True)
 
     def _menu_clear_list(self):
