@@ -6512,6 +6512,7 @@ class RadioAutomationMainWindow(QMainWindow):
             queue.pop(0)
         if queue:
             origin, path = queue.pop(0)
+            logging.getLogger("programme").warning("Cola consumida por Principal: origen=%s, restantes=%s, fundido=%s", origin, len(queue), getattr(self, "_crossfading", False))
             if origin == 2:
                 if not self._play_sintonias(queued_path=path):
                     self._next_track_deck(deck_num, auto_advance=auto_advance)
@@ -6623,6 +6624,7 @@ class RadioAutomationMainWindow(QMainWindow):
         row = getattr(self, "_secondary_playing_rows", {}).get(number, -1)
         while number == 2 and getattr(self, "_priority_queue", []):
             origin, path = self._priority_queue.pop(0)
+            logging.getLogger("programme").warning("Cola consumida por Sintonías: origen=%s, restantes=%s", origin, len(self._priority_queue))
             if origin == 1:
                 resolved, _, error = self._resolve_playable_path(path)
                 if error or not resolved or not (os.path.isfile(resolved) or virtual_spec(resolved) is not None or resolved.lower().startswith(("http://", "https://", "ftp://"))):
@@ -6952,6 +6954,10 @@ class RadioAutomationMainWindow(QMainWindow):
             QApplication.clipboard().setMimeData(mime)
             count = len(rows)
             if mode == "cut":
+                if number in (1, 2):
+                    removed_paths = set(self._track_clipboard)
+                    queue = getattr(self, "_priority_queue", [])
+                    queue[:] = [entry for entry in queue if entry[0] != number or entry[1] not in removed_paths]
                 for row in reversed(rows):
                     target.takeItem(row)
                     if playing == row:
