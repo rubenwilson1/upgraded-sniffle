@@ -611,17 +611,25 @@ class EncoderManager:
             for enc in list(self.encoders):
                 if self._auto_stop_event.is_set():
                     break
-                if getattr(enc, "auto_connect", False) and not enc.is_connected and not getattr(enc, "_manual_disconnect", False):
+                try:
+                    if not enc._op_lock.acquire(blocking=False):
+                        continue
                     try:
-                        enc.connect()
-                    except Exception as e:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-                        enc.last_error = str(e)
+                        if enc in self.encoders and enc.auto_connect and not enc.is_connected and not enc._manual_disconnect:
+                            ok, message = enc.connect()
+                            if not ok:
+                                logging.getLogger(__name__).warning("Autoconexión de %s: %s", enc.name, message)
+                    finally:
+                        enc._op_lock.release()
+                except Exception as e:
+                    logging.getLogger(__name__).exception("Error de autoconexión del encoder %s", enc.name)
+                    enc.last_error = str(e)
             self._auto_wakeup.wait(10.0)
 
     def add_encoder(self, enc: Encoder):
         self.encoders.append(enc)
         self.save()
+        self.start_auto_connect()
         self._auto_wakeup.set()
 
     def remove_encoder(self, index: int):
@@ -1080,4 +1088,5 @@ class EncoderEditDialog(QDialog):
             pass
         finally:
             enc._manual_disconnect = not enc.auto_connect
+            encoder_manager.start_auto_connect()
             encoder_manager._auto_wakeup.set()
