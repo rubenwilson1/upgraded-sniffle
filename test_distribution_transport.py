@@ -72,5 +72,24 @@ class AudienceTests(unittest.TestCase):
             self.assertEqual(frames.send_control.call_args.args[0]["status"], expected)
         mount.reserve_remote_listener.assert_not_called()
 
+class ReconnectionTests(unittest.TestCase):
+    def test_registry_reconnect(self):
+        from remote_bridge_http_sessions import OriginRegistry, OriginSession, Audience
+        from unittest.mock import Mock
+        registry = OriginRegistry()
+        old = OriginSession("radio", Mock())
+        listener = Audience("/radio")
+        old.audience[listener.id] = listener
+        registry.register(old)
+        registry.remove(old)
+        self.assertTrue(listener.closed.is_set())
+        self.assertTrue(old.closed.is_set())
+        self.assertIsNone(registry.get("radio"))
+        new = OriginSession("radio", Mock())
+        registry.register(new)
+        registry.remove(old)
+        self.assertIs(registry.get("radio"), new)
+        self.assertEqual(registry.statistics()["listeners"], 0)
+
 if __name__ == "__main__":
     unittest.main()
