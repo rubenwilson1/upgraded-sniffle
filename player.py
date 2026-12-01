@@ -462,8 +462,8 @@ def pick_random_audio_from_folder(folder_path: str):
 
 
 class DeckSignalBridge(QObject):
-    track_finished = Signal(int)
-    transition_ready = Signal(int)
+    track_finished = Signal(int, int)
+    transition_ready = Signal(int, int)
 
 
 class AudioPlayerDeck:
@@ -751,7 +751,7 @@ class AudioPlayerDeck:
                     self.position_seconds = pos / samplerate
                     if effective_overlap > 0 and not transition_sent and total_frames - pos <= max(0.0, effective_overlap - reserve) * samplerate and self.signal_bridge is not None:
                         transition_sent = True
-                        self.signal_bridge.transition_ready.emit(self.deck_num)
+                        self.signal_bridge.transition_ready.emit(self.deck_num, my_token)
 
                 if reserve and my_token == self._play_token:
                     self.stop_requested.wait(max(0.0, deadline + reserve - time.perf_counter()))
@@ -791,7 +791,7 @@ class AudioPlayerDeck:
                             self.is_playing = False
                             self.current_track = "Detenido"
                             if completed_normally and self.signal_bridge is not None:
-                                self.signal_bridge.track_finished.emit(self.deck_num)
+                                self.signal_bridge.track_finished.emit(self.deck_num, my_token)
 
         threading.Thread(target=_run, daemon=True).start()
 
