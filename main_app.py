@@ -6521,6 +6521,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 else:
                     self._play_deck(1, auto_advance=auto_advance, queued_path=path)
             return
+        if not count:
+            return
         next_row = (curr_row + 1) % count if curr_row >= 0 else 0
         self.list_tracks.setCurrentRow(next_row)
         # Normal playlist wrap is always Principal, independent of UI focus.
@@ -6970,6 +6972,9 @@ class RadioAutomationMainWindow(QMainWindow):
             row = widget.currentRow()
             if row >= 0:
                 item = widget.takeItem(row)
+                if widget is self.deck_sintonias_list:
+                    queue = getattr(self, "_priority_queue", [])
+                    queue[:] = [entry for entry in queue if entry[0] != 2 or entry[1] != item.data(Qt.UserRole)]
                 accessibility.speak_player(f"{item.text()} eliminada de {widget.deck_title}", interrupt=True)
             else:
                 accessibility.speak_player("No hay ninguna pista seleccionada para eliminar", interrupt=True)
@@ -6978,6 +6983,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if row >= 0:
             item = self.list_tracks.takeItem(row)
             track_label = format_track_display(self.list_tracks.get_item_path(item)) if item else "Pista"
+            if item is not None:
+                queue = getattr(self, "_priority_queue", [])
+                path = self.list_tracks.get_item_path(item)
+                queue[:] = [entry for entry in queue if entry[0] != 1 or entry[1] != path]
             if row == self._playing_row:
                 self._playing_row = -1
             elif row < self._playing_row:
@@ -9988,6 +9997,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return
         self.list_tracks.clear()
         self.deck_principal_list.set_tracks([])
+        queue = getattr(self, "_priority_queue", [])
+        queue[:] = [entry for entry in queue if entry[0] != 1]
         self._playing_row = -1
         self._playing_start_dt = None
         self._playing_duration_sec = 0.0
