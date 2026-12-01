@@ -5937,6 +5937,15 @@ class RadioAutomationMainWindow(QMainWindow):
             return path
         return None
 
+    def _consume_secondary_preload(self, item, raw):
+        cached = item.data(Qt.UserRole + 20) if item is not None else None
+        if cached and cached[0] == raw and (os.path.isfile(cached[1]) or virtual_spec(cached[1]) is not None):
+            item.setData(Qt.UserRole + 20, None)
+            if raw.lower().endswith(".rot"):
+                self.audio_engine.rot_manager.get_next_track_from_rot(raw)
+            return cached[1], True, ""
+        return self._resolve_playable_path(raw)
+
     def _toggle_playlist_preview(self):
         deck = self.audio_engine.player_preview
         if deck.is_playing:
@@ -5965,7 +5974,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if not path:
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
-        path, _, error = self._resolve_playable_path(path)
+        if is_random_track_entry(path) or os.path.isdir(path) or path.lower().endswith(".rot"):
+            path = self._preload_playlist_item(item, path)
+            error = "" if path else "No hay una pista preparada para preescuchar"
+        else:
+            path, _, error = self._resolve_playable_path(path)
         if error or not path:
             accessibility.speak_player(error or "No hay audio disponible para preescuchar", interrupt=True)
             return
@@ -6748,7 +6761,10 @@ class RadioAutomationMainWindow(QMainWindow):
             self.current_sintonias_file = queued_path
         elif item is not None:
             self.current_sintonias_file = item.data(Qt.UserRole)
-        resolved, is_random, error = self._resolve_playable_path(self.current_sintonias_file or "")
+        raw = self.current_sintonias_file or ""
+        if queued_path is not None:
+            item = next((self.deck_sintonias_list.item(i) for i in range(self.deck_sintonias_list.count()) if self.deck_sintonias_list.item(i).data(Qt.UserRole) == raw), None)
+        resolved, is_random, error = self._consume_secondary_preload(item, raw)
         if error or not resolved or not (os.path.isfile(resolved) or virtual_spec(resolved) is not None or resolved.lower().startswith(('http://', 'https://', 'ftp://'))):
             accessibility.speak_player("No hay audio cargado en el reproductor de Sintonías", interrupt=True)
             return False
@@ -6830,7 +6846,7 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("No hay ninguna pista seleccionada en el Reproductor Auxiliar", interrupt=True)
             return
         raw_entry = selected.data(Qt.UserRole)
-        track, is_random, err_msg = self._resolve_playable_path(raw_entry)
+        track, is_random, err_msg = self._consume_secondary_preload(selected, raw_entry)
 
         if not err_msg and track and (os.path.exists(track) or virtual_spec(track) is not None):
             filename = format_track_display(track)
