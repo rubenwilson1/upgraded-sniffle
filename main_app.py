@@ -1038,6 +1038,7 @@ class BroadcastMasterBus:
         self._outputs = {}
         self._output_retry = {}
         self._output_stats = {}
+        self._audio_diagnostics = deque(maxlen=128)
         self._output_buffer_settings = {}
         self.vst_chain = VSTChain()
         self.vst_recording = VSTChain()
@@ -1303,7 +1304,7 @@ class BroadcastMasterBus:
                     snapshot = dict(stats)
                     previous = reported.get(name, {})
                     if snapshot != previous and any(snapshot.values()):
-                        print(f'Audio {name}: incidencias acumuladas {snapshot}')
+                        self._audio_diagnostics.append((name, snapshot))
                     reported[name] = snapshot
                 next_report = time.perf_counter() + 10
             if self._stop_event.wait(max(0, tick - time.perf_counter())):
@@ -10172,10 +10173,21 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if getattr(self, "_settings_opening", False):
             return
         self._settings_opening = True
+        bus = self.audio_engine.master_bus
+        before = {name: dict(stats) for name, stats in bus._output_stats.items()}
+        started = time.perf_counter()
         try:
             self._show_settings_dialog()
         finally:
             self._settings_opening = False
+            after = {name: dict(stats) for name, stats in bus._output_stats.items()}
+            changes = {name: {key: max(0, value - before.get(name, {}).get(key, 0))
+                              for key, value in stats.items()} for name, stats in after.items()}
+            logging.getLogger(__name__).info("Opciones: %.3fs, buffer=%sms, incidencias=%s",
+                                           time.perf_counter() - started, audio_config.audio_buffer_ms, changes)
+            while bus._audio_diagnostics:
+                name, snapshot = bus._audio_diagnostics.popleft()
+                logging.getLogger(__name__).info("Audio %s: incidencias acumuladas %s", name, snapshot)
 
     def _show_settings_dialog(self):
         # Yield the interpreter more frequently while constructing the large Qt dialog.
