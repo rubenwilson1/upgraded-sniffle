@@ -1055,7 +1055,7 @@ class IntegratedServerDialog(QDialog):
         form.addRow(renew)
         def save(force=False):
             try:
-                if enabled.isChecked() and (force or not ca.text().strip()):
+                if enabled.isChecked():
                     from remote_bridge_http_client import discover_internal_certificate, public_tls_available
                     import hashlib
                     from pathlib import Path
@@ -1064,16 +1064,29 @@ class IntegratedServerDialog(QDialog):
                         raise ValueError("Indique el servidor del puente")
                     folder = Path(SERVER_CONFIG_PATH).parent / "distribution-trust"
                     target = folder / (hashlib.sha256(f"{endpoint.lower()}:{port.value()}".encode()).hexdigest() + ".crt")
-                    if target.exists() and not force:
-                        ca.setText(str(target))
-                    elif force or not public_tls_available(endpoint, port.value()):
+                    if not force and public_tls_available(endpoint, port.value()):
+                        ca.clear()
+                    else:
                         pem, fingerprint = discover_internal_certificate(endpoint, port.value())
-                        answer = QMessageBox.question(dlg, "Confirmar identidad del puente",
-                            "Certificado interno recibido de " + endpoint + ".\\nSHA-256: " + fingerprint +
-                            "\\nCompruebe esta huella con el administrador del puente antes de confiar. ¿Guardar certificado?",
-                            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-                        if answer != QMessageBox.Yes:
-                            return
+                        trusted = False
+                        candidates = [target]
+                        if ca.text().strip():
+                            candidates.append(Path(ca.text().strip()))
+                        for candidate in candidates:
+                            try:
+                                der = ssl.PEM_cert_to_DER_cert(candidate.read_text(encoding="ascii"))
+                                if hashlib.sha256(der).hexdigest() == fingerprint:
+                                    trusted = True
+                                    break
+                            except (OSError, ValueError):
+                                continue
+                        if not trusted:
+                            answer = QMessageBox.question(dlg, "Confirmar identidad del puente",
+                                "Certificado interno recibido de " + endpoint + ".\\nSHA-256: " + fingerprint +
+                                "\\nCompruebe esta huella con el administrador del puente antes de confiar. ¿Guardar certificado?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                            if answer != QMessageBox.Yes:
+                                return
                         folder.mkdir(parents=True, exist_ok=True)
                         temporary = target.with_suffix(".tmp")
                         temporary.write_text(pem, encoding="ascii")
