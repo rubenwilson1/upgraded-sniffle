@@ -11,10 +11,11 @@ log = logging.getLogger(__name__)
 
 
 class AcmeWorker:
-    def __init__(self, executable, entries, root):
+    def __init__(self, executable, entries, root, config_provider=None):
         self.executable = str(executable)
         self.entries = list(entries)
         self.root = Path(root)
+        self.config_provider = config_provider
         self.stopping = threading.Event()
         self.thread = None
 
@@ -44,7 +45,21 @@ class AcmeWorker:
             raise RuntimeError(result.stderr.decode("utf-8", errors="replace")[-2000:])
 
     def run(self):
+        previous = None
         while not self.stopping.is_set():
+            try:
+                if self.config_provider:
+                    executable, entries, root = self.config_provider()
+                    self.executable, self.entries, self.root = executable, entries, Path(root)
+                current = repr((self.executable, self.entries, self.root))
+            except Exception:
+                log.exception('Unable to reload ACME configuration')
+                self.stopping.wait(30)
+                continue
+            if current == previous:
+                self.stopping.wait(30)
+                continue
+            previous = current
             for entry in self.entries:
                 if self.stopping.is_set():
                     return
@@ -53,7 +68,17 @@ class AcmeWorker:
                         self.renew(entry)
                     except Exception:
                         log.exception("ACME operation failed for %s", entry.get("host"))
-            self.stopping.wait(21600)
+            for _ in range(720):
+                if self.stopping.wait(30):
+                    return
+                if self.config_provider:
+                    try:
+                        executable, entries, root = self.config_provider()
+                        if repr((executable, entries, Path(root))) != previous:
+                            break
+                    except Exception:
+                        break
+            previous = None
 
     def start(self):
         if self.thread and self.thread.is_alive():
