@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 from remote_bridge_http_tls import normalize_host
 from remote_bridge_http_protocol import read_request, route_mount
 
-REASONS = {200:"OK", 400:"Bad Request", 401:"Unauthorized", 403:"Forbidden",
+REASONS = {200:"OK", 307:"Temporary Redirect", 400:"Bad Request", 401:"Unauthorized", 403:"Forbidden",
            404:"Not Found", 409:"Conflict", 503:"Service Unavailable"}
 
 
@@ -16,9 +16,10 @@ def respond(connection, status, headers=None):
     connection.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("utf-8"))
 
 
-def serve_audience(connection, secure, registry, assigned_user=None, domains=None):
+def serve_audience(connection, secure, registry, assigned_user=None, domains=None, certificates=None, public_port=8000):
     try:
         method, target, headers = read_request(connection)
+        host = None
         authority = headers.get("host", "")
         if authority:
             if any(c.isspace() or c in "/\\@?#" for c in authority):
@@ -32,6 +33,10 @@ def serve_audience(connection, secure, registry, assigned_user=None, domains=Non
         username, mount = route_mount(target, assigned_user)
     except ValueError:
         respond(connection, 400)
+        return
+    if not secure and host and certificates and certificates.valid_for(host):
+        destination = "[" + host + "]" if ":" in host else host
+        respond(connection, 307, {"Location": f"https://{destination}:{public_port}{target}"})
         return
     if not secure and "authorization" in headers:
         respond(connection, 403)
