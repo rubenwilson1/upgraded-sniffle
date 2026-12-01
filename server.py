@@ -89,6 +89,7 @@ class MountPointState:
         self.http_auth_users = dict(http_auth_users or {})
         self.title = ""
         self.source_connected = False
+        self.source_socket = None
         self.bytes_received = 0
         self.started_at = None
         self.lock = threading.Lock()
@@ -428,8 +429,16 @@ class ServerPortInstance:
         self._pump_source_stream(conn, mount_state, audio_start)
 
     def _pump_source_stream(self, conn: socket.socket, mount_state: MountPointState, initial_data: bytes):
-        mount_state.source_connected = True
-        mount_state.started_at = time.time()
+        with mount_state.lock:
+            previous = mount_state.source_socket
+            mount_state.source_socket = conn
+            mount_state.source_connected = True
+            mount_state.started_at = time.time()
+        if previous is not None and previous is not conn:
+            try:
+                previous.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         conn.settimeout(10.0)
         try:
             if initial_data:
@@ -446,7 +455,10 @@ class ServerPortInstance:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
         finally:
-            mount_state.source_connected = False
+            with mount_state.lock:
+                if mount_state.source_socket is conn:
+                    mount_state.source_socket = None
+                    mount_state.source_connected = False
             try:
                 conn.close()
             except Exception:
