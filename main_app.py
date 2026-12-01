@@ -6006,10 +6006,23 @@ class RadioAutomationMainWindow(QMainWindow):
             self._continue_event_m3u(crossfade=True)
             return
         hourly = getattr(self, "_time_fade_token", None) == (e.player_principal, e.player_principal._play_token)
-        if hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing and not self._event_lock and not self.relay_live and not self._pending_scheduled_events and self.list_tracks.count() and e.time_fades.get("overlap", 0) > 0:
-            if getattr(self, "_programme_deck", 1) == 2:
-                queue = getattr(self, "_priority_queue", [])
-                if queue and queue[0][0] != 2:
+        if hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing and not self._event_lock and not self.relay_live and not self._pending_scheduled_events and (self.list_tracks.count() or self.deck_sintonias_list.count() or getattr(self, "_priority_queue", [])) and e.time_fades.get("overlap", 0) > 0:
+            queue = getattr(self, "_priority_queue", [])
+            if queue and queue[0][0] == 1 and getattr(self, "_programme_deck", 1) == 2:
+                # Let the announcement finish before a queued Principal action that may be non-audio.
+                return
+            if getattr(self, "_programme_deck", 1) == 2 or (queue and queue[0][0] == 2):
+                if getattr(self, "_programme_deck", 1) != 2:
+                    _, path = queue[0]
+                    self._hourly_sintonias_overlap = True
+                    try:
+                        if self._play_sintonias(queued_path=path):
+                            queue.pop(0)
+                            self._hidden_event_playback = None
+                            self._automatic_time_playback = None
+                            self._time_fade_token = None
+                    finally:
+                        self._hourly_sintonias_overlap = False
                     return
                 if not queue and not self.deck_sintonias_list.count():
                     return
