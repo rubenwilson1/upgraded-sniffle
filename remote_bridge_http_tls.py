@@ -97,3 +97,37 @@ def detect_tls(connection, timeout=10):
         return first == b"\x16"
     finally:
         connection.settimeout(previous)
+
+
+TUNNEL_PREFACE = b"SRB-TLS/1\n"
+TUNNEL_NAME = "srb-distribution.internal"
+
+
+def internal_tunnel_context(root):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    certificate = root / "distribution-tunnel.crt"
+    key = root / "distribution-tunnel.key"
+    if not certificate.exists() and not key.exists():
+        private = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, TUNNEL_NAME)])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(private.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(minutes=5))
+                .not_valid_after(now + datetime.timedelta(days=3650))
+                .add_extension(x509.SubjectAlternativeName([x509.DNSName(TUNNEL_NAME)]), critical=False)
+                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .sign(private, hashes.SHA256()))
+        with key.open("xb") as f:
+            f.write(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        with certificate.open("xb") as f:
+            f.write(cert.public_bytes(serialization.Encoding.PEM))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(str(certificate), str(key))
+    return context
