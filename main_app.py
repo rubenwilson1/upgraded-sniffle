@@ -4210,7 +4210,9 @@ class AudioSettingsDialog(QDialog):
         self.tabs.addTab(system_tab, "Sistema")
         self.tabs.setAccessibleName("Categorías de configuración")
         self.tabs.setCurrentIndex(0)
-        self._build_vst_tab()
+        self._vst_placeholder = QWidget()
+        self.tabs.addTab(self._vst_placeholder, "Plugins VST")
+        self.tabs.currentChanged.connect(self._ensure_vst_tab)
         self._live_volume_restore = []
         def bind_volume(slider, apply):
             initial = slider.value()
@@ -4283,6 +4285,24 @@ class AudioSettingsDialog(QDialog):
         for apply, initial, slider in self._live_volume_restore:
             if slider.value() != initial:
                 apply(initial)
+
+    def _ensure_vst_tab(self, index):
+        if self.tabs.widget(index) is not self._vst_placeholder or self._vst_placeholder is None:
+            return
+        placeholder = self._vst_placeholder
+        self._vst_placeholder = None
+        self._build_vst_tab()
+        tabs = self.tabs.widget(self.tabs.count() - 1)
+        self.tabs.removeTab(index)
+        placeholder.deleteLater()
+        for group in [tabs] + tabs.findChildren(QTabWidget):
+            group.setTabPosition(QTabWidget.TabPosition.North)
+            group.setProperty("srbNestedTabNavigation", True)
+            group.tabBar().setFocusPolicy(Qt.StrongFocus)
+            group.tabBar().setAccessibleName(group.accessibleName() or "Pestañas de configuración")
+            group.setUsesScrollButtons(False)
+            group.tabBar().setElideMode(Qt.ElideRight)
+        self.tabs.setCurrentWidget(tabs)
 
     def _build_vst_tab(self):
         tabs = QTabWidget()
@@ -4961,12 +4981,13 @@ class AudioSettingsDialog(QDialog):
 
         audio_engine.event_warning = {"beep_volume": self.event_beep_volume.value(), "mode": self.event_warning_mode.currentData(), "enabled": self.event_warning_enabled.isChecked(), "lead": (self.event_warning_lead[0].value() * 60 + self.event_warning_lead[1].value()), "interval": (self.event_warning_interval[0].value() * 60 + self.event_warning_interval[1].value())}
         audio_engine.ad_warnings = {"beep_volume": self.ads_beep_volume.value(), "mode": self.ads_warning_mode.currentData(), "enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": (self.ads_pre[0].value() * 60 + self.ads_pre[1].value()), "interval": (self.ads_interval[0].value() * 60 + self.ads_interval[1].value())}
-        audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value(), "peak_options": self.vst_peak_options}
-        for label, chain in [("Emisión", audio_engine.master_bus.vst_chain), ("Grabación", audio_engine.master_bus.vst_recording), *audio_engine.master_bus.vst_outputs.items()]:
-            opts = self.vst_peak_options.get(str(label), {})
-            chain.protect_peaks = bool(opts.get("protect", False))
-            chain.warn_peaks = bool(opts.get("warn", False))
-            chain.warning_db = float(opts.get("threshold", -1))
+        if self._vst_placeholder is None:
+            audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value(), "peak_options": self.vst_peak_options}
+            for label, chain in [("Emisión", audio_engine.master_bus.vst_chain), ("Grabación", audio_engine.master_bus.vst_recording), *audio_engine.master_bus.vst_outputs.items()]:
+                opts = self.vst_peak_options.get(str(label), {})
+                chain.protect_peaks = bool(opts.get("protect", False))
+                chain.warn_peaks = bool(opts.get("warn", False))
+                chain.warning_db = float(opts.get("threshold", -1))
         current_routes = tuple((audio_config.output_effects[n].get('vst', False), audio_config.output_device(n) != -2) for n in audio_engine.master_bus.vst_outputs)
         keys = ("enabled", "plugins", "bridge32", "bridge64")
         if any(previous_vst.get(k) != audio_engine.vst_settings.get(k) for k in keys) or previous_routes != current_routes:
