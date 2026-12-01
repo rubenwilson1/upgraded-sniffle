@@ -42,7 +42,7 @@ def discovery_context():
 def connect_bridge(host, port, token="", fingerprint="", room="", role="", stop_event=None, username=None, password=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", room):
         raise ValueError("Identificador de conexión inválido")
-    if role not in ("send", "receive") or (username and not password) or (not username and (not token or any(c.isspace() for c in token))):
+    if role not in ("send", "receive") or not username or not password:
         raise ValueError("Credenciales del puente inválidas")
     if stop_event is not None and stop_event.is_set():
         raise ConnectionAbortedError("Conexión cancelada")
@@ -73,10 +73,7 @@ def connect_bridge(host, port, token="", fingerprint="", room="", role="", stop_
                     raise CertificateTrustRequired("puente", hashlib.sha256(peer.getpeercert(binary_form=True)).hexdigest())
         if pin:
             verify_pin(tls, pin)
-        if username:
-            tls.sendall((json.dumps(dict(user=username, password=password, room=room, role=role)) + "\n").encode("utf-8"))
-        else:
-            tls.sendall(f"{token} {room} {role}\n".encode("ascii"))
+        tls.sendall((json.dumps(dict(user=username, password=password, room=room, role=role)) + "\n").encode("utf-8"))
         tls.settimeout(0.5)
         response = bytearray()
         while len(response) < 3:
