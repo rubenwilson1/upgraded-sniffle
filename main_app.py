@@ -5313,7 +5313,7 @@ class RadioAutomationMainWindow(QMainWindow):
         group_sintonias.setAccessibleName("Sintonías")
         l_s = QVBoxLayout(group_sintonias)
         self.deck_sintonias_list = DeckListWidget("Sintonías")
-        self.deck_sintonias_list.activated_key.connect(self._play_sintonias)
+        self.deck_sintonias_list.activated_key.connect(lambda: self._play_sintonias(manual=True))
         l_s.addWidget(self.deck_sintonias_list)
 
         h_ctrls2 = QHBoxLayout()
@@ -5325,7 +5325,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self.current_sintonias_file = ""
         btn_load2.clicked.connect(self._load_sintonias_file)
-        btn_play2.clicked.connect(self._play_sintonias)
+        btn_play2.clicked.connect(lambda checked=False: self._play_sintonias(manual=True))
         btn_stop2.clicked.connect(self._stop_sintonias)
         h_ctrls2.addWidget(btn_load2)
         h_ctrls2.addWidget(btn_play2)
@@ -5754,7 +5754,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if fw is self.deck_auxiliar_list:
             self._play_auxiliar_selection()
         elif fw is self.deck_sintonias_list:
-            self._play_sintonias()
+            self._play_sintonias(manual=True)
         elif fw is self.deck_principal_list:
             self._play_principal_selection()
         else:
@@ -6501,6 +6501,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         curr_row = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
         queue = getattr(self, "_priority_queue", [])
+        while queue and queue[0][0] not in (1, 2):
+            queue.pop(0)
         if queue:
             origin, path = queue.pop(0)
             if origin == 2:
@@ -6618,7 +6620,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     continue
                 self._play_deck(1, queued_path=path)
                 return True
-            if self._play_sintonias(queued_path=path):
+            if origin == 2 and self._play_sintonias(queued_path=path):
                 return True
         if number != 2 and row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
             return False
@@ -6672,7 +6674,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 interrupt=True
             )
 
-    def _play_sintonias(self, checked=False, queued_path=None, auto_advance=False):
+    def _play_sintonias(self, checked=False, queued_path=None, auto_advance=False, *, manual=False):
+        if queued_path is None and not manual and not auto_advance:
+            logging.getLogger("programme").warning("Activación de Sintonías rechazada: sin orden manual ni cola")
+            return False
         if auto_advance and getattr(self, "_programme_deck", 1) != 2:
             return False
         item = self.deck_sintonias_list.currentItem()
