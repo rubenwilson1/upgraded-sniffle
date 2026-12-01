@@ -5215,7 +5215,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self._silence_timer = QTimer(self)
         self._silence_timer.setSingleShot(True)
-        self._silence_timer.timeout.connect(lambda: self._on_deck_track_finished(1))
+        self._silence_timer.timeout.connect(lambda: self._on_deck_track_finished(self.audio_engine.player_principal.deck_num))
+        self._programme_deck = 1
         self._playing_row = -1
         self._playing_start_dt = None
         self._playing_duration_sec = 0.0
@@ -6248,6 +6249,8 @@ class RadioAutomationMainWindow(QMainWindow):
         raw_entry = queued_path if queued_path is not None else (self.list_tracks.get_item_path(selected) if selected else "")
 
         def activate_principal():
+            if self._programme_deck != 1:
+                logging.getLogger("programme").warning("Cambio Sintonías -> Principal: %s", "cola" if queued_path is not None else "orden manual")
             self._programme_deck = 1
             if not auto_advance and not self._crossfading and (self._hidden_event_active() or self._remote_event_active()):
                 self._cancel_manual_event_playback()
@@ -6684,6 +6687,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
         if queued_path is None and self._remote_event_active():
             self._cancel_manual_event_playback()
+        if self._programme_deck != 2:
+            logging.getLogger("programme").warning("Cambio Principal -> Sintonías: %s", "cola" if queued_path is not None else "orden manual")
         self._programme_deck = 2
         self._silence_timer.stop()
         self._intro_timer.stop()
