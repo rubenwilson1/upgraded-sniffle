@@ -1,5 +1,6 @@
 """Persistent outbound TLS connection for integrated server distribution."""
 import logging
+import queue
 import socket
 import ssl
 import threading
@@ -23,6 +24,8 @@ class DistributionClient:
         self.connection = None
         self.feed = None
         self.thread = None
+        self.audio_queue = queue.Queue(maxsize=256)
+        self.sender = None
 
     def start(self):
         if self.thread and self.thread.is_alive():
@@ -30,6 +33,8 @@ class DistributionClient:
         self.stop_event.clear()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
+        self.sender = threading.Thread(target=self._send_audio, daemon=True)
+        self.sender.start()
 
     def _run(self):
         delay = 1
@@ -79,6 +84,34 @@ class DistributionClient:
             if self.stop_event.wait(delay):
                 break
             delay = min(delay * 2, 30)
+
+    def enqueue(self, mount, chunk):
+        with self.lock:
+            feed = self.feed
+        if feed is None:
+            return
+        try:
+            self.audio_queue.put_nowait((feed, mount, bytes(chunk)))
+        except queue.Full:
+            # Drop the tunnel rather than stall the local encoder.
+            with self.lock:
+                connection = self.connection
+            if connection:
+                try:
+                    connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def _send_audio(self):
+        while not self.stop_event.is_set():
+            try:
+                feed, mount, chunk = self.audio_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            with self.lock:
+                current = self.feed
+            if current is feed:
+                self.publish(mount, chunk)
 
     def publish(self, mount, chunk):
         with self.lock:
