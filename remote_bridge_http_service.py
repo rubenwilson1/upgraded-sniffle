@@ -5,7 +5,7 @@ import logging
 import threading
 import os
 import time
-from remote_bridge_http_acme import AcmeWorker
+from remote_bridge_http_acme import AcmeWorker, resolve_acme_executable
 from remote_bridge_http_listener import DistributionListener
 from remote_bridge_http_certwatch import CertificateWatcher
 from remote_bridge_http_tls import CertificateRegistry, normalize_host
@@ -56,8 +56,9 @@ class DistributionService:
             return json.loads(self.config_path.read_text(encoding="utf-8")).get("distribution", {})
         def acme_config():
             current = current_config().get("acme", {})
-            return (current.get("executable", ""), [entry for entry in current.get("entries", [])
-                    if entry.get("enabled") and current.get("executable")],
+            executable = resolve_acme_executable(current.get("executable", ""))
+            return (executable, [entry for entry in current.get("entries", [])
+                    if entry.get("enabled") and executable],
                     Path(current.get("root") or credentials.path.parent / "acme"))
         def certificate_config():
             current = current_config()
