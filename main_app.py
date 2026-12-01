@@ -7613,10 +7613,7 @@ class RadioAutomationMainWindow(QMainWindow):
         action = ev.get("action", "")
         if not overlay and ("Reproducir Archivo" in action or "Locución Horaria" in action
                             or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Iniciar retransmisión")):
-            router = self.audio_engine.master_bus.remote_audio
-            for index, receiver in enumerate(router.receivers):
-                if receiver.automatic_active:
-                    self._set_automatic_remote(index, False, resume=False)
+            self._cancel_remote_event_playback()
         if (not overlay and self.relay_live and self.relay.thread and self.relay.thread.is_alive()
                 and ("Reproducir Archivo" in action or "Locución Horaria" in action
                      or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF"))):
@@ -8733,6 +8730,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if active:
             if not was_active:
                 self._remote_resume_programme = bool(e.player_principal.is_playing or e.player_sintonias.is_playing or self._silence_timer.isActive())
+                self._remote_resume_deck = getattr(self, "_programme_deck", 1)
+                self._remote_resume_sintonias_row = getattr(self, "_secondary_playing_rows", {}).get(2, -1)
             self._silence_timer.stop()
             self._intro_timer.stop()
             e.player_intro.stop()
@@ -8748,8 +8747,12 @@ class RadioAutomationMainWindow(QMainWindow):
             if resume and should_resume:
                 def resume_programme():
                     if not any(r.automatic_active for r in router.receivers) and not e.player_principal.is_playing and not e.player_sintonias.is_playing and not self.relay_live:
-                        self._programme_deck = 1
-                        self._next_track_deck(1, auto_advance=True)
+                        self._programme_deck = getattr(self, "_remote_resume_deck", 1)
+                        if self._programme_deck == 2:
+                            self._secondary_playing_rows[2] = getattr(self, "_remote_resume_sintonias_row", -1)
+                            self._advance_secondary_playlist(2)
+                        else:
+                            self._next_track_deck(1, auto_advance=True)
                 QTimer.singleShot(0, resume_programme)
 
     def _toggle_remote_reception(self, index, desired=None):
