@@ -128,5 +128,24 @@ class ProgrammeTests(unittest.TestCase):
         self.assertFalse(obj._hourly_sintonias_overlap)
         self.assertIsNone(obj._time_fade_token)
 
+    def test_deferred_hourly_preserves_scheduled_time(self):
+        import datetime
+        scheduled = datetime.datetime(2026, 12, 1, 12, 0)
+        deck = SimpleNamespace(_play_token=7, is_playing=False)
+        obj = SimpleNamespace(_deferred_hourly_announcement=(deck, 7),
+            _deferred_hourly_time=scheduled,
+            _start_automatic_hourly_announcement=Mock(return_value=True))
+        self.assertTrue(method("_finish_deferred_hourly_announcement")(obj))
+        obj._start_automatic_hourly_announcement.assert_called_once_with(scheduled)
+        self.assertIsNone(obj._deferred_hourly_announcement)
+        self.assertIsNone(obj._deferred_hourly_time)
+
+    def test_hourly_filename_12_hour_midnight(self):
+        import datetime
+        obj = SimpleNamespace(audio_engine=SimpleNamespace(time_announcement_format=12))
+        fn = method("_time_announcement_filename")
+        self.assertEqual(fn(obj, datetime.datetime(2026, 12, 1, 0, 0)),
+                         fn(obj, datetime.datetime(2026, 12, 1, 12, 0)))
+
 if __name__ == "__main__":
     unittest.main()
