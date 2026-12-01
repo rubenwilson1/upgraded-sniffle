@@ -37,7 +37,7 @@ class OriginSession:
         self.rate_buckets = {}
         self.started = time.monotonic()
 
-    def authorize(self, mount, headers, secure, timeout=10):
+    def authorize(self, mount, headers, secure, timeout=10, head=False):
         listener = Audience(mount)
         reply = queue.Queue(maxsize=1)
         with self.lock:
@@ -47,9 +47,9 @@ class OriginSession:
         try:
             self.frames.send_control({"op": "authorize", "id": listener.id,
                                       "mount": mount, "headers": headers,
-                                      "secure": secure})
+                                      "secure": secure, "head": head})
             result = reply.get(timeout=timeout)
-            if result.get("status") == 200:
+            if result.get("status") == 200 and not head:
                 with self.lock:
                     if self.closed.is_set():
                         raise ConnectionError("Origin disconnected")
