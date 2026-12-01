@@ -6010,7 +6010,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._hidden_event_playback = None
             self._automatic_time_playback = None
             self._time_fade_token = None
-            self._programme_deck = 1
+            if getattr(self, "_programme_deck", 1) != 1:
+                return
             self._crossfading = True
             try:
                 self._next_track_deck(1, auto_advance=True)
@@ -6556,15 +6557,16 @@ class RadioAutomationMainWindow(QMainWindow):
         if number == 2 and getattr(self, "_programme_deck", 1) != 2:
             return False
         row = getattr(self, "_secondary_playing_rows", {}).get(number, -1)
-        if number == 2 and getattr(self, "_priority_queue", []):
+        while number == 2 and getattr(self, "_priority_queue", []):
             origin, path = self._priority_queue.pop(0)
             if origin == 1:
-                self._programme_deck = 1
-                self._priority_queue.insert(0, [origin, path])
-                self._next_track_deck(1, auto_advance=True)
-            else:
-                self._play_sintonias(queued_path=path)
-            return True
+                resolved, _, error = self._resolve_playable_path(path)
+                if error or not resolved or not (os.path.isfile(resolved) or virtual_spec(resolved) is not None or resolved.lower().startswith(("http://", "https://", "ftp://"))):
+                    continue
+                self._play_deck(1, queued_path=path)
+                return True
+            if self._play_sintonias(queued_path=path):
+                return True
         if number != 2 and row < 0 and number not in getattr(self, "_secondary_replaced_playing", set()):
             return False
         getattr(self, "_secondary_replaced_playing", set()).discard(number)
