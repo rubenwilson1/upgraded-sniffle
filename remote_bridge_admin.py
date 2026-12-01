@@ -64,7 +64,13 @@ class BridgeAdmin(QDialog):
         output.setReadOnly(True)
         output.setAccessibleName("Estadísticas de oyentes y tráfico")
         layout.addWidget(output)
-        def refresh():
+        from PySide6.QtWidgets import QCheckBox
+        automatic = QCheckBox("Actualizar automáticamente cada dos segundos")
+        automatic.setChecked(True)
+        layout.addWidget(automatic)
+        def refresh(force=False):
+            if not force and (not automatic.isChecked() or output.hasFocus()):
+                return
             try:
                 data = json.loads((ROOT / "distribution-statistics.json").read_text(encoding="utf-8"))
                 if time.time() - data["updated"] > 10:
@@ -82,15 +88,29 @@ class BridgeAdmin(QDialog):
             except Exception:
                 value = "Estadísticas no disponibles. Compruebe el servicio de distribución."
             if output.toPlainText() != value:
+                cursor = output.textCursor()
+                position, anchor = cursor.position(), cursor.anchor()
+                scroll = output.verticalScrollBar().value()
                 output.setPlainText(value)
+                from PySide6.QtGui import QTextCursor
+                cursor = output.textCursor()
+                limit = output.document().characterCount() - 1
+                cursor.setPosition(min(anchor, limit))
+                cursor.setPosition(min(position, limit), QTextCursor.MoveMode.KeepAnchor)
+                output.setTextCursor(cursor)
+                output.verticalScrollBar().setValue(scroll)
         button = QPushButton("Actualizar estadísticas")
-        button.clicked.connect(refresh)
+        button.clicked.connect(lambda: refresh(True))
         layout.addWidget(button)
         close = QPushButton("Cerrar")
         close.clicked.connect(dialog.accept)
         layout.addWidget(close)
-        refresh()
+        timer = QTimer(dialog)
+        timer.timeout.connect(refresh)
+        timer.start(2000)
+        refresh(True)
         dialog.exec()
+        timer.stop()
 
     def refresh_status(self):
         try:
