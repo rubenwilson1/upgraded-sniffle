@@ -1,5 +1,7 @@
 """Public listener endpoint for the distribution bridge."""
 import queue
+from urllib.parse import urlsplit
+from remote_bridge_http_tls import normalize_host
 from remote_bridge_http_protocol import read_request, route_mount
 
 REASONS = {200:"OK", 400:"Bad Request", 401:"Unauthorized", 403:"Forbidden",
@@ -14,9 +16,19 @@ def respond(connection, status, headers=None):
     connection.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("utf-8"))
 
 
-def serve_audience(connection, secure, registry, assigned_user=None):
+def serve_audience(connection, secure, registry, assigned_user=None, domains=None):
     try:
         method, target, headers = read_request(connection)
+        authority = headers.get("host", "")
+        if authority:
+            if any(c.isspace() or c in "/\\@?#" for c in authority):
+                raise ValueError("Invalid host")
+            parsed = urlsplit("//" + authority)
+            if not parsed.hostname:
+                raise ValueError("Invalid host")
+            port = parsed.port
+            host = normalize_host(parsed.hostname)
+            assigned_user = (domains or {}).get(host, assigned_user)
         username, mount = route_mount(target, assigned_user)
     except ValueError:
         respond(connection, 400)
