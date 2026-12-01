@@ -134,6 +134,20 @@ class BridgeAdmin(QDialog):
         except Exception as exc:
             QMessageBox.warning(self, "Cambiar puerto", str(exc))
 
+    def distribution_firewall(self, enabled, port):
+        name = "Servicios Radio Bridge Distribution"
+        command = ["netsh", "advfirewall", "firewall"]
+        if enabled:
+            result = subprocess.run(command + ["set", "rule", "name=" + name, "new",
+                "dir=in", "action=allow", "protocol=TCP", "localport=" + str(port), "enable=yes"],
+                capture_output=True)
+            if result.returncode:
+                subprocess.run(command + ["add", "rule", "name=" + name, "dir=in",
+                    "action=allow", "protocol=TCP", "localport=" + str(port), "enable=yes"],
+                    capture_output=True, check=True)
+        else:
+            subprocess.run(command + ["delete", "rule", "name=" + name], capture_output=True)
+
     def configure_distribution(self):
         try:
             path = ROOT / "config.json"
@@ -161,12 +175,13 @@ class BridgeAdmin(QDialog):
                 return
             if enabled.isChecked() and port.value() == int(config.get("port", 8766)):
                 raise ValueError("El puerto de distribución debe ser distinto del puerto de audio remoto")
+            self.distribution_firewall(enabled.isChecked(), port.value())
             distribution.update(enabled=enabled.isChecked(), port=port.value())
             config["distribution"] = distribution
             temporary = path.with_suffix(".distribution.tmp")
             temporary.write_text(json.dumps(config, indent=2), encoding="utf-8")
             os.replace(temporary, path)
-            QMessageBox.information(self, "Distribución", "Configuración guardada. Reinicie el servicio cuando sea conveniente y permita el puerto TCP en el cortafuegos.")
+            QMessageBox.information(self, "Distribución", "Configuración guardada. Regla del cortafuegos actualizada. Reinicie el servicio cuando sea conveniente.")
         except Exception as exc:
             QMessageBox.warning(self, "Distribución", str(exc))
 
@@ -262,7 +277,7 @@ class BridgeAdmin(QDialog):
             temporary = path.with_suffix(".acme.tmp")
             temporary.write_text(json.dumps(config, indent=2), encoding="utf-8")
             os.replace(temporary, path)
-            QMessageBox.information(self, "Let's Encrypt", "Configuración guardada. Reinicie el servicio para aplicar la lista. HTTP-01 requiere acceso público al puerto TCP 80.")
+            QMessageBox.information(self, "Let's Encrypt", "Configuración guardada. La lista se actualizará automáticamente. HTTP-01 requiere acceso público al puerto TCP 80.")
         except Exception as exc:
             QMessageBox.warning(self, "Let's Encrypt", str(exc))
 
