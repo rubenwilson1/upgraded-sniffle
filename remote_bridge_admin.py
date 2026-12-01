@@ -41,6 +41,7 @@ class BridgeAdmin(QDialog):
                                 ("Configurar puerto de distribución", self.configure_distribution),
                                 ("Gestionar dominios de distribución", self.manage_domains),
                                 ("Gestionar certificados SSL", self.manage_certificates),
+                                ("Configurar certificados Let’s Encrypt", self.manage_acme),
                                 ("Gestionar credenciales", self.manage_credentials),
                                 ("Conexiones activas", self.show_connections),
                                 ("Actualizar datos", self.refresh),
@@ -168,6 +169,102 @@ class BridgeAdmin(QDialog):
             QMessageBox.information(self, "Distribución", "Configuración guardada. Reinicie el servicio cuando sea conveniente y permita el puerto TCP en el cortafuegos.")
         except Exception as exc:
             QMessageBox.warning(self, "Distribución", str(exc))
+
+    def manage_acme(self):
+        from PySide6.QtWidgets import QFileDialog, QCheckBox, QDialogButtonBox
+        from remote_bridge_http_tls import normalize_host
+        path = ROOT / "config.json"
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+            acme = config.setdefault("distribution", {}).setdefault("acme", {})
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Certificados Let's Encrypt")
+            layout = QVBoxLayout(dialog)
+            form = QFormLayout()
+            layout.addLayout(form)
+            executable = QLineEdit(acme.get("executable", ""))
+            executable.setAccessibleName("Ruta del cliente ACME lego")
+            form.addRow("Cliente ACME lego", executable)
+            browse = QPushButton("Examinar cliente ACME")
+            def choose():
+                value, _ = QFileDialog.getOpenFileName(dialog, "Cliente ACME", "", "Ejecutables (*.exe);;Todos (*)")
+                if value:
+                    executable.setText(value)
+            browse.clicked.connect(choose)
+            form.addRow(browse)
+            entries = QListWidget()
+            entries.setAccessibleName("Certificados automáticos configurados")
+            layout.addWidget(entries)
+            records = [dict(item) for item in acme.get("entries", [])]
+            def refresh():
+                entries.clear()
+                for item in records:
+                    entries.addItem(item["host"] + " — " + ("Activado" if item.get("enabled") else "Desactivado"))
+            def edit(add=False):
+                index = -1 if add else entries.currentRow()
+                if not add and index < 0:
+                    return
+                item = records[index] if index >= 0 else {}
+                child = QDialog(dialog)
+                child.setWindowTitle("Certificado automático")
+                fields = QFormLayout(child)
+                host = QLineEdit(item.get("host", ""))
+                email = QLineEdit(item.get("email", ""))
+                host.setAccessibleName("Dominio o dirección IP")
+                email.setAccessibleName("Correo electrónico")
+                fields.addRow("Dominio o dirección IP", host)
+                fields.addRow("Correo electrónico", email)
+                enabled = QCheckBox("Activar solicitud y renovación automática")
+                enabled.setChecked(item.get("enabled", True))
+                fields.addRow(enabled)
+                terms = QCheckBox("Acepto los términos de Let's Encrypt")
+                terms.setChecked(item.get("accept_tos", False))
+                fields.addRow(terms)
+                buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+                buttons.accepted.connect(child.accept)
+                buttons.rejected.connect(child.reject)
+                fields.addRow(buttons)
+                if not child.exec():
+                    return
+                try:
+                    name = normalize_host(host.text())
+                    if not name or (enabled.isChecked() and (not email.text().strip() or not terms.isChecked())):
+                        raise ValueError("Indique nombre, correo y aceptación de términos")
+                    if any(i != index and r["host"] == name for i, r in enumerate(records)):
+                        raise ValueError("Nombre duplicado")
+                    value = dict(host=name, email=email.text().strip(), enabled=enabled.isChecked(), accept_tos=terms.isChecked())
+                    if index < 0:
+                        records.append(value)
+                    else:
+                        records[index] = value
+                    refresh()
+                except Exception as exc:
+                    QMessageBox.warning(dialog, "Let's Encrypt", str(exc))
+            def remove():
+                index = entries.currentRow()
+                if index >= 0:
+                    records.pop(index)
+                    refresh()
+            for label, callback in (("Añadir certificado automático", lambda: edit(True)), ("Editar certificado automático", lambda: edit()), ("Eliminar certificado automático", remove)):
+                button = QPushButton(label)
+                button.clicked.connect(callback)
+                layout.addWidget(button)
+            buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            layout.addWidget(buttons)
+            refresh()
+            if not dialog.exec():
+                return
+            if any(item.get("enabled") for item in records) and not Path(executable.text()).is_file():
+                raise ValueError("Seleccione un cliente ACME válido")
+            acme.update(executable=executable.text(), entries=records)
+            temporary = path.with_suffix(".acme.tmp")
+            temporary.write_text(json.dumps(config, indent=2), encoding="utf-8")
+            os.replace(temporary, path)
+            QMessageBox.information(self, "Let's Encrypt", "Configuración guardada. Reinicie el servicio para aplicar la lista. HTTP-01 requiere acceso público al puerto TCP 80.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Let's Encrypt", str(exc))
 
     def manage_certificates(self):
         from PySide6.QtWidgets import QFileDialog
