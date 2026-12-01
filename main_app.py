@@ -7304,7 +7304,7 @@ class RadioAutomationMainWindow(QMainWindow):
         new_minute = current_hm != self._last_clock_minute
         self._last_clock_minute = current_hm
 
-        if new_minute and not self.audio_engine.player_principal.is_playing:
+        if new_minute and not self.audio_engine.player_principal.is_playing and not self.audio_engine.player_sintonias.is_playing and not self._automatic_time_is_playing():
             self._refresh_playlist_schedule()
 
         time_ann_started = False
