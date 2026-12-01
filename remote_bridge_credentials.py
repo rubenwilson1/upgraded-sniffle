@@ -62,7 +62,8 @@ class Credentials:
         data = self.read()
         salt = secrets.token_bytes(16)
         digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600000)
-        data[name] = {"salt": salt.hex(), "password_digest": digest.hex(), "enabled": True}
+        data[name] = {"salt": salt.hex(), "password_digest": digest.hex(), "enabled": True,
+                      "distribution": bool(data.get(name, {}).get("distribution", False))}
         self.save(data)
 
     def authorize_user(self, name, password):
@@ -80,3 +81,14 @@ class Credentials:
             return False
         digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 600000)
         return hmac.compare_digest(digest, expected)
+
+    def set_distribution(self, name, enabled):
+        data = self.read()
+        data[name]["distribution"] = bool(enabled)
+        self.save(data)
+
+    def authorize_distribution(self, name, password):
+        if not self.authorize_user(name, password):
+            return False
+        entry = self.read().get(name, {})
+        return bool(entry.get("enabled") and entry.get("distribution"))
