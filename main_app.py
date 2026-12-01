@@ -5975,6 +5975,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._intro_timer.start(int(rule["delay"] * 1000))
 
     def _on_deck_track_finished(self, deck_num):
+        if deck_num in (1, 2, 5) and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
+            return
         if deck_num in (1, 2, 5) and getattr(self, "_immediate_fade_active", False):
             return
         tok = getattr(self, "_deferred_hourly_announcement", None)
@@ -6054,6 +6056,8 @@ class RadioAutomationMainWindow(QMainWindow):
         return track_text, is_random, ""
 
     def _play_deck(self, deck_num, auto_advance: bool = False):
+        if auto_advance and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
+            return
         if not auto_advance and (self._hidden_event_active() or self._remote_event_active()):
             self._cancel_manual_event_playback()
         self._finish_event_recording("principal")
@@ -6251,7 +6255,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._remote_event_generation = getattr(self, "_remote_event_generation", 0) + 1
         for index in range(10):
             self._clear_event_tones(index)
-            self._set_automatic_remote(index, False)
+            self._set_automatic_remote(index, False, resume=False)
+        self._remote_resume_programme = False
 
     def _cancel_manual_event_playback(self):
         self._cancel_remote_event_playback()
@@ -6290,6 +6295,8 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player("Detenido - Reproductor Principal", interrupt=True)
 
     def _next_track_deck(self, deck_num, auto_advance: bool = False):
+        if auto_advance and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
+            return
         if not auto_advance and (self._hidden_event_active() or self._remote_event_active()):
             self._cancel_manual_event_playback()
         # No consumir la cola mientras una retransmisión impide reproducir Principal.
@@ -8525,11 +8532,36 @@ class RadioAutomationMainWindow(QMainWindow):
             if not receiver.enabled and receiver.username and receiver.token and (receiver.address or receiver.bridge_host):
                 self._toggle_remote_reception(index, desired=False)
 
-    def _set_automatic_remote(self, index, active):
-        router = self.audio_engine.master_bus.remote_audio
+    def _set_automatic_remote(self, index, active, resume=True):
+        e = self.audio_engine
+        router = e.master_bus.remote_audio
+        was_active = any(r.automatic_active for r in router.receivers)
         router.set_receiver_automatic(index, active)
         if active and not router.receivers[index].enabled:
             self._toggle_remote_reception(index, desired=False)
+        if active and not router.receivers[index].enabled:
+            router.set_receiver_automatic(index, False)
+            return
+        if active:
+            if not was_active:
+                self._remote_resume_programme = bool(e.player_principal.is_playing or e.player_sintonias.is_playing or self._silence_timer.isActive())
+            self._silence_timer.stop()
+            self._intro_timer.stop()
+            e.player_intro.stop()
+            getattr(self, "_secondary_playing_rows", {}).pop(2, None)
+            getattr(self, "_secondary_replaced_playing", set()).discard(2)
+            e.player_sintonias.stop()
+            e.stop_principal()
+            self._set_deck_status(2, "Detenido")
+            self._set_deck_status(1, router.receivers[index].name, "Recepción remota")
+        elif was_active and not any(r.automatic_active for r in router.receivers):
+            should_resume = getattr(self, "_remote_resume_programme", False)
+            self._remote_resume_programme = False
+            if resume and should_resume:
+                def resume_programme():
+                    if not any(r.automatic_active for r in router.receivers) and not e.player_principal.is_playing and not e.player_sintonias.is_playing and not self.relay_live:
+                        self._next_track_deck(1, auto_advance=True)
+                QTimer.singleShot(0, resume_programme)
 
     def _toggle_remote_reception(self, index, desired=None):
         engine = self.audio_engine
