@@ -6007,11 +6007,11 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         hourly = getattr(self, "_time_fade_token", None) == (e.player_principal, e.player_principal._play_token)
         if hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing and not self._event_lock and not self.relay_live and not self._pending_scheduled_events and self.list_tracks.count() and e.time_fades.get("overlap", 0) > 0:
+            if getattr(self, "_programme_deck", 1) != 1:
+                return
             self._hidden_event_playback = None
             self._automatic_time_playback = None
             self._time_fade_token = None
-            if getattr(self, "_programme_deck", 1) != 1:
-                return
             self._crossfading = True
             try:
                 self._next_track_deck(1, auto_advance=True)
@@ -6125,7 +6125,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)
                 return
-            self._next_track_deck(1, auto_advance=True)
+            if getattr(self, "_programme_deck", 1) == 2:
+                self._advance_secondary_playlist(2)
+            else:
+                self._next_track_deck(1, auto_advance=True)
         elif deck_num == 2:
             if getattr(self, "_programme_deck", 1) != 2:
                 return
@@ -6987,7 +6990,6 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._set_deck_status(2, "Detenido")
 
             if not from_playlist:
-                self._playing_row = -1
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
 
