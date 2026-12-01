@@ -214,7 +214,7 @@ class ProgrammeTests(unittest.TestCase):
                     factory.side_effect = RuntimeError("construction")
                 fn = method("_show_settings_dialog")
                 fn.__globals__.update(sys=system, AudioSettingsDialog=factory,
-                    QDialog=SimpleNamespace(Accepted=1), time=Mock())
+                    QDialog=SimpleNamespace(Accepted=1), time=SimpleNamespace(perf_counter=lambda: 1.0))
                 if fail:
                     with self.assertRaises(RuntimeError):
                         fn(SimpleNamespace())
