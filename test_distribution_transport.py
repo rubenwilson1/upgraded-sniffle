@@ -151,5 +151,41 @@ class InternalTunnelTests(unittest.TestCase):
             finally:
                 listener.stop()
 
+class AutomaticTrustTests(unittest.TestCase):
+    def test_discovery_and_verified_reconnection(self):
+        import ssl
+        import hashlib
+        from pathlib import Path
+        from remote_bridge_http_client import discover_internal_certificate, public_tls_available, DistributionClient
+        from remote_bridge_http_tls import CertificateRegistry, internal_tunnel_context, TUNNEL_NAME, TUNNEL_PREFACE
+        from remote_bridge_http_listener import DistributionListener
+        with tempfile.TemporaryDirectory() as root:
+            context = internal_tunnel_context(root)
+            listener = DistributionListener("127.0.0.1", 0, CertificateRegistry(),
+                lambda connection, address, secure, internal=False: None, context)
+            listener.start()
+            try:
+                port = listener._socket.getsockname()[1]
+                self.assertFalse(public_tls_available("127.0.0.1", port))
+                pem, fingerprint = discover_internal_certificate("127.0.0.1", port)
+                self.assertEqual(fingerprint, hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest())
+                trusted = Path(root) / "trusted.crt"
+                trusted.write_text(pem, encoding="ascii")
+                client = DistributionClient("127.0.0.1", port, "radio", "test", dict, str(trusted))
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+                    raw.sendall(TUNNEL_PREFACE)
+                    with client.context.wrap_socket(raw, server_hostname=TUNNEL_NAME):
+                        pass
+                with tempfile.TemporaryDirectory() as other:
+                    internal_tunnel_context(other)
+                    wrong = DistributionClient("127.0.0.1", port, "radio", "test", dict,
+                        str(Path(other) / "distribution-tunnel.crt"))
+                    with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
+                        raw.sendall(TUNNEL_PREFACE)
+                        with self.assertRaises(ssl.SSLCertVerificationError):
+                            wrong.context.wrap_socket(raw, server_hostname=TUNNEL_NAME)
+            finally:
+                listener.stop()
+
 if __name__ == "__main__":
     unittest.main()
