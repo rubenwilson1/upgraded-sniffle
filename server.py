@@ -93,7 +93,7 @@ class MountPointState:
         self.started_at = None
         self.lock = threading.Lock()
         self.listeners = []
-        self.burst_buffer = deque(maxlen=32)
+        self.burst_buffer = deque(maxlen=40)
 
     def check_listener_credentials(self, user, pwd) -> bool:
         if not self.http_auth_enabled:
@@ -103,7 +103,7 @@ class MountPointState:
         expected = self.http_auth_users.get(user)
         return expected is not None and expected == pwd
 
-    def add_listener(self, max_queue=64):
+    def add_listener(self, max_queue=80):
         q = queue.Queue(maxsize=max_queue)
         with self.lock:
             for chunk in self.burst_buffer:
