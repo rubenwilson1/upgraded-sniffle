@@ -7397,7 +7397,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
                 return
             if matching_events:
-                if (self.audio_engine.player_principal.is_playing or self.audio_engine.player_sintonias.is_playing or self._silence_timer.isActive()):
+                if self._programme_track_busy():
                     self._pending_scheduled_events.extend(matching_events)
                 elif self.relay_live and self.relay.detector is not None:
                     self._pending_scheduled_events.extend(matching_events)
@@ -7441,6 +7441,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self._automatic_time_playback = None
         return False
 
+    def _programme_track_busy(self):
+        return bool(self.audio_engine.player_principal.is_playing
+                    or self.audio_engine.player_sintonias.is_playing
+                    or self._silence_timer.isActive())
+
     def _event_wait_expired(self, ev, now=None):
         limit = int(ev.get("wait_minutes", 0)) * 60 + int(ev.get("wait_seconds", 0))
         started = ev.get("_queued_at")
@@ -7472,7 +7477,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not self._event_lock and self._blocked_events and not self.audio_engine.scheduler_paused and not self._automatic_time_is_playing():
             for ev in self._blocked_events:
                 accessibility.speak_player(f"Evento desbloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
-            if self.relay_live and self.relay.detector is not None:
+            if self._programme_track_busy() or (self.relay_live and self.relay.detector is not None):
                 self._pending_scheduled_events.extend(self._blocked_events)
                 self._blocked_events.clear()
             else:
