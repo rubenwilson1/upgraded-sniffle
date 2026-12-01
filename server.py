@@ -794,6 +794,7 @@ class IntegratedRadioServerManager:
                 self.last_error = msg
             if not ok:
                 return ok, msg
+        self.ensure_distribution()
         tls = self.tls_configs.get(str(port), {})
         if tls.get("enabled") and srv.tls_context is None:
             try:
