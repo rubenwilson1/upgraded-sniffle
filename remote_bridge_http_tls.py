@@ -1,5 +1,6 @@
 """TLS primitives for the independent HTTP distribution bridge."""
 import ipaddress
+import re
 import datetime
 import socket
 import ssl
@@ -12,7 +13,10 @@ def normalize_host(host):
     try:
         return str(ipaddress.ip_address(host))
     except ValueError:
-        return host.encode("idna").decode("ascii").lower()
+        name = host.encode("idna").decode("ascii").lower()
+        if len(name) > 253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in name.split(".")):
+            raise ValueError("Invalid domain or IP address")
+        return name
 
 
 class CertificateRegistry:
@@ -38,10 +42,12 @@ class CertificateRegistry:
             from cryptography import x509
             cert = x509.load_pem_x509_certificate(Path(entry["certificate"]).read_bytes())
             san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-            names = [normalize_host(n) for n in san.get_values_for_type(x509.DNSName)]
+            names = [n.lower().rstrip(".") for n in san.get_values_for_type(x509.DNSName)]
             names += [str(n) for n in san.get_values_for_type(x509.IPAddress)]
-            if host in names:
-                validity[host] = (cert.not_valid_before_utc, cert.not_valid_after_utc)
+            matched = host in names or any(n.startswith("*.") and host.count(".") == n.count(".") and host.endswith(n[1:]) for n in names)
+            if not matched:
+                raise ValueError("Certificate does not match configured host: " + host)
+            validity[host] = (cert.not_valid_before_utc, cert.not_valid_after_utc)
         default = contexts.get(normalize_host(default_host)) if default_host else None
         if default is None:
             for host, context in contexts.items():
