@@ -744,7 +744,7 @@ class IntegratedRadioServerManager:
             if srv is None:
                 srv = ServerPortInstance(bind_host, port)
                 self._port_servers[port] = srv
-            srv.register_mount(cfg)
+            srv.register_mount(cfg).distribution_sink = self.publish_distribution
             self._active_bindings[key] = (port, mount)
 
         if not srv.is_running:
