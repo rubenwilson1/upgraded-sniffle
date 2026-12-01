@@ -52,7 +52,7 @@ def serve_audience(connection, secure, registry, assigned_user=None, domains=Non
         try:
             result, listener = session.authorize(mount, {
                 k: v for k, v in headers.items() if k in ("authorization", "icy-metadata")
-            }, secure)
+            }, secure, head=(method == "HEAD"))
         except (queue.Empty, OSError):
             respond(connection, 503)
             return
