@@ -1051,9 +1051,11 @@ class IntegratedServerDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText("Guardar")
         buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
-        def save():
+        renew = QPushButton("Comprobar o renovar confianza del puente")
+        form.addRow(renew)
+        def save(force=False):
             try:
-                if enabled.isChecked() and not ca.text().strip():
+                if enabled.isChecked() and (force or not ca.text().strip()):
                     from remote_bridge_http_client import discover_internal_certificate, public_tls_available
                     import hashlib
                     from pathlib import Path
@@ -1062,9 +1064,9 @@ class IntegratedServerDialog(QDialog):
                         raise ValueError("Indique el servidor del puente")
                     folder = Path(SERVER_CONFIG_PATH).parent / "distribution-trust"
                     target = folder / (hashlib.sha256(f"{endpoint.lower()}:{port.value()}".encode()).hexdigest() + ".crt")
-                    if target.exists():
+                    if target.exists() and not force:
                         ca.setText(str(target))
-                    elif not public_tls_available(endpoint, port.value()):
+                    elif force or not public_tls_available(endpoint, port.value()):
                         pem, fingerprint = discover_internal_certificate(endpoint, port.value())
                         answer = QMessageBox.question(dlg, "Confirmar identidad del puente",
                             "Certificado interno recibido de " + endpoint + ".\\nSHA-256: " + fingerprint +
@@ -1073,8 +1075,9 @@ class IntegratedServerDialog(QDialog):
                         if answer != QMessageBox.Yes:
                             return
                         folder.mkdir(parents=True, exist_ok=True)
-                        with target.open("x", encoding="ascii") as output:
-                            output.write(pem)
+                        temporary = target.with_suffix(".tmp")
+                        temporary.write_text(pem, encoding="ascii")
+                        os.replace(temporary, target)
                         ca.setText(str(target))
                 self.mgr.configure_distribution(dict(enabled=enabled.isChecked(), host=host.text(),
                     port=port.value(), username=username.text(), password=password.text(), cafile=ca.text()))
@@ -1082,7 +1085,8 @@ class IntegratedServerDialog(QDialog):
                 QMessageBox.warning(dlg, "Distribución", str(exc))
                 return
             dlg.accept()
-        buttons.accepted.connect(save)
+        renew.clicked.connect(lambda: save(True))
+        buttons.accepted.connect(lambda: save(False))
         buttons.rejected.connect(dlg.reject)
         form.addRow(buttons)
         enabled.setFocus()
