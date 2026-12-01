@@ -1,6 +1,6 @@
 """Independent distribution service composition."""
 from remote_bridge_http_listener import DistributionListener
-from remote_bridge_http_tls import CertificateRegistry
+from remote_bridge_http_tls import CertificateRegistry, normalize_host
 from remote_bridge_http_sessions import OriginRegistry
 from remote_bridge_http_tunnel import receive_origin
 from remote_bridge_http_audience import serve_audience
@@ -25,6 +25,7 @@ class PrefixedConnection:
 class DistributionService:
     def __init__(self, config, credentials):
         self.credentials = credentials
+        self.domains = {normalize_host(host): user for host, user in config.get('domains', {}).items()}
         self.registry = OriginRegistry()
         self.certificates = CertificateRegistry()
         self.certificates.replace(config.get("certificates", []), config.get("default_host"))
@@ -40,7 +41,7 @@ class DistributionService:
         if first == b"S":
             receive_origin(stream, secure, self.credentials, self.registry)
         else:
-            serve_audience(stream, secure, self.registry)
+            serve_audience(stream, secure, self.registry, domains=self.domains)
 
     def start(self):
         self.listener.start()
