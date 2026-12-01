@@ -2,7 +2,6 @@
 import logging
 import socket
 import threading
-from concurrent.futures import ThreadPoolExecutor
 
 from remote_bridge_http_tls import detect_tls
 
@@ -10,7 +9,7 @@ log = logging.getLogger(__name__)
 
 
 class DistributionListener:
-    def __init__(self, host, port, certificates, handler, max_clients=256):
+    def __init__(self, host, port, certificates, handler):
         self.host = host
         self.port = int(port)
         self.certificates = certificates
@@ -18,8 +17,7 @@ class DistributionListener:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._clients = set()
-        self._slots = threading.BoundedSemaphore(max_clients)
-        self._pool = ThreadPoolExecutor(max_workers=max_clients)
+        self._workers = set()
         self._socket = None
         self._thread = None
 
@@ -41,12 +39,11 @@ class DistributionListener:
                 if not self._stop.is_set():
                     log.exception("Distribution accept failed")
                 break
-            if not self._slots.acquire(blocking=False):
-                connection.close()
-                continue
+            worker = threading.Thread(target=self._serve, args=(connection, address), daemon=True)
             with self._lock:
                 self._clients.add(connection)
-            self._pool.submit(self._serve, connection, address)
+                self._workers.add(worker)
+            worker.start()
 
     def _serve(self, raw, address):
         connection = raw
@@ -71,7 +68,7 @@ class DistributionListener:
             with self._lock:
                 self._clients.discard(raw)
                 self._clients.discard(connection)
-            self._slots.release()
+                self._workers.discard(threading.current_thread())
 
     def stop(self):
         self._stop.set()
@@ -87,4 +84,7 @@ class DistributionListener:
             except OSError:
                 pass
             connection.close()
-        self._pool.shutdown(wait=True)
+        with self._lock:
+            workers = list(self._workers)
+        for worker in workers:
+            worker.join(timeout=2)
