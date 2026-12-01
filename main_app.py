@@ -6121,7 +6121,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         return track_text, is_random, ""
 
-    def _play_deck(self, deck_num, auto_advance: bool = False):
+    def _play_deck(self, deck_num, auto_advance: bool = False, queued_path=None):
         if auto_advance and getattr(self, "_programme_deck", 1) != 1:
             return
         self._programme_deck = 1
@@ -6138,16 +6138,16 @@ class RadioAutomationMainWindow(QMainWindow):
             self._consecutive_auto_failures = 0
 
         count = self.list_tracks.count()
-        if count == 0:
+        if count == 0 and queued_path is None:
             accessibility.speak_player("La Lista Principal está vacía", interrupt=True)
             return
 
-        if self.list_tracks.currentRow() < 0:
+        if queued_path is None and self.list_tracks.currentRow() < 0:
             self.list_tracks.setCurrentRow(0)
 
-        curr_row = self.list_tracks.currentRow()
-        selected = self.list_tracks.currentItem()
-        raw_entry = self.list_tracks.get_item_path(selected) if selected else ""
+        curr_row = self._playing_row if queued_path is not None else self.list_tracks.currentRow()
+        selected = self.list_tracks.currentItem() if queued_path is None else None
+        raw_entry = queued_path if queued_path is not None else (self.list_tracks.get_item_path(selected) if selected else "")
 
         # Cancel secondary continuation even if its completion signal is already queued.
         getattr(self, "_secondary_playing_rows", {}).pop(2, None)
@@ -6389,14 +6389,8 @@ class RadioAutomationMainWindow(QMainWindow):
         curr_row = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
         queue = getattr(self, "_priority_queue", [])
         if queue:
-            path = queue[0]
-            row = next((i for i in range(count) if self.list_tracks.get_item_path(self.list_tracks.item(i)) == path), -1)
-            if row < 0:
-                self.list_tracks.add_track_path(path)
-                row = self.list_tracks.count() - 1
-            self.list_tracks.setCurrentRow(row)
-            queue.pop(0)
-            self._play_deck(deck_num, auto_advance=auto_advance)
+            path = queue.pop(0)
+            self._play_deck(deck_num, auto_advance=auto_advance, queued_path=path)
             return
         next_row = (curr_row + 1) % count if curr_row >= 0 else 0
         self.list_tracks.setCurrentRow(next_row)
