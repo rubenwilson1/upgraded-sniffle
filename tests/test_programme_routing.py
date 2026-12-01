@@ -147,5 +147,13 @@ class ProgrammeTests(unittest.TestCase):
         self.assertEqual(fn(obj, datetime.datetime(2026, 12, 1, 0, 0)),
                          fn(obj, datetime.datetime(2026, 12, 1, 12, 0)))
 
+    def test_tok_fade_five_second_envelope(self):
+        gain = method("_toks_fade_gain")
+        for now, expected in [(49, 1), (50, 1), (51, .8), (52, .6),
+                              (53, .4), (54, .2), (55, 0), (56, 0)]:
+            with self.subTest(now=now):
+                self.assertAlmostEqual(gain(55, now), expected)
+        self.assertEqual(gain(0, 55), 1)
+
 if __name__ == "__main__":
     unittest.main()
