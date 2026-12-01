@@ -1,4 +1,6 @@
 """Independent distribution service composition."""
+from pathlib import Path
+from remote_bridge_http_acme import AcmeWorker
 from remote_bridge_http_listener import DistributionListener
 from remote_bridge_http_certwatch import CertificateWatcher
 from remote_bridge_http_tls import CertificateRegistry, normalize_host
@@ -29,8 +31,21 @@ class DistributionService:
         self.domains = {normalize_host(host): user for host, user in config.get('domains', {}).items()}
         self.registry = OriginRegistry()
         self.certificates = CertificateRegistry()
-        self.certificates.replace(config.get("certificates", []), config.get("default_host"))
-        self.watcher = CertificateWatcher(self.certificates, config.get('certificates', []), config.get('default_host'))
+        entries = list(config.get("certificates", []))
+        acme = config.get("acme", {})
+        root = Path(acme.get("root") or credentials.path.parent / "acme")
+        automatic = [entry for entry in acme.get("entries", []) if entry.get("enabled")]
+        for entry in automatic:
+            host = normalize_host(entry["host"])
+            folder = root / host.replace(":", "_") / "certificates"
+            entries = [item for item in entries if normalize_host(item["host"]) != host]
+            entries.append({"host": host, "certificate": str(folder / (host + ".crt")),
+                            "key": str(folder / (host + ".key"))})
+        available = [entry for entry in entries if Path(entry["certificate"]).is_file()
+                     and Path(entry["key"]).is_file()]
+        self.certificates.replace(available, config.get("default_host"))
+        self.watcher = CertificateWatcher(self.certificates, entries, config.get("default_host"))
+        self.acme = AcmeWorker(acme["executable"], automatic, root) if automatic and acme.get("executable") else None
         self.listener = DistributionListener(config.get("host", "0.0.0.0"),
                                              config.get("port", 8000),
                                              self.certificates, self.handle)
@@ -49,7 +64,11 @@ class DistributionService:
     def start(self):
         self.listener.start()
         self.watcher.start()
+        if self.acme:
+            self.acme.start()
 
     def stop(self):
+        if self.acme:
+            self.acme.stop()
         self.watcher.stop()
         self.listener.stop()
