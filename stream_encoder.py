@@ -308,11 +308,11 @@ class Encoder:
             while not self._stop_event.is_set():
                 encoded = os.read(fd, 4096)
                 if not encoded:
-                    break
+                    raise EOFError("El codificador dejó de producir audio")
                 with self._lock:
                     sock = self._socket
                 if sock is None:
-                    break
+                    raise ConnectionError("Socket del encoder cerrado")
                 sock.sendall(encoded)
                 monitor = self._monitor
                 if monitor is not None:
@@ -322,9 +322,15 @@ class Encoder:
                         self._stop_peak_monitor()
         except Exception as e:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-            if not self._stop_event.is_set():
+            if not self._stop_event.is_set() and self._ffmpeg_proc is proc:
                 self.last_error = f"Error enviando stream por red: {e}"
-                self.disconnect(manual=False)
+                self.is_connected = False
+                if self._op_lock.acquire(blocking=False):
+                    try:
+                        if self._ffmpeg_proc is proc:
+                            self.disconnect(manual=False)
+                    finally:
+                        self._op_lock.release()
 
     def connect(self):
         with self._op_lock:
@@ -634,8 +640,10 @@ class EncoderManager:
 
     def remove_encoder(self, index: int):
         if 0 <= index < len(self.encoders):
-            enc = self.encoders.pop(index)
-            enc.disconnect(manual=True)
+            enc = self.encoders[index]
+            with enc._op_lock:
+                self.encoders.remove(enc)
+                enc.disconnect(manual=True)
             try:
                 from server import integrated_server
                 integrated_server.stop_for_encoder(enc)
