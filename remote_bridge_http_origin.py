@@ -11,6 +11,7 @@ class OriginMountFeed:
         self.reservations = {}
         self.lock = threading.RLock()
         self.closed = False
+        self.titles = {}
 
     def control(self, message):
         op = message.get("op")
@@ -59,6 +60,10 @@ class OriginMountFeed:
         with self.lock:
             active = not self.closed and any(m is mount for m in self.reservations.values())
         if active:
+            title = mount.title
+            if self.titles.get(mount.mount) != title:
+                self.frames.send_control({"op": "metadata", "mount": mount.mount, "title": title})
+                self.titles[mount.mount] = title
             self.frames.send_audio(mount.mount, chunk)
 
     def close(self):
