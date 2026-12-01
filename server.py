@@ -94,6 +94,7 @@ class MountPointState:
         self.lock = threading.Lock()
         self.listeners = []
         self.remote_listeners = set()
+        self.distribution_sink = None
         self.burst_buffer = deque(maxlen=40)
 
     def check_listener_credentials(self, user, pwd) -> bool:
@@ -158,6 +159,10 @@ class MountPointState:
             for q in dead:
                 if q in self.listeners:
                     self.listeners.remove(q)
+
+        sink = self.distribution_sink
+        if sink is not None:
+            sink(self, chunk)
 
     def listener_count(self) -> int:
         with self.lock:
@@ -583,8 +588,42 @@ class IntegratedRadioServerManager:
         self.default_bind_host = "0.0.0.0"
         self.default_max_listeners = 100
         self.tls_configs = {}
+        self.distribution_client = None
         self.last_error = ""
         self.load_config()
+
+    def distribution_mounts(self):
+        with self._lock:
+            servers = list(self._port_servers.values())
+        mounts = {}
+        duplicates = set()
+        for server in servers:
+            for mount in server.get_mounts():
+                if mount.mount in mounts:
+                    duplicates.add(mount.mount)
+                mounts[mount.mount] = mount
+        for name in duplicates:
+            mounts.pop(name, None)
+        return mounts
+
+    def publish_distribution(self, mount, chunk):
+        client = self.distribution_client
+        if client is not None:
+            client.enqueue(mount, chunk)
+
+    def start_distribution(self, host, port, username, password, cafile=None):
+        from remote_bridge_http_client import DistributionClient
+        self.stop_distribution()
+        client = DistributionClient(host, port, username, password,
+                                    self.distribution_mounts, cafile)
+        self.distribution_client = client
+        client.start()
+
+    def stop_distribution(self):
+        client = self.distribution_client
+        self.distribution_client = None
+        if client is not None:
+            client.stop()
 
     def _encoder_key(self, enc) -> str:
         eid = getattr(enc, "id", None) or getattr(enc, "uid", None)
