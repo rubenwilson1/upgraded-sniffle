@@ -6566,10 +6566,11 @@ class RadioAutomationMainWindow(QMainWindow):
         rows = [(row + offset + 1) % widget.count() for offset in range(widget.count())] if number == 2 else range(row+1, widget.count())
         for next_row in rows:
             path=widget.item(next_row).data(Qt.UserRole)
-            if os.path.isfile(path) or virtual_spec(path) is not None or is_random_track_entry(path):
+            if os.path.isfile(path) or virtual_spec(path) is not None or is_random_track_entry(path) or (number == 2 and (os.path.isdir(path) or path.lower().startswith(('http://', 'https://', 'ftp://')))):
                 widget.setCurrentRow(next_row)
                 if number==2:
-                    self._play_sintonias(auto_advance=True)
+                    if not self._play_sintonias(auto_advance=True):
+                        continue
                 else:
                     self._play_auxiliar_selection()
                 return True
@@ -6612,16 +6613,16 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _play_sintonias(self, checked=False, queued_path=None, auto_advance=False):
         if auto_advance and getattr(self, "_programme_deck", 1) != 2:
-            return
+            return False
         item = self.deck_sintonias_list.currentItem()
         if queued_path is not None:
             self.current_sintonias_file = queued_path
         elif item is not None:
             self.current_sintonias_file = item.data(Qt.UserRole)
         resolved, is_random, error = self._resolve_playable_path(self.current_sintonias_file or "")
-        if error or not resolved or not (os.path.isfile(resolved) or virtual_spec(resolved) is not None):
+        if error or not resolved or not (os.path.isfile(resolved) or virtual_spec(resolved) is not None or resolved.lower().startswith(('http://', 'https://', 'ftp://'))):
             accessibility.speak_player("No hay audio cargado en el reproductor de Sintonías", interrupt=True)
-            return
+            return False
 
         if queued_path is None and self._remote_event_active():
             self._cancel_manual_event_playback()
@@ -6659,6 +6660,7 @@ class RadioAutomationMainWindow(QMainWindow):
             config=audio_config,
             **self.audio_engine.playback_fade_options(resolved),
         )
+        return True
 
     def _stop_sintonias(self):
         getattr(self,"_secondary_playing_rows",{}).pop(2,None)
