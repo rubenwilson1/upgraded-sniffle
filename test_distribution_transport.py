@@ -1,5 +1,7 @@
 import socket
 import unittest
+import tempfile
+from remote_bridge_credentials import Credentials
 from remote_bridge_http_frames import TunnelFrames, CONTROL, AUDIO
 from remote_bridge_http_tls import normalize_host
 
@@ -22,6 +24,18 @@ class DistributionTests(unittest.TestCase):
             with self.subTest(host=host):
                 with self.assertRaises(ValueError):
                     normalize_host(host)
+
+class CredentialTests(unittest.TestCase):
+    def test_distribution_permission(self):
+        with tempfile.TemporaryDirectory() as root:
+            credentials = Credentials(root)
+            credentials.put_user("radio", "test-password")
+            self.assertFalse(credentials.authorize_distribution("radio", "test-password"))
+            credentials.set_distribution("radio", True)
+            self.assertTrue(credentials.authorize_distribution("radio", "test-password"))
+            self.assertFalse(credentials.authorize_distribution("radio", "wrong"))
+            credentials.set_enabled("radio", False)
+            self.assertFalse(credentials.authorize_distribution("radio", "test-password"))
 
 if __name__ == "__main__":
     unittest.main()
