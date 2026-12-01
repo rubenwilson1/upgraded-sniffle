@@ -48,6 +48,18 @@ def connect_bridge(host, port, token="", fingerprint="", room="", role="", stop_
         raise ConnectionAbortedError("Conexión cancelada")
     context, pin = context_for_pin(fingerprint)
     raw = socket.create_connection((host, int(port)), timeout=10)
+    try:
+        raw.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for option, value in (("TCP_KEEPIDLE", 30), ("TCP_KEEPALIVE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+            if hasattr(socket, option):
+                try:
+                    raw.setsockopt(socket.IPPROTO_TCP, getattr(socket, option), value)
+                except OSError:
+                    pass
+        if hasattr(socket, "SIO_KEEPALIVE_VALS") and hasattr(raw, "ioctl"):
+            raw.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 30000, 10000))
+    except OSError:
+        pass
     tls = None
     try:
         try:
@@ -66,13 +78,10 @@ def connect_bridge(host, port, token="", fingerprint="", room="", role="", stop_
         else:
             tls.sendall(f"{token} {room} {role}\n".encode("ascii"))
         tls.settimeout(0.5)
-        deadline = time.monotonic() + 130
         response = bytearray()
         while len(response) < 3:
             if stop_event is not None and stop_event.is_set():
                 raise ConnectionAbortedError('Conexión cancelada')
-            if time.monotonic() >= deadline:
-                raise TimeoutError('Tiempo de espera del puente agotado')
             try:
                 block = tls.recv(3-len(response))
             except socket.timeout:
