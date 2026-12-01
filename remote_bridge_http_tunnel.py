@@ -40,6 +40,8 @@ def receive_origin(connection, secure, credentials, registry):
                 session.broadcast(mount, chunk)
             elif payload.get("op") == "authorization_result":
                 session.authorization_result(payload)
+            elif payload.get("op") == "metadata":
+                session.metadata(payload.get("mount"), payload.get("title"))
             elif payload.get("op") != "pong":
                 raise ValueError("Unknown origin control message")
     finally:
