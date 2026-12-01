@@ -372,6 +372,7 @@ from player import (
     ensure_stereo_float32,
     is_random_track_entry,
     format_track_display,
+    store_remote_credentials,
     format_duration,
     get_audio_duration_seconds,
     preload_audio_file,
@@ -9895,6 +9896,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             valid = False
         if not valid:
             QMessageBox.warning(self, "URL de audio", "Introduzca una URL válida de un archivo de audio.")
+            return
+        try:
+            url = store_remote_credentials(url)
+        except Exception:
+            QMessageBox.warning(self, "URL de audio", "No se pudieron guardar las credenciales de forma segura.")
             return
         if target is self.deck_principal_list:
             self.list_tracks.add_track_path(url)
