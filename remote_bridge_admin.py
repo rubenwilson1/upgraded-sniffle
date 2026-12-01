@@ -38,6 +38,7 @@ class BridgeAdmin(QDialog):
                                 ("Detener servicio", lambda: self.control("stop")),
                                 ("Reiniciar servicio", lambda: self.control("restart")),
                                 ("Cambiar puerto", self.change_port),
+                                ("Configurar puerto de distribución", self.configure_distribution),
                                 ("Gestionar credenciales", self.manage_credentials),
                                 ("Conexiones activas", self.show_connections),
                                 ("Actualizar datos", self.refresh),
@@ -129,6 +130,42 @@ class BridgeAdmin(QDialog):
             self.refresh()
         except Exception as exc:
             QMessageBox.warning(self, "Cambiar puerto", str(exc))
+
+    def configure_distribution(self):
+        try:
+            path = ROOT / "config.json"
+            config = json.loads(path.read_text(encoding="utf-8"))
+            distribution = dict(config.get("distribution", {}))
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Puerto de distribución HTTP y HTTPS")
+            form = QFormLayout(dialog)
+            from PySide6.QtWidgets import QCheckBox, QSpinBox, QDialogButtonBox
+            enabled = QCheckBox("Activar distribución de emisiones")
+            enabled.setChecked(bool(distribution.get("enabled")))
+            form.addRow(enabled)
+            port = QSpinBox()
+            port.setRange(1, 65535)
+            port.setValue(int(distribution.get("port", 8000)))
+            port.setAccessibleName("Puerto compartido HTTP y HTTPS")
+            form.addRow("Puerto compartido HTTP y HTTPS", port)
+            buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+            buttons.button(QDialogButtonBox.Save).setText("Guardar")
+            buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
+            buttons.accepted.connect(dialog.accept)
+            buttons.rejected.connect(dialog.reject)
+            form.addRow(buttons)
+            if not dialog.exec():
+                return
+            if enabled.isChecked() and port.value() == int(config.get("port", 8766)):
+                raise ValueError("El puerto de distribución debe ser distinto del puerto de audio remoto")
+            distribution.update(enabled=enabled.isChecked(), port=port.value())
+            config["distribution"] = distribution
+            temporary = path.with_suffix(".distribution.tmp")
+            temporary.write_text(json.dumps(config, indent=2), encoding="utf-8")
+            os.replace(temporary, path)
+            QMessageBox.information(self, "Distribución", "Configuración guardada. Reinicie el servicio cuando sea conveniente y permita el puerto TCP en el cortafuegos.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Distribución", str(exc))
 
     def manage_credentials(self):
         store = Credentials(ROOT)
