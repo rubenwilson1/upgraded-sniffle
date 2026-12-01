@@ -5998,9 +5998,6 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         row = (self._playing_row + 1) % self.list_tracks.count()
         queue = getattr(self, "_priority_queue", [])
-        # At the cycle boundary let the current deck finish before restarting Principal.
-        if row == 0 and not queue:
-            return
         if queue and queue[0][0] == 2:
             return
         raw = queue[0][1] if queue else self.list_tracks.get_item_path(self.list_tracks.item(row))
