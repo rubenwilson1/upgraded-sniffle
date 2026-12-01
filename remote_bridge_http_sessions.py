@@ -83,6 +83,17 @@ class OriginSession:
         for listener in listeners:
             listener.push(chunk)
 
+    def statistics(self):
+        with self.lock:
+            mounts = {}
+            for listener in self.audience.values():
+                if not listener.closed.is_set():
+                    mounts[listener.mount] = mounts.get(listener.mount, 0) + 1
+            return {"username": self.username, "listeners": sum(mounts.values()),
+                    "mounts": [{"mount": mount, "listeners": count,
+                                "title": self.titles.get(mount, "")}
+                               for mount, count in sorted(mounts.items())]}
+
     def release(self, listener):
         listener.close()
         with self.lock:
@@ -113,6 +124,12 @@ class OriginRegistry:
             if session.username in self.sessions:
                 raise ValueError("Origin already connected")
             self.sessions[session.username] = session
+
+    def statistics(self):
+        with self.lock:
+            sessions = list(self.sessions.values())
+        origins = [session.statistics() for session in sessions if not session.closed.is_set()]
+        return {"origins": origins, "listeners": sum(item["listeners"] for item in origins)}
 
     def get(self, username):
         with self.lock:
