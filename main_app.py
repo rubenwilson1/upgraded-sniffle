@@ -10178,8 +10178,15 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._settings_opening = False
 
     def _show_settings_dialog(self):
-        dialog = AudioSettingsDialog(self)
-        if dialog.exec() == QDialog.Accepted:
+        # Yield the interpreter more frequently while constructing the large Qt dialog.
+        previous_switch_interval = sys.getswitchinterval()
+        try:
+            sys.setswitchinterval(min(previous_switch_interval, 0.001))
+            dialog = AudioSettingsDialog(self)
+            accepted = dialog.exec() == QDialog.Accepted
+        finally:
+            sys.setswitchinterval(previous_switch_interval)
+        if accepted:
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
             self._start_tone_detector()
             self._configure_update_timer()
