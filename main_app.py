@@ -1415,11 +1415,13 @@ class BroadcastMasterBus:
                         callback(index, "silencio detectado" if silent else "sonido recuperado")
             routed_by_receiver = {}
             transition_now = time.monotonic()
+            remote_toks_gain = self._toks_fade_gain(self.toks_fade_deadline, transition_now, self.toks_fade_duration)
             transitions = getattr(self, "remote_event_envelopes", {})
             for sid, block in remote_blocks.items():
                 index = int(sid.split(":")[1])-1
                 routed_by_receiver[index] = self.remote_audio.route_received(index, block, automatic_destinations)
                 for destination, routed in routed_by_receiver[index].items():
+                    routed = routed * remote_toks_gain
                     envelope = transitions.get(index)
                     if envelope is not None:
                         start, duration, entering = envelope
@@ -1480,7 +1482,7 @@ class BroadcastMasterBus:
                             gain = gain * duck_gain
                         if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay"):
                             gain *= previous_gain
-                        if sid in self.toks_music_sources or sid == self.toks_intro_source:
+                        if sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay":
                             gain *= toks_gain
                         if np.isscalar(gain) and gain == 1.0:
                             mix += block
@@ -7538,7 +7540,7 @@ class RadioAutomationMainWindow(QMainWindow):
         toks_due = (now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])
         if toks_due and now.second < 55 and toks.get("fade_stop", False):
             rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
-            if not self._event_lock and not self.relay_live and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
+            if not self._event_lock and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
                 bus.toks_music_sources = frozenset(deck.source_id for deck in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias))
                 bus.toks_intro_source = self.audio_engine.player_intro.source_id
                 bus.toks_fade_duration = max(0.0, min(55.0, float(toks.get("previous_fade_duration", 5.0))))
