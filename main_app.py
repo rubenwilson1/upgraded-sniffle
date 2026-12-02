@@ -2689,6 +2689,7 @@ class RadioScheduler(QDialog):
         selected_times = sorted(set(old.get("times", [old["time"]] if old.get("time") else [])))
         selected_times = sorted({t.toString("HH:mm:ss") for v in selected_times for t in [QTime.fromString(v, "HH:mm" if len(v) == 5 else "HH:mm:ss")] if t.isValid()})
         selected_days = list(old.get("days", range(7) if index is not None else []))
+        selected_schedules = json.loads(json.dumps(old.get("schedules", [{"time": t, "days": selected_days} for t in selected_times])))
         selected_dates = sorted(set(old.get("emission_dates", [])))
         txt_name = QLineEdit(old.get("name", "Nuevo Evento"))
         category = QComboBox()
@@ -2743,7 +2744,7 @@ class RadioScheduler(QDialog):
             day_button.setText("Seleccionar días... (" + day_summary + ")")
             day_button.setEnabled(not selected_dates)
             date_button.setText("Fechas de emisión... (" + (str(len(selected_dates)) + " fechas; días de semana ignorados" if selected_dates else "Sin fechas específicas") + ")")
-            time_button.setText("Seleccionar horas... (" + time_summary + ")")
+            time_button.setText("Gestionar horarios... (" + str(len(selected_schedules)) + ")")
             time_button.setAccessibleName(time_button.text())
         def edit_days():
             child = QDialog(diag)
@@ -2821,105 +2822,76 @@ class RadioScheduler(QDialog):
                 refresh_schedule_buttons()
         def edit_times():
             child = QDialog(settings_dialog)
-            child.setWindowTitle("Seleccionar horas de ejecución")
-            child.resize(460, 420)
+            child.setWindowTitle("Gestionar horarios del evento")
             layout = QVBoxLayout(child)
-            form = QFormLayout()
-            minute = QLineEdit("00")
-            second = QLineEdit("00")
-            for label, field in (("Minutos (uno o dos, separados por coma)", minute), ("Segundos (00 a 59)", second)):
-                field.setMaxLength(5 if field is minute else 2)
-                field.setAccessibleName(label)
-                form.addRow(label, field)
-            layout.addLayout(form)
-            chosen = set(selected_times)
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            page = QWidget()
-            rows = QVBoxLayout(page)
-            checks = []
-            summary = QLabel()
-            def suffix():
-                values = [v.strip() for v in minute.text().split(",")]
-                sec = second.text().strip()
-                if 1 <= len(values) <= 2 and all(v.isascii() and v.isdigit() and 0 <= int(v) <= 59 for v in values + [sec]):
-                    return tuple(f"{m:02d}:{int(sec):02d}" for m in sorted(set(map(int, values))))
-                return None
-            def update_summary():
-                summary.setText(f"{len({v[:2] for v in chosen})} horas seleccionadas, {len(chosen)} horarios: " + (", ".join(sorted(chosen)) or "Ninguno"))
-            def refresh(*args):
-                value = suffix()
-                for h, check in enumerate(checks):
-                    check.blockSignals(True)
-                    actual = sorted(v[3:] for v in chosen if v.startswith(f"{h:02d}:"))
-                    check.setEnabled(bool(actual) or value is not None)
-                    label = f"{h:02d}" + (" — " + ", ".join(actual) if actual else "")
-                    check.setText(label)
-                    check.setAccessibleName(label)
-                    check.setChecked(bool(actual))
-                    check.blockSignals(False)
-                update_summary()
-                refresh_schedule_buttons(sorted(chosen))
-            for h in range(24):
-                check = QCheckBox()
-                checks.append(check)
-                rows.addWidget(check)
-                def change(checked, hour=h):
-                    value = suffix()
-                    if checked and value is not None:
-                        chosen.update(f"{hour:02d}:{v}" for v in value)
-                    elif not checked:
-                        chosen.difference_update({v for v in chosen if v.startswith(f"{hour:02d}:")})
+            listing = QListWidget()
+            listing.setAccessibleName("Horarios del evento")
+            layout.addWidget(listing)
+            working = json.loads(json.dumps(selected_schedules))
+            def refresh():
+                row = listing.currentRow()
+                listing.clear()
+                for rule in working:
+                    listing.addItem(rule["time"] + " - " + ", ".join(day_names[d] for d in rule["days"]))
+                if working:
+                    listing.setCurrentRow(max(0, min(row, len(working)-1)))
+            def edit(index):
+                old_rule = working[index] if index >= 0 else {"time": "00:00:00", "days": list(range(7))}
+                sub = QDialog(child)
+                sub.setWindowTitle("Editar horario" if index >= 0 else "Añadir horario")
+                form = QFormLayout(sub)
+                fields = []
+                for label, value, maximum in zip(("Hora", "Minutos", "Segundos"), map(int, old_rule["time"].split(":")), (23, 59, 59)):
+                    field = QSpinBox()
+                    field.setRange(0, maximum)
+                    field.setValue(value)
+                    field.setAccessibleName(label)
+                    form.addRow(label, field)
+                    fields.append(field)
+                checks = []
+                for d, name in enumerate(day_names):
+                    check = QCheckBox(name)
+                    check.setChecked(d in old_rule["days"])
+                    form.addRow(check)
+                    checks.append(check)
+                for label, indices in (("Todos los días", range(7)), ("Lunes a viernes", range(5)), ("Fin de semana", (5, 6)), ("Desmarcar todos", ())):
+                    button = QPushButton(label)
+                    button.clicked.connect(lambda checked=False, ids=tuple(indices): [c.setChecked(i in ids) for i,c in enumerate(checks)])
+                    form.addRow(button)
+                buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+                def accept():
+                    if not any(c.isChecked() for c in checks) and not selected_dates:
+                        QMessageBox.warning(sub, "Horarios", "Seleccione al menos un día.")
+                        return
+                    sub.accept()
+                buttons.accepted.connect(accept)
+                buttons.rejected.connect(sub.reject)
+                form.addRow(buttons)
+                if sub.exec() == QDialog.Accepted:
+                    rule = {"time": ":".join(f"{f.value():02d}" for f in fields), "days": [i for i,c in enumerate(checks) if c.isChecked()]}
+                    if index >= 0:
+                        working[index] = rule
+                    else:
+                        working.append(rule)
+                    working.sort(key=lambda r: r["time"])
                     refresh()
-                check.toggled.connect(change)
-            scroll.setWidget(page)
-            layout.addWidget(scroll)
-            summary.setWordWrap(True)
-            summary.setAccessibleName("Horarios seleccionados")
-            layout.addWidget(summary)
-            if selected_times:
-                minute.setText(",".join(sorted({v[3:5] for v in selected_times if v[6:8] == selected_times[0][6:8]})[:2]))
-                second.setText(selected_times[0][6:8])
-            def select_all_hours(checked=False):
-                value = suffix()
-                if value is None:
-                    QMessageBox.warning(child, "Horas", "Introduzca minutos y segundos válidos.")
-                    return
-                existing_hours = {v[:2] for v in chosen}
-                chosen.update(f"{h:02d}:{v}" for h in range(24) if f"{h:02d}" not in existing_hours for v in value)
-                refresh()
-                accessibility.speak_player("24 horas marcadas", interrupt=True)
-            def deselect_all_hours(checked=False):
-                chosen.clear()
-                refresh()
-                accessibility.speak_player("Todas las horas desmarcadas", interrupt=True)
-            select_all = QPushButton("Marcar todas las horas")
-            deselect_all = QPushButton("Desmarcar todas las horas")
-            select_all.clicked.connect(select_all_hours)
-            deselect_all.clicked.connect(deselect_all_hours)
-            layout.insertWidget(1, select_all)
-            layout.insertWidget(2, deselect_all)
-            def update_selected_minutes(*args):
-                value = suffix()
-                if value is not None:
-                    hours = {v[:2] for v in chosen}
-                    chosen.clear()
-                    chosen.update(f"{h}:{v}" for h in hours for v in value)
-                refresh()
-            minute.textChanged.connect(update_selected_minutes)
-            second.textChanged.connect(update_selected_minutes)
-            refresh()
+            def remove():
+                if listing.currentRow() >= 0:
+                    working.pop(listing.currentRow())
+                    refresh()
+            for label, callback in (("Añadir horario", lambda: edit(-1)), ("Editar horario", lambda: edit(listing.currentRow()) if listing.currentRow() >= 0 else None), ("Eliminar horario", remove)):
+                button = QPushButton(label)
+                button.clicked.connect(callback)
+                layout.addWidget(button)
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-            def accept_hours():
-                if not chosen or suffix() is None:
-                    QMessageBox.warning(child, "Horas", "Seleccione al menos una hora y escriba minutos y segundos válidos.")
-                    return
-                child.accept()
-            buttons.accepted.connect(accept_hours)
+            buttons.accepted.connect(child.accept)
             buttons.rejected.connect(child.reject)
             layout.addWidget(buttons)
+            refresh()
             if child.exec() == QDialog.Accepted:
-                selected_times[:] = sorted(chosen)
+                selected_schedules[:] = working
+                selected_times[:] = sorted({r["time"] for r in working})
+                selected_days[:] = sorted({d for r in working for d in r["days"]})
             refresh_schedule_buttons()
         date_button.clicked.connect(edit_dates)
         day_button.clicked.connect(edit_days)
@@ -2936,7 +2908,6 @@ class RadioScheduler(QDialog):
         settings_button = QPushButton("Configuración del evento...")
         main_form.addRow(settings_button)
         d_layout.addRow(date_button)
-        d_layout.addRow(day_button)
         d_layout.addRow(time_button)
         def option_screen(parent, parent_form, title):
             child = QDialog(parent)
@@ -3330,7 +3301,7 @@ class RadioScheduler(QDialog):
             event["category"] = category.currentText().strip()
             if event["category"] not in self.audio_engine.event_categories:
                 self.audio_engine.event_categories.append(event["category"])
-            event.update(emission_dates=list(selected_dates), days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
+            event.update(schedules=selected_schedules, emission_dates=list(selected_dates), days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
                          kind=kind.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_duration_seconds=block_duration_seconds(), block_minutes=(block_duration_seconds() + 59) // 60, wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=False)
@@ -7411,6 +7382,8 @@ class RadioAutomationMainWindow(QMainWindow):
             )
             deck = self.audio_engine.player_principal
             self._time_fade_token = (deck, deck._play_token)
+            self._programme_deck = 1
+            getattr(self, "_secondary_playing_rows", {}).pop(2, None)
             if hidden:
                 self._mark_hidden_event()
             return True
@@ -7502,7 +7475,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 dates = ev.get("emission_dates", [])
                 if not days and not dates:
                     continue
-                for value in (ev.get("times") or [ev.get("time", "")]):
+                for schedule in ev.get("schedules", [{"time": v, "days": days} for v in (ev.get("times") or [ev.get("time", "")])]):
+                    value = schedule["time"]
+                    days = schedule["days"]
+                    if not days and not dates:
+                        continue
                     h, m, sec = map(int, (value + ":00" if len(value) == 5 else value).split(":"))
                     if dates:
                         for date in dates:
@@ -7667,8 +7644,9 @@ class RadioAutomationMainWindow(QMainWindow):
             matching_events = [
                 ev for ev in self.audio_engine.scheduled_events
                 if not ev.get("disabled", False) and any(
-                    stamp.strftime("%H:%M:%S") in [v + ":00" if len(v) == 5 else v for v in ev.get("times", [ev.get("time", "")])]
-                    and (stamp.date().isoformat() in ev["emission_dates"] if ev.get("emission_dates") else stamp.weekday() in ev.get("days", range(7)))
+                    any(stamp.strftime("%H:%M:%S") == (rule["time"] + ":00" if len(rule["time"]) == 5 else rule["time"])
+                        and (stamp.date().isoformat() in ev["emission_dates"] if ev.get("emission_dates") else stamp.weekday() in rule["days"])
+                        for rule in ev.get("schedules", [{"time": v, "days": ev.get("days", range(7))} for v in ev.get("times", [ev.get("time", "")])]))
                     for stamp in (due_seconds if ev.get("immediate") else [second_key]))
             ]
             def event_key(ev):
