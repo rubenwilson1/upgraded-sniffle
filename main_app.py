@@ -9761,7 +9761,21 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _playlist_write_rotation(self, path, target):
         entries = self._playlist_entries(target)
-        tracks = [os.path.abspath(p) for p in entries if os.path.isfile(p) and os.path.splitext(p)[1].lower() in VALID_AUDIO_EXTENSIONS - {".rot"}]
+        tracks = []
+        for entry in entries:
+            p = self._clean_playlist_entry(entry)
+            if p.lower().startswith("file://"):
+                from urllib.parse import urlsplit, unquote
+                url = urlsplit(p)
+                p = unquote(url.path)
+                if url.netloc and url.netloc.lower() != "localhost":
+                    p = "//" + url.netloc + p
+                elif os.name == "nt" and len(p) > 2 and p[0] == "/" and p[2] == ":":
+                    p = p[1:]
+            if os.path.isfile(p) and os.path.splitext(p)[1].lower() in VALID_AUDIO_EXTENSIONS - {".rot"}:
+                tracks.append(os.path.abspath(p))
+            else:
+                logging.getLogger("programme").warning("Entrada ROT no válida: original=%r normalizada=%r existe=%s", entry, p, os.path.isfile(p))
         if not tracks:
             QMessageBox.warning(self, "Guardar rotaciones", "No hay pistas de audio válidas en el reproductor seleccionado.")
             return False
