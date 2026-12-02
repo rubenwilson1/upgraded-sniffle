@@ -8,6 +8,7 @@ import queue
 import logging
 from player import find_ffmpeg
 import numpy as np
+from native_mixer import max_channel_power
 import sounddevice as sd
 
 class PersistentURLStreamManager:
@@ -181,7 +182,7 @@ class PersistentURLStreamManager:
                         if detector and not self.external_disconnect and detector.process_chunk(audio) and self.tone_callback:
                             self.tone_callback()
                         if self.silence_enabled and not self.local_break.is_set():
-                            power = float(np.max(np.mean(audio.astype(np.float64)**2, axis=0)))
+                            power = max_channel_power(audio)
                             threshold = 10 ** (self.silence_threshold / 10)
                             if not silent:
                                 quiet_frames = quiet_frames + len(audio) if power < threshold else 0
