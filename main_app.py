@@ -7471,10 +7471,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
                 return
             if matching_events:
-                if self._programme_track_busy():
+                if self._programme_track_busy() or (self.relay_live and self.relay.detector is not None):
                     self._pending_scheduled_events.extend(matching_events)
-                elif self.relay_live and self.relay.detector is not None:
-                    self._pending_scheduled_events.extend(matching_events)
+                    for ev in matching_events:
+                        accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} en espera", interrupt=False)
                 elif time_ann_started:
                     self._pending_scheduled_events.extend(matching_events)
                 else:
