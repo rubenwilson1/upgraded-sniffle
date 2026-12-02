@@ -301,3 +301,14 @@ def remote_fade(block, start, step):
     fn.restype = ctypes.c_float
     last = fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), len(block), block.shape[1], start, step)
     return out, float(last)
+
+
+def max_channel_power(block):
+    fn = getattr(_lib, "srb_max_channel_power", None)
+    if (fn is None or block.ndim != 2 or not block.size or block.dtype != np.float32
+            or not block.flags.c_contiguous or not block.flags.aligned):
+        return float(np.max(np.mean(block.astype(np.float64)**2, axis=0)))
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_size_t]
+    fn.restype = ctypes.c_double
+    return float(fn(block.ctypes.data_as(ptr), block.shape[0], block.shape[1]))
