@@ -1293,6 +1293,42 @@ class BroadcastMasterBus:
         except queue.Full:
             self._output_stats[name]['overflow'] += 1
 
+    @staticmethod
+    def _duck_ramp(current, target, down_ms, up_ms, frames, rate):
+        duration = down_ms if target < current else up_ms
+        if duration <= 0 or current == target:
+            return target, target
+        step = frames * 1000.0 / (rate * duration)
+        end = max(target, current - step) if target < current else min(target, current + step)
+        return current, end
+
+    def _ducking_envelope(self, dry):
+        cfg = audio_config
+        now = time.monotonic()
+        voice = False
+        if cfg.ducking_voice_enabled:
+            threshold = 10.0 ** (cfg.ducking_voice_threshold_db / 20.0)
+            for sid in cfg.ducking_voice_sources:
+                kind, index = sid.split("_")
+                block = dry.get(sid)
+                if block is not None and getattr(cfg, f"{kind}{index}_active", False):
+                    # RMS of the dry input, before effects; never gate the input.
+                    if float(np.sqrt(np.max(np.mean(block * block, axis=0)))) >= threshold:
+                        voice = True
+                        break
+            if voice:
+                self._duck_voice_until = now + cfg.ducking_voice_hold_ms / 1000.0
+        else:
+            self._duck_voice_until = 0.0
+        auto_active = cfg.ducking_voice_enabled and (voice or now < getattr(self, "_duck_voice_until", 0.0))
+        manual_target = cfg.ducking_attenuation_pct / 100.0 if getattr(self, "manual_ducking", False) else 1.0
+        auto_target = cfg.ducking_voice_pct / 100.0 if auto_active else 1.0
+        manual_start, self.manual_duck_gain = self._duck_ramp(getattr(self, "manual_duck_gain", 1.0), manual_target, cfg.ducking_manual_down_ms, cfg.ducking_manual_up_ms, self.block_size, self.sample_rate)
+        auto_start, self.auto_duck_gain = self._duck_ramp(getattr(self, "auto_duck_gain", 1.0), auto_target, cfg.ducking_voice_down_ms, cfg.ducking_voice_up_ms, self.block_size, self.sample_rate)
+        if manual_start == self.manual_duck_gain and auto_start == self.auto_duck_gain:
+            return min(self.manual_duck_gain, self.auto_duck_gain)
+        return np.minimum(np.linspace(manual_start, self.manual_duck_gain, self.block_size, dtype=np.float32), np.linspace(auto_start, self.auto_duck_gain, self.block_size, dtype=np.float32))[:, None]
+
     def _mix_loop(self):
         mmcss = _enter_audio_mmcss() if audio_config.audio_mmcss_enabled else None
         try:
@@ -1387,10 +1423,12 @@ class BroadcastMasterBus:
                 if not event_active and destination in routed_by_receiver.get(index, {}):
                     continue
                 monitor_remote_outputs[destination] = monitor_remote_outputs.get(destination, 0) + block
+            duck_gain = self._ducking_envelope(dry)
+            duck_sources = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "deck_3_Auxiliar", "relay")
             # Monitoring is independent of programme switching.
             if self.remote_audio.server_enabled:
                 try:
-                    send = self.remote_audio.mix_for_server({**wet, **remote_blocks}, self.block_size)
+                    send = self.remote_audio.mix_for_server({**{sid: block * duck_gain if sid in duck_sources else block for sid, block in wet.items()}, **remote_blocks}, self.block_size)
                     if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
                         send = np.clip(self.vst_remote_server.process(send), -1, 1)
                     try:
@@ -1406,8 +1444,6 @@ class BroadcastMasterBus:
             active = self.pisador_source
             target = self.pisador_gain if active and active.is_playing else 1.0
             self.pisador_duck += (target - self.pisador_duck) * .35
-            manual_target = audio_config.ducking_attenuation_pct / 100.0 if getattr(self, "manual_ducking", False) else 1.0
-            self.manual_duck_gain = getattr(self, "manual_duck_gain", 1.0) + (manual_target - getattr(self, "manual_duck_gain", 1.0)) * .8
             toks_deadline = self.toks_fade_deadline
             toks_gain = self._toks_fade_gain(toks_deadline, time.monotonic())
             remote_program = bool(remote_outputs)
@@ -1426,13 +1462,13 @@ class BroadcastMasterBus:
                         continue
                     if routes is None or routes.get(sid, True):
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
-                        if sid == "relay":
-                            gain *= self.manual_duck_gain
+                        if sid in duck_sources:
+                            gain = gain * duck_gain
                         if sid in self.toks_music_sources or sid == self.toks_intro_source:
                             gain *= toks_gain
-                        if gain == 1.0:
+                        if np.isscalar(gain) and gain == 1.0:
                             mix += block
-                        elif gain != 0.0:
+                        elif not np.isscalar(gain) or gain != 0.0:
                             np.multiply(block, gain, out=gain_scratch)
                             mix += gain_scratch
                 return mix
