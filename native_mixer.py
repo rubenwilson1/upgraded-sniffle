@@ -228,3 +228,24 @@ def decode_pcm16le(data):
     fn.restype = None
     fn(out.ctypes.data_as(ptr), src.ctypes.data_as(byteptr), out.size)
     return out
+
+
+def encode_remote_pcm16le(block, channels):
+    """Preserve remote PCM rounding and mono downmix semantics."""
+    if channels not in (1, 2):
+        raise ValueError("Invalid PCM channel count")
+    block = np.require(block, dtype=np.float32, requirements=["C", "A"])
+    if block.ndim != 2 or block.shape[1] != 2:
+        raise ValueError("Expected stereo audio")
+    fn = getattr(_lib, "srb_encode_remote_pcm16le", None)
+    if fn is None:
+        pcm = block.mean(axis=1, keepdims=True) if channels == 1 else block
+        pcm = np.clip(np.nan_to_num(pcm), -1, 1)
+        return np.rint(pcm * 32767).astype("<i2").tobytes()
+    out = np.empty(len(block)*channels*2, dtype=np.uint8)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    byteptr = ctypes.POINTER(ctypes.c_ubyte)
+    fn.argtypes = [byteptr, ptr, ctypes.c_size_t, ctypes.c_int]
+    fn.restype = None
+    fn(out.ctypes.data_as(byteptr), block.ctypes.data_as(ptr), len(block), channels)
+    return out.tobytes()
