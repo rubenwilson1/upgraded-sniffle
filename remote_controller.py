@@ -26,7 +26,7 @@ class StreamingResampler:
         if self.converter is None:
             return block
         frame = self.av.AudioFrame.from_ndarray(
-            np.ascontiguousarray(block.T, dtype=np.float32), format="fltp", layout="stereo")
+            np.ascontiguousarray(block, dtype=np.float32).reshape(1, -1), format="flt", layout="stereo")
         frame.sample_rate = self.source_rate
         frames = self.converter.resample(frame)
         if not frames:
