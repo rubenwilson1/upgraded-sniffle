@@ -134,3 +134,19 @@ extern "C" SRB_EXPORT void srb_clip_float(float* dst, const float* src, std::siz
     for (std::size_t i = 0; i < samples; ++i)
         dst[i] = std::clamp(src[i], -1.0f, 1.0f);
 }
+
+extern "C" SRB_EXPORT void srb_modulated_delay(float* dst, const float* joined, std::size_t history, std::size_t frames, double sr, double phase, double rate, double depth, double delay, double width, double mix) {
+    constexpr double pi = 3.14159265358979323846;
+    for (std::size_t i = 0; i < frames; ++i) {
+        const double p = phase + i*(2*pi*rate/sr);
+        for (std::size_t ch = 0; ch < 2; ++ch) {
+            const double mod = std::sin(p + ch*pi*width/100.0);
+            const double d = std::clamp((delay+depth*mod)*sr/1000.0, 1.0, double(history-2));
+            const double read = double(history+i)-d;
+            const auto low = static_cast<std::size_t>(std::floor(read));
+            const double frac = read-low;
+            const float wet = static_cast<float>(joined[2*low+ch]*(1-frac)+joined[2*(low+1)+ch]*frac);
+            dst[2*i+ch] = joined[2*(history+i)+ch]*static_cast<float>(1-mix)+wet*static_cast<float>(mix);
+        }
+    }
+}
