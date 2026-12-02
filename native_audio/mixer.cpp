@@ -31,3 +31,41 @@ extern "C" SRB_EXPORT void srb_resample_stereo(float* dst, const float* src, std
         }
     }
 }
+
+#include <deque>
+#include <vector>
+#include <cstring>
+struct AudioQueue {
+    std::deque<std::vector<float>> chunks;
+    std::size_t frames = 0, offset = 0;
+};
+extern "C" {
+SRB_EXPORT void* srb_queue_create() { try { return new AudioQueue; } catch (...) { return nullptr; } }
+SRB_EXPORT void srb_queue_destroy(void* p) { delete static_cast<AudioQueue*>(p); }
+SRB_EXPORT int srb_queue_append(void* p, const float* src, std::size_t frames) {
+    auto& q = *static_cast<AudioQueue*>(p);
+    try { q.chunks.emplace_back(src, src + frames*2); q.frames += frames; return 1; }
+    catch (...) { return 0; }
+}
+SRB_EXPORT std::size_t srb_queue_frames(void* p) { return static_cast<AudioQueue*>(p)->frames; }
+SRB_EXPORT std::size_t srb_queue_chunks(void* p) { return static_cast<AudioQueue*>(p)->chunks.size(); }
+SRB_EXPORT void srb_queue_drop(void* p) {
+    auto& q = *static_cast<AudioQueue*>(p);
+    if (q.chunks.empty()) return;
+    q.frames -= q.chunks.front().size()/2 - q.offset;
+    q.chunks.pop_front(); q.offset = 0;
+}
+SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
+    auto& q = *static_cast<AudioQueue*>(p);
+    std::size_t done = 0;
+    while (done < frames && !q.chunks.empty()) {
+        auto& head = q.chunks.front();
+        auto n = head.size()/2 - q.offset;
+        if (n > frames-done) n = frames-done;
+        if (n) std::memcpy(dst+done*2, head.data()+q.offset*2, n*2*sizeof(float));
+        done += n; q.offset += n; q.frames -= n;
+        if (q.offset == head.size()/2) { q.chunks.pop_front(); q.offset = 0; }
+    }
+    return done;
+}
+}
