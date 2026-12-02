@@ -3496,7 +3496,7 @@ class AudioSettingsDialog(QDialog):
             row = listing.currentRow()
             listing.clear()
             for rule in working:
-                listing.addItem(rule["name"] + (" - Activada" if rule["enabled"] else " - Desactivada") + " - " + ", ".join(days[d] for d in rule["days"]) + " - " + ", ".join(f"{h:02d}:00" for h in rule["hours"]))
+                listing.addItem(rule["name"] + (" - Activada" if rule["enabled"] else " - Desactivada") + " - " + ", ".join(days[d] for d in rule["days"]) + " - " + ", ".join(f"{h:02d}:{m:02d}" for h, m in rule.get("schedules", [(h, m) for h in rule.get("hours", []) for m in rule.get("minutes", [29, 59] if toks else range(60))])))
             if working:
                 listing.setCurrentRow(max(0, min(row, len(working)-1)))
         def edit(index):
@@ -3509,34 +3509,85 @@ class AudioSettingsDialog(QDialog):
             enabled = QCheckBox("Activar regla")
             enabled.setChecked(old.get("enabled", True))
             form.addRow(enabled)
-            groups = []
-            for label, labels, selected in (("Días", days, old.get("days", [])), ("Horas", [f"Hora {h:02d}" for h in range(24)], old.get("hours", []))):
-                group = QWidget()
-                box = QVBoxLayout(group)
-                checks = []
-                for i, caption in enumerate(labels):
-                    check = QCheckBox(caption)
-                    check.setChecked(i in selected)
-                    box.addWidget(check)
-                    checks.append(check)
-                for caption, state in (("Marcar todos", True), ("Desmarcar todos", False)):
-                    button = QPushButton(caption + " " + label.lower())
-                    button.clicked.connect(lambda checked=False, cs=checks, value=state: [c.setChecked(value) for c in cs])
-                    box.addWidget(button)
-                scroll = QScrollArea()
-                scroll.setWidgetResizable(True)
-                scroll.setWidget(group)
-                scroll.setMinimumHeight(120)
-                form.addRow(label, scroll)
-                groups.append(checks)
-            minute_checks = {}
-            available = ([m for m, check in ((29, self.toks_half), (59, self.toks_hour)) if check.isChecked()] if toks else sorted(set(self.auto_minutes)))
-            for minute in available:
-                caption = (f"Toks de las {minute:02d}:55" if toks else f"Locución del minuto {minute:02d}")
+            day_checks = []
+            day_group = QWidget()
+            day_layout = QVBoxLayout(day_group)
+            for i, caption in enumerate(days):
                 check = QCheckBox(caption)
-                check.setChecked(minute in old.get("minutes", available))
-                form.addRow(check)
-                minute_checks[minute] = check
+                check.setChecked(i in old.get("days", []))
+                day_layout.addWidget(check)
+                day_checks.append(check)
+            form.addRow("Días de la semana:", day_group)
+            available = ([m for m, check in ((29, self.toks_half), (59, self.toks_hour)) if check.isChecked()] if toks else sorted(set(self.auto_minutes)))
+            schedules = sorted({(int(h), int(m)) for h, m in old.get("schedules", [(h, m) for h in old.get("hours", []) for m in old.get("minutes", [29, 59] if toks else range(60))])})
+            def manage_schedules():
+                dlg = QDialog(editor)
+                dlg.setWindowTitle("Gestionar horarios de la regla")
+                lay = QVBoxLayout(dlg)
+                items = QListWidget()
+                items.setAccessibleName("Horarios de la regla")
+                lay.addWidget(items)
+                working_times = list(schedules)
+                def refresh_times():
+                    row = items.currentRow()
+                    items.clear()
+                    for h, m in working_times:
+                        items.addItem(f"{h:02d}:{m:02d}")
+                    if working_times:
+                        items.setCurrentRow(max(0, min(row, len(working_times)-1)))
+                def edit_time(index):
+                    if not available:
+                        QMessageBox.warning(dlg, "Horarios", "No hay minutos habilitados en este sistema.")
+                        return
+                    sub = QDialog(dlg)
+                    sub.setWindowTitle("Editar horario" if index >= 0 else "Añadir horario")
+                    fields = QFormLayout(sub)
+                    hour = QSpinBox()
+                    hour.setRange(0, 23)
+                    hour.setAccessibleName("Hora")
+                    minute = QComboBox()
+                    minute.setAccessibleName("Minuto")
+                    for m in available:
+                        minute.addItem(f"{m:02d}", m)
+                    if index >= 0:
+                        h, m = working_times[index]
+                        hour.setValue(h)
+                        minute.setCurrentIndex(max(0, minute.findData(m)))
+                    fields.addRow("Hora:", hour)
+                    fields.addRow("Minuto:", minute)
+                    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+                    buttons.accepted.connect(sub.accept)
+                    buttons.rejected.connect(sub.reject)
+                    fields.addRow(buttons)
+                    if sub.exec() == QDialog.Accepted:
+                        pair = (hour.value(), minute.currentData())
+                        if pair in working_times and (index < 0 or working_times[index] != pair):
+                            QMessageBox.warning(dlg, "Horarios", "Este horario ya existe.")
+                            return
+                        if index >= 0:
+                            working_times[index] = pair
+                        else:
+                            working_times.append(pair)
+                        working_times.sort()
+                        refresh_times()
+                def remove_time():
+                    if items.currentRow() >= 0:
+                        working_times.pop(items.currentRow())
+                        refresh_times()
+                for caption, callback in (("Añadir horario", lambda: edit_time(-1)), ("Editar horario", lambda: edit_time(items.currentRow()) if items.currentRow() >= 0 else None), ("Eliminar horario", remove_time)):
+                    button = QPushButton(caption)
+                    button.clicked.connect(callback)
+                    lay.addWidget(button)
+                buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+                buttons.accepted.connect(dlg.accept)
+                buttons.rejected.connect(dlg.reject)
+                lay.addWidget(buttons)
+                refresh_times()
+                if dlg.exec() == QDialog.Accepted:
+                    schedules[:] = working_times
+            schedule_button = QPushButton("Gestionar horarios")
+            schedule_button.clicked.connect(manage_schedules)
+            form.addRow(schedule_button)
             mode = QComboBox()
             if toks:
                 mode.addItems(["Reproducir en superposición", "Desactivar toks horarios"])
@@ -3547,8 +3598,7 @@ class AudioSettingsDialog(QDialog):
             buttons.rejected.connect(editor.reject)
             form.addRow(buttons)
             if editor.exec() == QDialog.Accepted:
-                rule = {"name": name.text().strip() or "Exclusión", "enabled": enabled.isChecked(), "days": [i for i,c in enumerate(groups[0]) if c.isChecked()], "hours": [i for i,c in enumerate(groups[1]) if c.isChecked()]}
-                rule["minutes"] = [m for m, check in minute_checks.items() if check.isChecked()] + [m for m in old.get("minutes", []) if m not in available]
+                rule = {"name": name.text().strip() or "Exclusión", "enabled": enabled.isChecked(), "days": [i for i,c in enumerate(day_checks) if c.isChecked()], "schedules": [list(pair) for pair in schedules]}
                 if toks:
                     rule["mode"] = mode.currentText()
                 if index >= 0:
@@ -7551,7 +7601,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # independently of the GUI clock tick at second 50.
         toks_due = (now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])
         if toks_due and now.second < 55 and toks.get("fade_stop", False):
-            rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
+            rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and ([now.hour, now.minute] in rule["schedules"] if "schedules" in rule else now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59]))]
             if not self._event_lock and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
                 bus.toks_music_sources = frozenset(deck.source_id for deck in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias))
                 bus.toks_intro_source = self.audio_engine.player_intro.source_id
@@ -7574,7 +7624,7 @@ class RadioAutomationMainWindow(QMainWindow):
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
         if any(stamp.second == 55 and ((stamp.minute == 29 and toks["half"]) or (stamp.minute == 59 and toks["hour"])) for stamp in due_seconds):
-            matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59])]
+            matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and ([now.hour, now.minute] in rule["schedules"] if "schedules" in rule else now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59]))]
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
             if not disabled and (overlay or not self._event_lock) and os.path.isfile(toks["file"]):
@@ -7604,7 +7654,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
 
         time_ann_started = False
-        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not any(rule.get('enabled', True) and now.weekday() in rule.get('days', []) and now.hour in rule.get('hours', []) and now.minute in rule.get('minutes', range(60)) for rule in self.audio_engine.automatic_time_exclusions) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
+        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not any(rule.get('enabled', True) and now.weekday() in rule.get('days', []) and ([now.hour, now.minute] in rule['schedules'] if 'schedules' in rule else now.hour in rule.get('hours', []) and now.minute in rule.get('minutes', range(60))) for rule in self.audio_engine.automatic_time_exclusions) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             tok = getattr(self, "_hourly_tok_playback", None)
             if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
                 self._deferred_hourly_announcement = tok
