@@ -6165,36 +6165,54 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _schedule_intro(self, track, deck, token):
         self._intro_timer.stop()
+        self._intro_owner = None
         e = self.audio_engine
         e.player_intro.stop()
         cfg = e.intro_settings
-        if not cfg["enabled"]:
+        log = logging.getLogger("programme")
+        if not cfg.get("enabled", False):
+            return
+        if not os.path.isfile(track):
+            log.warning("AutoIntro: pista local no encontrada: %s", track)
             return
         matches = []
-        if not os.path.isfile(track):
-            return
-        track_path = os.path.normcase(os.path.realpath(track))
+        track_paths = {os.path.normcase(os.path.abspath(track)), os.path.normcase(os.path.realpath(track))}
         for rule in cfg.get("rules", [cfg]):
-            if not rule.get("enabled", True) or not rule.get("music") or not os.path.isdir(rule.get("folder", "")):
+            music = rule.get("music", "")
+            folder = rule.get("folder", "")
+            if not rule.get("enabled", True) or not music:
                 continue
-            try:
-                root = os.path.normcase(os.path.realpath(rule["music"]))
-                match = os.path.commonpath([root, track_path]) == root if rule.get("recursive", True) else os.path.dirname(track_path) == root
-                if match:
-                    matches.append((len(root), rule))
-            except (ValueError, OSError):
-                continue
+            roots = {os.path.normcase(os.path.abspath(music)), os.path.normcase(os.path.realpath(music))}
+            for root in roots:
+                for track_path in track_paths:
+                    try:
+                        match = os.path.commonpath([root, track_path]) == root if rule.get("recursive", True) else os.path.dirname(track_path) == root
+                        if match:
+                            matches.append((len(root), rule))
+                    except (ValueError, OSError):
+                        continue
         if not matches:
+            log.warning("AutoIntro: ninguna regla activa coincide con %s", track)
             return
         rule = max(matches, key=lambda item: item[0])[1]
-        if random.random() * 100 >= rule["chance"]:
+        if random.random() * 100 >= float(rule.get("chance", 100)):
             return
-        intro = pick_random_audio_from_folder(rule["folder"])
-        if intro:
-            self._intro_owner = (deck, token)
-            self._intro_path = intro
-            self._intro_volume = rule["volume"]
-            self._intro_timer.start(int(rule["delay"] * 1000))
+        folder = rule.get("folder", "")
+        if not os.path.isdir(folder):
+            log.error("AutoIntro: carpeta de indicativos no disponible: %s", folder)
+            return
+        intro = pick_random_audio_from_folder(folder)
+        if not intro:
+            log.error("AutoIntro: no se encontró audio en %s", folder)
+            return
+        self._intro_owner = (deck, token)
+        self._intro_path = intro
+        self._intro_volume = rule.get("volume", 80)
+        delay = max(0, int(float(rule.get("delay", 0)) * 1000))
+        if delay == 0:
+            self._start_intro()
+        else:
+            self._intro_timer.start(delay)
 
     def _on_deck_track_finished(self, deck_num, play_token=None):
         if play_token is not None:
