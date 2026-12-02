@@ -328,3 +328,17 @@ def audible_window(block, window, threshold, reverse=False):
     fn.restype = ctypes.c_int64
     hit = fn(block.ctypes.data_as(ptr), len(block), block.shape[1], window, threshold, int(reverse))
     return int(hit) if hit >= 0 else None
+
+
+def resample_track_into(out, audio, scale):
+    fn = getattr(_lib, "srb_resample_track", None)
+    if (fn is None or audio.ndim != 2 or out.ndim != 2 or not len(audio)
+            or audio.shape[1] != out.shape[1] or not np.isfinite(scale) or scale < 0
+            or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (audio, out))
+            or not out.flags.writeable):
+        return False
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), len(audio), audio.shape[1], len(out), scale)
+    return True
