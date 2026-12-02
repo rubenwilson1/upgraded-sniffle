@@ -1482,7 +1482,7 @@ class BroadcastMasterBus:
                 try:
                     send = self.remote_audio.mix_for_server({**{sid: block * duck_gain if sid in duck_sources else block for sid, block in wet.items()}, **remote_blocks}, self.block_size)
                     if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
-                        send = np.clip(self.vst_remote_server.process(send), -1, 1)
+                        send = clip_audio(self.vst_remote_server.process(send))
                     try:
                         self.remote_send_queue.put_nowait(send)
                     except queue.Full:
@@ -1539,7 +1539,7 @@ class BroadcastMasterBus:
             unprocessed_mix = mix.copy()
             if self.vst_enabled:
                 mix = self.vst_chain.process(mix)
-            mix = np.clip(mix, -1, 1)
+            mix = clip_audio(mix)
             mic_open = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, 4))
             for name in audio_config.output_routes:
                 if audio_config.output_device(name) == -2:
@@ -1566,7 +1566,7 @@ class BroadcastMasterBus:
                     if name in monitor_remote_outputs:
                         output += monitor_remote_outputs[name]
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
-                        output = np.clip(self.vst_outputs[name].process(output), -1, 1)
+                        output = clip_audio(self.vst_outputs[name].process(output))
                     gain = 0.0 if mic_open and audio_config.mute_on_mic.get(name, False) else audio_config.output_volumes[name] / 100.0
                     if gain != 1.0:
                         np.multiply(output, gain, out=output)
@@ -1608,7 +1608,7 @@ class BroadcastMasterBus:
                             if chain is not None:
                                 if remote is not None:
                                     base += remote
-                                base = np.clip(chain.process(base), -1, 1)
+                                base = clip_audio(chain.process(base))
                             else:
                                 if enc.processed and self.vst_enabled:
                                     base = self.vst_chain.process(base)
