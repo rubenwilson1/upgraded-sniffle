@@ -173,3 +173,13 @@ def pcm16le(data):
     fn.restype = None
     fn(out.ctypes.data_as(byteptr), data.ctypes.data_as(ptr), data.size)
     return out.tobytes()
+
+def peak_level(block):
+    fn = getattr(_lib, "srb_peak", None)
+    if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous
+            or not block.flags.aligned or not block.size):
+        return float(np.max(np.abs(block)))
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ctypes.c_size_t]
+    fn.restype = ctypes.c_float
+    return float(fn(block.ctypes.data_as(ptr), block.size))
