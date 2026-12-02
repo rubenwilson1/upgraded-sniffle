@@ -16,3 +16,18 @@ SRB_EXPORT void srb_mix_envelope(float* dst, const float* src, const float* gain
     }
 }
 }
+
+extern "C" SRB_EXPORT void srb_resample_stereo(float* dst, const float* src, std::size_t in_frames, std::size_t out_frames) {
+    if (!in_frames || !out_frames) return;
+    const double step = out_frames > 1 ? double(in_frames - 1) / double(out_frames - 1) : 0.0;
+    for (std::size_t i = 0; i < out_frames; ++i) {
+        const double pos = i == out_frames - 1 && out_frames > 1 ? double(in_frames - 1) : i * step;
+        const auto lo = static_cast<std::size_t>(pos);
+        const auto hi = lo + 1 < in_frames ? lo + 1 : lo;
+        const double frac = pos - lo;
+        for (std::size_t ch = 0; ch < 2; ++ch) {
+            const double a = src[2*lo+ch], b = src[2*hi+ch];
+            dst[2*i+ch] = static_cast<float>(a + (b-a)*frac);
+        }
+    }
+}
