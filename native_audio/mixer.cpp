@@ -129,3 +129,8 @@ extern "C" SRB_EXPORT float srb_peak(const float* src, std::size_t samples) {
     }
     return peak;
 }
+
+extern "C" SRB_EXPORT void srb_clip_float(float* dst, const float* src, std::size_t samples) {
+    for (std::size_t i = 0; i < samples; ++i)
+        dst[i] = std::clamp(src[i], -1.0f, 1.0f);
+}
