@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 import threading
 import numpy as np
-from native_mixer import mix_add, gain_clip_inplace
+from native_mixer import mix_add, gain_clip_inplace, remote_fade
 
 RECEIVER_COUNT = 10
 
@@ -108,10 +108,9 @@ class RemoteAudioRouter:
                 return block * target
             step = 1.0 / max(1.0, duration * sample_rate)
             direction = 1.0 if target > start else -1.0
-            gains = np.clip(start + direction * step * np.arange(1, len(block)+1), 0, 1).astype(np.float32)
-            if len(gains):
-                self._fade_gain[index] = float(gains[-1])
-            return block * gains[:, None]
+            output, last = remote_fade(block, start, direction * step)
+            self._fade_gain[index] = last
+            return output
 
     def route_received(self, index, pcm, automatic_destinations=()):
         """Return destination blocks; caller supplies aligned float PCM."""
