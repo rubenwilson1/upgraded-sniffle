@@ -490,6 +490,15 @@ class AudioDevicesConfig:
         self.performance_profile = 'balanced'
         self.audio_mmcss_enabled = True
         self.ducking_attenuation_pct = 30
+        self.ducking_manual_down_ms = 80
+        self.ducking_manual_up_ms = 150
+        self.ducking_voice_enabled = False
+        self.ducking_voice_sources = []
+        self.ducking_voice_threshold_db = -35
+        self.ducking_voice_pct = 30
+        self.ducking_voice_down_ms = 100
+        self.ducking_voice_up_ms = 500
+        self.ducking_voice_hold_ms = 350
 
         for i in range(1, 4):
             setattr(self, f"mic{i}_active", False)
@@ -2077,6 +2086,15 @@ class ConfigManager:
                 "performance_profile": audio_config.performance_profile,
                 "audio_mmcss_enabled": audio_config.audio_mmcss_enabled,
                 "ducking_attenuation_pct": audio_config.ducking_attenuation_pct,
+                "ducking_manual_down_ms": audio_config.ducking_manual_down_ms,
+                "ducking_manual_up_ms": audio_config.ducking_manual_up_ms,
+                "ducking_voice_enabled": audio_config.ducking_voice_enabled,
+                "ducking_voice_sources": audio_config.ducking_voice_sources,
+                "ducking_voice_threshold_db": audio_config.ducking_voice_threshold_db,
+                "ducking_voice_pct": audio_config.ducking_voice_pct,
+                "ducking_voice_down_ms": audio_config.ducking_voice_down_ms,
+                "ducking_voice_up_ms": audio_config.ducking_voice_up_ms,
+                "ducking_voice_hold_ms": audio_config.ducking_voice_hold_ms,
                 "mics": {
                     str(i): {
                         "device_id": getattr(audio_config, f"mic{i}_device_id", -1),
@@ -2244,6 +2262,15 @@ class ConfigManager:
             audio_config.audio_buffer_ms = 100
         audio_config.audio_mmcss_enabled = bool(audio.get("audio_mmcss_enabled", True))
         audio_config.ducking_attenuation_pct = int(audio.get("ducking_attenuation_pct", 30))
+        audio_config.ducking_manual_down_ms = max(0, min(10000, int(audio.get("ducking_manual_down_ms", 80))))
+        audio_config.ducking_manual_up_ms = max(0, min(10000, int(audio.get("ducking_manual_up_ms", 150))))
+        audio_config.ducking_voice_enabled = bool(audio.get("ducking_voice_enabled", False))
+        audio_config.ducking_voice_sources = [s for s in audio.get("ducking_voice_sources", []) if s in ("mic_1", "mic_2", "mic_3", "line_1", "line_2", "line_3")]
+        audio_config.ducking_voice_threshold_db = max(-80, min(0, int(audio.get("ducking_voice_threshold_db", -35))))
+        audio_config.ducking_voice_pct = max(0, min(100, int(audio.get("ducking_voice_pct", 30))))
+        audio_config.ducking_voice_down_ms = max(0, min(10000, int(audio.get("ducking_voice_down_ms", 100))))
+        audio_config.ducking_voice_up_ms = max(0, min(10000, int(audio.get("ducking_voice_up_ms", 500))))
+        audio_config.ducking_voice_hold_ms = max(0, min(10000, int(audio.get("ducking_voice_hold_ms", 350))))
 
         mics = audio.get("mics", {})
         for i in range(1, 4):
@@ -3792,6 +3819,33 @@ class AudioSettingsDialog(QDialog):
         self.chk_ducking.hide()
         l_att.addRow(QLabel("Pulse M para activar o desactivar el atenuador."))
         l_att.addRow(QLabel("Nivel de música con atenuador activo:"), self.spin_duck_val)
+        self.ducking_controls = {}
+        def duck_spin(key, label, low, high, suffix):
+            spin = QSpinBox()
+            spin.setRange(low, high)
+            spin.setSuffix(suffix)
+            spin.setValue(getattr(audio_config, key))
+            spin.setAccessibleName(label)
+            l_att.addRow(label, spin)
+            self.ducking_controls[key] = spin
+        duck_spin("ducking_manual_down_ms", "Manual: tiempo de bajada", 0, 10000, " ms")
+        duck_spin("ducking_manual_up_ms", "Manual: tiempo de subida", 0, 10000, " ms")
+        self.duck_voice_enabled = QCheckBox("Activar atenuación automática por voz")
+        self.duck_voice_enabled.setChecked(audio_config.ducking_voice_enabled)
+        l_att.addRow(self.duck_voice_enabled)
+        self.duck_voice_sources = {}
+        for kind, label in (("mic", "Micrófono"), ("line", "Línea de entrada")):
+            for i in range(1, 4):
+                sid = f"{kind}_{i}"
+                check = QCheckBox(f"Detectar voz en {label} {i}")
+                check.setChecked(sid in audio_config.ducking_voice_sources)
+                l_att.addRow(check)
+                self.duck_voice_sources[sid] = check
+        duck_spin("ducking_voice_threshold_db", "Automática: umbral de voz", -80, 0, " dBFS")
+        duck_spin("ducking_voice_pct", "Automática: nivel de música", 0, 100, " %")
+        duck_spin("ducking_voice_down_ms", "Automática: tiempo de bajada", 0, 10000, " ms")
+        duck_spin("ducking_voice_hold_ms", "Automática: espera sin voz", 0, 10000, " ms")
+        duck_spin("ducking_voice_up_ms", "Automática: tiempo de subida", 0, 10000, " ms")
         self.tabs.addTab(tab_att, "Ducking")
 
         self._encoder_placeholder = QWidget()
@@ -4957,6 +5011,10 @@ class AudioSettingsDialog(QDialog):
         audio_config.audio_buffer_ms = self.combo_audio_buffer.currentData()
         audio_config.audio_mmcss_enabled = self.chk_audio_mmcss.isChecked()
         audio_config.ducking_attenuation_pct = self.spin_duck_val.value()
+        audio_config.ducking_voice_enabled = self.duck_voice_enabled.isChecked()
+        audio_config.ducking_voice_sources = [sid for sid, check in self.duck_voice_sources.items() if check.isChecked()]
+        for key, spin in self.ducking_controls.items():
+            setattr(audio_config, key, spin.value())
 
         for idx, cfg in enumerate(self.mic_configs, start=1):
             raw_dev = cfg["device"].currentData()
