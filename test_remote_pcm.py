@@ -2,6 +2,12 @@ import unittest
 from remote_pcm import PCM_FORMATS, OPUS_FORMATS, wire_bitrate, pcm_label
 from remote_transport import BITRATES, MAX_PACKET
 
+
+def test_opus_range_values():
+    assert OPUS_FORMATS == tuple(range(6000, 512001, 1000))
+    assert all(rate in BITRATES for rate in OPUS_FORMATS)
+
+
 class PCMFormatsTest(unittest.TestCase):
     def test_all_formats(self):
         self.assertEqual(len(PCM_FORMATS), 18)
