@@ -160,3 +160,16 @@ class TonePowerBank:
                 self.real.ctypes.data_as(ptr), self.imag.ctypes.data_as(ptr),
                 len(samples), len(out))
         return out
+
+def pcm16le(data):
+    fn = getattr(_lib, "srb_pcm16le", None)
+    if fn is None:
+        return None
+    data = np.require(data, dtype=np.float32, requirements=["C", "A"])
+    out = np.empty(data.size * 2, dtype=np.uint8)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    byteptr = ctypes.POINTER(ctypes.c_ubyte)
+    fn.argtypes = [byteptr, ptr, ctypes.c_size_t]
+    fn.restype = None
+    fn(out.ctypes.data_as(byteptr), data.ctypes.data_as(ptr), data.size)
+    return out.tobytes()
