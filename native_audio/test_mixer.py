@@ -139,6 +139,35 @@ class NativeMixerTests(unittest.TestCase):
                     expected = np.rint(np.clip(np.nan_to_num(pcm), -1, 1)*32767).astype("<i2").tobytes()
                     self.assertEqual(native_mixer.encode_remote_pcm16le(block, channels), expected)
 
+    def test_remote_frame_buffer_continuity(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import patch
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "remote_controller.py").read_text(encoding="utf-8"))
+        node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RemoteFrameBuffer")
+        ns = {"np": np, "NativeAudioQueue": native_mixer.NativeAudioQueue}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<remote buffer>", "exec"), ns)
+        rng = np.random.default_rng(42)
+        source = rng.uniform(-1, 1, (10000, 2)).astype(np.float32)
+        for native in (True, False):
+            with patch.dict(ns, {"NativeAudioQueue": native_mixer.NativeAudioQueue if native else lambda: None}):
+                fifo = ns["RemoteFrameBuffer"]()
+            self.assertEqual(fifo.native is not None, native)
+            offset = 0
+            output = []
+            for start in range(0, len(source), 317):
+                fifo.append(source[start:start+317])
+                fifo.append(source[:0])
+                while fifo.frames >= 960:
+                    output.append(fifo.read(960))
+                    offset += 960
+                self.assertEqual(fifo.frames, min(start+317, len(source))-offset)
+            output.append(fifo.read(fifo.frames))
+            np.testing.assert_array_equal(np.concatenate(output), source)
+            self.assertEqual(fifo.frames, 0)
+            with self.assertRaises(ValueError):
+                fifo.read(1)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
