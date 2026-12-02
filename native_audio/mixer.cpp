@@ -264,3 +264,8 @@ extern "C" SRB_EXPORT void srb_resample_track_window(float* dst, const float* sr
         }
     }
 }
+
+extern "C" SRB_EXPORT void srb_scale_float(float* dst, const float* src, std::size_t samples, float gain) {
+    for (std::size_t i = 0; i < samples; ++i)
+        dst[i] = src[i] * gain;
+}
