@@ -39,10 +39,16 @@ jobs:
           done
           python -m compileall -q .
           python -c "import numpy as np; from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder; e=RemoteOpusEncoder(); d=RemoteOpusDecoder(); blocks=[b for i in range(10) for p in e.encode(np.zeros((960,2),dtype=np.float32)) for b in d.decode(p)]; assert blocks and all(b.ndim == 2 and b.shape[1] == 2 and np.isfinite(b).all() for b in blocks)"
+      - name: Compilar mezclador nativo
+        run: |
+          cmake -S native_audio -B native-audio-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }}
+          cmake --build native-audio-build --config Release
+          cp native-audio-build/libsrb_audio.dylib .
+          python -m unittest discover -s native_audio -p 'test_*.py' -v
       - name: Compilar aplicación
         run: |
           python -c 'import ctypes,sys; l=ctypes.CDLL(sys.argv[1]); l.hip_decode_init; l.hip_decode1_headers; l.hip_decode_exit' "$(brew --prefix lame)/lib/libmp3lame.dylib"
-          python -m PyInstaller --noconfirm --clean --windowed --name ServiciosRadioBroadcaster --osx-bundle-identifier com.serviciosderadio.broadcaster --target-architecture ${{ matrix.arch }} --collect-all av --collect-all sounddevice --collect-all soundfile --add-binary "$(brew --prefix portaudio)/lib/libportaudio.2.dylib:." --add-binary "$(command -v ffmpeg):." --add-binary "$(brew --prefix lame)/lib/libmp3lame.dylib:." main_app.py
+          python -m PyInstaller --noconfirm --clean --windowed --name ServiciosRadioBroadcaster --osx-bundle-identifier com.serviciosderadio.broadcaster --target-architecture ${{ matrix.arch }} --add-binary "libsrb_audio.dylib:." --collect-all av --collect-all sounddevice --collect-all soundfile --add-binary "$(brew --prefix portaudio)/lib/libportaudio.2.dylib:." --add-binary "$(command -v ffmpeg):." --add-binary "$(brew --prefix lame)/lib/libmp3lame.dylib:." main_app.py
           APP=dist/ServiciosRadioBroadcaster.app
           /usr/libexec/PlistBuddy -c 'Add :NSMicrophoneUsageDescription string "Captura de audio para emisión de radio"' "$APP/Contents/Info.plist"
           find "$APP" -name "libmp3lame*.dylib" | grep -q .
