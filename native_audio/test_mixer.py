@@ -77,6 +77,13 @@ class NativeMixerTests(unittest.TestCase):
         self.assertEqual(native_mixer.pcm16le(data), expected)
         self.assertEqual(native_mixer.pcm16le(data[::-1]), np.frombuffer(expected, dtype="<i2").reshape(-1, 2)[::-1].tobytes())
 
+    def test_peak_level(self):
+        self.assertTrue(hasattr(native_mixer._lib, "srb_peak"))
+        for values in ([0, 0], [-1.25, .5], [0, np.inf]):
+            block = np.array(values, dtype=np.float32)
+            self.assertEqual(native_mixer.peak_level(block), float(np.max(np.abs(block))))
+        self.assertTrue(np.isnan(native_mixer.peak_level(np.array([0, np.nan], dtype=np.float32))))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
