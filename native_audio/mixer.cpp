@@ -97,3 +97,14 @@ extern "C" SRB_EXPORT float srb_voice_rms(const float* src, std::size_t frames) 
     }
     return std::sqrt(static_cast<float>(std::max(left, right)/frames));
 }
+
+extern "C" SRB_EXPORT void srb_tone_power(double* dst, const double* samples, const double* real, const double* imag, std::size_t frames, std::size_t bins) {
+    for (std::size_t k = 0; k < bins; ++k) {
+        double re = 0.0, im = 0.0;
+        for (std::size_t i = 0; i < frames; ++i) {
+            re += samples[i] * real[k*frames+i];
+            im += samples[i] * imag[k*frames+i];
+        }
+        dst[k] = re*re + im*im;
+    }
+}
