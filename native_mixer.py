@@ -249,3 +249,23 @@ def encode_remote_pcm16le(block, channels):
     fn.restype = None
     fn(out.ctypes.data_as(byteptr), block.ctypes.data_as(ptr), len(block), channels)
     return out.tobytes()
+
+
+def decode_remote_pcm16le(data, channels):
+    """Decode interleaved PCM directly to the stereo receiver layout."""
+    if channels not in (1, 2):
+        raise ValueError("Invalid PCM channel count")
+    src = np.frombuffer(data, dtype=np.uint8)
+    if src.size % (2*channels):
+        raise ValueError("Incomplete PCM frame")
+    fn = getattr(_lib, "srb_decode_remote_pcm16le", None)
+    if fn is None:
+        pcm = decode_pcm16le(data).reshape(-1, channels)
+        return np.repeat(pcm, 2, axis=1) if channels == 1 else pcm
+    out = np.empty((src.size//(2*channels), 2), dtype=np.float32)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    byteptr = ctypes.POINTER(ctypes.c_ubyte)
+    fn.argtypes = [ptr, byteptr, ctypes.c_size_t, ctypes.c_int]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), src.ctypes.data_as(byteptr), len(out), channels)
+    return out
