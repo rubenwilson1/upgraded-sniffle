@@ -236,3 +236,17 @@ extern "C" SRB_EXPORT std::int64_t srb_audible_window(const float* src, std::siz
     }
     return -1;
 }
+
+extern "C" SRB_EXPORT void srb_resample_track(float* dst, const float* src, std::size_t frames, std::size_t channels, std::size_t count, double scale) {
+    if (!frames) return;
+    for (std::size_t i = 0; i < count; ++i) {
+        const double pos = i * scale;
+        const std::size_t left = std::min(static_cast<std::size_t>(pos), frames-1);
+        const std::size_t right = std::min(left+1, frames-1);
+        const float fraction = static_cast<float>(pos-left);
+        for (std::size_t ch = 0; ch < channels; ++ch) {
+            const float a = src[left*channels+ch], b = src[right*channels+ch];
+            dst[i*channels+ch] = a + (b-a)*fraction;
+        }
+    }
+}
