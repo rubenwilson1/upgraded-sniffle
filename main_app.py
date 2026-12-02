@@ -1090,7 +1090,7 @@ class BroadcastMasterBus:
             for store, chunk in entries:
                 buf = store.get(source_id)
                 if buf is None:
-                    if source_id.startswith('remote:') and os.environ.get('SRB_NATIVE_QUEUE', '0') == '1':
+                    if os.environ.get('SRB_NATIVE_QUEUE' if source_id.startswith('remote:') else 'SRB_NATIVE_LOCAL_QUEUE', '0') == '1':
                         try:
                             buf = NativeAudioQueue()
                         except (RuntimeError, AttributeError, MemoryError):
@@ -1192,6 +1192,8 @@ class BroadcastMasterBus:
         return out
 
     def _pop_frames(self, buf):
+        if isinstance(buf, NativeAudioQueue):
+            return buf.read(self.block_size)
         if buf and len(buf[0]) == self.block_size:
             return buf.popleft()
         out = np.zeros((self.block_size, 2), dtype=np.float32)
