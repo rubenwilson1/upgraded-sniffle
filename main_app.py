@@ -1294,11 +1294,11 @@ class BroadcastMasterBus:
             self._output_stats[name]['overflow'] += 1
 
     @staticmethod
-    def _duck_ramp(current, target, down_ms, up_ms, frames, rate):
+    def _duck_ramp(current, target, down_ms, up_ms, frames, rate, floor=0.0):
         duration = down_ms if target < current else up_ms
         if duration <= 0 or current == target:
             return target, target
-        step = frames * 1000.0 / (rate * duration)
+        step = frames * 1000.0 * max(1e-6, 1.0 - min(floor, current, target)) / (rate * duration)
         end = max(target, current - step) if target < current else min(target, current + step)
         return current, end
 
@@ -1323,8 +1323,8 @@ class BroadcastMasterBus:
         auto_active = cfg.ducking_voice_enabled and (voice or now < getattr(self, "_duck_voice_until", 0.0))
         manual_target = cfg.ducking_attenuation_pct / 100.0 if getattr(self, "manual_ducking", False) else 1.0
         auto_target = cfg.ducking_voice_pct / 100.0 if auto_active else 1.0
-        manual_start, self.manual_duck_gain = self._duck_ramp(getattr(self, "manual_duck_gain", 1.0), manual_target, cfg.ducking_manual_down_ms, cfg.ducking_manual_up_ms, self.block_size, self.sample_rate)
-        auto_start, self.auto_duck_gain = self._duck_ramp(getattr(self, "auto_duck_gain", 1.0), auto_target, cfg.ducking_voice_down_ms, cfg.ducking_voice_up_ms, self.block_size, self.sample_rate)
+        manual_start, self.manual_duck_gain = self._duck_ramp(getattr(self, "manual_duck_gain", 1.0), manual_target, cfg.ducking_manual_down_ms, cfg.ducking_manual_up_ms, self.block_size, self.sample_rate, cfg.ducking_attenuation_pct / 100.0)
+        auto_start, self.auto_duck_gain = self._duck_ramp(getattr(self, "auto_duck_gain", 1.0), auto_target, cfg.ducking_voice_down_ms, cfg.ducking_voice_up_ms, self.block_size, self.sample_rate, cfg.ducking_voice_pct / 100.0)
         if manual_start == self.manual_duck_gain and auto_start == self.auto_duck_gain:
             return min(self.manual_duck_gain, self.auto_duck_gain)
         return np.minimum(np.linspace(manual_start, self.manual_duck_gain, self.block_size, dtype=np.float32), np.linspace(auto_start, self.auto_duck_gain, self.block_size, dtype=np.float32))[:, None]
