@@ -4146,7 +4146,12 @@ class AudioSettingsDialog(QDialog):
             setattr(self, "fade_fields" if title == "Fundidos" else "intro_fields", fields)
             self.tabs.addTab(tab, title)
 
-        self._section_tab(tab_outputs, l_out, [(0, "Master 1"), (1, "Master 2"), (2, "Monitor 1"), (3, "Monitor 2"), (4, "Procesamiento DSP")])
+        device_tabs = QTabWidget()
+        device_tabs.setAccessibleName("Dispositivos de salida")
+        self._split_form(l_out, device_tabs, [(0, "Master 1"), (1, "Master 2"), (2, "Monitor 1"), (3, "Monitor 2"), (4, "Actualizar dispositivos")])
+        output_tabs.removeTab(output_tabs.indexOf(tab_outputs))
+        output_tabs.insertTab(0, device_tabs, "Dispositivos")
+        output_tabs.setCurrentIndex(0)
         self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "División de archivos")])
         system_tab = QWidget()
         system_form = QFormLayout(system_tab)
