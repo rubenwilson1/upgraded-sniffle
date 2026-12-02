@@ -16,6 +16,16 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertTrue(native_mixer.mix_add(dst, src, gain))
                 np.testing.assert_allclose(dst, initial + src * gain, rtol=1e-6, atol=2e-7)
 
+    def test_remote_resampling(self):
+        rng = np.random.default_rng(42)
+        for count in (1, 1012, 1024, 1036):
+            src = rng.uniform(-1, 1, (count, 2)).astype(np.float32)
+            for frames in (1, 1024):
+                expected = np.column_stack([np.interp(np.linspace(0, count-1, frames), np.arange(count), src[:, ch]) for ch in range(2)]).astype(np.float32)
+                actual = native_mixer.resample_stereo(src, frames)
+                self.assertIsNotNone(actual)
+                np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=2e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
