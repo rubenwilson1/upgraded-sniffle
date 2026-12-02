@@ -6575,7 +6575,8 @@ class RadioAutomationMainWindow(QMainWindow):
             if self._event_lock or self._dtmf_active:
                 return
             if self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
-                self._execute_scheduled_event(self._pending_scheduled_events.popleft())
+                if not self._programme_track_busy():
+                    self._execute_scheduled_event(self._pending_scheduled_events.popleft())
                 return
         self._prune_priority_queue()
         count = self.list_tracks.count()
@@ -7515,7 +7516,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return False
 
     def _programme_track_busy(self):
-        return bool(self.audio_engine.player_principal.is_playing
+        return bool(any(deck.is_playing for deck in self.audio_engine.principal_decks)
                     or self.audio_engine.player_sintonias.is_playing
                     or self._silence_timer.isActive())
 
@@ -7794,6 +7795,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._download_podcast_event(dict(ev))
             return
         overlay = ev.get("kind") == "Superpuesto"
+        # A delayed M3U must never interrupt a live programme, even when dispatched by another event.
+        if (not overlay and not ev.get("immediate") and not ev.get("_manual_dispatch")
+                and "Reproducir Archivo" in ev.get("action", "")
+                and ev.get("param", "").lower().endswith((".m3u", ".m3u8"))
+                and self._programme_track_busy()):
+            self._pending_scheduled_events.appendleft(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
+            return
         if not overlay and self._event_lock:
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
