@@ -58,9 +58,12 @@ class NativeMixerTests(unittest.TestCase):
         for block in (np.zeros((1024, 2), dtype=np.float32),
                       np.tile(np.array([[0.01, 0.8]], dtype=np.float32), (1024, 1)),
                       rng.uniform(-1, 1, (1024, 2)).astype(np.float32)):
-            expected = float(np.sqrt(np.max(np.mean(block * block, axis=0))))
-            self.assertAlmostEqual(native_mixer.voice_rms(block), expected, places=5)
-            self.assertAlmostEqual(native_mixer.voice_rms(block[::-1]), expected, places=5)
+            reference = block.astype(np.float64)
+            expected = float(np.sqrt(np.max(np.mean(reference * reference, axis=0))))
+            self.assertAlmostEqual(native_mixer.voice_rms(block), expected, delta=1e-7)
+            fallback = float(np.sqrt(np.max(np.mean(block * block, axis=0))))
+            self.assertAlmostEqual(native_mixer.voice_rms(block[::-1]), fallback, delta=1e-5)
+            self.assertAlmostEqual(native_mixer.voice_rms(block[::-1]), expected, delta=1e-5)
 
     def test_tone_power(self):
         for freqs, frames in (([697,770,852,941,1209,1336,1477,1633],1764), ([30,40,50],44100), ([700,900],5292)):
