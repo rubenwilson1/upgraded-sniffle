@@ -1,4 +1,5 @@
 import numpy as np
+from native_mixer import gate_envelope, scale_audio
 
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QCheckBox,
@@ -79,10 +80,9 @@ class NoiseGateEffect:
                 return data
             if g_end == 0.0:
                 return np.zeros_like(data)
-            return np.ascontiguousarray(data * np.float32(g_end), dtype=np.float32)
+            return scale_audio(data, np.float32(g_end))
 
-        envelope = np.linspace(g_start, g_end, block_len, dtype=np.float32)[:, np.newaxis]
-        return np.ascontiguousarray(data * envelope, dtype=np.float32)
+        return gate_envelope(data, g_start, g_end)
 
 
 class MicGateConfigDialog(QDialog):
