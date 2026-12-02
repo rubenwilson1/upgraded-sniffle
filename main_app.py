@@ -5113,8 +5113,8 @@ class AudioSettingsDialog(QDialog):
             audio_engine.configure_vst()
         else:
             for chain in [audio_engine.master_bus.vst_chain, audio_engine.master_bus.vst_recording, *audio_engine.master_bus.vst_outputs.values()]:
-                chain.input_db = float(audio_engine.vst_settings["input_db"])
-                chain.output_db = float(audio_engine.vst_settings["output_db"])
+                chain.input_db = float(audio_engine.vst_settings.get("input_db", 0.0))
+                chain.output_db = float(audio_engine.vst_settings.get("output_db", 0.0))
         audio_engine.end_warning = {"beep_volume": self.warning_beep_volume.value(), "enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "mode": self.warning_mode.currentData(), "speech": self.warning_mode.currentData() != "beep", "beep": self.warning_mode.currentData() in ("beep", "beep_voice")}
         for settings, fields in ((audio_engine.fade_settings, self.fade_fields), (audio_engine.intro_settings, self.intro_fields)):
             for key, widget in fields.items():
