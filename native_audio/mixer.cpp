@@ -279,3 +279,16 @@ extern "C" SRB_EXPORT void srb_gate_envelope(float* dst, const float* src, std::
             dst[i*channels+ch] = src[i*channels+ch]*gain;
     }
 }
+
+extern "C" SRB_EXPORT void srb_stereo_delay(float* dst, const float* src, std::size_t frames, std::size_t channels, float* left, float* right, std::size_t capacity, std::size_t pos, std::size_t dl, std::size_t dr, float fb, float dry, float wet) {
+    for (std::size_t i=0; i<frames; ++i) {
+        const float l = left[(pos+capacity-dl)%capacity];
+        const float r = right[(pos+capacity-dr)%capacity];
+        const float a = src[i*channels], b = src[i*channels+1];
+        left[pos] = a+l*fb;
+        right[pos] = b+r*fb;
+        dst[i*2] = a*dry+l*wet;
+        dst[i*2+1] = b*dry+r*wet;
+        if (++pos == capacity) pos=0;
+    }
+}
