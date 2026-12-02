@@ -69,3 +69,19 @@ SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
     return done;
 }
 }
+
+#include <algorithm>
+extern "C" {
+SRB_EXPORT void srb_transition(float* dst, std::size_t frames, double elapsed, double duration, double rate, int entering) {
+    for (std::size_t i = 0; i < frames; ++i) {
+        double p = std::clamp((elapsed + double(i)/rate)/std::max(duration, 0.000001), 0.0, 1.0);
+        dst[i] = static_cast<float>(entering ? p : 1.0-p);
+    }
+}
+SRB_EXPORT void srb_duck_envelope(float* dst, std::size_t frames, double a, double b, double c, double d) {
+    for (std::size_t i = 0; i < frames; ++i) {
+        double t = frames > 1 ? double(i)/double(frames-1) : 0.0;
+        dst[i] = std::min(static_cast<float>(a+(b-a)*t), static_cast<float>(c+(d-c)*t));
+    }
+}
+}
