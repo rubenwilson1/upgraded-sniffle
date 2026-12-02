@@ -258,7 +258,20 @@ class ServerPortInstance:
         self.tls_context = None
         self.tls_port = None
 
+    @staticmethod
+    def _log_client_failure(addr, phase, exc):
+        logger = logging.getLogger(__name__)
+        if isinstance(exc, ssl.SSLEOFError):
+            logger.warning("Cliente %s: cierre TLS inesperado durante %s: %s", addr, phase, exc)
+        elif isinstance(exc, ssl.SSLError):
+            logger.warning("Cliente %s: fallo TLS durante %s (motivo=%s): %s", addr, phase, getattr(exc, "reason", None), exc)
+        elif isinstance(exc, (TimeoutError, ConnectionError)):
+            logger.warning("Cliente %s: conexión interrumpida durante %s: %s", addr, phase, exc)
+        else:
+            logger.error("Error interno del servidor durante %s (cliente %s): %s", phase, addr, exc, exc_info=True)
+
     def _dispatch_client(self, conn, addr):
+        phase = "identificación del protocolo"
         try:
             conn.settimeout(10)
             first = conn.recv(1, socket.MSG_PEEK)
@@ -270,13 +283,17 @@ class ServerPortInstance:
                 if context is None:
                     conn.close()
                     return
+                phase = "negociación TLS"
                 conn = context.wrap_socket(conn, server_side=True)
                 self._handle_client(conn, addr, listeners_only=True)
             else:
                 self._handle_client(conn, addr)
-        except Exception:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-            conn.close()
+        except Exception as exc:
+            self._log_client_failure(addr, phase, exc)
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     def stop(self):
         self.stop_tls()
@@ -372,12 +389,11 @@ class ServerPortInstance:
             else:
                 conn.sendall(b"HTTP/1.0 405 Method Not Allowed\r\n\r\n")
                 conn.close()
-        except Exception:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+        except Exception as exc:
+            self._log_client_failure(addr, "petición HTTP/HTTPS", exc)
             try:
                 conn.close()
-            except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            except OSError:
                 pass
 
     def _handle_icecast_source(self, conn: socket.socket, method: str, path: str, headers: dict, leftover: bytes):
