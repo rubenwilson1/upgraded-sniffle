@@ -269,3 +269,13 @@ extern "C" SRB_EXPORT void srb_scale_float(float* dst, const float* src, std::si
     for (std::size_t i = 0; i < samples; ++i)
         dst[i] = src[i] * gain;
 }
+
+extern "C" SRB_EXPORT void srb_gate_envelope(float* dst, const float* src, std::size_t frames, std::size_t channels, double start, double end) {
+    if (!frames) return;
+    const double step = (end-start)/static_cast<double>(std::max<std::size_t>(1,frames-1));
+    for (std::size_t i=0; i<frames; ++i) {
+        const float gain = static_cast<float>(frames>1 && i==frames-1 ? end : start+i*step);
+        for (std::size_t ch=0; ch<channels; ++ch)
+            dst[i*channels+ch] = src[i*channels+ch]*gain;
+    }
+}
