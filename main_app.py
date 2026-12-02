@@ -8788,7 +8788,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     return
             QTimer.singleShot(0, self._dtmf_next)
             return
-        if self._pending_scheduled_events and not self._event_lock and not self.audio_engine.scheduler_paused:
+        if self._pending_scheduled_events and not self._event_lock and not self.audio_engine.scheduler_paused and not self._programme_track_busy():
             self._execute_scheduled_event(self._pending_scheduled_events.popleft())
             if not self._hidden_event_active():
                 QTimer.singleShot(0, self._dtmf_next)
