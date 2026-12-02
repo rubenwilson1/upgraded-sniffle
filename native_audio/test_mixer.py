@@ -192,6 +192,24 @@ class NativeMixerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fifo.read(1)
 
+    def test_gain_clip_inplace(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(native_mixer._lib, "srb_gain_clip_float"))
+        rng = np.random.default_rng(42)
+        source = rng.uniform(-3, 3, (1024, 2)).astype(np.float32)
+        source[:3] = [[np.nan, np.inf], [-np.inf, -0.0], [1.0, -1.0]]
+        for gain in (0.0, 0.01, 0.5, 1.0, 1.5, 2.0):
+            with np.errstate(invalid="ignore"):
+                expected = np.clip(source * np.float32(gain), -1, 1)
+                for native in (True, False):
+                    block = source.copy()
+                    with patch.object(native_mixer, "_lib", native_mixer._lib if native else None):
+                        self.assertIs(native_mixer.gain_clip_inplace(block, gain), block)
+                    np.testing.assert_array_equal(block, expected)
+                block = source.copy()[::2]
+                native_mixer.gain_clip_inplace(block, gain)
+                np.testing.assert_array_equal(block, expected[::2])
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
