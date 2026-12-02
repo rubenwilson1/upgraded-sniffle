@@ -292,3 +292,13 @@ extern "C" SRB_EXPORT void srb_stereo_delay(float* dst, const float* src, std::s
         if (++pos == capacity) pos=0;
     }
 }
+
+extern "C" SRB_EXPORT void srb_reverb_allpass(float* dst, const float* src, std::size_t n, float* buffer, std::size_t delay, std::size_t pos, float fb) {
+    for (std::size_t i=0; i<n; ++i) {
+        const float old = buffer[pos];
+        const float next = src[i]+old*fb;
+        dst[i] = old-next*fb;
+        buffer[pos] = next;
+        if (++pos == delay) pos=0;
+    }
+}
