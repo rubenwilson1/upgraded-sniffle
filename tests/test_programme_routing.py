@@ -202,10 +202,21 @@ class ProgrammeTests(unittest.TestCase):
             _automatic_time_is_playing=lambda: False, _programme_track_busy=lambda: True,
             _execute_scheduled_event=Mock())
         fn = method("_check_event_lock")
-        fn.__globals__["accessibility"] = Mock()
+        speech = Mock()
+        fn.__globals__["accessibility"] = speech
+        queue = method("_queue_pending_events")
+        queue.__globals__.update(accessibility=speech, time=SimpleNamespace(monotonic=lambda: 100.0))
+        obj._queue_pending_events = lambda events, front=False: queue(obj, events, front)
         self.assertFalse(fn(obj))
-        self.assertEqual(list(obj._pending_scheduled_events), [event])
+        expected = dict(event, _queued_at=100.0, _waiting_announced=True)
+        self.assertEqual(list(obj._pending_scheduled_events), [expected])
         obj._execute_scheduled_event.assert_not_called()
+        self.assertFalse(obj._blocked_events)
+        speech.speak_player.assert_any_call("Evento sin nombre en espera", interrupt=False)
+        obj._queue_pending_events([obj._pending_scheduled_events.popleft()], front=True)
+        self.assertEqual(list(obj._pending_scheduled_events), [expected])
+        self.assertEqual(sum(call.args[0] == "Evento sin nombre en espera"
+                             for call in speech.speak_player.call_args_list), 1)
 
     def test_options_restore_thread_interval_on_cancel_or_failure(self):
         for fail in (False, True):
