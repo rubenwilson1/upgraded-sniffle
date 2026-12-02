@@ -225,6 +225,48 @@ class NativeMixerTests(unittest.TestCase):
                     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-7)
                     self.assertAlmostEqual(actual_state, reference_state, places=7)
 
+    def test_track_resampling_and_windows(self):
+        rng = np.random.default_rng(42)
+        self.assertTrue(hasattr(native_mixer._lib, "srb_resample_track_window"))
+        for frames in (1, 317, 4097):
+            audio = rng.uniform(-1, 1, (frames, 2)).astype(np.float32)
+            for ratio in (44100/48000, 48000/44100, 2.0):
+                count = max(1, round(frames * ratio))
+                scale = (frames-1)/max(1, count-1)
+                p = np.arange(count, dtype=np.float64)*scale
+                left = np.minimum(p.astype(np.int64), frames-1)
+                right = np.minimum(left+1, frames-1)
+                expected = audio[left]+(audio[right]-audio[left])*(p-left).astype(np.float32)[:, None]
+                out = np.empty_like(expected)
+                self.assertTrue(native_mixer.resample_track_into(out, audio, scale))
+                np.testing.assert_allclose(out, expected, rtol=1e-6, atol=2e-7)
+                chunks = []
+                for pos in range(0, count, 317):
+                    end = min(count, pos+317)
+                    lo, hi = int(left[pos]), int(right[end-1])+1
+                    chunk = native_mixer.resample_track_window(audio[lo:hi], pos, end-pos, scale, lo, frames)
+                    self.assertIsNotNone(chunk)
+                    chunks.append(chunk)
+                np.testing.assert_allclose(np.concatenate(chunks), expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_silence_analysis(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(native_mixer._lib, "srb_max_channel_power"))
+        self.assertTrue(hasattr(native_mixer._lib, "srb_audible_window"))
+        rng = np.random.default_rng(42)
+        for channels in (1, 2):
+            audio = rng.uniform(-1, 1, (1027, channels)).astype(np.float32)
+            expected = float(np.max(np.mean(audio.astype(np.float64)**2, axis=0)))
+            self.assertAlmostEqual(native_mixer.max_channel_power(audio), expected, places=12)
+            audio[:320] = 0
+            audio[640:] = 0
+            for block in (audio, audio*0, audio[:1], audio[::2]):
+                for reverse in (False, True):
+                    actual = native_mixer.audible_window(block, 160, 0.1, reverse)
+                    with patch.object(native_mixer, "_lib", None):
+                        expected = native_mixer.audible_window(block, 160, 0.1, reverse)
+                    self.assertEqual(actual, expected)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
