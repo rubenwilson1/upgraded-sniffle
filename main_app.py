@@ -7895,6 +7895,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 e = self.audio_engine
                 fades = getattr(self, "_current_track_fades", e.fade_settings)
                 seconds = float(fades.get("out", 0)) if fades.get("enabled") else 0
+                if ev.get("_manual_dispatch"):
+                    seconds = max(1.0, seconds)
                 decks = [(d, d._play_token, d.volume_pct) for d in
                          [*e.principal_decks, e.player_sintonias, e.player_intro] if d.is_playing]
                 if seconds > 0 and decks:
