@@ -6406,6 +6406,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._finish_event_recording("principal")
             self._event_m3u_remaining = deque()
             self._hidden_event_playback = None
+            if interrupted_programme:
+                self.audio_engine.master_bus.scheduled_event_deck = None
             if self._check_event_lock():
                 return
             if self._dtmf_active:
@@ -8280,7 +8282,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.audio_engine.master_bus.clear_source(self.audio_engine.player_intro.source_id)
                 else:
                     self.audio_engine.stop_principal()
-                self._playing_row = -1
+                # Preserve the programme cursor while the scheduled file plays.
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
 
