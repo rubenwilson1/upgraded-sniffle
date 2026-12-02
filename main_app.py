@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -615,6 +615,11 @@ class StereoChorusEffect:
             self._history = np.zeros((size, 2), dtype=np.float32)
         joined = np.concatenate((self._history, data), axis=0)
         n = len(data)
+        native = modulated_delay(joined, size, sr, self._phase, self.rate, self.depth, self.delay, self.width, self.mix / 100.0)
+        if native is not None:
+            self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
+            self._history = joined[-size:].copy()
+            return native
         phase = self._phase + np.arange(n) * (2 * np.pi * self.rate / sr)
         positions = size + np.arange(n)
         wet = np.empty_like(data)
@@ -653,6 +658,11 @@ class StereoFlangerEffect:
             self._history = np.zeros((size, 2), dtype=np.float32)
         joined = np.concatenate((self._history, data), axis=0)
         n = len(data)
+        native = modulated_delay(joined, size, sr, self._phase, self.rate, self.depth, self.delay, self.width, self.mix / 100.0)
+        if native is not None:
+            self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
+            self._history = joined[-size:].copy()
+            return native
         phase = self._phase + np.arange(n) * (2 * np.pi * self.rate / sr)
         positions = size + np.arange(n)
         wet = np.empty_like(data)
