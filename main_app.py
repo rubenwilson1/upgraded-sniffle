@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1090,7 +1090,14 @@ class BroadcastMasterBus:
             for store, chunk in entries:
                 buf = store.get(source_id)
                 if buf is None:
-                    buf = store[source_id] = AudioChunkBuffer()
+                    if source_id.startswith('remote:') and os.environ.get('SRB_NATIVE_QUEUE', '0') == '1':
+                        try:
+                            buf = NativeAudioQueue()
+                        except (RuntimeError, AttributeError, MemoryError):
+                            buf = AudioChunkBuffer()
+                    else:
+                        buf = AudioChunkBuffer()
+                    store[source_id] = buf
                 buf.append(chunk)
                 limit = self.sample_rate // 2
                 if source_id.startswith('remote:'):
@@ -1100,7 +1107,10 @@ class BroadcastMasterBus:
                     self._remote_primed.discard(source_id)
                     self._remote_last_sample.pop(source_id, None)
                 while buf.frames > limit and len(buf) > 1:
-                    buf.popleft()
+                    if isinstance(buf, NativeAudioQueue):
+                        buf.drop()
+                    else:
+                        buf.popleft()
 
     def submit_remote_audio(self, index, audio_chunk, source_sr=48000, detect=True):
         if not 0 <= index < 10:
@@ -1134,7 +1144,7 @@ class BroadcastMasterBus:
                 store.pop(source_id, None)
 
     def _pop_remote_frames(self, sid, buf):
-        available = buf.frames if isinstance(buf, AudioChunkBuffer) else sum(len(chunk) for chunk in buf)
+        available = buf.frames if isinstance(buf, (AudioChunkBuffer, NativeAudioQueue)) else sum(len(chunk) for chunk in buf)
         # Add 150 ms of receiver jitter margin, independent of local output latency.
         target = self.block_size * 4 + self.sample_rate * 150 // 1000
         if sid not in self._remote_primed:
@@ -1154,17 +1164,20 @@ class BroadcastMasterBus:
             n = min(self.block_size, max(1, self.sample_rate // 200))
             out[:n] = np.linspace(1, 0, n, dtype=np.float32)[:, None] * last
             return out
-        raw = np.empty((count, 2), dtype=np.float32)
-        pos = 0
-        while pos < count:
-            head = buf[0]
-            n = min(len(head), count - pos)
-            raw[pos:pos+n] = head[:n]
-            pos += n
-            if n == len(head):
-                buf.popleft()
-            else:
-                buf[0] = head[n:]
+        if isinstance(buf, NativeAudioQueue):
+            raw = buf.read(count)
+        else:
+            raw = np.empty((count, 2), dtype=np.float32)
+            pos = 0
+            while pos < count:
+                head = buf[0]
+                n = min(len(head), count - pos)
+                raw[pos:pos+n] = head[:n]
+                pos += n
+                if n == len(head):
+                    buf.popleft()
+                else:
+                    buf[0] = head[n:]
         if count != self.block_size:
             out = native_resample_stereo(raw, self.block_size)
             if out is None:
