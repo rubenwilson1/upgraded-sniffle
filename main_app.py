@@ -8778,7 +8778,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _dtmf_next(self):
         self._check_pending_expiry()
-        if not self._dtmf_active or self._hidden_event_active():
+        if not self._dtmf_active or self._hidden_event_active() or self._programme_track_busy():
             return
         if self._dtmf_events:
             ev = self._dtmf_events.popleft()
@@ -8831,7 +8831,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     decks.append((deck, deck._play_token, deck.volume_pct, seconds))
             start = time.monotonic()
             def finish_connection():
-                valid = generation == self._relay_transition_generation and self.relay_live and not self.relay.stop_event.is_set()
+                valid = (generation == self._relay_transition_generation and self.relay_live
+                         and not self.relay.stop_event.is_set() and not self._dtmf_active
+                         and not self.relay.local_break.is_set())
                 elapsed = time.monotonic() - start
                 waiting = False
                 for deck, token, volume, seconds in decks:
@@ -8848,11 +8850,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 if waiting:
                     QTimer.singleShot(20, finish_connection)
                     return
-                e.stop_principal()
-                e.player_sintonias.stop()
-                e.player_intro.stop()
+                # Stop only the playback generations captured when recovery began.
                 for deck, token, volume, seconds in decks:
-                    deck.volume_pct = volume
+                    if deck._play_token == token:
+                        deck.stop()
+                        e.master_bus.clear_source(deck.source_id)
+                        deck.volume_pct = volume
                 self._set_deck_status(1, getattr(self, "_relay_metadata_event", {}).get("name", "Retransmisión"), "En emisión")
                 accessibility.speak_player("Retransmisión recuperada", interrupt=True)
                 self.relay.ready.set()
