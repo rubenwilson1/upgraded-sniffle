@@ -7583,6 +7583,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not self._event_wait_expired(ev, now):
                     kept.append(ev)
                 else:
+                    logging.getLogger("programme").warning("Evento descartado: nombre=%s accion=%s inmediato=%s motivo=tiempo de espera agotado espera_real=%.3fs limite=%ss", ev.get("name"), ev.get("action"), ev.get("immediate"), now - ev["_queued_at"], int(ev.get("wait_minutes", 0))*60 + int(ev.get("wait_seconds", 0)))
                     accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')}: tiempo de espera agotado. Evento descartado.", interrupt=False)
             queue.clear()
             queue.extend(kept)
@@ -7669,6 +7670,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _execute_immediate_event(self, ev):
         if self._event_wait_expired(ev) and not ev.get("_manual_dispatch"):
+            logging.getLogger("programme").warning("Evento descartado antes de ejecutar: nombre=%s accion=%s motivo=tiempo de espera agotado", ev.get("name"), ev.get("action"))
+            accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')}: tiempo de espera agotado. Evento descartado.", interrupt=False)
             return
         if ev.get("disabled", False):
             return
@@ -7827,6 +7830,8 @@ class RadioAutomationMainWindow(QMainWindow):
     def _execute_scheduled_event(self, ev):
         logging.getLogger("programme").warning("Evento solicitado: nombre=%s accion=%s inmediato=%s manual=%s espera=%s relay=%s dtmf=%s", ev.get("name"), ev.get("action"), ev.get("immediate"), ev.get("_manual_dispatch"), ev.get("_wait_for_tracks"), getattr(self, "relay_live", False), getattr(self, "_dtmf_active", False))
         if self._event_wait_expired(ev) and not ev.get("_manual_dispatch"):
+            logging.getLogger("programme").warning("Evento descartado antes de ejecutar: nombre=%s accion=%s motivo=tiempo de espera agotado", ev.get("name"), ev.get("action"))
+            accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')}: tiempo de espera agotado. Evento descartado.", interrupt=False)
             return
         if ev.get("disabled", False):
             return
