@@ -85,3 +85,15 @@ SRB_EXPORT void srb_duck_envelope(float* dst, std::size_t frames, double a, doub
     }
 }
 }
+
+#include <cmath>
+extern "C" SRB_EXPORT float srb_voice_rms(const float* src, std::size_t frames) {
+    if (!frames) return 0.0f;
+    double left = 0.0, right = 0.0;
+    for (std::size_t i = 0; i < frames; ++i) {
+        const float l = src[2*i], r = src[2*i+1];
+        left += l*l;
+        right += r*r;
+    }
+    return std::sqrt(static_cast<float>(std::max(left, right)/frames));
+}
