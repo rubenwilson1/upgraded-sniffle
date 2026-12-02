@@ -363,3 +363,16 @@ def resample_track_window(cache, pos, count, scale, offset, total):
     fn(out.ctypes.data_as(ptr), cache.ctypes.data_as(ptr), len(cache), cache.shape[1],
        count, scale, pos, offset, total)
     return out
+
+
+def scale_audio(block, gain):
+    fn = getattr(_lib, "srb_scale_float", None)
+    if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous
+            or not block.flags.aligned):
+        return block * gain
+    out = np.empty_like(block)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_float]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), block.size, gain)
+    return out
