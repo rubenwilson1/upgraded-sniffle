@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1568,9 +1568,7 @@ class BroadcastMasterBus:
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = clip_audio(self.vst_outputs[name].process(output))
                     gain = 0.0 if mic_open and audio_config.mute_on_mic.get(name, False) else audio_config.output_volumes[name] / 100.0
-                    if gain != 1.0:
-                        np.multiply(output, gain, out=output)
-                    np.clip(output, -1, 1, out=output)
+                    gain_clip_inplace(output, gain)
                     self._queue_physical_output(name, output)
                 except Exception as exc:
                     logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
