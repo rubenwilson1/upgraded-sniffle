@@ -52,6 +52,16 @@ class NativeMixerTests(unittest.TestCase):
             expected = np.minimum(np.linspace(1, .2, frames, dtype=np.float32), np.linspace(.3, 1, frames, dtype=np.float32))[:, None]
             np.testing.assert_allclose(native_mixer.duck_envelope(frames, 1, .2, .3, 1), expected, atol=1e-7)
 
+    def test_voice_rms(self):
+        self.assertTrue(hasattr(native_mixer._lib, "srb_voice_rms"))
+        rng = np.random.default_rng(42)
+        for block in (np.zeros((1024, 2), dtype=np.float32),
+                      np.tile(np.array([[0.01, 0.8]], dtype=np.float32), (1024, 1)),
+                      rng.uniform(-1, 1, (1024, 2)).astype(np.float32)):
+            expected = float(np.sqrt(np.max(np.mean(block * block, axis=0))))
+            self.assertAlmostEqual(native_mixer.voice_rms(block), expected, places=5)
+            self.assertAlmostEqual(native_mixer.voice_rms(block[::-1]), expected, places=5)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
