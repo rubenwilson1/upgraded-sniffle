@@ -62,6 +62,15 @@ class NativeMixerTests(unittest.TestCase):
             self.assertAlmostEqual(native_mixer.voice_rms(block), expected, places=5)
             self.assertAlmostEqual(native_mixer.voice_rms(block[::-1]), expected, places=5)
 
+    def test_tone_power(self):
+        for freqs, frames in (([697,770,852,941,1209,1336,1477,1633],1764), ([30,40,50],44100), ([700,900],5292)):
+            t = np.arange(frames)/44100
+            bank = np.exp(-2j*np.pi*np.array(freqs)[:,None]*t)
+            native = native_mixer.TonePowerBank(bank)
+            self.assertIsNotNone(native.fn)
+            samples = (np.sin(2*np.pi*freqs[0]*t)+np.sin(2*np.pi*freqs[-1]*t))*np.hanning(frames)
+            np.testing.assert_allclose(native.power(samples), abs(bank @ samples)**2, rtol=1e-7, atol=1e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
