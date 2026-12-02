@@ -6186,7 +6186,10 @@ class RadioAutomationMainWindow(QMainWindow):
         # Explicit pending-event dispatch (keyboard or detected tone) overrides automatic waiting, not expiry.
         ev = dict(ev, _manual_dispatch=True)
         logging.getLogger("programme").warning("Ejecución explícita de pendiente: nombre=%s remoto=%s", ev.get("name"), self._automatic_remote_busy())
-        self._execute_scheduled_event(ev)
+        if not self.relay_live and ev.get("kind") != "Superpuesto" and ("Reproducir Archivo" in ev.get("action", "") or "Locución Horaria" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF")):
+            self._execute_immediate_event(ev)
+        else:
+            self._execute_scheduled_event(ev)
         accessibility.speak_player("Ejecutando evento pendiente: " + ev.get("name", ""), interrupt=True)
 
     def _toggle_manual_ducking(self):
