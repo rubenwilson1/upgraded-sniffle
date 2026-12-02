@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 import threading
 import numpy as np
+from native_mixer import mix_add, gain_clip_inplace
 
 RECEIVER_COUNT = 10
 
@@ -145,9 +146,10 @@ class RemoteAudioRouter:
             block = np.asarray(sources[key], dtype=np.float32)
             if block.shape != result.shape:
                 raise ValueError(f"Formato PCM incompatible: {key}")
-            result += block
+            if not mix_add(result, block, 1.0):
+                result += block
         np.nan_to_num(result, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
-        return np.clip(result, -1.0, 1.0)
+        return gain_clip_inplace(result, 1.0)
 
     def export_config(self):
         with self._lock:
