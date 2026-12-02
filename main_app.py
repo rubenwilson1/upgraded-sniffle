@@ -8353,8 +8353,9 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             QMessageBox.warning(self, "Error de instalación", str(exc))
 
-    def _stop_tone_detector(self):
-        self._clear_event_tones()
+    def _stop_tone_detector(self, preserve_events=False):
+        if not preserve_events:
+            self._clear_event_tones()
         for stream in self._tone_input:
             try:
                 stream.close()
@@ -8372,7 +8373,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _start_tone_detector(self):
         bus = self.audio_engine.master_bus
         wrappers = {slot: cb for slot, cb in getattr(bus, 'remote_tone_callbacks', {}).items() if getattr(cb, '_event_tone_wrapper', False)}
-        self._stop_tone_detector()
+        self._stop_tone_detector(preserve_events=True)
         for line in range(1, 4):
             cfg = self.audio_engine.tone_detector_settings.get("lines", {}).get(str(line), {})
             if cfg.get("enabled") and cfg.get("rules"):
@@ -8489,7 +8490,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     block, pending = pending[:n], pending[n:]
                     callback(block[:, None], n, None, None)
             self.audio_engine.master_bus.remote_tone_callbacks[index] = feed
-            logging.getLogger(__name__).info("Detector DTMF/MF activo en receptor %s, %s reglas", index+1, len(rules))
+            logging.getLogger(__name__).warning("Detector DTMF/MF activo en receptor %s, %s reglas", index+1, len(rules))
             return
         try:
             stream=sd.InputStream(device=None if cfg["device"]<0 else cfg["device"],samplerate=sr,blocksize=n,channels=1,dtype="float32",callback=callback,extra_settings=_shared_audio_settings(None if cfg["device"]<0 else cfg["device"], "input"))
@@ -8554,6 +8555,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 continue
             job = {"detector":None, "rate":None, "kind":kind, "code":code, "hz":hz, "seconds":seconds, "deadline":time.monotonic()+max(1,int(ev.get("connection_wait",5)))*60, "event":dict(ev), "relay_event":relay_event}
             jobs[index,prefix,slot] = job
+            logging.getLogger("programme").warning("Detector de evento armado: receptor=%s fuente=%s fase=%s tipo=%s frecuencia=%s duracion=%s", index+1, slot, prefix, kind, hz, seconds)
         for slot in {key[2] for key in jobs}:
             callbacks = bus.remote_tone_callbacks if slot < 10 else getattr(self, "_external_event_tone_callbacks", {})
             if slot >= 10:
@@ -8572,7 +8574,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         continue
                     if prefix == "connection" and time.monotonic() > job["deadline"]:
                         continue
-                    if prefix == "disconnect" and not (self.relay_live if job["relay_event"] else bus.remote_audio.receivers[target].automatic_active):
+                    if prefix == "disconnect" and job["event"].get("tone_action") != "Ejecutar eventos pendientes" and not (self.relay_live if job["relay_event"] else bus.remote_audio.receivers[target].automatic_active):
                         continue
                     if job["rate"] != rate:
                         job["rate"] = rate
