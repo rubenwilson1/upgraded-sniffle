@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -114,6 +114,9 @@ class _StreamingResampler:
             self.start = lo
         if hi > self.start + len(self.cache):
             raise RuntimeError("Lectura incompleta durante el remuestreo")
+        native = resample_track_window(self.cache, pos, count, self.scale, self.start, self.frames)
+        if native is not None:
+            return native
         a = self.cache[left - self.start]
         b = self.cache[right - self.start]
         fraction = (positions - left).astype(np.float32)[:, None]
