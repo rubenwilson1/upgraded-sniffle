@@ -5954,7 +5954,11 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         focused = QApplication.focusWidget()
         target = next((w for w in (self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list) if focused is w or (focused is not None and w.isAncestorOf(focused))), None)
-        if target is not None:
+        if target is self.deck_principal_list:
+            row = target.currentRow()
+            item = self.list_tracks.item(row) if row >= 0 else None
+            path = self.list_tracks.get_item_path(item) if item else ""
+        elif target is not None:
             item = target.currentItem()
             path = item.data(Qt.UserRole) if item else ""
         elif self.list_tracks.hasFocus():
@@ -5975,7 +5979,8 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
         if is_random_track_entry(path) or os.path.isdir(path) or path.lower().endswith(".rot"):
-            path = self._preload_playlist_item(item, path)
+            cached = item.data(Qt.UserRole + 20) if item is not None else None
+            path = cached[1] if cached and cached[0] == path else None
             error = "" if path else "No hay una pista preparada para preescuchar"
         else:
             path, _, error = self._resolve_playable_path(path)
@@ -9479,7 +9484,10 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_help = menu_bar.addMenu("&Ayuda")
         menu_help.addAction(QAction("Acerca de...", self, triggered=self._show_build_info))
         menu_help.addAction(QAction("Buscar actualizaciones...", self, triggered=lambda: self._check_updates(True)))
-        menu_help.addAction(QAction("Manual de ayuda...", self, triggered=self._show_help_manual))
+        help_action = QAction("Manual de ayuda...", self, triggered=self._show_help_manual)
+        help_action.setShortcut(QKeySequence("F1"))
+        help_action.setShortcutContext(Qt.WindowShortcut)
+        menu_help.addAction(help_action)
         menu_help.addAction(QAction("Historial de cambios...", self, triggered=self._show_change_history))
         menu_help.addAction(QAction("Contactar por e-mail...", self, triggered=lambda: webbrowser.open("mailto:radio@serviciosderadio.com")))
 
