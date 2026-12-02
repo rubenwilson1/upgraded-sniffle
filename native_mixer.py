@@ -183,3 +183,15 @@ def peak_level(block):
     fn.argtypes = [ptr, ctypes.c_size_t]
     fn.restype = ctypes.c_float
     return float(fn(block.ctypes.data_as(ptr), block.size))
+
+def clip_audio(block):
+    fn = getattr(_lib, "srb_clip_float", None)
+    if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous
+            or not block.flags.aligned):
+        return np.clip(block, -1, 1)
+    out = np.empty_like(block)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ptr, ctypes.c_size_t]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), block.size)
+    return out
