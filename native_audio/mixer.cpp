@@ -108,3 +108,15 @@ extern "C" SRB_EXPORT void srb_tone_power(double* dst, const double* samples, co
         dst[k] = re*re + im*im;
     }
 }
+
+#include <cstdint>
+extern "C" SRB_EXPORT void srb_pcm16le(unsigned char* dst, const float* src, std::size_t samples) {
+    for (std::size_t i = 0; i < samples; ++i) {
+        float v = src[i];
+        if (std::isnan(v)) v = 0.0f;
+        v = std::clamp(v, -1.0f, 1.0f);
+        const auto n = static_cast<std::uint16_t>(static_cast<std::int16_t>(v * 32767.0f));
+        dst[2*i] = static_cast<unsigned char>(n & 255);
+        dst[2*i+1] = static_cast<unsigned char>(n >> 8);
+    }
+}
