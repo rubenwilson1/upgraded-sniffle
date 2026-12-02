@@ -24,6 +24,7 @@ import zipfile
 from collections import deque
 
 import numpy as np
+from native_mixer import mix_add as native_mix_add
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1488,6 +1489,8 @@ class BroadcastMasterBus:
                             gain *= previous_gain
                         if sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay":
                             gain *= toks_gain
+                        if native_mix_add(mix, block, gain):
+                            continue
                         if np.isscalar(gain) and gain == 1.0:
                             mix += block
                         elif not np.isscalar(gain) or gain != 0.0:
