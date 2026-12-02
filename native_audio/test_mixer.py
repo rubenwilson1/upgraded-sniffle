@@ -26,6 +26,33 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertIsNotNone(actual)
                 np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=2e-7)
 
+    def test_streaming_packed_resampler(self):
+        import ast
+        from pathlib import Path
+        try:
+            import av
+        except ImportError:
+            self.skipTest("PyAV unavailable")
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "remote_controller.py").read_text(encoding="utf-8"))
+        node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "StreamingResampler")
+        ns = {"np": np}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<resampler>", "exec"), ns)
+        rng = np.random.default_rng(42)
+        for source, target in ((44100, 48000), (48000, 44100), (48000, 48000)):
+            actual = ns["StreamingResampler"](source, target)
+            reference = av.AudioResampler(format="fltp", layout="stereo", rate=target)
+            for count in (317, 960, 882, 1024, 17, 960):
+                block = rng.uniform(-0.5, 0.5, (count, 2)).astype(np.float32)
+                out = actual.convert(block)
+                frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(block.T), format="fltp", layout="stereo")
+                frame.sample_rate = source
+                frames = reference.resample(frame)
+                expected = np.concatenate([f.to_ndarray().T for f in frames]) if frames else np.empty((0, 2), dtype=np.float32)
+                self.assertEqual(out.shape, expected.shape)
+                self.assertEqual(out.dtype, np.float32)
+                self.assertTrue(out.flags.c_contiguous)
+                np.testing.assert_allclose(out, expected, rtol=1e-5, atol=2e-6)
+
     def test_native_queue(self):
         q = native_mixer.NativeAudioQueue()
         a = np.arange(12, dtype=np.float32).reshape(6, 2)
