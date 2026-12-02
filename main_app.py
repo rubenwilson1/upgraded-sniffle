@@ -9752,30 +9752,34 @@ class RadioAutomationMainWindow(QMainWindow):
                 QMessageBox.warning(self, "Pisadores", str(exc))
 
     def _save_rotation(self):
-        entries = self._get_playlist_items()
+        return self._playlist_save_as(self._focused_playlist(), rotation=True)
+
+    def _playlist_write_rotation(self, path, target):
+        entries = self._playlist_entries(target)
         tracks = [os.path.abspath(p) for p in entries if os.path.isfile(p) and os.path.splitext(p)[1].lower() in VALID_AUDIO_EXTENSIONS - {".rot"}]
         if not tracks:
-            QMessageBox.warning(self, "Guardar rotaciones", "No hay pistas de audio válidas en Principal.")
-            return
+            QMessageBox.warning(self, "Guardar rotaciones", "No hay pistas de audio válidas en el reproductor seleccionado.")
+            return False
         if len(tracks) != len(entries):
-            if QMessageBox.question(self, "Guardar rotaciones", f"Se omitirán {len(entries)-len(tracks)} entradas especiales o archivos no disponibles. ¿Continuar?") != QMessageBox.Yes:
-                return
-        path, _ = QFileDialog.getSaveFileName(self, "Guardar rotaciones", "", "Archivos de rotación (*.rot)")
-        if not path:
-            return
-        if not path.lower().endswith(".rot"):
-            path += ".rot"
-            if os.path.exists(path) and QMessageBox.question(self, "Guardar rotaciones", "¿Reemplazar el archivo existente?") != QMessageBox.Yes:
-                return
+            QMessageBox.warning(self, "Guardar rotaciones", "La rotación contiene entradas especiales o archivos no disponibles. Elimina esas entradas antes de guardar como ROT.")
+            return False
         try:
             with open(path + ".tmp", "w", encoding="utf-8") as f:
                 f.write("".join(p + "\n" for p in tracks))
             os.replace(path + ".tmp", path)
             self.audio_engine.rot_manager.rot_indices.pop(path, None)
+            if target is self.deck_principal_list:
+                self._playlist_file = path
+                self._playlist_saved = tuple(entries)
+            else:
+                target._playlist_path = path
+                target._saved_entries = tuple(entries)
             accessibility.speak_player(f"Rotación guardada, {len(tracks)} pistas", interrupt=True)
+            return True
         except OSError as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).exception("Error al guardar rotación")
             QMessageBox.warning(self, "Guardar rotaciones", str(exc))
+            return False
 
     def _playlist_confirm_replace(self, target):
         if tuple(self._playlist_entries(target)) == (self._playlist_saved if target is self.deck_principal_list else getattr(target, "_saved_entries", ())):
@@ -9834,16 +9838,20 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _playlist_open(self):
         target = self._focused_playlist()
-        path, _ = QFileDialog.getOpenFileName(self, "Abrir lista", "", "Listas M3U (*.m3u)")
+        path, _ = QFileDialog.getOpenFileName(self, "Abrir lista", "", "Listas y rotaciones (*.m3u *.rot);;Listas M3U (*.m3u);;Rotaciones ROT (*.rot)")
         if not path or not self._playlist_confirm_replace(target):
             return
-        if not path.lower().endswith(".m3u"):
-            QMessageBox.warning(self, "Abrir lista", "Selecciona un archivo .m3u.")
+        if not path.lower().endswith((".m3u", ".rot")):
+            QMessageBox.warning(self, "Abrir lista", "Selecciona un archivo .m3u o .rot.")
             return
         try:
-            entries = self._expand_m3u_files([path])
+            if path.lower().endswith(".rot"):
+                with open(path, encoding="utf-8-sig") as f:
+                    entries = [os.path.join(os.path.dirname(path), line.strip()) for line in f if line.strip() and not line.lstrip().startswith("#")]
+            else:
+                entries = self._expand_m3u_files([path])
             if not entries:
-                QMessageBox.warning(self, "Abrir lista", "Lista M3U vacía o inaccesible.")
+                QMessageBox.warning(self, "Abrir lista", "Lista o rotación vacía o inaccesible.")
                 return
             self._playlist_replace(entries, path, target)
         except Exception as exc:
@@ -9860,19 +9868,25 @@ class RadioAutomationMainWindow(QMainWindow):
             return self._playlist_save_as(target)
         return self._playlist_write(path, target)
 
-    def _playlist_save_as(self, target=None):
+    def _playlist_save_as(self, target=None, rotation=False):
         target = self._focused_playlist() if target is None or isinstance(target, bool) else target
         current_path = self._playlist_file if target is self.deck_principal_list else getattr(target, "_playlist_path", None)
-        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", current_path or "", "Lista M3U (*.m3u)")
+        filters = "Rotación ROT (*.rot);;Lista M3U (*.m3u)" if rotation or (current_path or "").lower().endswith(".rot") else "Lista M3U (*.m3u);;Rotación ROT (*.rot)"
+        path, selected = QFileDialog.getSaveFileName(self, "Guardar lista como", current_path or "", filters)
         if not path:
             return False
-        if not path.lower().endswith(".m3u"):
-            path += ".m3u"
+        extension = ".rot" if "(*.rot)" in selected else ".m3u"
+        if not path.lower().endswith(extension):
+            if path.lower().endswith((".m3u", ".rot")):
+                path = os.path.splitext(path)[0]
+            path += extension
             if os.path.exists(path) and QMessageBox.question(self, "Guardar lista", "¿Reemplazar el archivo existente?") != QMessageBox.Yes:
                 return False
         return self._playlist_write(path, target)
 
     def _playlist_write(self, path, target):
+        if path.lower().endswith(".rot"):
+            return self._playlist_write_rotation(path, target)
         entries = self._playlist_entries(target)
         try:
             with open(path + ".tmp", "w", encoding="utf-8", newline="") as f:
