@@ -195,3 +195,19 @@ def clip_audio(block):
     fn.restype = None
     fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), block.size)
     return out
+
+def modulated_delay(joined, history, sr, phase, rate, depth, delay, width, mix):
+    fn = getattr(_lib, "srb_modulated_delay", None)
+    if (fn is None or history < 3 or len(joined) <= history or sr <= 0
+            or not all(np.isfinite(v) for v in (sr, phase, rate, depth, delay, width, mix))):
+        return None
+    joined = np.require(joined, dtype=np.float32, requirements=["C", "A"])
+    if joined.ndim != 2 or joined.shape[1] != 2:
+        return None
+    out = np.empty((len(joined)-history, 2), dtype=np.float32)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t] + [ctypes.c_double]*7
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), joined.ctypes.data_as(ptr), history, len(out),
+       sr, phase, rate, depth, delay, width, mix)
+    return out
