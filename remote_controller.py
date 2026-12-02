@@ -20,7 +20,7 @@ class StreamingResampler:
         if source_rate != target_rate:
             import av
             self.av = av
-            self.converter = av.AudioResampler(format="fltp", layout="stereo", rate=target_rate)
+            self.converter = av.AudioResampler(format="flt", layout="stereo", rate=target_rate)
 
     def convert(self, block):
         if self.converter is None:
@@ -34,8 +34,8 @@ class StreamingResampler:
         # A single output frame needs no concatenation. Keep the same
         # float32 samples and FFmpeg filter state.
         if len(frames) == 1:
-            return np.ascontiguousarray(frames[0].to_ndarray().T, dtype=np.float32)
-        return np.ascontiguousarray(np.concatenate([f.to_ndarray().T for f in frames], axis=0), dtype=np.float32)
+            return frames[0].to_ndarray().reshape(-1, 2)
+        return np.concatenate([f.to_ndarray().reshape(-1, 2) for f in frames], axis=0)
 
 class RemoteFrameBuffer:
     """Single-threaded stereo FIFO with native storage when available."""
