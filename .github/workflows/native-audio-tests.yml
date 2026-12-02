@@ -1,0 +1,31 @@
+name: Native audio tests
+on:
+  push:
+    paths:
+      - 'native_audio/**'
+      - 'native_mixer.py'
+      - '.github/workflows/native-audio-tests.yml'
+  workflow_dispatch:
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy
+      - run: cmake -S native_audio -B native-build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build native-build --config Release
+      - name: Locate library
+        shell: python
+        run: |
+          import pathlib, shutil
+          names = ("srb_audio.dll", "libsrb_audio.so", "libsrb_audio.dylib")
+          library = next(p for p in pathlib.Path("native-build").rglob("*") if p.name in names and p.is_file())
+          shutil.copy2(library, pathlib.Path.cwd() / library.name)
+      - run: python -m unittest discover -s native_audio -p "test_*.py" -v
