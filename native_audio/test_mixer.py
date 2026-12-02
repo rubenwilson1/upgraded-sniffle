@@ -42,6 +42,16 @@ class NativeMixerTests(unittest.TestCase):
         self.assertEqual(q.frames, 0)
         self.assertEqual(len(q), 0)
 
+    def test_envelopes(self):
+        for frames in (1, 1024):
+            for entering in (True, False):
+                for elapsed in (-0.01, 0.01, 0.2):
+                    p = np.clip((elapsed + np.arange(frames)/44100)/0.03, 0, 1)
+                    expected = (p if entering else 1-p).astype(np.float32)[:, None]
+                    np.testing.assert_allclose(native_mixer.transition_envelope(frames, elapsed, 0.03, 44100, entering), expected, atol=1e-7)
+            expected = np.minimum(np.linspace(1, .2, frames, dtype=np.float32), np.linspace(.3, 1, frames, dtype=np.float32))[:, None]
+            np.testing.assert_allclose(native_mixer.duck_envelope(frames, 1, .2, .3, 1), expected, atol=1e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
