@@ -6219,6 +6219,8 @@ class RadioAutomationMainWindow(QMainWindow):
             for queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
                 for ev in queue:
                     if "_wait_for_tracks" in ev:
+                        if (deck_num, play_token) in ev["_wait_for_tracks"]:
+                            logging.getLogger("programme").warning("Evento %s: final natural deck=%s token=%s", ev.get("name"), deck_num, play_token)
                         ev["_wait_for_tracks"] = [pair for pair in ev["_wait_for_tracks"] if pair != (deck_num, play_token)]
         if play_token is not None:
             engine = self.audio_engine
@@ -7554,6 +7556,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     ev["_wait_for_tracks"] = [(d.deck_num, d._play_token) for d in [*engine.principal_decks, engine.player_sintonias] if d.is_playing]
             if not ev.get("_waiting_announced"):
                 ev["_waiting_announced"] = True
+                logging.getLogger("programme").warning("Evento en espera: nombre=%s inmediato=%s accion=%s pistas=%s", ev.get("name"), ev.get("immediate"), ev.get("action"), ev.get("_wait_for_tracks"))
                 accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} en espera", interrupt=False)
             if front:
                 self._pending_scheduled_events.appendleft(ev)
@@ -7822,6 +7825,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._execute_scheduled_event(ready)
 
     def _execute_scheduled_event(self, ev):
+        logging.getLogger("programme").warning("Evento solicitado: nombre=%s accion=%s inmediato=%s manual=%s espera=%s relay=%s dtmf=%s", ev.get("name"), ev.get("action"), ev.get("immediate"), ev.get("_manual_dispatch"), ev.get("_wait_for_tracks"), getattr(self, "relay_live", False), getattr(self, "_dtmf_active", False))
         if self._event_wait_expired(ev) and not ev.get("_manual_dispatch"):
             return
         if ev.get("disabled", False):
@@ -7859,6 +7863,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._dtmf_active = True
             self.relay.local_break.set()
             self.audio_engine.master_bus.clear_source("relay")
+        logging.getLogger("programme").warning("Evento ejecutado: nombre=%s accion=%s inmediato=%s", ev.get("name"), action, ev.get("immediate"))
         self._check_event_recording()
         if not overlay and ev.get("action") != "Detener retransmisión":
             self._finish_event_recording("principal")
@@ -8822,6 +8827,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self.relay_title_label.setText(label)
 
     def _relay_changed(self, state):
+        logging.getLogger("programme").warning("Retransmision: estado=%s anterior=%s desconexion=%s pendientes=%s", state, self.relay_live, self._dtmf_active, len(self._pending_scheduled_events))
         if state == "live" and not self.relay.stop_event.is_set():
             self.relay_live = True
             if self._dtmf_active:
