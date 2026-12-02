@@ -4,7 +4,7 @@ from PyInstaller.utils.hooks import collect_all
 from pathlib import Path
 root = Path(SPECPATH)
 datas = []
-binaries = [(str(root / name), ".") for name in ("ffmpeg.exe",) if (root / name).is_file()]
+binaries = [(str(root / name), ".") for name in ("ffmpeg.exe", "srb_audio.dll") if (root / name).is_file()]
 hiddenimports = ['accessible_output2', 'sounddevice', 'soundfile', 'numpy', 'win32com.client', 'pythoncom']
 tmp_ret = collect_all('accessible_output2')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
