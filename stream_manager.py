@@ -94,7 +94,7 @@ class PersistentURLStreamManager:
             started = time.monotonic()
             decoded = False
             try:
-                probe = ["-probesize", "32768", "-analyzeduration", "500000", "-fpsprobesize", "0"] if fast_probe else []
+                probe = ["-probesize", "8192", "-analyzeduration", "150000", "-fpsprobesize", "0"] if fast_probe else []
                 proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", *probe, "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
                 if self.stop_event.is_set():
@@ -127,7 +127,9 @@ class PersistentURLStreamManager:
                 threading.Thread(target=reader, daemon=True).start()
                 initial = []
                 startup_deadline = time.monotonic() + (8 if fast_probe else 15)
-                for _ in range(target_blocks):
+                # Shorter initial wait; retain the configured steady-state queue capacity.
+                startup_blocks = min(target_blocks, 4) if fast_probe and latency_ms <= 600 else target_blocks
+                for _ in range(startup_blocks):
                     while not self.stop_event.is_set():
                         remaining = startup_deadline - time.monotonic()
                         if remaining <= 0 or (proc.poll() is not None and blocks.empty()):
