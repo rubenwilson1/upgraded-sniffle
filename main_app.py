@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1352,6 +1352,9 @@ class BroadcastMasterBus:
         auto_start, self.auto_duck_gain = self._duck_ramp(getattr(self, "auto_duck_gain", 1.0), auto_target, cfg.ducking_voice_down_ms, cfg.ducking_voice_up_ms, self.block_size, self.sample_rate, cfg.ducking_voice_pct / 100.0)
         if manual_start == self.manual_duck_gain and auto_start == self.auto_duck_gain:
             return min(self.manual_duck_gain, self.auto_duck_gain)
+        native = duck_envelope(self.block_size, manual_start, self.manual_duck_gain, auto_start, self.auto_duck_gain)
+        if native is not None:
+            return native
         return np.minimum(np.linspace(manual_start, self.manual_duck_gain, self.block_size, dtype=np.float32), np.linspace(auto_start, self.auto_duck_gain, self.block_size, dtype=np.float32))[:, None]
 
     def _mix_loop(self):
@@ -1447,8 +1450,11 @@ class BroadcastMasterBus:
                     envelope = transitions.get(index)
                     if envelope is not None:
                         start, duration, entering = envelope
-                        progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
-                        routed = routed * (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
+                        gain = transition_envelope(self.block_size, transition_now - start, duration, self.sample_rate, entering)
+                        if gain is None:
+                            progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
+                            gain = (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
+                        routed = routed * gain
                     if destination in remote_outputs:
                         remote_outputs[destination] += routed
                     else:
