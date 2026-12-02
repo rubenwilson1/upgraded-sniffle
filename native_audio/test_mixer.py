@@ -26,6 +26,22 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertIsNotNone(actual)
                 np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=2e-7)
 
+    def test_native_queue(self):
+        q = native_mixer.NativeAudioQueue()
+        a = np.arange(12, dtype=np.float32).reshape(6, 2)
+        b = a + 100
+        q.append(a)
+        q.append(b)
+        self.assertEqual(q.frames, 12)
+        np.testing.assert_array_equal(q.read(2), a[:2])
+        self.assertEqual(q.frames, 10)
+        q.drop()
+        self.assertEqual(q.frames, 6)
+        self.assertEqual(len(q), 1)
+        np.testing.assert_array_equal(q.read(8), np.vstack((b, np.zeros((2, 2), dtype=np.float32))))
+        self.assertEqual(q.frames, 0)
+        self.assertEqual(len(q), 0)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
