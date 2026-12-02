@@ -189,3 +189,8 @@ extern "C" SRB_EXPORT void srb_decode_remote_pcm16le(float* dst, const unsigned 
         }
     }
 }
+
+extern "C" SRB_EXPORT void srb_gain_clip_float(float* dst, const float* src, std::size_t samples, float gain) {
+    for (std::size_t i = 0; i < samples; ++i)
+        dst[i] = std::clamp(src[i] * gain, -1.0f, 1.0f);
+}
