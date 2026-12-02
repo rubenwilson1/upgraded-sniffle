@@ -7504,7 +7504,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
                 return
             if matching_events:
-                if self._programme_track_busy() or (self.relay_live and self.relay.detector is not None):
+                logging.getLogger("programme").warning("Estado al vencer evento: pistas=%s silencio=%s remoto_automatico=%s", [(d.deck_num, d.is_playing, d._play_token) for d in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias)], self._silence_timer.isActive(), self._automatic_remote_busy())
+                if self._programme_track_busy() or self._automatic_remote_busy() or (self.relay_live and self.relay.detector is not None):
                     self._queue_pending_events(matching_events)
                 elif time_ann_started:
                     self._queue_pending_events(matching_events)
@@ -7568,6 +7569,11 @@ class RadioAutomationMainWindow(QMainWindow):
                     or self.audio_engine.player_sintonias.is_playing
                     or self._silence_timer.isActive())
 
+    def _automatic_remote_busy(self):
+        bus = getattr(self.audio_engine, "master_bus", None)
+        remote = getattr(bus, "remote_audio", None)
+        return any(r.automatic_active for r in getattr(remote, "receivers", ()))
+
     def _event_wait_expired(self, ev, now=None):
         limit = int(ev.get("wait_minutes", 0)) * 60 + int(ev.get("wait_seconds", 0))
         started = ev.get("_queued_at")
@@ -7600,7 +7606,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not self._event_lock and self._blocked_events and not self.audio_engine.scheduler_paused and not self._automatic_time_is_playing():
             for ev in self._blocked_events:
                 accessibility.speak_player(f"Evento desbloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
-            if self._programme_track_busy() or (self.relay_live and self.relay.detector is not None):
+            if self._programme_track_busy() or self._automatic_remote_busy() or (self.relay_live and self.relay.detector is not None):
                 self._queue_pending_events(self._blocked_events)
                 self._blocked_events.clear()
             else:
@@ -7851,7 +7857,7 @@ class RadioAutomationMainWindow(QMainWindow):
         overlay = ev.get("kind") == "Superpuesto"
         # All delayed non-overlay events must respect active programme playback.
         if (not overlay and not ev.get("immediate") and not ev.get("_manual_dispatch")
-                and (self._programme_track_busy() or ev.get("_wait_for_tracks"))):
+                and (self._programme_track_busy() or self._automatic_remote_busy() or ev.get("_wait_for_tracks"))):
             self._queue_pending_events([ev], front=True)
             return
         if not overlay and self._event_lock:
