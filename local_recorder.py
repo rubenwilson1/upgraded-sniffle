@@ -117,7 +117,7 @@ class LocalRecorder:
             with self._lock:
                 if not self.is_recording:
                     return
-                if self._pending_frames + len(data) > max(1, int(self.sample_rate * 2)):
+                if self._pending_frames + len(data) > max(1, int(self.sample_rate * 5)):
                     self._dropped_frames += len(data)
                     return
                 self._pending_frames += len(data)
