@@ -17,7 +17,7 @@ class RemoteOpusEncoder:
         self.codec.sample_rate = RATE
         self.codec.layout = self.layout
         self.codec.format = "flt"
-        self.codec.bit_rate = max(8000, min(256000, int(bitrate)))
+        self.codec.bit_rate = max(6000, min(512000, int(bitrate)))
         self.codec.time_base = Fraction(1, RATE)
         self.codec.options = {"application": "audio", "frame_duration": "20", "compression_level": "10", "vbr": "on"}
         self.codec.open()
