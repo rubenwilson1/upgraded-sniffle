@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level
+from native_mixer import peak_level, audible_window
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -661,10 +661,9 @@ class AudioPlayerDeck:
                                     block = candidate.read((hi - lo) * window, dtype="float32", always_2d=True)[:, :2]
                                     if not len(block):
                                         return None
-                                    peaks = np.max(np.abs(block), axis=1)
-                                    hits = np.flatnonzero(np.maximum.reduceat(peaks, np.arange(0, len(peaks), window)) >= threshold)
-                                    if len(hits):
-                                        return (lo + int(hits[-1] if reverse else hits[0])) * window
+                                    hit = audible_window(block, window, threshold, reverse)
+                                    if hit is not None:
+                                        return (lo + hit) * window
                                     cursor = lo if reverse else hi
                                 return None
                             first = scan_windows()
