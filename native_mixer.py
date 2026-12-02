@@ -211,3 +211,20 @@ def modulated_delay(joined, history, sr, phase, rate, depth, delay, width, mix):
     fn(out.ctypes.data_as(ptr), joined.ctypes.data_as(ptr), history, len(out),
        sr, phase, rate, depth, delay, width, mix)
     return out
+
+
+def decode_pcm16le(data):
+    """Decode PCM16LE to a flat float32 array, with NumPy fallback."""
+    src = np.frombuffer(data, dtype=np.uint8)
+    if src.size % 2:
+        raise ValueError("Incomplete PCM16 sample")
+    fn = getattr(_lib, "srb_decode_pcm16le", None)
+    if fn is None:
+        return np.frombuffer(data, dtype="<i2").astype(np.float32) / np.float32(32768)
+    out = np.empty(src.size // 2, dtype=np.float32)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    byteptr = ctypes.POINTER(ctypes.c_ubyte)
+    fn.argtypes = [ptr, byteptr, ctypes.c_size_t]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), src.ctypes.data_as(byteptr), out.size)
+    return out
