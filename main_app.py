@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1667,7 +1667,7 @@ class RealtimeHardwarePassThrough:
 
     def _manual_preamp(self, raw):
         db = getattr(audio_config, f"{self.kind}{self.index}_preamp_db", 0)
-        return raw * (10.0 ** (db / 20.0))
+        return scale_audio(raw, 10.0 ** (db / 20.0))
 
     def _process_worker(self):
         while not self._worker_stop.is_set():
@@ -1685,7 +1685,7 @@ class RealtimeHardwarePassThrough:
                 gain = vol * (10.0 ** (db / 20.0))
                 flat = ensure_stereo_float32(raw_block)
                 if gain != 1.0:
-                    flat = flat * gain
+                    flat = scale_audio(flat, gain)
                 dsp_active = bool(self.dsp_processor and self.use_dsp and self.dsp_processor.enabled)
                 audio = flat.copy() if dsp_active else flat
 
