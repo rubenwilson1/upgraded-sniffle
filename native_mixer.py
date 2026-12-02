@@ -376,3 +376,16 @@ def scale_audio(block, gain):
     fn.restype = None
     fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), block.size, gain)
     return out
+
+
+def gate_envelope(block, start, end):
+    fn = getattr(_lib, "srb_gate_envelope", None)
+    if (fn is None or block.ndim != 2 or block.dtype != np.float32
+            or not block.flags.c_contiguous or not block.flags.aligned):
+        return np.ascontiguousarray(block * np.linspace(start, end, len(block), dtype=np.float32)[:, None], dtype=np.float32)
+    out = np.empty_like(block)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double, ctypes.c_double]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), len(block), block.shape[1], start, end)
+    return out
