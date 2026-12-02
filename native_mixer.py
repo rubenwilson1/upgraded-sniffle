@@ -136,3 +136,27 @@ def voice_rms(block):
         fn.restype = ctypes.c_float
         return float(fn(block.ctypes.data_as(ptr), len(block)))
     return float(np.sqrt(np.max(np.mean(block * block, axis=0))))
+
+class TonePowerBank:
+    def __init__(self, bank):
+        self.bank = bank
+        self.real = np.ascontiguousarray(bank.real, dtype=np.float64)
+        self.imag = np.ascontiguousarray(bank.imag, dtype=np.float64)
+        self.fn = getattr(_lib, "srb_tone_power", None)
+        if self.fn is not None:
+            ptr = ctypes.POINTER(ctypes.c_double)
+            self.fn.argtypes = [ptr, ptr, ptr, ptr, ctypes.c_size_t, ctypes.c_size_t]
+            self.fn.restype = None
+
+    def power(self, samples):
+        if self.fn is None:
+            return abs(self.bank @ samples)**2
+        samples = np.require(samples, dtype=np.float64, requirements=["C", "A"])
+        if samples.shape != (self.real.shape[1],):
+            return abs(self.bank @ samples)**2
+        out = np.empty(self.real.shape[0], dtype=np.float64)
+        ptr = ctypes.POINTER(ctypes.c_double)
+        self.fn(out.ctypes.data_as(ptr), samples.ctypes.data_as(ptr),
+                self.real.ctypes.data_as(ptr), self.imag.ctypes.data_as(ptr),
+                len(samples), len(out))
+        return out
