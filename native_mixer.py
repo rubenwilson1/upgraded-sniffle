@@ -102,3 +102,25 @@ class NativeAudioQueue:
         out = np.zeros((frames, 2), dtype=np.float32)
         self.lib.srb_queue_read(self.handle, out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), frames)
         return out
+
+def transition_envelope(frames, elapsed, duration, rate, entering):
+    if _lib is None or not hasattr(_lib, "srb_transition"):
+        return None
+    out = np.empty((frames, 1), dtype=np.float32)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn = _lib.srb_transition
+    fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), frames, elapsed, duration, rate, int(entering))
+    return out
+
+def duck_envelope(frames, a, b, c, d):
+    if _lib is None or not hasattr(_lib, "srb_duck_envelope"):
+        return None
+    out = np.empty((frames, 1), dtype=np.float32)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn = _lib.srb_duck_envelope
+    fn.argtypes = [ptr, ctypes.c_size_t] + [ctypes.c_double]*4
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), frames, a, b, c, d)
+    return out
