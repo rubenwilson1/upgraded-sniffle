@@ -342,3 +342,24 @@ def resample_track_into(out, audio, scale):
     fn.restype = None
     fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), len(audio), audio.shape[1], len(out), scale)
     return True
+
+
+def resample_track_window(cache, pos, count, scale, offset, total):
+    fn = getattr(_lib, "srb_resample_track_window", None)
+    if (fn is None or cache.ndim != 2 or cache.dtype != np.float32
+            or not cache.flags.c_contiguous or not cache.flags.aligned
+            or not len(cache) or count <= 0 or pos < 0 or offset < 0 or total <= 0
+            or not np.isfinite(scale) or scale < 0):
+        return None
+    lo = min(int(pos * scale), total-1)
+    hi = min(int((pos+count-1)*scale)+1, total-1)
+    if lo < offset or hi >= offset+len(cache):
+        return None
+    out = np.empty((count, cache.shape[1]), dtype=np.float32)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+                   ctypes.c_double, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), cache.ctypes.data_as(ptr), len(cache), cache.shape[1],
+       count, scale, pos, offset, total)
+    return out
