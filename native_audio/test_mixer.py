@@ -109,6 +109,20 @@ class NativeMixerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             native_mixer.decode_pcm16le(b"\x00")
 
+    def test_remote_pcm_stereo_layout(self):
+        self.assertTrue(hasattr(native_mixer._lib, "srb_decode_remote_pcm16le"))
+        raw = np.arange(-32768, 32768, dtype=np.int32).astype("<i2").tobytes()
+        for channels in (1, 2):
+            for packet in (raw, b""):
+                expected = np.frombuffer(packet, dtype="<i2").astype(np.float32).reshape(-1, channels) / 32768
+                if channels == 1:
+                    expected = np.repeat(expected, 2, axis=1)
+                np.testing.assert_array_equal(native_mixer.decode_remote_pcm16le(packet, channels), expected)
+            with self.assertRaises(ValueError):
+                native_mixer.decode_remote_pcm16le(b"\x00", channels)
+        with self.assertRaises(ValueError):
+            native_mixer.decode_remote_pcm16le(b"\x00\x00", 2)
+
     def test_remote_pcm_encode(self):
         self.assertTrue(hasattr(native_mixer._lib, "srb_encode_remote_pcm16le"))
         rng = np.random.default_rng(42)
