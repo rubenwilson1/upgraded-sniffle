@@ -53,3 +53,52 @@ def resample_stereo(src, frames):
     fn.restype = None
     fn(dst.ctypes.data_as(ptr), src.ctypes.data_as(ptr), len(src), frames)
     return dst
+
+class NativeAudioQueue:
+    """Native chunk storage; synchronization remains with the master bus."""
+    def __init__(self):
+        if _lib is None:
+            raise RuntimeError("Native audio unavailable")
+        self.lib = _lib
+        p = ctypes.c_void_p
+        z = ctypes.c_size_t
+        f = ctypes.POINTER(ctypes.c_float)
+        for name, args, result in (
+            ("create", [], p), ("destroy", [p], None),
+            ("append", [p, f, z], ctypes.c_int),
+            ("frames", [p], z), ("chunks", [p], z),
+            ("drop", [p], None), ("read", [p, f, z], z)):
+            fn = getattr(self.lib, "srb_queue_" + name)
+            fn.argtypes = args
+            fn.restype = result
+        self.handle = self.lib.srb_queue_create()
+        if not self.handle:
+            raise MemoryError("Native audio queue")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_queue_destroy(handle)
+            self.handle = None
+
+    @property
+    def frames(self):
+        return self.lib.srb_queue_frames(self.handle)
+
+    def __len__(self):
+        return self.lib.srb_queue_chunks(self.handle)
+
+    def append(self, chunk):
+        chunk = np.require(chunk, dtype=np.float32, requirements=["C", "A"])
+        if chunk.ndim != 2 or chunk.shape[1] != 2:
+            raise ValueError("Expected stereo audio")
+        if not self.lib.srb_queue_append(self.handle, chunk.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), len(chunk)):
+            raise MemoryError("Native audio queue append")
+
+    def drop(self):
+        self.lib.srb_queue_drop(self.handle)
+
+    def read(self, frames):
+        out = np.zeros((frames, 2), dtype=np.float32)
+        self.lib.srb_queue_read(self.handle, out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), frames)
+        return out
