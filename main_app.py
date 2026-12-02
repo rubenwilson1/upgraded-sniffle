@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1338,7 +1338,7 @@ class BroadcastMasterBus:
                 block = dry.get(sid)
                 if block is not None and getattr(cfg, f"{kind}{index}_active", False):
                     # RMS of the dry input, before effects; never gate the input.
-                    if float(np.sqrt(np.max(np.mean(block * block, axis=0)))) >= threshold:
+                    if voice_rms(block) >= threshold:
                         voice = True
                         break
             if voice:
