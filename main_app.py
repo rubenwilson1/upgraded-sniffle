@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1574,7 +1574,7 @@ class BroadcastMasterBus:
                         record_mix += monitor_remote_outputs["recording"]
                     if self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
                         record_mix = self.vst_recording.process(record_mix)
-                    self.recorder.write_audio(np.clip(record_mix, -1, 1))
+                    self.recorder.write_audio(clip_audio(record_mix))
                 except Exception as exc:
                     logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     print(exc)
@@ -1604,7 +1604,7 @@ class BroadcastMasterBus:
                                     base = self.vst_chain.process(base)
                                 if remote is not None:
                                     base = base + remote
-                            enc.send_audio(np.clip(base, -1, 1))
+                            enc.send_audio(clip_audio(base))
                     else:
                         encoder_manager.send_audio(mix, dry=dry_mix)
             except Exception as exc:
