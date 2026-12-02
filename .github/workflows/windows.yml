@@ -99,6 +99,16 @@ jobs:
           }
           & .\ffmpeg.exe -version
           if ($LASTEXITCODE -ne 0) { throw 'FFmpeg inválido' }
+      - name: Compilar mezclador nativo x64
+        shell: pwsh
+        run: |
+          cmake -S native_audio -B native-audio-build -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
+          cmake --build native-audio-build --config Release
+          if ($LASTEXITCODE -ne 0) { throw 'Compilación audio' }
+          Copy-Item native-audio-build/Release/srb_audio.dll .
+          python -m unittest discover -s native_audio -p "test_*.py" -v
+          if ($LASTEXITCODE -ne 0) { throw 'Pruebas audio nativo' }
       - name: Compilar
         run: |
           python -m compileall -q .
