@@ -99,7 +99,9 @@ class ProgrammeTests(unittest.TestCase):
 
     def test_retired_principal_completion(self):
         deck = SimpleNamespace(deck_num=1, _play_token=7, is_playing=False)
+        event = {"_wait_for_tracks": [(1, 7), (2, 9)]}
         obj = SimpleNamespace(_programme_deck=2, _hidden_event_playback=None,
+            _pending_scheduled_events=[event], _blocked_events=[], _dtmf_events=[],
             _automatic_time_playback=None, audio_engine=SimpleNamespace(
                 principal_decks=[deck], player_principal=deck,
                 player_sintonias=SimpleNamespace(deck_num=2),
@@ -107,6 +109,7 @@ class ProgrammeTests(unittest.TestCase):
                 master_bus=SimpleNamespace(remote_audio=SimpleNamespace(receivers=[]))),
             _advance_secondary_playlist=Mock(), _next_track_deck=Mock())
         method("_on_deck_track_finished")(obj, 1, 7)
+        self.assertEqual(event["_wait_for_tracks"], [(2, 9)])
         obj._advance_secondary_playlist.assert_not_called()
         obj._next_track_deck.assert_not_called()
 
@@ -198,7 +201,9 @@ class ProgrammeTests(unittest.TestCase):
         event = {"action": "Reproducir Archivo", "param": "show.m3u", "immediate": False}
         obj = SimpleNamespace(_event_lock=None, _blocked_events=deque([event]),
             _pending_scheduled_events=deque(), _check_pending_expiry=Mock(),
-            audio_engine=SimpleNamespace(scheduler_paused=False),
+            audio_engine=SimpleNamespace(scheduler_paused=False,
+                principal_decks=[SimpleNamespace(deck_num=1, _play_token=7, is_playing=True), SimpleNamespace(deck_num=5, _play_token=8, is_playing=False)],
+                player_sintonias=SimpleNamespace(deck_num=2, _play_token=9, is_playing=False)),
             _automatic_time_is_playing=lambda: False, _programme_track_busy=lambda: True,
             _execute_scheduled_event=Mock())
         fn = method("_check_event_lock")
@@ -208,7 +213,7 @@ class ProgrammeTests(unittest.TestCase):
         queue.__globals__.update(accessibility=speech, time=SimpleNamespace(monotonic=lambda: 100.0))
         obj._queue_pending_events = lambda events, front=False: queue(obj, events, front)
         self.assertFalse(fn(obj))
-        expected = dict(event, _queued_at=100.0, _waiting_announced=True)
+        expected = dict(event, _queued_at=100.0, _waiting_announced=True, _wait_for_tracks=[(1, 7)])
         self.assertEqual(list(obj._pending_scheduled_events), [expected])
         obj._execute_scheduled_event.assert_not_called()
         self.assertFalse(obj._blocked_events)
