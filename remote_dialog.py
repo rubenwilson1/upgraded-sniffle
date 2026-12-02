@@ -2,7 +2,7 @@
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox,
     QLineEdit, QDoubleSpinBox, QCheckBox, QDialogButtonBox, QLabel, QWidget)
 
-from remote_pcm import PCM_FORMATS, OPUS_FORMATS, pcm_label
+from remote_pcm import OPUS_FORMATS, migrate_opus_bitrate
 
 class RemoteReceptionDialog(QDialog):
     def __init__(self, router, destinations, parent=None):
@@ -32,8 +32,6 @@ class RemoteReceptionDialog(QDialog):
         self.bitrate.setAccessibleName("Formato de audio solicitado")
         for rate in OPUS_FORMATS:
             self.bitrate.addItem(f"Opus {rate // 1000} kbps", rate)
-        for code in PCM_FORMATS:
-            self.bitrate.addItem(pcm_label(code), code)
         self.bridge_fields = {}
         self.form = form
         self.volume = QDoubleSpinBox()
@@ -147,7 +145,7 @@ class RemoteReceptionDialog(QDialog):
         self.fingerprint.setText(data.get("fingerprint", ""))
         self.fingerprint.hide()
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
-        self.bitrate.setCurrentIndex(max(0, self.bitrate.findData(data.get("bitrate", 128000))))
+        self.bitrate.setCurrentIndex(max(0, self.bitrate.findData(migrate_opus_bitrate(data.get("bitrate", 128000)))))
         for key, check in self.monitor_checks.items():
             check.setChecked(key in data.get("monitor_destinations", []))
         self.update_mode()
