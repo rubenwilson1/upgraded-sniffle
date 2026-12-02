@@ -124,3 +124,15 @@ def duck_envelope(frames, a, b, c, d):
     fn.restype = None
     fn(out.ctypes.data_as(ptr), frames, a, b, c, d)
     return out
+
+def voice_rms(block):
+    if (_lib is not None and hasattr(_lib, "srb_voice_rms")
+            and block.ndim == 2 and block.shape[1] == 2 and len(block)
+            and block.dtype == np.float32 and block.flags.c_contiguous
+            and block.flags.aligned):
+        ptr = ctypes.POINTER(ctypes.c_float)
+        fn = _lib.srb_voice_rms
+        fn.argtypes = [ptr, ctypes.c_size_t]
+        fn.restype = ctypes.c_float
+        return float(fn(block.ctypes.data_as(ptr), len(block)))
+    return float(np.sqrt(np.max(np.mean(block * block, axis=0))))
