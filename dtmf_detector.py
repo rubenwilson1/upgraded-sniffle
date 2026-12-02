@@ -1,4 +1,5 @@
 import numpy as np
+from native_mixer import TonePowerBank
 
 class DTMFDetector:
     """Streaming detector with 40 ms windows and two-window debounce."""
@@ -11,6 +12,7 @@ class DTMFDetector:
         t = np.arange(self.n) / sample_rate
         self.window = np.hanning(self.n)
         self.bank = np.exp(-2j*np.pi*np.array([697,770,852,941,1209,1336,1477,1633])[:,None]*t)
+        self._tone_power = TonePowerBank(self.bank)
         self.required = max(1, int(np.ceil((duration_ms / 1000 - self.n / sample_rate) / (self.hop / sample_rate))) + 1)
         self.max_gap = max(1, int(gap_ms / 1000 * sample_rate / self.hop))
         self.threshold = 10 ** (threshold / 10)
@@ -32,7 +34,7 @@ class DTMFDetector:
             x, self.buffer = self.buffer[:self.n], self.buffer[self.hop:]
             x = x - x.mean()
             w = x*self.window
-            p = abs(self.bank @ w)**2
+            p = self._tone_power.power(w)
             lo, hi = np.argmax(p[:4]), np.argmax(p[4:])+4
             a, b = p[lo], p[hi]
             total = np.dot(w,w)*self.n
