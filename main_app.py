@@ -7353,7 +7353,14 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._execute_immediate_event(urgent)
                     break
         self._check_pending_expiry()
-        self._check_event_lock()
+        dispatched = self._check_event_lock()
+        if (not dispatched and self._pending_scheduled_events
+                and not self.audio_engine.scheduler_paused and not self._event_lock
+                and not getattr(self, "_immediate_fade_active", False)
+                and not self._programme_track_busy() and not self._automatic_time_is_playing()
+                and not self._dtmf_active and not self.relay_live
+                and not any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers)):
+            self._execute_scheduled_event(self._pending_scheduled_events.popleft())
         self._overlay_decks = [d for d in self._overlay_decks if d.is_playing]
         self._check_next_event_warning()
         self._check_end_warning()
@@ -7459,11 +7466,11 @@ class RadioAutomationMainWindow(QMainWindow):
             immediate_events = [ev for ev in matching_events if ev.get("immediate")]
             if immediate_events:
                 first = immediate_events[0]
-                self._pending_scheduled_events.extend(ev for ev in matching_events if ev is not first)
+                self._queue_pending_events(ev for ev in matching_events if ev is not first)
                 self._execute_immediate_event(first)
                 return
             if time_ann_started or active_time is not None:
-                self._pending_scheduled_events.extend(matching_events)
+                self._queue_pending_events(matching_events)
                 return
             if self._event_lock:
                 self._blocked_events.extend(matching_events)
@@ -7472,15 +7479,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             if matching_events:
                 if self._programme_track_busy() or (self.relay_live and self.relay.detector is not None):
-                    self._pending_scheduled_events.extend(matching_events)
-                    for ev in matching_events:
-                        accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} en espera", interrupt=False)
+                    self._queue_pending_events(matching_events)
                 elif time_ann_started:
-                    self._pending_scheduled_events.extend(matching_events)
+                    self._queue_pending_events(matching_events)
                 else:
                     first_ev = matching_events[0]
                     if len(matching_events) > 1:
-                        self._pending_scheduled_events.extend(matching_events[1:])
+                        self._queue_pending_events(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
 
     def _start_automatic_hourly_announcement(self, scheduled_time=None):
@@ -7514,6 +7519,18 @@ class RadioAutomationMainWindow(QMainWindow):
             return True
         self._automatic_time_playback = None
         return False
+
+    def _queue_pending_events(self, events, front=False):
+        for ev in events:
+            ev = dict(ev)
+            ev.setdefault("_queued_at", time.monotonic())
+            if not ev.get("_waiting_announced"):
+                ev["_waiting_announced"] = True
+                accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} en espera", interrupt=False)
+            if front:
+                self._pending_scheduled_events.appendleft(ev)
+            else:
+                self._pending_scheduled_events.append(ev)
 
     def _programme_track_busy(self):
         return bool(any(deck.is_playing for deck in self.audio_engine.principal_decks)
@@ -7552,11 +7569,11 @@ class RadioAutomationMainWindow(QMainWindow):
             for ev in self._blocked_events:
                 accessibility.speak_player(f"Evento desbloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
             if self._programme_track_busy() or (self.relay_live and self.relay.detector is not None):
-                self._pending_scheduled_events.extend(self._blocked_events)
+                self._queue_pending_events(self._blocked_events)
                 self._blocked_events.clear()
             else:
                 ev = self._blocked_events.popleft()
-                self._pending_scheduled_events.extend(self._blocked_events)
+                self._queue_pending_events(self._blocked_events)
                 self._blocked_events.clear()
                 self._execute_scheduled_event(ev)
                 return True
@@ -7772,7 +7789,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if ready.get("immediate"):
             self._execute_immediate_event(ready)
         elif ready.get("kind") != "Superpuesto" and (self._automatic_time_is_playing() or self._hidden_event_active()):
-            self._pending_scheduled_events.append(ready)
+            self._queue_pending_events([ready])
         else:
             self._execute_scheduled_event(ready)
 
@@ -7800,7 +7817,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 and "Reproducir Archivo" in ev.get("action", "")
                 and ev.get("param", "").lower().endswith((".m3u", ".m3u8"))
                 and self._programme_track_busy()):
-            self._pending_scheduled_events.appendleft(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
+            self._queue_pending_events([ev], front=True)
             return
         if not overlay and self._event_lock:
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
