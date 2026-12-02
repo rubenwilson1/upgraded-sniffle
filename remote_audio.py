@@ -190,9 +190,8 @@ class RemoteAudioRouter:
             except (TypeError, ValueError):
                 fade_in = fade_out = 0.0
             bitrate = raw.get("bitrate", 128000)
-            from remote_pcm import PCM_FORMATS, OPUS_FORMATS
-            if bitrate not in OPUS_FORMATS and bitrate not in PCM_FORMATS:
-                bitrate = 128000
+            from remote_pcm import migrate_opus_bitrate
+            bitrate = migrate_opus_bitrate(bitrate)
             destinations = raw.get("destinations", [])
             restored.append(ReceiverConfig(
                 name=str(raw.get("name") or f"Recepción remota {i+1}"),
