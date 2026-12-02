@@ -312,3 +312,19 @@ def max_channel_power(block):
     fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_size_t]
     fn.restype = ctypes.c_double
     return float(fn(block.ctypes.data_as(ptr), block.shape[0], block.shape[1]))
+
+
+def audible_window(block, window, threshold, reverse=False):
+    if not len(block):
+        return None
+    fn = getattr(_lib, "srb_audible_window", None)
+    if (fn is None or block.ndim != 2 or block.dtype != np.float32
+            or not block.flags.c_contiguous or not block.flags.aligned):
+        peaks = np.max(np.abs(block), axis=1)
+        hits = np.flatnonzero(np.maximum.reduceat(peaks, np.arange(0, len(peaks), window)) >= threshold)
+        return int(hits[-1] if reverse else hits[0]) if len(hits) else None
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_float, ctypes.c_int]
+    fn.restype = ctypes.c_int64
+    hit = fn(block.ctypes.data_as(ptr), len(block), block.shape[1], window, threshold, int(reverse))
+    return int(hit) if hit >= 0 else None
