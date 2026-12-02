@@ -7,6 +7,7 @@ from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
 from remote_pcm import PCM_FORMATS
+from native_mixer import decode_pcm16le
 
 LOG = logging.getLogger(__name__)
 
@@ -168,7 +169,7 @@ class RemoteAudioController:
                     valid_frames = (source_rate // 50, (source_rate + 49) // 50)
                     if len(packet) not in tuple(n * channels * 2 for n in valid_frames):
                         raise ValueError('Bloque PCM inválido')
-                    pcm = np.frombuffer(packet, dtype='<i2').reshape(-1, channels).astype(np.float32) / 32768
+                    pcm = decode_pcm16le(packet).reshape(-1, channels)
                     blocks = [np.repeat(pcm, 2, axis=1) if channels == 1 else pcm]
                 else:
                     blocks = decoder.decode(packet)
