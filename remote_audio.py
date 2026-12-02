@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 import threading
 import numpy as np
-from native_mixer import mix_add, gain_clip_inplace, remote_fade
+from native_mixer import mix_add, gain_clip_inplace, remote_fade, peak_level
 
 RECEIVER_COUNT = 10
 
@@ -86,7 +86,7 @@ class RemoteAudioRouter:
                 self._silent[index] = False
                 return False
             block = np.asarray(pcm, dtype=np.float32)
-            peak = float(np.max(np.abs(block))) if block.size else 0.0
+            peak = peak_level(block) if block.size else 0.0
             if peak >= 10 ** (receiver.silence_db / 20):
                 self._silence_frames[index] = 0
                 self._silent[index] = False
