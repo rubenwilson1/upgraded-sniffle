@@ -13,6 +13,7 @@ import time
 import urllib.request
 import urllib.parse
 import numpy as np
+from native_mixer import pcm16le
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -68,6 +69,9 @@ def _encode_pcm_block(audio_chunk):
             data = data[:, :2]
     else:
         return None
+    native = pcm16le(data)
+    if native is not None:
+        return native
     work = np.clip(data, -1.0, 1.0)
     np.nan_to_num(work, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
     work *= np.float32(32767.0)
