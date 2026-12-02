@@ -5212,7 +5212,7 @@ class _DurationProbeBridge(QObject):
 # 15. VENTANA PRINCIPAL DE EMISIÓN
 # -------------------------------------------------------------
 class RadioAutomationMainWindow(QMainWindow):
-    intro_music_started = Signal(object, str)
+    intro_music_started = Signal(object, str, int)
     relay_state = Signal(str)
     dtmf_detected = Signal()
     connection_tone_detected = Signal()
@@ -6145,16 +6145,17 @@ class RadioAutomationMainWindow(QMainWindow):
         finally:
             self._crossfading = False
 
-    def _intro_on_music_started(self, deck, track):
-        if deck is self.audio_engine.player_principal and deck.is_playing and deck.current_track == track and not self.relay_live:
-            self._schedule_intro(track)
+    def _intro_on_music_started(self, deck, track, token):
+        if deck is self.audio_engine.player_principal and deck._play_token == token and deck.is_playing and not self.relay_live:
+            self._schedule_intro(track, deck, token)
 
     def _start_intro(self):
         e = self.audio_engine
         if getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live:
-            e.player_intro.play_track(self._intro_path, -2, int(self._intro_volume), engine=e, use_dsp=audio_config.emision_use_dsp, config=audio_config)
+            e.player_intro.play_track(self._intro_path, -2, int(self._intro_volume), engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
+                                      on_error=lambda error: logging.getLogger("programme").error("AutoIntro: %s", error))
 
-    def _schedule_intro(self, track):
+    def _schedule_intro(self, track, deck, token):
         self._intro_timer.stop()
         e = self.audio_engine
         e.player_intro.stop()
@@ -6182,7 +6183,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         intro = pick_random_audio_from_folder(rule["folder"])
         if intro:
-            self._intro_owner = (e.player_principal, e.player_principal._play_token)
+            self._intro_owner = (deck, token)
             self._intro_path = intro
             self._intro_volume = rule["volume"]
             self._intro_timer.start(int(rule["delay"] * 1000))
@@ -6459,7 +6460,7 @@ class RadioAutomationMainWindow(QMainWindow):
             use_dsp=audio_config.emision_use_dsp,
             send_to_broadcast=True,
             config=audio_config,
-            on_started=lambda deck=intro_deck, path=track_text: self.intro_music_started.emit(deck, path),
+            on_started=lambda deck=intro_deck, path=track_text: self.intro_music_started.emit(deck, path, deck._play_token),
             fade_curve=fades.get("curve", e.fade_settings.get("curve", "linear")),
             fade_in=fades["in"] if fades["enabled"] else 0,
             fade_out=fades["out"] if fades["enabled"] else 0,
