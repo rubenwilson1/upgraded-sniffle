@@ -2954,6 +2954,16 @@ class RadioScheduler(QDialog):
             remote_slot.addItem(f"{i+1}. {receiver.name}", str(i+1))
         remote_slot.setCurrentIndex(max(0, remote_slot.findData(old.get("param", ""))))
         action_form.addRow("Recepción remota:", remote_slot)
+        remote_event_fades = {}
+        for key, label in (("remote_fade_in", "Fundido de entrada del receptor"), ("remote_fade_out", "Fundido de salida del receptor"), ("remote_previous_fade", "Fundido del audio anterior")):
+            field = QDoubleSpinBox()
+            field.setRange(0.0, 60.0)
+            field.setDecimals(1)
+            field.setSingleStep(0.1)
+            field.setValue(float(old.get(key, 0.0)))
+            field.setAccessibleName(label + " en segundos")
+            action_form.addRow(label + " (segundos):", field)
+            remote_event_fades[key] = field
         relay_dialog = QDialog(settings_dialog)
         relay_dialog.setWindowTitle("Retransmisión")
         relay_dialog.resize(620, 520)
@@ -3208,6 +3218,8 @@ class RadioScheduler(QDialog):
             labels = {"Reproducir podcast (RSS)": "URL del feed RSS", "Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
             action_form.setRowVisible(remote_slot, action in ("Activar recepción remota", "Desactivar recepción remota"))
+            for field in remote_event_fades.values():
+                action_form.setRowVisible(field, action in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"))
             txt_file.setEnabled(browse or action in labels)
             btn_browse.setEnabled(browse)
             txt_file.setAccessibleName(labels.get(action, "Archivo de audio"))
@@ -3296,6 +3308,8 @@ class RadioScheduler(QDialog):
             if act in ("Activar recepción remota", "Desactivar recepción remota"):
                 p = remote_slot.currentData()
             event = {"id": event_id, "time": t, "name": n, "action": act, "param": p}
+            if act in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
+                event.update({key: field.value() for key, field in remote_event_fades.items()})
             event["category"] = category.currentText().strip()
             if event["category"] not in self.audio_engine.event_categories:
                 self.audio_engine.event_categories.append(event["category"])
