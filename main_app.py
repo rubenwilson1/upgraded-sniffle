@@ -6262,7 +6262,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             if self.relay_live:
                 return
-            if self._pending_scheduled_events:
+            if self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)
                 return
@@ -7830,10 +7830,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._download_podcast_event(dict(ev))
             return
         overlay = ev.get("kind") == "Superpuesto"
-        # A delayed M3U must never interrupt a live programme, even when dispatched by another event.
+        # All delayed non-overlay events must respect active programme playback.
         if (not overlay and not ev.get("immediate") and not ev.get("_manual_dispatch")
-                and "Reproducir Archivo" in ev.get("action", "")
-                and ev.get("param", "").lower().endswith((".m3u", ".m3u8"))
                 and self._programme_track_busy()):
             self._queue_pending_events([ev], front=True)
             return
