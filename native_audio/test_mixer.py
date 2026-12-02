@@ -71,6 +71,12 @@ class NativeMixerTests(unittest.TestCase):
             samples = (np.sin(2*np.pi*freqs[0]*t)+np.sin(2*np.pi*freqs[-1]*t))*np.hanning(frames)
             np.testing.assert_allclose(native.power(samples), abs(bank @ samples)**2, rtol=1e-7, atol=1e-7)
 
+    def test_pcm16le(self):
+        data = np.array([[-2, 2], [-1, 1], [-.5, .5], [np.nan, np.inf], [-np.inf, 0]], dtype=np.float32)
+        expected = (np.nan_to_num(np.clip(data, -1, 1), nan=0.0)*np.float32(32767)).astype("<i2").tobytes()
+        self.assertEqual(native_mixer.pcm16le(data), expected)
+        self.assertEqual(native_mixer.pcm16le(data[::-1]), np.frombuffer(expected, dtype="<i2").reshape(-1, 2)[::-1].tobytes())
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
