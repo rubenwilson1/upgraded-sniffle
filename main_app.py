@@ -6682,6 +6682,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 or any(k[0] >= 0 for k in getattr(self, "_remote_event_tones", {})))
 
     def _cancel_remote_event_playback(self):
+        self.audio_engine.master_bus.remote_previous_transition = None
         self._remote_event_generation = getattr(self, "_remote_event_generation", 0) + 1
         for index in range(10):
             self._clear_event_tones(index)
@@ -8106,6 +8107,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return False
 
     def _execute_event_action(self, ev):
+        self.audio_engine.master_bus.remote_previous_transition = None
         action = ev.get("action", "")
         param = ev.get("param", "")
 
@@ -9126,6 +9128,9 @@ class RadioAutomationMainWindow(QMainWindow):
         duration = max(0.0, min(60.0, float(ev.get("remote_fade_in" if active else "remote_fade_out", receiver.fade_in if active else receiver.fade_out))))
         if active:
             if receiver.automatic_active:
+                envelope = bus.remote_event_envelopes.get(index)
+                if envelope is not None and not envelope[2]:
+                    bus.remote_event_envelopes[index] = (time.monotonic(), duration, True) if duration else (time.monotonic(), 0.0, True)
                 return
             previous_duration = max(0.0, min(60.0, float(ev.get("remote_previous_fade", 0.0))))
             if previous_duration:
