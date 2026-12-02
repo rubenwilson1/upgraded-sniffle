@@ -181,12 +181,17 @@ class ProgrammeTests(unittest.TestCase):
 
     def test_delayed_event_busy_on_either_programme_deck(self):
         fn = method("_programme_track_busy")
-        for principal, sintonias, silence in [(True, False, False), (False, True, False), (False, False, True), (False, False, False)]:
-            obj = SimpleNamespace(audio_engine=SimpleNamespace(
-                player_principal=SimpleNamespace(is_playing=principal),
-                player_sintonias=SimpleNamespace(is_playing=sintonias)),
-                _silence_timer=SimpleNamespace(isActive=lambda: silence))
-            self.assertEqual(fn(obj), principal or sintonias or silence)
+        from itertools import product
+        for principal, alternate, sintonias, silence in product((False, True), repeat=4):
+            with self.subTest(principal=principal, alternate=alternate, sintonias=sintonias, silence=silence):
+                active = SimpleNamespace(is_playing=principal)
+                standby = SimpleNamespace(is_playing=alternate)
+                obj = SimpleNamespace(audio_engine=SimpleNamespace(
+                    player_principal=active,
+                    principal_decks=[active, standby],
+                    player_sintonias=SimpleNamespace(is_playing=sintonias)),
+                    _silence_timer=SimpleNamespace(isActive=lambda: silence))
+                self.assertEqual(fn(obj), principal or alternate or sintonias or silence)
 
     def test_unlocked_m3u_waits_for_current_track(self):
         from collections import deque
