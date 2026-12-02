@@ -22,6 +22,7 @@ import subprocess
 import shutil
 import zipfile
 from collections import deque
+from audio_buffer import AudioChunkBuffer
 
 import numpy as np
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo
@@ -1087,16 +1088,18 @@ class BroadcastMasterBus:
             entries.extend((self._variants[key], convert_once(value)) for key, value in variants.items())
         with self._lock:
             for store, chunk in entries:
-                buf = store.setdefault(source_id, deque())
+                buf = store.get(source_id)
+                if buf is None:
+                    buf = store[source_id] = AudioChunkBuffer()
                 buf.append(chunk)
                 limit = self.sample_rate // 2
                 if source_id.startswith('remote:'):
                     limit += self.sample_rate // 10
-                if source_id.startswith('remote:') and sum(len(c) for c in buf) > limit:
+                if source_id.startswith('remote:') and buf.frames > limit:
                     logging.getLogger(__name__).warning('Desbordamiento de buffer remoto %s', source_id)
                     self._remote_primed.discard(source_id)
                     self._remote_last_sample.pop(source_id, None)
-                while sum(len(c) for c in buf) > limit and len(buf) > 1:
+                while buf.frames > limit and len(buf) > 1:
                     buf.popleft()
 
     def submit_remote_audio(self, index, audio_chunk, source_sr=48000, detect=True):
@@ -1118,7 +1121,8 @@ class BroadcastMasterBus:
 
     def source_buffer_frames(self, source_id):
         with self._lock:
-            return sum(len(chunk) for chunk in self._sources.get(source_id, ()))
+            buf = self._sources.get(source_id)
+            return buf.frames if buf is not None else 0
 
     def clear_source(self, source_id):
         with self._lock:
@@ -1130,7 +1134,7 @@ class BroadcastMasterBus:
                 store.pop(source_id, None)
 
     def _pop_remote_frames(self, sid, buf):
-        available = sum(len(chunk) for chunk in buf)
+        available = buf.frames if isinstance(buf, AudioChunkBuffer) else sum(len(chunk) for chunk in buf)
         # Add 150 ms of receiver jitter margin, independent of local output latency.
         target = self.block_size * 4 + self.sample_rate * 150 // 1000
         if sid not in self._remote_primed:
