@@ -1458,6 +1458,8 @@ class BroadcastMasterBus:
             self.pisador_duck += (target - self.pisador_duck) * .35
             toks_deadline = self.toks_fade_deadline
             toks_gain = self._toks_fade_gain(toks_deadline, time.monotonic(), self.toks_fade_duration)
+            previous = getattr(self, "remote_previous_transition", None)
+            previous_gain = self._toks_fade_gain(previous[0], time.monotonic(), previous[1]) if previous else 1.0
             remote_program = bool(remote_outputs)
             def mix_sources(blocks, routes=None, preview=False, destination=None):
                 event_deck = getattr(self, "scheduled_event_deck", None)
@@ -1476,6 +1478,8 @@ class BroadcastMasterBus:
                         gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
                         if sid in duck_sources:
                             gain = gain * duck_gain
+                        if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay"):
+                            gain *= previous_gain
                         if sid in self.toks_music_sources or sid == self.toks_intro_source:
                             gain *= toks_gain
                         if np.isscalar(gain) and gain == 1.0:
@@ -9121,10 +9125,21 @@ class RadioAutomationMainWindow(QMainWindow):
         if active:
             if receiver.automatic_active:
                 return
+            previous_duration = max(0.0, min(60.0, float(ev.get("remote_previous_fade", 0.0))))
+            if previous_duration:
+                pending = (time.monotonic() + previous_duration, previous_duration)
+                bus.remote_previous_transition = pending
+                def enter():
+                    if getattr(bus, "remote_previous_transition", None) == pending:
+                        bus.remote_previous_transition = None
+                        self._transition_remote_event(index, True, {**ev, "remote_previous_fade": 0.0})
+                QTimer.singleShot(round(previous_duration * 1000), enter)
+                return
             self._set_automatic_remote(index, True)
             if receiver.automatic_active and duration:
                 bus.remote_event_envelopes[index] = (time.monotonic(), duration, True)
         elif receiver.automatic_active and duration:
+            bus.remote_previous_transition = None
             envelope = (time.monotonic(), duration, False)
             bus.remote_event_envelopes[index] = envelope
             def finish():
@@ -9132,6 +9147,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._set_automatic_remote(index, False)
             QTimer.singleShot(round(duration * 1000), finish)
         else:
+            bus.remote_previous_transition = None
             self._set_automatic_remote(index, False)
 
     def _set_automatic_remote(self, index, active, resume=True):
