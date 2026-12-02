@@ -1414,10 +1414,17 @@ class BroadcastMasterBus:
                     if callback is not None:
                         callback(index, "silencio detectado" if silent else "sonido recuperado")
             routed_by_receiver = {}
+            transition_now = time.monotonic()
+            transitions = getattr(self, "remote_event_envelopes", {})
             for sid, block in remote_blocks.items():
                 index = int(sid.split(":")[1])-1
                 routed_by_receiver[index] = self.remote_audio.route_received(index, block, automatic_destinations)
                 for destination, routed in routed_by_receiver[index].items():
+                    envelope = transitions.get(index)
+                    if envelope is not None:
+                        start, duration, entering = envelope
+                        progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
+                        routed = routed * (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
                     if destination in remote_outputs:
                         remote_outputs[destination] += routed
                     else:
@@ -8111,7 +8118,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._arm_remote_event_tones(index, ev)
                     else:
                         self._clear_event_tones(index)
-                        self._set_automatic_remote(index, activate)
+                        self._transition_remote_event(index, activate, ev)
             except Exception:
                 logging.getLogger(__name__).exception("Error en evento de recepción remota")
             return
@@ -8664,7 +8671,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not relay_event:
             # Repeated activation must not mute an already active receiver.
             waiting = waiting and not bus.remote_audio.receivers[index].automatic_active
-            self._set_automatic_remote(index, not waiting)
+            self._transition_remote_event(index, not waiting, ev)
             if not bus.remote_audio.receivers[index].enabled:
                 self._toggle_remote_reception(index, desired=False)
         for prefix, enabled, kind, code, hz, seconds in (
@@ -8762,7 +8769,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._set_tone_line(int(ev.get("tone_line",1)), False)
                     self._run_first_pending(require_focus=False)
                     continue
-                self._set_automatic_remote(int(rule["line"])-1, connecting)
+                self._transition_remote_event(int(rule["line"])-1, connecting, ev)
                 if connecting and ev.get("connection_open_line"):
                     self._set_tone_line(int(ev.get("connection_line",1)), True)
                 if not connecting:
@@ -9105,7 +9112,33 @@ class RadioAutomationMainWindow(QMainWindow):
             if not receiver.enabled and receiver.username and receiver.token and (receiver.address or receiver.bridge_host):
                 self._toggle_remote_reception(index, desired=False)
 
+    def _transition_remote_event(self, index, active, ev):
+        bus = self.audio_engine.master_bus
+        if not hasattr(bus, "remote_event_envelopes"):
+            bus.remote_event_envelopes = {}
+        receiver = bus.remote_audio.receivers[index]
+        duration = max(0.0, min(60.0, float(ev.get("remote_fade_in" if active else "remote_fade_out", receiver.fade_in if active else receiver.fade_out))))
+        if active:
+            if receiver.automatic_active:
+                return
+            self._set_automatic_remote(index, True)
+            if receiver.automatic_active and duration:
+                bus.remote_event_envelopes[index] = (time.monotonic(), duration, True)
+        elif receiver.automatic_active and duration:
+            envelope = (time.monotonic(), duration, False)
+            bus.remote_event_envelopes[index] = envelope
+            def finish():
+                if bus.remote_event_envelopes.get(index) == envelope:
+                    self._set_automatic_remote(index, False)
+            QTimer.singleShot(round(duration * 1000), finish)
+        else:
+            self._set_automatic_remote(index, False)
+
     def _set_automatic_remote(self, index, active, resume=True):
+        bus = self.audio_engine.master_bus
+        if not hasattr(bus, "remote_event_envelopes"):
+            bus.remote_event_envelopes = {}
+        bus.remote_event_envelopes.pop(index, None)
         e = self.audio_engine
         router = e.master_bus.remote_audio
         was_active = any(r.automatic_active for r in router.receivers)
