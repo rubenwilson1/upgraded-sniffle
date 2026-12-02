@@ -7,7 +7,7 @@ from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
 from remote_pcm import PCM_FORMATS
-from native_mixer import decode_remote_pcm16le, encode_remote_pcm16le
+from native_mixer import decode_remote_pcm16le, encode_remote_pcm16le, NativeAudioQueue
 
 LOG = logging.getLogger(__name__)
 
@@ -32,6 +32,36 @@ class StreamingResampler:
         if not frames:
             return np.empty((0, 2), dtype=np.float32)
         return np.concatenate([f.to_ndarray().T for f in frames], axis=0).astype(np.float32, copy=False)
+
+class RemoteFrameBuffer:
+    """Single-threaded stereo FIFO with native storage when available."""
+    def __init__(self):
+        try:
+            self.native = NativeAudioQueue()
+        except (RuntimeError, AttributeError, MemoryError):
+            self.native = None
+        self.pending = np.empty((0, 2), dtype=np.float32)
+
+    @property
+    def frames(self):
+        return self.native.frames if self.native is not None else len(self.pending)
+
+    def append(self, block):
+        if not len(block):
+            return
+        if self.native is not None:
+            self.native.append(block)
+        else:
+            self.pending = np.concatenate((self.pending, block))
+
+    def read(self, frames):
+        if frames < 0 or frames > self.frames:
+            raise ValueError("Incomplete remote audio frame")
+        if self.native is not None:
+            return self.native.read(frames)
+        block, self.pending = self.pending[:frames], self.pending[frames:]
+        return block
+
 
 class RemoteAudioController:
     def __init__(self, bus):
@@ -70,7 +100,7 @@ class RemoteAudioController:
                     if self.server is server:
                         self.bus.remote_audio.server_enabled = False
             def encode():
-                pending = np.empty((0, 2), dtype=np.float32)
+                pending = RemoteFrameBuffer()
                 rate = self.bus.sample_rate
                 converter = StreamingResampler(rate, RATE)
                 pcm_states = {}
@@ -81,8 +111,9 @@ class RemoteAudioController:
                         except queue.Empty:
                             continue
                         block = converter.convert(block)
-                        pending = np.concatenate((pending, block))
-                        while len(pending) >= FRAME:
+                        pending.append(block)
+                        while pending.frames >= FRAME:
+                            frame = pending.read(FRAME)
                             active = server.active_bitrates()
                             for unused in set(codecs) - active:
                                 del codecs[unused]
@@ -92,23 +123,22 @@ class RemoteAudioController:
                                 if selected in PCM_FORMATS:
                                     sample_rate, channels = PCM_FORMATS[selected]
                                     if selected not in pcm_states:
-                                        pcm_states[selected] = (StreamingResampler(RATE, sample_rate), np.empty((0, 2), dtype=np.float32), 0)
+                                        pcm_states[selected] = (StreamingResampler(RATE, sample_rate), RemoteFrameBuffer(), 0)
                                     resampler, buffered, phase = pcm_states[selected]
-                                    buffered = np.concatenate((buffered, resampler.convert(pending[:FRAME])))
+                                    buffered.append(resampler.convert(frame))
                                     while True:
                                         frames, next_phase = divmod(sample_rate + phase, 50)
-                                        if len(buffered) < frames:
+                                        if buffered.frames < frames:
                                             break
-                                        pcm, buffered = buffered[:frames], buffered[frames:]
+                                        pcm = buffered.read(frames)
                                         phase = next_phase
                                         server.publish(encode_remote_pcm16le(pcm, channels), selected)
                                     pcm_states[selected] = (resampler, buffered, phase)
                                     continue
                                 if selected not in codecs:
                                     codecs[selected] = RemoteOpusEncoder(selected)
-                                for packet in codecs[selected].encode(pending[:FRAME]):
+                                for packet in codecs[selected].encode(frame):
                                     server.publish(packet, selected)
-                            pending = pending[FRAME:]
                 except Exception:
                     LOG.exception("Error de codificación remota")
                     server.stop()
