@@ -120,3 +120,12 @@ extern "C" SRB_EXPORT void srb_pcm16le(unsigned char* dst, const float* src, std
         dst[2*i+1] = static_cast<unsigned char>(n >> 8);
     }
 }
+
+extern "C" SRB_EXPORT float srb_peak(const float* src, std::size_t samples) {
+    float peak = 0.0f;
+    for (std::size_t i = 0; i < samples; ++i) {
+        if (std::isnan(src[i])) return src[i];
+        peak = std::max(peak, std::fabs(src[i]));
+    }
+    return peak;
+}
