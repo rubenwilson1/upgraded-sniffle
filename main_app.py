@@ -1468,7 +1468,11 @@ class BroadcastMasterBus:
                 event_source = event_deck[0].source_id if event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1] else None
                 remote_here = destination in remote_outputs if destination is not None else remote_program
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
+                tok = getattr(self, "hourly_tok_exclusive", None)
+                tok_active = tok and tok[0].is_playing and tok[0]._play_token == tok[1]
                 for sid, block in blocks.items():
+                    if tok_active and sid == "relay":
+                        continue
                     if sid == "preview" and not preview:
                         continue
                     if remote_here and sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay") and sid != event_source:
@@ -7580,6 +7584,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 bus.toks_fade_deadline = 0.0
                 deck.play_track(toks["file"], -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=toks.get("fades", {}).get("in", 0.0), fade_out=toks.get("fades", {}).get("out", 0.0), overlap=0)
                 self._hourly_tok_playback = (deck, deck._play_token)
+                bus.hourly_tok_exclusive = None if overlay else self._hourly_tok_playback
                 if not overlay:
                     self._mark_hidden_event()
                     self._automatic_time_playback = (deck, deck._play_token)
