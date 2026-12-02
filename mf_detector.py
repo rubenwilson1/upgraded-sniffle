@@ -1,4 +1,5 @@
 import numpy as np
+from native_mixer import TonePowerBank
 
 def generate_mf(f1, f2, duration=1.0, sample_rate=44100):
     if not 10 <= f1 < sample_rate/2 or not 10 <= f2 < sample_rate/2 or f1 == f2:
@@ -14,6 +15,7 @@ class MFDetector:
         t = np.arange(self.n)/sample_rate
         self.window = np.hanning(self.n)
         self.bank = np.exp(-2j*np.pi*np.array([f1,f2])[:,None]*t)
+        self._tone_power = TonePowerBank(self.bank)
         self.reset()
     def reset(self):
         self.buffer = np.empty(0)
@@ -28,7 +30,7 @@ class MFDetector:
             x = self.buffer[:self.n]
             self.buffer = self.buffer[self.hop:]
             w = (x-x.mean())*self.window
-            p = abs(self.bank @ w)**2
+            p = self._tone_power.power(w)
             total = np.dot(w,w)*self.n
             valid = total > self.n**2*1e-7 and min(p)> .08*total and sum(p)>.25*total
             if valid and not self.latched:
@@ -54,6 +56,7 @@ class LowMFSequenceDetector:
         self.threshold = 10**(threshold/10)
         self.window = np.hanning(self.n)
         self.bank = np.exp(-2j*np.pi*np.array(self.freqs)[:,None]*np.arange(self.n)/sample_rate)
+        self._tone_power = TonePowerBank(self.bank)
         self.reset()
     def reset(self):
         self.buffer = np.empty(0)
@@ -75,7 +78,7 @@ class LowMFSequenceDetector:
             x = x-x.mean()
             w = x*self.window
             total = np.dot(w,w)*self.n
-            p = abs(self.bank @ w)**2
+            p = self._tone_power.power(w)
             key = None
             if total>0 and np.mean(x*x)>=self.threshold and max(p)>.18*total:
                 key = self.freqs[int(np.argmax(p))]
