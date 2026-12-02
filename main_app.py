@@ -5838,8 +5838,10 @@ class RadioAutomationMainWindow(QMainWindow):
             item = self.list_tracks.item(idx)
             raw_path = self.list_tracks.get_item_path(item)
             playing = idx == self._playing_row and self.audio_engine.player_principal.is_playing
-            preload = self._preload_playlist_item(item, raw_path) if not playing and (offset <= 1 or idx == self.list_tracks.currentRow()) else None
-            display_path = getattr(self, "_playing_resolved_path", None) if playing else None
+            # A single repeating random row represents the next selection while its current file plays.
+            repeating_random = playing and count == 1 and is_random_track_entry(raw_path)
+            preload = self._preload_playlist_item(item, raw_path) if (not playing or repeating_random) and (offset <= 1 or idx == self.list_tracks.currentRow()) else None
+            display_path = getattr(self, "_playing_resolved_path", None) if playing and not repeating_random else None
             display_path = display_path or preload or raw_path
             clean_name = format_track_display(display_path)
             is_rand = is_random_track_entry(raw_path)
@@ -6647,7 +6649,10 @@ class RadioAutomationMainWindow(QMainWindow):
         # Preload the likely next local file without consuming the queue.
         queue = getattr(self, '_priority_queue', [])
         if queue:
-            next_path = queue[0][1]
+            origin, queued_raw = queue[0]
+            source_list = self.list_tracks if origin == 1 else self.deck_sintonias_list
+            queued_item = next((source_list.item(i) for i in range(source_list.count()) if (self.list_tracks.get_item_path(source_list.item(i)) if origin == 1 else source_list.item(i).data(Qt.UserRole)) == queued_raw), None)
+            next_path = (self._preload_playlist_item(queued_item, queued_raw) if queued_item is not None else None) or queued_raw
         elif self.list_tracks.count() and curr_row >= 0:
             next_item = self.list_tracks.item((curr_row + 1) % self.list_tracks.count())
             next_raw = self.list_tracks.get_item_path(next_item)
