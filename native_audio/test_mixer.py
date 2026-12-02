@@ -98,6 +98,30 @@ class NativeMixerTests(unittest.TestCase):
             expected = joined[size:]*(1-mix)+wet*mix
             np.testing.assert_allclose(native_mixer.modulated_delay(joined,size,44100,.7,rate,depth,delay,100,mix),expected,atol=2e-7)
 
+    def test_remote_pcm_decode_all_values(self):
+        raw = np.arange(-32768, 32768, dtype=np.int32).astype("<i2").tobytes()
+        expected = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768
+        self.assertTrue(hasattr(native_mixer._lib, "srb_decode_pcm16le"))
+        np.testing.assert_array_equal(native_mixer.decode_pcm16le(raw), expected)
+        with self.assertRaises(ValueError):
+            native_mixer.decode_pcm16le(b"\x00")
+
+    def test_remote_pcm_encode(self):
+        self.assertTrue(hasattr(native_mixer._lib, "srb_encode_remote_pcm16le"))
+        rng = np.random.default_rng(42)
+        special = np.array([[np.nan, 0], [np.inf, -np.inf], [2, -2],
+                            [1, 1], [-1, -1], [0, 0]], dtype=np.float32)
+        ties = ((np.arange(-32767, 32767, dtype=np.float32) + .5) / 32767)
+        blocks = [special, np.column_stack((ties, ties)),
+                  rng.uniform(-2, 2, (960, 2)).astype(np.float32),
+                  np.empty((0, 2), dtype=np.float32)]
+        for block in blocks:
+            for channels in (1, 2):
+                with np.errstate(invalid="ignore"):
+                    pcm = block.mean(axis=1, keepdims=True) if channels == 1 else block
+                    expected = np.rint(np.clip(np.nan_to_num(pcm), -1, 1)*32767).astype("<i2").tobytes()
+                    self.assertEqual(native_mixer.encode_remote_pcm16le(block, channels), expected)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
