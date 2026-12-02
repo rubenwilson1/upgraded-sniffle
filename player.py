@@ -30,6 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
+from native_mixer import peak_level
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -704,7 +705,7 @@ class AudioPlayerDeck:
                         window = max(1, int(samplerate * .01))
                         threshold = 10.0 ** (float(silence_db) / 20.0)
                         def audible(start):
-                            return np.max(np.abs(data[start:start + window])) >= threshold
+                            return peak_level(data[start:start + window]) >= threshold
                         first = 0
                         while first < len(data) and not audible(first):
                             if my_token != self._play_token or self.stop_requested.is_set():
