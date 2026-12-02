@@ -6216,6 +6216,11 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _on_deck_track_finished(self, deck_num, play_token=None):
         if play_token is not None:
+            for queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
+                for ev in queue:
+                    if "_wait_for_tracks" in ev:
+                        ev["_wait_for_tracks"] = [pair for pair in ev["_wait_for_tracks"] if pair != (deck_num, play_token)]
+        if play_token is not None:
             engine = self.audio_engine
             deck = next((d for d in [*engine.principal_decks, engine.player_sintonias, engine.player_auxiliar] if d.deck_num == deck_num), None)
             if deck is None or deck._play_token != play_token:
@@ -7377,6 +7382,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 and not getattr(self, "_immediate_fade_active", False)
                 and not self._programme_track_busy() and not self._automatic_time_is_playing()
                 and not self._dtmf_active and not self.relay_live
+                and not self._pending_scheduled_events[0].get("_wait_for_tracks")
                 and not any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers)):
             self._execute_scheduled_event(self._pending_scheduled_events.popleft())
         self._overlay_decks = [d for d in self._overlay_decks if d.is_playing]
@@ -7542,6 +7548,10 @@ class RadioAutomationMainWindow(QMainWindow):
         for ev in events:
             ev = dict(ev)
             ev.setdefault("_queued_at", time.monotonic())
+            if not ev.get("immediate") and ev.get("kind") != "Superpuesto" and "_wait_for_tracks" not in ev:
+                engine = getattr(self, "audio_engine", None)
+                if engine is not None:
+                    ev["_wait_for_tracks"] = [(d.deck_num, d._play_token) for d in [*engine.principal_decks, engine.player_sintonias] if d.is_playing]
             if not ev.get("_waiting_announced"):
                 ev["_waiting_announced"] = True
                 accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} en espera", interrupt=False)
@@ -7832,7 +7842,7 @@ class RadioAutomationMainWindow(QMainWindow):
         overlay = ev.get("kind") == "Superpuesto"
         # All delayed non-overlay events must respect active programme playback.
         if (not overlay and not ev.get("immediate") and not ev.get("_manual_dispatch")
-                and self._programme_track_busy()):
+                and (self._programme_track_busy() or ev.get("_wait_for_tracks"))):
             self._queue_pending_events([ev], front=True)
             return
         if not overlay and self._event_lock:
