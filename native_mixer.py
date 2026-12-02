@@ -389,3 +389,21 @@ def gate_envelope(block, start, end):
     fn.restype = None
     fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), len(block), block.shape[1], start, end)
     return out
+
+
+def stereo_delay_into(out, audio, left, right, pos, dl, dr, feedback, mix):
+    fn = getattr(_lib, "srb_stereo_delay", None)
+    if (fn is None or audio.ndim != 2 or audio.shape[1] < 2
+            or out.shape != (len(audio), 2) or left.ndim != 1 or right.shape != left.shape
+            or not (0 <= pos < len(left) and 0 < dl < len(left) and 0 < dr < len(left))
+            or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (out, audio, left, right))
+            or not all(a.flags.writeable for a in (out, left, right))):
+        return False
+    ptr = ctypes.POINTER(ctypes.c_float)
+    sz = ctypes.c_size_t
+    fn.argtypes = [ptr, ptr, sz, sz, ptr, ptr, sz, sz, sz, sz, ctypes.c_float, ctypes.c_float, ctypes.c_float]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), len(audio), audio.shape[1],
+       left.ctypes.data_as(ptr), right.ctypes.data_as(ptr), len(left), pos, dl, dr,
+       feedback, 1.0-mix, mix)
+    return True
