@@ -7,7 +7,7 @@ from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
 from remote_pcm import PCM_FORMATS
-from native_mixer import decode_pcm16le
+from native_mixer import decode_pcm16le, encode_remote_pcm16le
 
 LOG = logging.getLogger(__name__)
 
@@ -101,10 +101,7 @@ class RemoteAudioController:
                                             break
                                         pcm, buffered = buffered[:frames], buffered[frames:]
                                         phase = next_phase
-                                        if channels == 1:
-                                            pcm = pcm.mean(axis=1, keepdims=True)
-                                        pcm = np.clip(np.nan_to_num(pcm), -1, 1)
-                                        server.publish(np.rint(pcm * 32767).astype('<i2').tobytes(), selected)
+                                        server.publish(encode_remote_pcm16le(pcm, channels), selected)
                                     pcm_states[selected] = (resampler, buffered, phase)
                                     continue
                                 if selected not in codecs:
