@@ -1022,8 +1022,10 @@ class RotFileManager:
 # -------------------------------------------------------------
 class BroadcastMasterBus:
     @staticmethod
-    def _toks_fade_gain(deadline, now):
-        return max(0.0, min(1.0, (deadline - now) / 5.0)) if deadline else 1.0
+    def _toks_fade_gain(deadline, now, duration=5.0, floor=0.0):
+        if not deadline or duration <= 0:
+            return 1.0
+        return floor + (1.0 - floor) * max(0.0, min(1.0, (deadline - now) / duration))
 
     def __init__(self, recorder, sample_rate=44100, block_size=1024):
         self.recorder = recorder
@@ -1040,6 +1042,8 @@ class BroadcastMasterBus:
         self.pisador_gain = 1.0
         self.pisador_duck = 1.0
         self.toks_fade_deadline = 0.0
+        self.toks_fade_duration = 5.0
+        self.toks_fade_floor = 0.0
         self.toks_intro_source = None
         self.toks_music_sources = frozenset()
         self._dry = {}
@@ -1447,7 +1451,7 @@ class BroadcastMasterBus:
             target = self.pisador_gain if active and active.is_playing else 1.0
             self.pisador_duck += (target - self.pisador_duck) * .35
             toks_deadline = self.toks_fade_deadline
-            toks_gain = self._toks_fade_gain(toks_deadline, time.monotonic())
+            toks_gain = self._toks_fade_gain(toks_deadline, time.monotonic(), self.toks_fade_duration, self.toks_fade_floor)
             remote_program = bool(remote_outputs)
             def mix_sources(blocks, routes=None, preview=False, destination=None):
                 event_deck = getattr(self, "scheduled_event_deck", None)
@@ -4071,9 +4075,21 @@ class AudioSettingsDialog(QDialog):
         self.toks_volume.setAccessibleName("Volumen de toks en porcentaje")
         l_time_ann.addRow(self.toks_half)
         l_time_ann.addRow(self.toks_hour)
-        self.toks_fade_stop = QCheckBox("Desvanecer y detener la reproducción en 5 segundos antes de los toks")
+        self.toks_fade_stop = QCheckBox("Desvanecer y detener la reproducción antes de los toks")
         self.toks_fade_stop.setChecked(bool(toks.get("fade_stop", False)))
         l_time_ann.addRow(self.toks_fade_stop)
+        self.toks_previous_duration = QDoubleSpinBox()
+        self.toks_previous_duration.setRange(0.0, 55.0)
+        self.toks_previous_duration.setDecimals(1)
+        self.toks_previous_duration.setSingleStep(0.1)
+        self.toks_previous_duration.setValue(float(toks.get("previous_fade_duration", 5.0)))
+        self.toks_previous_duration.setAccessibleName("Duración del fundido previo a los toks en segundos")
+        l_time_ann.addRow("Duración del fundido previo (segundos):", self.toks_previous_duration)
+        self.toks_previous_level = QSpinBox()
+        self.toks_previous_level.setRange(0, 100)
+        self.toks_previous_level.setValue(int(toks.get("previous_fade_level", 0)))
+        self.toks_previous_level.setAccessibleName("Volumen final del fundido previo a los toks en porcentaje")
+        l_time_ann.addRow("Volumen final del fundido previo (%):", self.toks_previous_level)
         l_time_ann.addRow("Archivo de toks horarios:", toks_row)
         l_time_ann.addRow("Volumen de toks (%):", self.toks_volume)
         self.toks_exclusions = json.loads(json.dumps(toks.get("exclusions", [])))
@@ -5155,7 +5171,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.automatic_time_exclusions = self.auto_exclusions
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
         audio_engine.time_fades = {"curve": "linear", "enabled": True, "in": self.time_fade_fields["in"].value(), "out": self.time_fade_fields["out"].value(), "overlap": self.time_advance.value()}
-        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value(), "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked(), "fades": {k: v.value() for k, v in self.toks_fade_fields.items()}}
+        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "file": self.toks_file.text().strip(), "volume": self.toks_volume.value(), "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked(), "previous_fade_duration": self.toks_previous_duration.value(), "previous_fade_level": self.toks_previous_level.value(), "fades": {k: v.value() for k, v in self.toks_fade_fields.items()}}
 
         ConfigManager.save(audio_engine, playlist_items=playlist_items)
         accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
@@ -7506,6 +7522,8 @@ class RadioAutomationMainWindow(QMainWindow):
             if not self._event_lock and not self.relay_live and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
                 bus.toks_music_sources = frozenset(deck.source_id for deck in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias))
                 bus.toks_intro_source = self.audio_engine.player_intro.source_id
+                bus.toks_fade_duration = max(0.0, min(55.0, float(toks.get("previous_fade_duration", 5.0))))
+                bus.toks_fade_floor = max(0.0, min(1.0, float(toks.get("previous_fade_level", 0)) / 100.0))
                 if not bus.toks_fade_deadline:
                     bus.toks_fade_deadline = time.monotonic() + 55 - now.second - now.microsecond / 1000000
             else:
