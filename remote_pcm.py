@@ -14,3 +14,9 @@ def wire_bitrate(code):
 def pcm_label(code):
     rate, channels = PCM_FORMATS[code]
     return f"PCM {rate} Hz {'mono' if channels == 1 else 'estéreo'} 16 bits ({wire_bitrate(code)/1000:g} kbps)"
+
+
+def migrate_opus_bitrate(code, default=128000):
+    if code in PCM_FORMATS:
+        return 512000
+    return code if code in OPUS_FORMATS else default
