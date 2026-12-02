@@ -286,3 +286,18 @@ def gain_clip_inplace(block, gain):
     data = block.ctypes.data_as(ptr)
     fn(data, data, block.size, gain)
     return block
+
+
+def remote_fade(block, start, step):
+    fn = getattr(_lib, "srb_remote_fade", None)
+    if (fn is None or block.ndim != 2 or not len(block) or block.dtype != np.float32
+            or not block.flags.c_contiguous or not block.flags.aligned
+            or not np.isfinite(start) or not np.isfinite(step)):
+        gains = np.clip(start + step * np.arange(1, len(block)+1), 0, 1).astype(np.float32)
+        return block * gains[:, None], float(gains[-1]) if len(gains) else start
+    out = np.empty_like(block)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double, ctypes.c_double]
+    fn.restype = ctypes.c_float
+    last = fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), len(block), block.shape[1], start, step)
+    return out, float(last)
