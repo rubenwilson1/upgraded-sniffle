@@ -31,7 +31,11 @@ class StreamingResampler:
         frames = self.converter.resample(frame)
         if not frames:
             return np.empty((0, 2), dtype=np.float32)
-        return np.concatenate([f.to_ndarray().T for f in frames], axis=0).astype(np.float32, copy=False)
+        # A single output frame needs no concatenation. Keep the same
+        # float32 samples and FFmpeg filter state.
+        if len(frames) == 1:
+            return np.ascontiguousarray(frames[0].to_ndarray().T, dtype=np.float32)
+        return np.ascontiguousarray(np.concatenate([f.to_ndarray().T for f in frames], axis=0), dtype=np.float32)
 
 class RemoteFrameBuffer:
     """Single-threaded stereo FIFO with native storage when available."""
