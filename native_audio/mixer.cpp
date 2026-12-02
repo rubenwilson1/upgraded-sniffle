@@ -250,3 +250,17 @@ extern "C" SRB_EXPORT void srb_resample_track(float* dst, const float* src, std:
         }
     }
 }
+
+extern "C" SRB_EXPORT void srb_resample_track_window(float* dst, const float* src, std::size_t frames, std::size_t channels, std::size_t count, double scale, std::size_t pos, std::size_t offset, std::size_t total) {
+    if (!frames || !total) return;
+    for (std::size_t i = 0; i < count; ++i) {
+        const double p = (pos+i)*scale;
+        const std::size_t left = std::min(static_cast<std::size_t>(p), total-1);
+        const std::size_t right = std::min(left+1, total-1);
+        const float fraction = static_cast<float>(p-left);
+        for (std::size_t ch = 0; ch < channels; ++ch) {
+            const float a = src[(left-offset)*channels+ch], b = src[(right-offset)*channels+ch];
+            dst[i*channels+ch] = a + (b-a)*fraction;
+        }
+    }
+}
