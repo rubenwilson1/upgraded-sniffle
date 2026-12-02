@@ -269,3 +269,20 @@ def decode_remote_pcm16le(data, channels):
     fn.restype = None
     fn(out.ctypes.data_as(ptr), src.ctypes.data_as(byteptr), len(out), channels)
     return out
+
+
+def gain_clip_inplace(block, gain):
+    """Apply output gain and clipping without allocating a temporary block."""
+    fn = getattr(_lib, "srb_gain_clip_float", None)
+    if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous
+            or not block.flags.aligned or not block.flags.writeable):
+        if gain != 1.0:
+            np.multiply(block, gain, out=block)
+        np.clip(block, -1, 1, out=block)
+        return block
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_float]
+    fn.restype = None
+    data = block.ctypes.data_as(ptr)
+    fn(data, data, block.size, gain)
+    return block
