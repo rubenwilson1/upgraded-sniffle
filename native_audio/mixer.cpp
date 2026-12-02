@@ -218,3 +218,21 @@ extern "C" SRB_EXPORT double srb_max_channel_power(const float* src, std::size_t
     }
     return peak;
 }
+
+extern "C" SRB_EXPORT std::int64_t srb_audible_window(const float* src, std::size_t frames, std::size_t channels, std::size_t window, float threshold, int reverse) {
+    if (!window || !frames || !channels) return -1;
+    const std::size_t count = 1 + (frames-1)/window;
+    for (std::size_t k = 0; k < count; ++k) {
+        const std::size_t w = reverse ? count-1-k : k;
+        const std::size_t begin = w*window;
+        const std::size_t end = begin + std::min(window, frames-begin);
+        float peak = 0.0f;
+        bool valid = true;
+        for (std::size_t i = begin*channels; i < end*channels; ++i) {
+            if (std::isnan(src[i])) { valid = false; break; }
+            peak = std::max(peak, std::fabs(src[i]));
+        }
+        if (valid && peak >= threshold) return static_cast<std::int64_t>(w);
+    }
+    return -1;
+}
