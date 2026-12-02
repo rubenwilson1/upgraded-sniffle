@@ -84,6 +84,20 @@ class NativeMixerTests(unittest.TestCase):
             self.assertEqual(native_mixer.peak_level(block), float(np.max(np.abs(block))))
         self.assertTrue(np.isnan(native_mixer.peak_level(np.array([0, np.nan], dtype=np.float32))))
 
+    def test_modulated_delay(self):
+        rng = np.random.default_rng(42)
+        for size, rate, depth, delay, mix in ((2870,.8,3,15,.3),(1106,.3,2,3,.35)):
+            joined = rng.uniform(-1,1,(size+1024,2)).astype(np.float32)
+            phase = .7 + np.arange(1024)*(2*np.pi*rate/44100)
+            wet = np.empty((1024,2),dtype=np.float32)
+            for ch in range(2):
+                read = size+np.arange(1024)-np.clip((delay+depth*np.sin(phase+ch*np.pi))*44100/1000,1,size-2)
+                low = np.floor(read).astype(int)
+                frac = read-low
+                wet[:,ch] = joined[low,ch]*(1-frac)+joined[low+1,ch]*frac
+            expected = joined[size:]*(1-mix)+wet*mix
+            np.testing.assert_allclose(native_mixer.modulated_delay(joined,size,44100,.7,rate,depth,delay,100,mix),expected,atol=2e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
