@@ -24,7 +24,7 @@ import zipfile
 from collections import deque
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1162,8 +1162,10 @@ class BroadcastMasterBus:
             else:
                 buf[0] = head[n:]
         if count != self.block_size:
-            positions = np.linspace(0, count - 1, self.block_size)
-            out = np.column_stack([np.interp(positions, np.arange(count), raw[:, ch]) for ch in range(2)]).astype(np.float32)
+            out = native_resample_stereo(raw, self.block_size)
+            if out is None:
+                positions = np.linspace(0, count - 1, self.block_size)
+                out = np.column_stack([np.interp(positions, np.arange(count), raw[:, ch]) for ch in range(2)]).astype(np.float32)
         else:
             out = raw
         if sid not in self._remote_last_sample:
