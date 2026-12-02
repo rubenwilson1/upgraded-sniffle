@@ -159,3 +159,21 @@ extern "C" SRB_EXPORT void srb_decode_pcm16le(float* dst, const unsigned char* s
         dst[i] = float(v) / 32768.0f;
     }
 }
+
+extern "C" SRB_EXPORT void srb_encode_remote_pcm16le(unsigned char* dst, const float* src, std::size_t frames, int channels) {
+    for (std::size_t i = 0; i < frames; ++i) {
+        for (int ch = 0; ch < channels; ++ch) {
+            float v = channels == 1 ? (src[2*i] + src[2*i+1])*0.5f : src[2*i+ch];
+            if (std::isnan(v)) v = 0.0f;
+            const float scaled = std::clamp(v, -1.0f, 1.0f)*32767.0f;
+            const float low = std::floor(scaled);
+            const float frac = scaled-low;
+            int n = static_cast<int>(low);
+            if (frac > 0.5f || (frac == 0.5f && n % 2 != 0)) ++n;
+            const auto u = static_cast<std::uint16_t>(n);
+            const auto j = i*channels+ch;
+            dst[2*j] = static_cast<unsigned char>(u & 255);
+            dst[2*j+1] = static_cast<unsigned char>(u >> 8);
+        }
+    }
+}
