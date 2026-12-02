@@ -13,7 +13,7 @@ import time
 import urllib.request
 import urllib.parse
 import numpy as np
-from native_mixer import pcm16le
+from native_mixer import pcm16le, peak_level
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -266,7 +266,7 @@ class Encoder:
                         size = len(data) // 4 * 4
                         tail = data[size:]
                         if size:
-                            peak = float(np.max(np.abs(np.frombuffer(data[:size], dtype="<f4"))))
+                            peak = peak_level(np.frombuffer(data[:size], dtype="<f4"))
                             if np.isfinite(peak) and self._monitor is not None and self._monitor[0] is proc:
                                 _, _, maximum, clips = self.decoded_peak_levels
                                 self.decoded_peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
@@ -462,7 +462,7 @@ class Encoder:
     def measure_peak(self, block):
         if block is None or not block.size:
             return
-        peak = float(np.max(np.abs(block)))
+        peak = peak_level(block)
         _, _, maximum, clips = self.peak_levels
         self.peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
         self.peak_time = time.monotonic()
