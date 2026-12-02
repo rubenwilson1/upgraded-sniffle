@@ -204,3 +204,17 @@ extern "C" SRB_EXPORT float srb_remote_fade(float* dst, const float* src, std::s
     }
     return gain;
 }
+
+extern "C" SRB_EXPORT double srb_max_channel_power(const float* src, std::size_t frames, std::size_t channels) {
+    double peak = 0.0;
+    for (std::size_t ch = 0; ch < channels; ++ch) {
+        double sum = 0.0;
+        for (std::size_t i = 0; i < frames; ++i) {
+            const double v = src[i*channels+ch];
+            sum += v*v;
+        }
+        if (std::isnan(sum)) return sum;
+        peak = std::max(peak, sum/static_cast<double>(frames));
+    }
+    return peak;
+}
