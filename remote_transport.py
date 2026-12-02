@@ -11,7 +11,7 @@ import queue
 LOG = logging.getLogger(__name__)
 MAX_PACKET = 4000
 from remote_pcm import PCM_FORMATS, OPUS_FORMATS
-BITRATES = OPUS_FORMATS + tuple(PCM_FORMATS)
+BITRATES = OPUS_FORMATS
 
 import json
 
