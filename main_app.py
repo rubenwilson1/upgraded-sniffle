@@ -1377,6 +1377,8 @@ class BroadcastMasterBus:
             remote_outputs = {}
             automatic_destinations = {name for name in audio_config.output_routes if audio_config.output_device(name) != -2}
             automatic_destinations.update(f"encoder:{enc.id}" for enc in encoder_manager.encoders)
+            if self.recorder and self.recorder.is_recording:
+                automatic_destinations.add("recording")
             monitor_remote_outputs = {}
             monitor_candidates = []
             for index in tuple(self.remote_monitor_slots):
@@ -1515,7 +1517,9 @@ class BroadcastMasterBus:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
                 try:
-                    record_mix = mix_sources(wet)
+                    record_mix = mix_sources(wet, destination="recording")
+                    if "recording" in remote_outputs and not event_active:
+                        record_mix += remote_outputs["recording"]
                     if "recording" in monitor_remote_outputs:
                         record_mix += monitor_remote_outputs["recording"]
                     if self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
