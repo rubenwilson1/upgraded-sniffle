@@ -39,3 +39,17 @@ def mix_add(dst, src, gain):
         _lib.srb_mix_envelope(dst.ctypes.data_as(ptr), src.ctypes.data_as(ptr), gain.ctypes.data_as(ptr), len(dst))
         return True
     return False
+
+def resample_stereo(src, frames):
+    """Native linear interpolation, or None for the existing NumPy path."""
+    if _lib is None or not hasattr(_lib, "srb_resample_stereo"):
+        return None
+    if src.ndim != 2 or src.shape[1] != 2 or not len(src) or frames <= 0 or src.dtype != np.float32 or not src.flags.c_contiguous or not src.flags.aligned:
+        return None
+    dst = np.empty((frames, 2), dtype=np.float32)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn = _lib.srb_resample_stereo
+    fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t]
+    fn.restype = None
+    fn(dst.ctypes.data_as(ptr), src.ctypes.data_as(ptr), len(src), frames)
+    return dst
