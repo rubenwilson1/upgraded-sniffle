@@ -29,10 +29,7 @@ class NativeMixerTests(unittest.TestCase):
     def test_streaming_packed_resampler(self):
         import ast
         from pathlib import Path
-        try:
-            import av
-        except ImportError:
-            self.skipTest("PyAV unavailable")
+        import av
         tree = ast.parse((Path(__file__).resolve().parents[1] / "remote_controller.py").read_text(encoding="utf-8"))
         node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "StreamingResampler")
         ns = {"np": np}
