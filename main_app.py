@@ -4799,7 +4799,7 @@ class AudioSettingsDialog(QDialog):
                 return
             dlg.apply_to_encoder(new_enc)
             encoder_manager.add_encoder(new_enc)
-            self.audio_engine.configure_vst()
+            self.engine.configure_vst()
             self._refresh_encoders_list()
             accessibility.speak_player(f"Encoder {new_enc.name} añadido", interrupt=True)
         except Exception as exc:
@@ -4815,7 +4815,7 @@ class AudioSettingsDialog(QDialog):
         dlg = EncoderEditDialog(enc, self)
         if dlg.exec() == QDialog.Accepted:
             dlg.apply_to_encoder(enc)
-            self.audio_engine.configure_vst()
+            self.engine.configure_vst()
             self._refresh_encoders_list()
             accessibility.speak_player(f"Encoder {enc.name} modificado", interrupt=True)
 
@@ -4833,7 +4833,7 @@ class AudioSettingsDialog(QDialog):
             return
         self._refresh_encoders_list()
         try:
-            self.audio_engine.configure_vst()
+            self.engine.configure_vst()
         except Exception as exc:
             logging.getLogger(__name__).exception("Error actualizando VST tras eliminar encoder")
             QMessageBox.warning(self, "Encoder eliminado; error de VST", str(exc))
