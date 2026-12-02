@@ -6021,6 +6021,9 @@ class RadioAutomationMainWindow(QMainWindow):
             self._dtmf_active = True
             self.relay.local_break.set()
             self.audio_engine.master_bus.clear_source("relay")
+        # Explicit pending-event dispatch (keyboard or detected tone) overrides automatic waiting, not expiry.
+        ev = dict(ev, _manual_dispatch=True)
+        logging.getLogger("programme").warning("Ejecución explícita de pendiente: nombre=%s remoto=%s", ev.get("name"), self._automatic_remote_busy())
         self._execute_scheduled_event(ev)
         accessibility.speak_player("Ejecutando evento pendiente: " + ev.get("name", ""), interrupt=True)
 
@@ -8611,6 +8614,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 rule=self._tone_messages.get_nowait()
             except queue.Empty:
                 return
+            logging.getLogger("programme").warning("Tono detectado: tipo=%s codigo=%s accion=%s", rule.get("kind"), rule.get("code"), rule.get("action"))
             accessibility.speak_player(f"Tono {rule['kind']} detectado: {rule['code']}", interrupt=False)
             action=rule["action"]
             if action=="remote_event_tone":
