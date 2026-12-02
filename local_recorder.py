@@ -3,6 +3,7 @@ import sys
 import os
 import datetime
 import threading
+import queue
 import numpy as np
 import soundfile as sf
 
@@ -21,6 +22,11 @@ class LocalRecorder:
         self._frames_written = 0
         self._batch = np.empty((8192, 2), dtype=np.float32)
         self._batch_frames = 0
+        self._pending = queue.Queue()
+        self._pending_frames = 0
+        self._worker = None
+        self._control = threading.RLock()
+        self._dropped_frames = 0
 
     def _flush_batch(self):
         if self._soundfile is not None and self._batch_frames:
@@ -28,7 +34,20 @@ class LocalRecorder:
             self._batch_frames = 0
 
     def start_recording(self, rec_format=None, rec_bitrate=None):
-        self.stop_recording()
+        with self._control:
+            self.stop_recording()
+            result = self._open_recording(rec_format, rec_bitrate)
+            if result[0]:
+                self._pending = queue.Queue()
+                self._pending_frames = 0
+                self._dropped_frames = 0
+                self._worker = threading.Thread(target=self._writer_loop, daemon=True, name='LocalRecorderWriter')
+                with self._lock:
+                    self.is_recording = True
+                self._worker.start()
+            return result
+
+    def _open_recording(self, rec_format=None, rec_bitrate=None):
         if rec_format:
             self.format = "MP3" if "MP3" in rec_format.upper() else "WAV"
         if rec_bitrate:
@@ -72,7 +91,6 @@ class LocalRecorder:
                     subtype='PCM_16'
                 )
 
-            self.is_recording = True
             self._frames_written = 0
             self._batch_frames = 0
             info = f"{self.format} (bitrate automático)" if self.format == "MP3" else "WAV (PCM 16-bit)"
@@ -83,53 +101,98 @@ class LocalRecorder:
             return False, str(e), self.format
 
     def write_audio(self, audio_chunk):
-        if not self.is_recording or self._soundfile is None:
+        if not self.is_recording:
             return
         try:
-            data = np.ascontiguousarray(audio_chunk, dtype=np.float32)
+            data = np.asarray(audio_chunk, dtype=np.float32)
             if data.ndim == 1:
                 data = np.column_stack((data, data))
             elif data.ndim == 2 and data.shape[1] == 1:
-                data = np.column_stack((data[:, 0], data[:, 0]))
-            elif data.shape[1] > 2:
+                data = np.repeat(data, 2, axis=1)
+            elif data.ndim == 2 and data.shape[1] > 2:
                 data = data[:, :2]
-
+            if data.ndim != 2 or data.shape[1] != 2 or not len(data):
+                return
+            data = np.array(data, dtype=np.float32, order="C", copy=True)
             with self._lock:
-                if self._soundfile is not None:
-                    pos = 0
-                    while pos < len(data):
-                        n = min(len(data) - pos, len(self._batch) - self._batch_frames)
-                        self._batch[self._batch_frames:self._batch_frames + n] = data[pos:pos + n]
-                        self._batch_frames += n
-                        pos += n
-                        if self._batch_frames == len(self._batch):
-                            self._flush_batch()
-                    self._frames_written += len(data)
-
-            if self.split_enabled and self._frames_written >= (self.split_interval_minutes * 60 * self.sample_rate):
-                self.start_recording(self.format, self.bitrate)
+                if not self.is_recording:
+                    return
+                if self._pending_frames + len(data) > max(1, int(self.sample_rate * 2)):
+                    self._dropped_frames += len(data)
+                    return
+                self._pending_frames += len(data)
+                self._pending.put_nowait(data)
         except Exception:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-            pass
+            logging.getLogger(__name__).exception("Error preparando audio para grabación")
+
+    def _close_file(self):
+        if self._soundfile is not None:
+            try:
+                self._flush_batch()
+                self._soundfile.flush()
+            finally:
+                try:
+                    self._soundfile.close()
+                finally:
+                    self._soundfile = None
+
+    def _writer_loop(self):
+        logger = logging.getLogger(__name__)
+        try:
+            while True:
+                data = self._pending.get()
+                if data is None:
+                    break
+                with self._lock:
+                    self._pending_frames -= len(data)
+                    dropped = self._dropped_frames
+                    self._dropped_frames = 0
+                if dropped:
+                    logger.warning("Búfer de grabación local desbordado: %s muestras perdidas", dropped)
+                pos = 0
+                while pos < len(data):
+                    limit = max(1, int(self.split_interval_minutes * 60 * self.sample_rate)) if self.split_enabled else None
+                    if limit is not None and self._frames_written >= limit:
+                        self._close_file()
+                        result = self._open_recording(self.format, self.bitrate)
+                        if not result[0]:
+                            raise OSError(result[1])
+                    n = min(len(data) - pos, len(self._batch) - self._batch_frames)
+                    if limit is not None:
+                        n = min(n, limit - self._frames_written)
+                    self._batch[self._batch_frames:self._batch_frames + n] = data[pos:pos + n]
+                    self._batch_frames += n
+                    self._frames_written += n
+                    pos += n
+                    if self._batch_frames == len(self._batch):
+                        self._flush_batch()
+        except Exception:
+            logger.exception("Error escribiendo grabación local")
+        finally:
+            with self._lock:
+                self.is_recording = False
+                dropped = self._dropped_frames
+                self._dropped_frames = 0
+            if dropped:
+                logger.warning("Búfer de grabación local desbordado: %s muestras perdidas", dropped)
+            try:
+                self._close_file()
+            except Exception:
+                logger.exception("Error cerrando grabación local")
 
     def stop_recording(self):
-        if not self.is_recording:
-            return None
-        self.is_recording = False
-        with self._lock:
-            if self._soundfile is not None:
-                try:
-                    self._flush_batch()
-                    self._soundfile.flush()
-                    self._soundfile.close()
-                except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-                    pass
-                self._soundfile = None
-
-        saved = self.current_file
-        self.current_file = None
-        return saved
+        with self._control:
+            with self._lock:
+                self.is_recording = False
+                worker = self._worker
+                if worker is not None:
+                    self._pending.put_nowait(None)
+            if worker is not None:
+                worker.join()
+                self._worker = None
+            saved = self.current_file
+            self.current_file = None
+            return saved
 
 # Alias de compatibilidad
 BroadcastRecorder = LocalRecorder
