@@ -210,6 +210,21 @@ class NativeMixerTests(unittest.TestCase):
                 native_mixer.gain_clip_inplace(block, gain)
                 np.testing.assert_array_equal(block, expected[::2])
 
+    def test_remote_fade_continuity(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(native_mixer._lib, "srb_remote_fade"))
+        rng = np.random.default_rng(42)
+        for channels in (1, 2):
+            for start, step in ((0., 1/2400), (1., -1/2400), (0.4, 1/48000)):
+                actual_state = reference_state = start
+                for count in (317, 0, 960, 1024, 882):
+                    block = rng.uniform(-1, 1, (count, channels)).astype(np.float32)
+                    actual, actual_state = native_mixer.remote_fade(block, actual_state, step)
+                    with patch.object(native_mixer, "_lib", None):
+                        expected, reference_state = native_mixer.remote_fade(block, reference_state, step)
+                    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-7)
+                    self.assertAlmostEqual(actual_state, reference_state, places=7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
