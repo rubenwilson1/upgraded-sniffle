@@ -3556,7 +3556,10 @@ class AudioSettingsDialog(QDialog):
         refresh_devices.clicked.connect(self._refresh_audio_devices)
         l_out.addRow(refresh_devices)
 
-        self.tabs.addTab(tab_outputs, "Salidas")
+        output_tabs = QTabWidget()
+        output_tabs.setAccessibleName("Apartados de salidas")
+        output_tabs.addTab(tab_outputs, "Dispositivos")
+        self.tabs.addTab(output_tabs, "Salidas")
         preview_tab = QWidget()
         preview_form = QFormLayout(preview_tab)
         self.preview_enabled = QCheckBox("Activar dispositivo de preescucha")
@@ -3603,7 +3606,7 @@ class AudioSettingsDialog(QDialog):
                 self.effect_checks[name][effect] = fx
                 form.addRow(fx)
             route_tabs.addTab(group, label)
-        self.tabs.addTab(routing, "Enrutamiento de salidas")
+        output_tabs.addTab(routing, "Enrrutado")
 
         # 3. Micrófonos
         tab_mics = QWidget()
@@ -4419,7 +4422,7 @@ class AudioSettingsDialog(QDialog):
         self.vst64.setChecked(self.engine.vst_settings.get("bridge64", True))
         form.addRow(self.vst32)
         form.addRow(self.vst64)
-        status = QLabel("Procesamiento experimental de emisión y grabación. Requiere los ejecutables VSTBridge junto al programa. Las salidas físicas tienen una casilla VST independiente en Enrutamiento de salidas.")
+        status = QLabel("Procesamiento experimental de emisión y grabación. Requiere los ejecutables VSTBridge junto al programa. Las salidas físicas tienen una casilla VST independiente en Salidas, Enrrutado.")
         status.setWordWrap(True)
         form.addRow(status)
         tabs.addTab(bridge, "Puente VST")
@@ -9873,7 +9876,7 @@ Audio
 Ctrl+O abre Configuración.
 Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha según tus necesidades.
 Ajusta sus volúmenes independientes.
-En Enrutamiento selecciona las entradas y efectos de cada salida.
+En Salidas, Enrrutado, selecciona las entradas y efectos de cada salida.
 Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
 Ctrl+Mayús+1 a 3 activa o desactiva micrófonos.
 Ctrl+Mayús+4 a 6 controla líneas.
@@ -9889,7 +9892,7 @@ R inicia o detiene la grabación local.
 Procesamiento
 Configura el DSP general y los efectos de entrada.
 En VST añade plugins compatibles y activa el procesamiento.
-Selecciona VST por salida en Enrutamiento.
+Selecciona VST por salida en Salidas, Enrrutado.
 Evita ganancias excesivas que produzcan saturación.
 
 6.
