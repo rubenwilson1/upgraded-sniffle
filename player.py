@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window
+from native_mixer import peak_level, audible_window, resample_track_into
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -68,6 +68,8 @@ def resample_stereo(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
         return out
     # Limit temporary interpolation arrays even for multi-hour recordings.
     scale = (len(audio) - 1) / max(1, num_samples - 1)
+    if resample_track_into(out, audio, scale):
+        return out
     for start in range(0, num_samples, 65536):
         end = min(start + 65536, num_samples)
         positions = np.arange(start, end, dtype=np.float64) * scale
