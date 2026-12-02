@@ -150,3 +150,12 @@ extern "C" SRB_EXPORT void srb_modulated_delay(float* dst, const float* joined, 
         }
     }
 }
+
+// Decode signed little-endian PCM without alignment or host-endian assumptions.
+extern "C" SRB_EXPORT void srb_decode_pcm16le(float* dst, const unsigned char* src, std::size_t samples) {
+    for (std::size_t i = 0; i < samples; ++i) {
+        const unsigned int u = unsigned(src[2*i]) | (unsigned(src[2*i+1]) << 8);
+        const int v = u >= 32768u ? int(u) - 65536 : int(u);
+        dst[i] = float(v) / 32768.0f;
+    }
+}
