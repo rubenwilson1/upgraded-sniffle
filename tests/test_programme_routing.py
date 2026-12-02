@@ -256,5 +256,58 @@ class ProgrammeTests(unittest.TestCase):
                 fn(obj, 0)
                 getattr(obj, builder).assert_not_called()
 
+
+    def test_ducking_ramp_independent_speeds(self):
+        ramp = method("_duck_ramp")
+        self.assertEqual(ramp(1.0, .3, 0, 500, 480, 48000), (.3, .3))
+        start, end = ramp(1.0, .3, 100, 500, 480, 48000)
+        self.assertAlmostEqual(start, 1.0)
+        self.assertAlmostEqual(end, .9)
+        start, end = ramp(.3, 1.0, 100, 500, 480, 48000)
+        self.assertAlmostEqual(end, .32)
+        self.assertEqual(ramp(.31, .3, 100, 500, 480, 48000), (.31, .3))
+
+    def test_ducking_manual_and_voice_priority_without_input_mutation(self):
+        cfg = SimpleNamespace(ducking_voice_enabled=True,
+            ducking_voice_sources=["mic_1", "line_2"],
+            ducking_voice_threshold_db=-35, ducking_voice_hold_ms=350,
+            ducking_attenuation_pct=20, ducking_voice_pct=40,
+            ducking_manual_down_ms=0, ducking_manual_up_ms=0,
+            ducking_voice_down_ms=0, ducking_voice_up_ms=0,
+            mic1_active=True, line2_active=True)
+        clock = SimpleNamespace(now=10.0)
+        # Scalar stand-in for the RMS calculation; no audio dependencies in CI.
+        class Block:
+            def __init__(self, rms):
+                self.rms = rms
+            def __mul__(self, other):
+                return self.rms ** 2
+        import math
+        np_stub = SimpleNamespace(sqrt=math.sqrt, max=lambda x: x,
+                                  mean=lambda x, axis: x)
+        fn = method("_ducking_envelope")
+        fn.__globals__.update(audio_config=cfg, np=np_stub,
+                              time=SimpleNamespace(monotonic=lambda: clock.now))
+        bus = SimpleNamespace(block_size=480, sample_rate=48000,
+                              manual_ducking=False, _duck_ramp=method("_duck_ramp"))
+        inputs = {"mic_1": Block(.1), "line_2": Block(0)}
+        self.assertAlmostEqual(fn(bus, inputs), .4)
+        bus.manual_ducking = True
+        self.assertAlmostEqual(fn(bus, inputs), .2)
+        bus.manual_ducking = False
+        self.assertAlmostEqual(fn(bus, inputs), .4)
+        inputs["mic_1"] = Block(0)
+        clock.now = 10.2
+        self.assertAlmostEqual(fn(bus, inputs), .4)
+        clock.now = 10.4
+        self.assertAlmostEqual(fn(bus, inputs), 1.0)
+        inputs["line_2"] = Block(.1)
+        self.assertAlmostEqual(fn(bus, inputs), .4)
+        cfg.ducking_voice_enabled = False
+        self.assertAlmostEqual(fn(bus, inputs), 1.0)
+        self.assertTrue(cfg.mic1_active)
+        self.assertTrue(cfg.line2_active)
+        self.assertEqual(inputs["line_2"].rms, .1)
+
 if __name__ == "__main__":
     unittest.main()
