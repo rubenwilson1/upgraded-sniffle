@@ -1,4 +1,5 @@
 import numpy as np
+from native_mixer import stereo_delay_into
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QSpinBox,
@@ -67,8 +68,9 @@ class StereoDelayEffect:
         dl, dr = min(dl, self.max_samples - 1), min(dr, self.max_samples - 1)
         fb, mix = float(np.clip(self.feedback, 0.0, 0.95)), float(np.clip(self.mix, 0.0, 1.0))
         out = np.empty((n, 2), dtype=np.float32)
-        self._proc_ch(arr[:, 0], self.buf_l, self.pos, dl, fb, mix, out[:, 0])
-        self._proc_ch(arr[:, 1], self.buf_r, self.pos, dr, fb, mix, out[:, 1])
+        if not stereo_delay_into(out, arr, self.buf_l, self.buf_r, self.pos, dl, dr, fb, mix):
+            self._proc_ch(arr[:, 0], self.buf_l, self.pos, dl, fb, mix, out[:, 0])
+            self._proc_ch(arr[:, 1], self.buf_r, self.pos, dr, fb, mix, out[:, 1])
         self.pos = (self.pos + n) % self.max_samples
         return out
 
