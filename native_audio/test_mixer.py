@@ -629,19 +629,29 @@ class NativeMixerTests(unittest.TestCase):
         exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {"_queue_physical_output": ns["_queue_physical_output"]})
         bus = Bus()
-        bus._physical_queues = {"master1": queue.Queue(maxsize=1), "master2": queue.Queue(maxsize=1)}
-        bus._physical_queue_drops = {"master1": 0, "master2": 0}
+        bus._physical_queues = {
+            "master1": queue.Queue(maxsize=1),
+            "master2": queue.Queue(maxsize=1),
+            "monitor": queue.Queue(maxsize=1),
+        }
+        bus._physical_queue_drops = {name: 0 for name in bus._physical_queues}
 
         first_old = np.full((4, 2), 0.1, dtype=np.float32)
         first_new = np.full((4, 2), 0.2, dtype=np.float32)
         second = np.full((4, 2), 0.7, dtype=np.float32)
+        monitor = np.full((4, 2), 0.9, dtype=np.float32)
         bus._queue_physical_output("master1", first_old)
         bus._queue_physical_output("master1", first_new)
         bus._queue_physical_output("master2", second)
+        bus._queue_physical_output("monitor", monitor)
 
         self.assertIs(bus._physical_queues["master1"].get_nowait(), first_new)
         self.assertIs(bus._physical_queues["master2"].get_nowait(), second)
-        self.assertEqual(bus._physical_queue_drops, {"master1": 1, "master2": 0})
+        self.assertIs(bus._physical_queues["monitor"].get_nowait(), monitor)
+        self.assertEqual(
+            bus._physical_queue_drops,
+            {"master1": 1, "master2": 0, "monitor": 0},
+        )
 
     def test_master_bus_remote_priming_and_recovery(self):
         import ast, os, threading, logging
