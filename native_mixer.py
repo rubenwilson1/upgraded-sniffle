@@ -579,3 +579,33 @@ class ToneSampleBuffer:
         out = self.data[self.start:self.start+n]
         self.start += hop
         return out
+
+
+def player_fade_inplace(audio, pos, total, fade_in, fade_out, curve):
+    fn = getattr(_lib, "srb_player_fade", None)
+    if (fn is not None and audio.ndim == 2 and audio.shape[1] == 2
+            and audio.dtype == np.float32 and audio.flags.c_contiguous
+            and audio.flags.aligned and audio.flags.writeable):
+        ptr = ctypes.POINTER(ctypes.c_float)
+        fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_double, ctypes.c_double,
+                       ctypes.c_double, ctypes.c_double, ctypes.c_int]
+        fn.restype = None
+        fn(audio.ctypes.data_as(ptr), len(audio), pos, total, fade_in, fade_out,
+           {"power": 1, "log": 2, "fast": 3, "smooth": 4}.get(curve, 0))
+        return
+    indices = np.arange(pos, pos + len(audio), dtype=np.float32)
+    envelope = np.ones(len(audio), dtype=np.float32)
+    if fade_in > 0:
+        envelope = np.minimum(envelope, indices / fade_in)
+    if fade_out > 0:
+        envelope = np.minimum(envelope, (total - 1 - indices) / fade_out)
+    np.clip(envelope, 0, 1, out=envelope)
+    if curve == "power":
+        np.sin(envelope * (np.pi / 2), out=envelope)
+    elif curve == "log":
+        np.log10(1 + 9 * envelope, out=envelope)
+    elif curve == "fast":
+        np.square(envelope, out=envelope)
+    elif curve == "smooth":
+        envelope = envelope * envelope * (3 - 2 * envelope)
+    audio *= envelope[:, None]
