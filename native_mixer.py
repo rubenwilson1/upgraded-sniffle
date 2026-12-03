@@ -706,6 +706,10 @@ class ToneSampleBuffer:
 
     def append(self, samples):
         n = len(samples)
+        if not n:
+            return
+        if isinstance(samples, np.ndarray) and np.may_share_memory(samples, self.data):
+            samples = samples.copy()
         if self.end+n > len(self.data):
             used = len(self)
             if used+n > len(self.data):
@@ -737,6 +741,8 @@ class ToneSampleBuffer:
         self.end += n
 
     def window(self, n, hop):
+        if not 0 <= n <= len(self) or not 0 <= hop <= len(self):
+            raise ValueError("Invalid tone analysis window")
         out = self.data[self.start:self.start+n]
         self.start += hop
         return out
