@@ -800,3 +800,13 @@ extern "C" SRB_EXPORT void srb_sanitize_clip(float* data,std::size_t n) {
         data[i]=std::isnan(v)?0.0f:std::clamp(v,-1.0f,1.0f);
     }
 }
+
+
+extern "C" SRB_EXPORT void srb_programme_gain(float* out,const float* duck,std::size_t n,float pad,float previous,float toks) {
+    for(std::size_t i=0;i<n;++i) {
+        float g=pad*duck[i];
+        g*=previous;
+        g*=toks;
+        out[i]=g;
+    }
+}

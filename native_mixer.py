@@ -1129,3 +1129,19 @@ def sanitize_clip_inplace(block):
     fn.restype=None
     fn(block.ctypes.data_as(ptr),block.size)
     return block
+
+
+def programme_gain(pad, duck, previous, toks):
+    """Combine programme gain stages in their original order."""
+    fn=getattr(_lib,"srb_programme_gain",None)
+    if np.isscalar(duck):
+        return pad*duck*previous*toks
+    if (fn is None or duck.dtype!=np.float32 or not duck.flags.c_contiguous
+            or not duck.flags.aligned or duck.ndim!=2 or duck.shape[1]!=1):
+        return pad*duck*previous*toks
+    out=np.empty_like(duck)
+    ptr=ctypes.POINTER(ctypes.c_float)
+    fn.argtypes=[ptr,ptr,ctypes.c_size_t,ctypes.c_float,ctypes.c_float,ctypes.c_float]
+    fn.restype=None
+    fn(out.ctypes.data_as(ptr),duck.ctypes.data_as(ptr),duck.size,pad,previous,toks)
+    return out

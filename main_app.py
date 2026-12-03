@@ -26,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1620,14 +1620,10 @@ class BroadcastMasterBus:
                         continue
                     if routes is None or routes.get(sid, True):
                         if sid not in source_gains:
-                            gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
-                            if sid in duck_sources:
-                                gain = gain * duck_gain
-                            if previous_gain != 1.0 and sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay"):
-                                gain *= previous_gain
-                            if toks_gain != 1.0 and (sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay"):
-                                gain *= toks_gain
-                            source_gains[sid] = gain
+                            pad = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
+                            previous_factor = previous_gain if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay") else 1.0
+                            toks_factor = toks_gain if sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay" else 1.0
+                            source_gains[sid] = programme_gain(pad, duck_gain if sid in duck_sources else 1.0, previous_factor, toks_factor)
                         gain = source_gains[sid]
                         if native_mix_add(mix, block, gain):
                             continue

@@ -1726,6 +1726,17 @@ class NativeMixerTests(unittest.TestCase):
             np.testing.assert_array_equal(a,b)
             np.testing.assert_array_equal(np.signbit(a),np.signbit(b))
 
+    def test_programme_gain(self):
+        rng=np.random.default_rng(42)
+        for n in (1,64,480,960,1024):
+            duck=rng.random((n,1),dtype=np.float32)
+            for pad in (0.,.2,1.):
+                for previous in (0.,.7,1.):
+                    for toks in (0.,.3,1.):
+                        expected=pad*duck*previous*toks
+                        np.testing.assert_allclose(native_mixer.programme_gain(pad,duck,previous,toks),expected,rtol=1e-6,atol=1e-7)
+                        self.assertEqual(native_mixer.programme_gain(pad,.5,previous,toks),pad*.5*previous*toks)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
