@@ -667,6 +667,37 @@ class NativeMixerTests(unittest.TestCase):
             {"master1": 101, "master2": 0, "monitor": 0},
         )
 
+    def test_physical_output_queues_preserve_fifo_without_saturation(self):
+        import ast, queue
+        from pathlib import Path
+        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
+        method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_queue_physical_output")
+        ns = {"queue": queue}
+        exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
+        Bus = type("TestBus", (), {"_queue_physical_output": ns["_queue_physical_output"]})
+        bus = Bus()
+        names = ("master1", "master2", "monitor")
+        bus._physical_queues = {name: queue.Queue(maxsize=8) for name in names}
+        bus._physical_queue_drops = {name: 0 for name in names}
+        bus._output_stats = {
+            name: {"underflow": 0, "overflow": 0, "driver": 0, "queue_drops": 0}
+            for name in names
+        }
+        expected = {}
+        for index in range(6):
+            for name_index, name in enumerate(names):
+                block = np.full((4, 2), index + name_index / 10, dtype=np.float32)
+                expected.setdefault(name, []).append(block)
+                bus._queue_physical_output(name, block)
+
+        for name in names:
+            actual = [bus._physical_queues[name].get_nowait() for _ in range(6)]
+            for got, want in zip(actual, expected[name]):
+                self.assertIs(got, want)
+            self.assertEqual(bus._physical_queue_drops[name], 0)
+            self.assertEqual(bus._output_stats[name]["queue_drops"], 0)
+
     def test_physical_output_queues_interleaved_stress(self):
         import ast, queue, random
         from pathlib import Path
