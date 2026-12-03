@@ -1754,6 +1754,25 @@ class NativeMixerTests(unittest.TestCase):
         native_mixer.remote_fade(entering, len(entering))
         np.testing.assert_allclose(entering[:, 0], np.linspace(0, 1, len(entering)), atol=1e-7)
 
+    def test_capture_large_block_reuses_storage(self):
+        for channels in (1, 2):
+            queue = native_mixer.NativeCaptureQueue(channels)
+            source = np.arange(9000 * channels, dtype=np.float32).reshape(9000, channels)
+            queue.append(source)
+            np.testing.assert_array_equal(queue.popleft(), source)
+            storage = queue._scratch
+            queue.append(source[:480])
+            np.testing.assert_array_equal(queue.popleft(), source[:480])
+            self.assertIs(queue._scratch, storage)
+            self.assertEqual(len(queue), 0)
+
+    def test_empty_peak_block(self):
+        from unittest.mock import patch
+        empty = np.empty((0, 2), dtype=np.float32)
+        self.assertEqual(native_mixer.peak_level(empty), 0.0)
+        with patch.object(native_mixer, "_lib", None):
+            self.assertEqual(native_mixer.peak_level(empty), 0.0)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
