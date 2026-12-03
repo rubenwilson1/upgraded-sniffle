@@ -831,6 +831,37 @@ class NativeMixerTests(unittest.TestCase):
             q.clear()
             self.assertEqual(len(q),0)
 
+    def test_capture_queue_randomized_reference(self):
+        from collections import deque
+        rng = np.random.default_rng(2026)
+        for channels in (1,2):
+            q = native_mixer.NativeCaptureQueue(channels,8)
+            ref = deque(maxlen=8)
+            for i in range(500):
+                if rng.random() < .65:
+                    block = rng.standard_normal((int(rng.integers(1,1025)),channels)).astype(np.float32)
+                    q.append(block)
+                    ref.append(block.copy())
+                    block.fill(0)
+                else:
+                    n = int(rng.integers(1,2049))
+                    out = np.full((n,channels),-123,dtype=np.float32)
+                    expected = out.copy()
+                    pos = 0
+                    while ref and pos<n:
+                        head = ref.popleft()
+                        take = min(len(head),n-pos)
+                        expected[pos:pos+take] = head[:take]
+                        pos += take
+                        if take<len(head):
+                            ref.appendleft(head[take:])
+                    self.assertEqual(q.read_into(out),pos)
+                    np.testing.assert_array_equal(out,expected)
+                self.assertEqual(len(q),len(ref))
+            while ref:
+                np.testing.assert_array_equal(q.popleft(),ref.popleft())
+            self.assertEqual(len(q),0)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
