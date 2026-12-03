@@ -1696,6 +1696,25 @@ class NativeMixerTests(unittest.TestCase):
             for block,gain in ((x,g),(x[::2],g[::2]),(x.astype(np.float64),g)):
                 np.testing.assert_array_equal(native_mixer.scale_envelope(block,gain),block*gain)
 
+    def test_missing_remote_audio_state_parity(self):
+        from remote_audio import RemoteAudioRouter
+        for duration in (0.,.01,.1,1.,3.7):
+            a,b=RemoteAudioRouter(),RemoteAudioRouter()
+            for router in (a,b):
+                r=router.receivers[0]
+                r.enabled=True
+                r.silence_enabled=True
+                r.silence_seconds=.05
+                r.fade_out=duration
+                router._fade_gain[0]=1.
+            for frames in (64,960,127,480,1024,960,960):
+                block=np.zeros((frames,2),dtype=np.float32)
+                expected=a.detect_silence(0,block,48000)
+                a.apply_fade(0,block,48000,audible=False)
+                self.assertEqual(b.advance_missing_audio(0,frames,48000),expected)
+                self.assertEqual(a._silence_frames[0],b._silence_frames[0])
+                self.assertAlmostEqual(a._fade_gain[0],b._fade_gain[0],places=7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

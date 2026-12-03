@@ -92,7 +92,8 @@ class RemoteAudioRouter:
                 self._fade_gain[index] = 0.0
             else:
                 # Match the existing envelope's final sample calculation.
-                self._fade_gain[index] = max(0.0, start - frames / max(1.0, receiver.fade_out * sample_rate))
+                step = -1.0 / max(1.0, receiver.fade_out * sample_rate)
+                self._fade_gain[index] = float(np.float32(min(1.0, max(0.0, start + step * frames))))
             return self._silent[index]
 
     def detect_silence(self, index, pcm, sample_rate):
