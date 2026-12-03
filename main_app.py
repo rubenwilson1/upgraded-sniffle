@@ -1536,15 +1536,17 @@ class BroadcastMasterBus:
             for sid, block in remote_blocks.items():
                 index = int(sid.split(":")[1])-1
                 routed_by_receiver[index] = self.remote_audio.route_received(index, block, automatic_destinations)
+                envelope = transitions.get(index)
+                gain = None
+                if envelope is not None and routed_by_receiver[index]:
+                    start, duration, entering = envelope
+                    gain = transition_envelope(self.block_size, transition_now - start, duration, self.sample_rate, entering)
+                    if gain is None:
+                        progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
+                        gain = (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
                 for destination, routed in routed_by_receiver[index].items():
                     routed = scale_audio(routed, remote_toks_gain)
-                    envelope = transitions.get(index)
-                    if envelope is not None:
-                        start, duration, entering = envelope
-                        gain = transition_envelope(self.block_size, transition_now - start, duration, self.sample_rate, entering)
-                        if gain is None:
-                            progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
-                            gain = (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
+                    if gain is not None:
                         if destination in remote_outputs and native_mix_add(remote_outputs[destination], routed, gain):
                             continue
                         routed = routed * gain
