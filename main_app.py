@@ -1141,9 +1141,11 @@ class BroadcastMasterBus:
             return
         def convert(x):
             x = ensure_stereo_float32(x)
-            if source_sr == self.sample_rate:
+            if not len(x) or source_sr == self.sample_rate or source_sr <= 0 or self.sample_rate <= 0:
                 return x
             frames = max(1, int(round(len(x) * float(self.sample_rate) / float(source_sr))))
+            if frames == len(x):
+                return x
             native = native_resample_stereo(x, frames)
             return native if native is not None else resample_stereo(x, source_sr, self.sample_rate)
         converted = {}
@@ -1491,7 +1493,7 @@ class BroadcastMasterBus:
                 block = remote_blocks.get(f"remote:{index+1}")
                 if block is not None and receiver.enabled:
                     for destination in tuple(receiver.monitor_destinations):
-                        monitor_candidates.append((index, destination, block * receiver.volume))
+                        monitor_candidates.append((index, destination, scale_audio(block, receiver.volume)))
             # Count missing PCM as silence as well as quiet received blocks.
             for index in range(10):
                 sid = f"remote:{index+1}"
