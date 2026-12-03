@@ -222,8 +222,12 @@ class Encoder:
                     continue
                 if chunk is None:
                     break
-                proc.stdin.write(chunk)
-                proc.stdin.flush()
+                view = memoryview(chunk)
+                while view and not self._stop_event.is_set():
+                    written = proc.stdin.write(view)
+                    if not written:
+                        raise BrokenPipeError('FFmpeg PCM pipe closed')
+                    view = view[written:]
         except Exception as e:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             if not self._stop_event.is_set():
@@ -262,11 +266,11 @@ class Encoder:
                         chunk = os.read(proc.stdout.fileno(), 8192)
                         if not chunk:
                             break
-                        data = tail + chunk
+                        data = tail + chunk if tail else chunk
                         size = len(data) // 4 * 4
                         tail = data[size:]
                         if size:
-                            peak = peak_level(np.frombuffer(data[:size], dtype="<f4"))
+                            peak = peak_level(np.frombuffer(data, dtype="<f4", count=size // 4))
                             if np.isfinite(peak) and self._monitor is not None and self._monitor[0] is proc:
                                 _, _, maximum, clips = self.decoded_peak_levels
                                 self.decoded_peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
