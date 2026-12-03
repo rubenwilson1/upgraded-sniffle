@@ -1890,6 +1890,35 @@ class NativeMixerTests(unittest.TestCase):
                     self.assertEqual(energy, 0.0)
                     self.assertEqual(native_mixer.max_channel_power(empty.reshape(0, 2)), 0.0)
 
+    def test_empty_tone_channel(self):
+        for dtype in (np.float32, np.float64):
+            self.assertEqual(native_mixer.tone_loudest_channel(np.empty((0, 2), dtype=dtype)), 0)
+
+    def test_empty_stereo_channel(self):
+        self.assertEqual(native_mixer.loudest_channel(np.empty((0, 2), dtype=np.float32)), 0)
+
+    def test_empty_opus_headroom(self):
+        for dtype in (np.float32, np.float64):
+            result = native_mixer.opus_headroom(np.empty((0, 2), dtype=dtype))
+            self.assertEqual(result.shape, (0, 2))
+            self.assertEqual(result.dtype, np.float32)
+
+    def test_empty_planar_interleave(self):
+        for channels in (1, 2):
+            result = native_mixer.interleave_planar(np.empty((channels, 0), dtype=np.float32))
+            self.assertEqual(result.shape, (0, channels))
+            self.assertEqual(result.dtype, np.float32)
+
+    def test_scalar_and_empty_scale_envelope(self):
+        block = np.ones((8, 2), dtype=np.float32)
+        np.testing.assert_array_equal(native_mixer.scale_envelope(block, .5), block * .5)
+        result = native_mixer.scale_envelope(block[:0], np.empty((0, 1), dtype=np.float32))
+        self.assertEqual(result.shape, (0, 2))
+
+    def test_empty_sanitize_clip(self):
+        block = np.empty((0, 2), dtype=np.float32)
+        self.assertIs(native_mixer.sanitize_clip_inplace(block), block)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
