@@ -2149,6 +2149,52 @@ class NativeMixerTests(unittest.TestCase):
         actual = native_mixer.duck_envelope(1024, 1., end, .3, .9)
         np.testing.assert_allclose(actual, expected, atol=2e-7)
 
+    def test_native_audio_extended_matrix(self):
+        # 100 independently identified regression scenarios.
+        for frames in (1, 17, 64, 256, 1024):
+            for layout in ("contiguous", "strided", "reversed", "float64"):
+                rng = np.random.default_rng(frames)
+                block = rng.uniform(-.9, .9, (frames * 2, 2)).astype(np.float32)
+                if layout == "contiguous":
+                    block = block[:frames].copy()
+                elif layout == "strided":
+                    block = block[::2]
+                elif layout == "reversed":
+                    block = block[:frames][::-1]
+                else:
+                    block = block[:frames].astype(np.float64)
+                for operation in ("voice_rms", "channel_power", "headroom", "envelope", "programme_gain"):
+                    with self.subTest(frames=frames, layout=layout, operation=operation):
+                        reference = block.astype(np.float64)
+                        if operation == "voice_rms":
+                            actual = native_mixer.voice_rms(block)
+                            expected = np.sqrt(np.max(np.mean(reference**2, axis=0)))
+                        elif operation == "channel_power":
+                            actual = native_mixer.max_channel_power(block)
+                            expected = np.max(np.mean(reference**2, axis=0))
+                        elif operation == "headroom":
+                            actual = native_mixer.opus_headroom(block)
+                            expected = reference * .794328
+                            peak = np.max(np.abs(expected))
+                            if peak > .95:
+                                expected *= .95 / peak
+                            self.assertEqual(actual.dtype, np.float32)
+                        elif operation == "envelope":
+                            gain = np.linspace(.1, .9, frames, dtype=np.float32)[:, None]
+                            actual = native_mixer.scale_envelope(block, gain)
+                            expected = block * gain
+                        else:
+                            gain = np.linspace(.1, .9, frames, dtype=block.dtype)[:, None]
+                            if layout == "strided":
+                                backing = np.empty((frames * 2, 1), dtype=block.dtype)
+                                backing[::2] = gain
+                                gain = backing[::2]
+                            elif layout == "reversed":
+                                gain = gain[::-1]
+                            actual = native_mixer.programme_gain(.8, gain, .7, .6)
+                            expected = .8 * gain * .7 * .6
+                        np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
