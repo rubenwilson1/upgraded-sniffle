@@ -2315,6 +2315,25 @@ class NativeTrackReader:
 
 
 def resample_track_window(cache, pos, count, scale, offset, total):
+    if cache.dtype == np.float64:
+        fn64 = getattr(_lib, "srb_resample_track_window_f64", None)
+        if (fn64 is None or cache.ndim != 2 or not cache.flags.c_contiguous or not cache.flags.aligned
+                or not len(cache) or count <= 0 or pos < 0 or offset < 0 or total <= 0
+                or not np.isfinite(scale) or scale < 0):
+            return None
+        lo = int(min(pos * scale, total - 1))
+        hi = min(int(min((pos + count - 1) * scale, total - 1)) + 1, total - 1)
+        if lo < offset or hi >= offset + len(cache):
+            return None
+        out = np.empty((count, cache.shape[1]), dtype=np.float64)
+        ptr, z = _DOUBLE_PTR, ctypes.c_size_t
+        if not getattr(fn64, "_srb_signature_ready", False):
+            fn64.argtypes = [ptr, ptr, z, z, z, ctypes.c_double, z, z, z]
+            fn64.restype = None
+            fn64._srb_signature_ready = True
+        fn64(out.ctypes.data_as(ptr), cache.ctypes.data_as(ptr), len(cache), cache.shape[1],
+             count, scale, pos, offset, total)
+        return out
     fn = getattr(_lib, "srb_resample_track_window", None)
     if (fn is None or cache.ndim != 2 or cache.dtype != np.float32
             or not cache.flags.c_contiguous or not cache.flags.aligned
