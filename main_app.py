@@ -1110,15 +1110,18 @@ class BroadcastMasterBus:
                 converted[key] = convert(value)
             return converted[key]
         wet = convert_once(audio_chunk)
-        flat = convert_once(dry) if dry is not None else wet
-        entries = [(self._sources, wet)] if source_id.startswith('remote:') else [(self._sources, wet), (self._dry, flat)]
+        remote = source_id.startswith('remote:')
+        entries = [(self._sources, wet)]
+        if not remote:
+            flat = convert_once(dry) if dry is not None else wet
+            entries.append((self._dry, flat))
         if variants is not None:
             entries.extend((self._variants[key], convert_once(value)) for key, value in variants.items())
         with self._lock:
             for store, chunk in entries:
                 buf = store.get(source_id)
                 if buf is None:
-                    if (os.environ.get('SRB_NATIVE_QUEUE', '1') if source_id.startswith('remote:') else os.environ.get('SRB_NATIVE_LOCAL_QUEUE', '1')) == '1':
+                    if (os.environ.get('SRB_NATIVE_QUEUE', '1') if remote else os.environ.get('SRB_NATIVE_LOCAL_QUEUE', '1')) == '1':
                         try:
                             buf = NativeAudioQueue()
                         except (RuntimeError, AttributeError, MemoryError):
@@ -1128,9 +1131,9 @@ class BroadcastMasterBus:
                     store[source_id] = buf
                 buf.append(chunk)
                 limit = self.sample_rate // 2
-                if source_id.startswith('remote:'):
+                if remote:
                     limit += self.sample_rate // 10
-                if source_id.startswith('remote:') and buf.frames > limit:
+                if remote and buf.frames > limit:
                     logging.getLogger(__name__).warning('Desbordamiento de buffer remoto %s', source_id)
                     self._remote_primed.discard(source_id)
                     self._remote_last_sample.pop(source_id, None)
