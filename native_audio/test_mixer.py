@@ -362,6 +362,33 @@ class NativeMixerTests(unittest.TestCase):
                 expected = native_mixer.gate_rms(block)
             self.assertAlmostEqual(actual, expected, places=6)
 
+    def test_native_queue_variable_blocks_and_overflow(self):
+        from collections import deque
+        rng = np.random.default_rng(2026)
+        queue = native_mixer.NativeAudioQueue()
+        reference = deque()
+        for i in range(500):
+            block = rng.standard_normal((int(rng.integers(1, 1024)), 2)).astype(np.float32)
+            queue.append(block)
+            reference.append(block.copy())
+            while queue.frames > 4096 and len(queue) > 1:
+                queue.drop()
+                reference.popleft()
+            if i % 3 != 0:
+                count = int(rng.integers(1, 1500))
+                expected = np.zeros((count, 2), np.float32)
+                pos = 0
+                while reference and pos < count:
+                    head = reference.popleft()
+                    take = min(len(head), count-pos)
+                    expected[pos:pos+take] = head[:take]
+                    pos += take
+                    if take < len(head):
+                        reference.appendleft(head[take:])
+                np.testing.assert_array_equal(queue.read(count), expected)
+            self.assertEqual(queue.frames, sum(map(len, reference)))
+            self.assertEqual(len(queue), len(reference))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
