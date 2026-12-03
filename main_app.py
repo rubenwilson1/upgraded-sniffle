@@ -8860,10 +8860,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not len(x):
                     return
                 x = x[:, loudest_channel(x)]
-                pending = np.concatenate((pending, x))
+                pending = np.concatenate((pending, x)) if len(pending) else x
                 while len(pending) >= n:
                     block, pending = pending[:n], pending[n:]
                     callback(block[:, None], n, None, None)
+                # Own any retained samples: the upstream PCM buffer may be reused.
+                pending = pending.copy() if len(pending) else np.empty(0, dtype=np.float32)
             self.audio_engine.master_bus.remote_tone_callbacks[index] = feed
             logging.getLogger(__name__).warning("Detector DTMF/MF activo en receptor %s, %s reglas", index+1, len(rules))
             return
