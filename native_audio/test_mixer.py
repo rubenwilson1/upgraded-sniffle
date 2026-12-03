@@ -197,7 +197,7 @@ class NativeMixerTests(unittest.TestCase):
         from unittest.mock import patch
         tree = ast.parse((Path(__file__).resolve().parents[1] / "remote_controller.py").read_text(encoding="utf-8"))
         node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "RemoteFrameBuffer")
-        ns = {"np": np, "NativeAudioQueue": native_mixer.NativeAudioQueue}
+        ns = {"np": np, "NativeAudioQueue": native_mixer.NativeAudioQueue, "deque": __import__("collections").deque}
         exec(compile(ast.Module(body=[node], type_ignores=[]), "<remote buffer>", "exec"), ns)
         rng = np.random.default_rng(42)
         source = rng.uniform(-1, 1, (10000, 2)).astype(np.float32)
@@ -1666,7 +1666,7 @@ class NativeMixerTests(unittest.TestCase):
         from pathlib import Path
         tree=ast.parse((Path(__file__).resolve().parents[1]/"remote_controller.py").read_text(encoding="utf-8"))
         node=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="RemoteFrameBuffer")
-        ns={"np":np,"NativeAudioQueue":native_mixer.NativeAudioQueue}
+        ns={"np":np,"NativeAudioQueue":native_mixer.NativeAudioQueue,"deque":__import__("collections").deque}
         exec(compile(ast.Module(body=[node],type_ignores=[]),"<remote buffer>","exec"),ns)
         fifo=ns["RemoteFrameBuffer"]()
         x=np.arange(3840,dtype=np.float32).reshape(-1,2)

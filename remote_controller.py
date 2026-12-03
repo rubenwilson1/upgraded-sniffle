@@ -2,6 +2,7 @@
 import logging
 import queue
 import threading
+from collections import deque
 import numpy as np
 from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
@@ -44,11 +45,12 @@ class RemoteFrameBuffer:
             self.native = NativeAudioQueue()
         except (RuntimeError, AttributeError, MemoryError):
             self.native = None
-        self.pending = np.empty((0, 2), dtype=np.float32)
+        self.pending = deque()
+        self.pending_frames = 0
 
     @property
     def frames(self):
-        return self.native.frames if self.native is not None else len(self.pending)
+        return self.native.frames if self.native is not None else self.pending_frames
 
     def append(self, block):
         if not len(block):
@@ -56,7 +58,11 @@ class RemoteFrameBuffer:
         if self.native is not None:
             self.native.append(block)
         else:
-            self.pending = np.concatenate((self.pending, block))
+            block = np.array(block, dtype=np.float32, order='C', copy=True)
+            if block.ndim != 2 or block.shape[1] != 2:
+                raise ValueError('Expected stereo audio')
+            self.pending.append(block)
+            self.pending_frames += len(block)
 
     def read_reusable(self, frames):
         """Worker-only read: consume synchronously before the next read."""
@@ -71,7 +77,18 @@ class RemoteFrameBuffer:
             raise ValueError("Incomplete remote audio frame")
         if self.native is not None:
             return self.native.read(frames)
-        block, self.pending = self.pending[:frames], self.pending[frames:]
+        block = np.empty((frames,2),dtype=np.float32)
+        pos = 0
+        while pos < frames:
+            head = self.pending[0]
+            count = min(len(head),frames-pos)
+            block[pos:pos+count] = head[:count]
+            if count == len(head):
+                self.pending.popleft()
+            else:
+                self.pending[0] = head[count:]
+            pos += count
+        self.pending_frames -= frames
         return block
 
 
