@@ -534,3 +534,19 @@ def tone_energy(a, mean=False):
         result = fn(a.ctypes.data_as(ptr), len(a))
         return result / len(a) if mean else result
     return np.mean(a*a) if mean else np.dot(a,a)
+
+
+def tone_prepare(x, window):
+    fn = getattr(_lib, "srb_tone_prepare", None)
+    if (fn is not None and x.ndim == 1 and x.size and x.shape == window.shape
+            and all(a.dtype == np.float64 and a.flags.c_contiguous and a.flags.aligned
+                    for a in (x, window))):
+        out = np.empty_like(x)
+        ptr = ctypes.POINTER(ctypes.c_double)
+        fn.argtypes = [ptr, ptr, ptr, ctypes.c_size_t]
+        fn.restype = ctypes.c_double
+        energy = fn(x.ctypes.data_as(ptr), window.ctypes.data_as(ptr),
+                    out.ctypes.data_as(ptr), len(x))
+        return out, energy
+    centered = x-x.mean()
+    return centered*window, np.mean(centered*centered)
