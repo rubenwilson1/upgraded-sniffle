@@ -42,12 +42,16 @@ struct AudioQueue {
     std::vector<std::vector<float>> free_blocks;
     std::size_t frames = 0, offset = 0;
     static constexpr std::size_t max_cached_blocks = 32;
+    static constexpr std::size_t max_cached_samples_per_block = 16384;
 
     AudioQueue() { free_blocks.reserve(max_cached_blocks); }
 
     void recycle_front() {
         if (chunks.empty()) return;
-        if (free_blocks.size() < max_cached_blocks)
+        // Do not retain unusually large blocks indefinitely: keep the pool
+        // bounded in both block count and retained sample capacity.
+        if (free_blocks.size() < max_cached_blocks &&
+            chunks.front().capacity() <= max_cached_samples_per_block)
             free_blocks.emplace_back(std::move(chunks.front()));
         chunks.pop_front();
         offset = 0;
