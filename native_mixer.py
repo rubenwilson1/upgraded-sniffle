@@ -295,6 +295,8 @@ def modulated_delay(joined, history, sr, phase, rate, depth, delay, width, mix):
 def decode_pcm16le(data):
     """Decode PCM16LE to a flat float32 array, with NumPy fallback."""
     src = np.frombuffer(data, dtype=np.uint8)
+    if not src.size:
+        return np.empty(0, dtype=np.float32)
     if src.size % 2:
         raise ValueError("Incomplete PCM16 sample")
     fn = getattr(_lib, "srb_decode_pcm16le", None)
@@ -318,6 +320,8 @@ def encode_remote_pcm16le(block, channels):
     block = np.require(block, dtype=np.float32, requirements=["C", "A"])
     if block.ndim != 2 or block.shape[1] != 2:
         raise ValueError("Expected stereo audio")
+    if not len(block):
+        return b""
     fn = getattr(_lib, "srb_encode_remote_pcm16le", None)
     if fn is None:
         pcm = block.mean(axis=1, keepdims=True) if channels == 1 else block
@@ -339,6 +343,8 @@ def decode_remote_pcm16le(data, channels):
     if channels not in (1, 2):
         raise ValueError("Invalid PCM channel count")
     src = np.frombuffer(data, dtype=np.uint8)
+    if not src.size:
+        return np.empty((0, 2), dtype=np.float32)
     if src.size % (2*channels):
         raise ValueError("Incomplete PCM frame")
     fn = getattr(_lib, "srb_decode_remote_pcm16le", None)
