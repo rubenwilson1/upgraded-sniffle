@@ -389,6 +389,20 @@ class NativeMixerTests(unittest.TestCase):
             self.assertEqual(queue.frames, sum(map(len, reference)))
             self.assertEqual(len(queue), len(reference))
 
+    def test_relay_fade_continuity(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(native_mixer._lib, "srb_relay_fade"))
+        rng = np.random.default_rng(42)
+        remaining = 1200
+        for size in (1, 479, 512, 512, 32):
+            block = rng.uniform(-1, 1, (size, 2)).astype(np.float32)
+            expected = block.copy()
+            with patch.object(native_mixer, "_lib", None):
+                native_mixer.relay_fade_inplace(expected, remaining, 1200)
+            native_mixer.relay_fade_inplace(block, remaining, 1200)
+            np.testing.assert_array_equal(block, expected)
+            remaining = max(0, remaining-size)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
