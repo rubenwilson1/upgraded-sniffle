@@ -669,3 +669,12 @@ extern "C" SRB_EXPORT int srb_low_mf_step(double key, const double* freqs, std::
     }
     return 0;
 }
+
+
+extern "C" SRB_EXPORT std::size_t srb_dtmf_prefix_step(const int* target, const std::size_t* prefix, std::size_t n, std::size_t pos, int key) {
+    if (!n) return 0;
+    if (pos >= n) pos = 0;
+    while (pos && target[pos] != key) pos = prefix[pos-1];
+    if (target[pos] == key) ++pos;
+    return pos;
+}

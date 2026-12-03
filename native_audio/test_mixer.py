@@ -1505,6 +1505,27 @@ class NativeMixerTests(unittest.TestCase):
             self.assertEqual(native_mixer.low_mf_step(b,key,freqs,.1,1.,2.,.3),expected)
             np.testing.assert_allclose(list(a),list(b))
 
+    def test_dtmf_sequence_against_original(self):
+        from unittest.mock import patch
+        rng = np.random.default_rng(42)
+        keys = "123A456B789C*0#D"
+        for code in ("", "1", "121", "111", "12#A", "X"):
+            native = native_mixer.DTMFSequence(code)
+            fallback = native_mixer.DTMFSequence(code)
+            sequence = ""
+            for key, flags in zip(rng.integers(0,16,2000),rng.integers(0,4,2000)):
+                expected = False
+                if flags & 1:
+                    sequence = ""
+                if flags & 2:
+                    sequence = (sequence+keys[key])[-len(code):]
+                    if sequence == code:
+                        expected = True
+                        sequence = ""
+                with patch.object(native_mixer,"_lib",None):
+                    self.assertEqual(fallback.step(int(key),int(flags)),expected)
+                self.assertEqual(native.step(int(key),int(flags)),expected)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

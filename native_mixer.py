@@ -908,3 +908,40 @@ def low_mf_step(state, key, freqs, dt, gap, duration, minimum):
                 state[0] = 0.
                 return True
     return False
+
+
+class DTMFSequence:
+    """Streaming prefix matcher; successful matches reset as before."""
+    def __init__(self, code):
+        keys = "123A456B789C*0#D"
+        values = [keys.find(ch) for ch in code]
+        prefix = [0]*len(values)
+        for i in range(1,len(values)):
+            j = prefix[i-1]
+            while j and values[i] != values[j]:
+                j = prefix[j-1]
+            prefix[i] = j + int(values[i] == values[j])
+        self.target = (ctypes.c_int*len(values))(*values)
+        self.prefix = (ctypes.c_size_t*len(values))(*prefix)
+        self.pos = 0
+
+    def step(self, key, flags):
+        if flags & 1:
+            self.pos = 0
+        n = len(self.target)
+        if not (flags & 2) or not n:
+            return False
+        fn = getattr(_lib, "srb_dtmf_prefix_step", None)
+        if fn is not None:
+            fn.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_size_t), ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int]
+            fn.restype = ctypes.c_size_t
+            self.pos = fn(self.target,self.prefix,n,self.pos,key)
+        else:
+            while self.pos and self.target[self.pos] != key:
+                self.pos = self.prefix[self.pos-1]
+            if self.target[self.pos] == key:
+                self.pos += 1
+        if self.pos == n:
+            self.pos = 0
+            return True
+        return False

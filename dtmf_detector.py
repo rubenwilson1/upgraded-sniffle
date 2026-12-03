@@ -1,6 +1,6 @@
 import ctypes
 import numpy as np
-from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer, dtmf_key_index, dtmf_debounce
+from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer, dtmf_key_index, dtmf_debounce, DTMFSequence
 
 class DTMFDetector:
     """Streaming detector with 40 ms windows and two-window debounce."""
@@ -21,7 +21,7 @@ class DTMFDetector:
     def reset(self):
         self.buffer = ToneSampleBuffer(self.n * 2)
         self._debounce = (ctypes.c_int*4)(-1,0,-1,0)
-        self.sequence = ""
+        self._sequence = DTMFSequence(self.target_code)
     def process_chunk(self, chunk):
         a = np.asarray(chunk, dtype=float)
         if a.ndim == 2:
@@ -34,13 +34,7 @@ class DTMFDetector:
             p = self._tone_power.power(w)
             total = tone_energy(w)*self.n
             index = dtmf_key_index(p, energy, self.threshold, total)
-            key = self.keys[index//4][index%4] if index >= 0 else None
             flags = dtmf_debounce(self._debounce, index, self.required, self.max_gap)
-            if flags & 1:
-                self.sequence = ""
-            if flags & 2:
-                self.sequence = (self.sequence+key)[-len(self.target_code):]
-                if self.sequence == self.target_code:
-                    matched = True
-                    self.sequence = ""
+            if self._sequence.step(index, flags):
+                matched = True
         return matched
