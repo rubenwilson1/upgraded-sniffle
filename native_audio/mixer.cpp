@@ -3016,3 +3016,12 @@ extern "C" SRB_EXPORT void srb_pcm16le_f64(unsigned char* dst, const double* src
     for (std::size_t i = 0; i < samples; ++i)
         write_pcm16le(dst + 2 * i, static_cast<float>(src[i]));
 }
+
+extern "C" SRB_EXPORT void srb_encoder_pcm16le_f64(unsigned char* dst, const double* src, std::size_t frames, std::size_t channels, float divisor) {
+    if (!channels) return;
+    const std::size_t right = channels == 1 ? 0 : 1;
+    for (std::size_t i = 0; i < frames; ++i) {
+        write_pcm16le(dst + 4*i, static_cast<float>(src[i*channels]) / divisor);
+        write_pcm16le(dst + 4*i+2, static_cast<float>(src[i*channels+right]) / divisor);
+    }
+}
