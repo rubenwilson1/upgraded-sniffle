@@ -145,6 +145,60 @@ def resample_stereo(src, frames):
     fn(dst.ctypes.data_as(ptr), src.ctypes.data_as(ptr), len(src), frames)
     return dst
 
+class StreamResampler:
+    """Remuestreo lineal continuo entre bloques (conserva fase y ultima muestra).
+
+    Evita los clics periodicos y la perdida de muestras del remuestreo bloque a bloque.
+    Usa la DLL si tiene srb_resample_stream; si no, un equivalente NumPy.
+    """
+    def __init__(self, src_sr, dst_sr):
+        self.src_sr = int(src_sr)
+        self.dst_sr = int(dst_sr)
+        self.step = float(src_sr) / float(dst_sr)
+        self.state = np.zeros(4, dtype=np.float64)
+        self._native = _lib is not None and hasattr(_lib, "srb_resample_stream")
+        if self._native:
+            fn = _lib.srb_resample_stream
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes = [_FLOAT_PTR, ctypes.c_size_t, _FLOAT_PTR, ctypes.c_size_t,
+                               ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
+                fn.restype = ctypes.c_size_t
+                fn._srb_signature_ready = True
+
+    def process(self, x):
+        n = len(x)
+        if not n:
+            return x
+        if x.dtype != np.float32 or not x.flags.c_contiguous:
+            x = np.ascontiguousarray(x, dtype=np.float32)
+        cap = int(n / self.step) + 3
+        if self._native:
+            dst = np.empty((cap, 2), dtype=np.float32)
+            got = _lib.srb_resample_stream(
+                dst.ctypes.data_as(_FLOAT_PTR), cap, x.ctypes.data_as(_FLOAT_PTR), n,
+                self.step, self.state.ctypes.data_as(ctypes.POINTER(ctypes.c_double)))
+            return dst[:got]
+        st = self.state
+        if st[3] == 0.0:
+            st[0], st[1], st[2], st[3] = 1.0, x[0, 0], x[0, 1], 1.0
+        pos0 = st[0]
+        count = int(np.ceil((n - pos0) / self.step)) if pos0 < n else 0
+        if count <= 0:
+            st[0] = pos0 - n
+            st[1], st[2] = x[-1, 0], x[-1, 1]
+            return np.empty((0, 2), dtype=np.float32)
+        pos = pos0 + np.arange(count, dtype=np.float64) * self.step
+        lo = pos.astype(np.int64)
+        frac = (pos - lo).astype(np.float32)[:, None]
+        y = np.empty((n + 1, 2), dtype=np.float32)
+        y[0] = (st[1], st[2])
+        y[1:] = x
+        out = y[lo] + (y[lo + 1] - y[lo]) * frac
+        st[0] = pos0 + count * self.step - n
+        st[1], st[2] = x[-1, 0], x[-1, 1]
+        return out.astype(np.float32, copy=False)
+
+
 class NativeAudioQueue:
     """Native chunk storage; synchronization remains with the master bus."""
     def __init__(self):
@@ -3662,3 +3716,206 @@ def programme_gain(pad, duck, previous, toks):
         fn._srb_signature_ready = True
     fn(out.ctypes.data_as(ptr),duck.ctypes.data_as(ptr),duck.size,pad,previous,toks)
     return out
+
+
+
+# ---------------------------------------------------------------------------
+# Eventos programados: aplanado en Python + aritmetica en C++.
+# Ambas funciones devuelven None ante cualquier duda (DLL sin la funcion, datos raros,
+# cualquier excepcion) y el llamador usa entonces su codigo Python original.
+# ---------------------------------------------------------------------------
+def _schedule_lib(name):
+    if _lib is None or not hasattr(_lib, name):
+        return None
+    return getattr(_lib, name)
+
+
+def _days_mask(days):
+    mask = 0
+    for d in days:
+        if isinstance(d, (int, float)) and d == int(d) and 0 <= int(d) <= 6:
+            mask |= 1 << int(d)
+    return mask
+
+
+def next_event_candidates(events, now):
+    """[(datetime, nombre)] de los proximos disparos, igual que el calculo original en Python."""
+    import datetime as _dt
+    fn = _schedule_lib("srb_event_next_times")
+    if fn is None:
+        return None
+    try:
+        rows, names = [], []
+        for ev in events:
+            if ev.get("disabled", False):
+                continue
+            idx = len(names)
+            names.append(ev.get("name") or ev.get("action") or "Evento")
+            try:
+                days = ev.get("days", range(7))
+                dates = ev.get("emission_dates", [])
+                if not days and not dates:
+                    continue
+                for schedule in ev.get("schedules", [{"time": v, "days": days} for v in (ev.get("times") or [ev.get("time", "")])]):
+                    value = schedule["time"]
+                    days = schedule["days"]
+                    if not days and not dates:
+                        continue
+                    h, m, sec = map(int, (value + ":00" if len(value) == 5 else value).split(":"))
+                    sod = _dt.time(h, m, sec)
+                    sod = sod.hour * 3600 + sod.minute * 60 + sod.second
+                    if dates:
+                        for date in dates:
+                            rows.append((idx, sod, 0, 1, _dt.date.fromisoformat(date).toordinal()))
+                        continue
+                    rows.append((idx, sod, _days_mask(days), 0, 0))
+            except (ValueError, KeyError, TypeError):
+                continue  # igual que el original: se conservan los disparos ya calculados de ese evento
+        if not rows:
+            return []
+        arr = np.ascontiguousarray(rows, dtype=np.int32)
+        out = np.empty((len(rows), 3), dtype=np.int32)
+        now_ord = now.toordinal()
+        now_sec = now.hour * 3600 + now.minute * 60 + now.second
+        if not getattr(fn, "_srb_signature_ready", False):
+            i32 = ctypes.POINTER(ctypes.c_int32)
+            fn.argtypes = [i32, ctypes.c_size_t, ctypes.c_int32, ctypes.c_int32, i32]
+            fn.restype = None
+            fn._srb_signature_ready = True
+        i32 = ctypes.POINTER(ctypes.c_int32)
+        fn(arr.ctypes.data_as(i32), len(rows), now_ord, now_sec, out.ctypes.data_as(i32))
+        result = []
+        for row, o in zip(rows, out):
+            if o[0]:
+                when = _dt.datetime.combine(_dt.date.fromordinal(int(o[1])), _dt.time(0)) + _dt.timedelta(seconds=int(o[2]))
+                result.append((when, names[row[0]]))
+        return result
+    except Exception:
+        return None
+
+
+def events_due(events, due_seconds, second_key):
+    """Lista de eventos que vencen ahora (mismo criterio que el filtro original) o None para usar Python."""
+    fn = _schedule_lib("srb_events_due")
+    if fn is None:
+        return None
+    try:
+        import re
+        pattern = re.compile(r"([0-9]{2}):([0-9]{2}):([0-9]{2})\Z")
+        import datetime as _dt
+        rules, usable = [], []
+        for idx, ev in enumerate(events):
+            usable.append(ev)
+            if ev.get("disabled", False):
+                continue
+            imm = 1 if ev.get("immediate") else 0
+            dates = ev.get("emission_dates")
+            wanted = set()
+            if dates:
+                for text in dates:
+                    if isinstance(text, str):
+                        try:
+                            d = _dt.date.fromisoformat(text)
+                        except ValueError:
+                            continue
+                        if d.isoformat() == text:
+                            wanted.add(d.toordinal())
+            for rule in ev.get("schedules", [{"time": v, "days": ev.get("days", range(7))} for v in ev.get("times", [ev.get("time", "")])]):
+                text = rule["time"]
+                text = text + ":00" if len(text) == 5 else text
+                found = pattern.match(text)
+                if not found:
+                    continue
+                h, m, s = (int(g) for g in found.groups())
+                if h > 23 or m > 59 or s > 59:
+                    continue
+                sod = h * 3600 + m * 60 + s
+                if dates:
+                    for ordinal in sorted(wanted):
+                        rules.append((idx, sod, imm, 1, 0, ordinal))
+                else:
+                    rules.append((idx, sod, imm, 0, _days_mask(rule["days"]), 0))
+        stamps = [(s.toordinal(), s.hour * 3600 + s.minute * 60 + s.second) for s in due_seconds]
+        if not stamps or stamps[-1] != (second_key.toordinal(), second_key.hour * 3600 + second_key.minute * 60 + second_key.second):
+            return None
+        flags = np.zeros(max(1, len(events)), dtype=np.uint8)
+        if rules:
+            ra = np.ascontiguousarray(rules, dtype=np.int32)
+            sa = np.ascontiguousarray(stamps, dtype=np.int32)
+            if not getattr(fn, "_srb_signature_ready", False):
+                i32 = ctypes.POINTER(ctypes.c_int32)
+                fn.argtypes = [i32, ctypes.c_size_t, i32, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
+                fn.restype = None
+                fn._srb_signature_ready = True
+            i32 = ctypes.POINTER(ctypes.c_int32)
+            fn(ra.ctypes.data_as(i32), len(rules), sa.ctypes.data_as(i32), len(stamps),
+               flags.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)), len(events))
+        return [ev for ev, flag in zip(events, flags) if flag]
+    except Exception:
+        return None
+
+
+def _mask_of(values, limit):
+    mask = 0
+    for v in values:
+        if isinstance(v, (int, float)) and v == int(v) and 0 <= int(v) < limit:
+            mask |= 1 << int(v)
+    return mask
+
+
+def exclusions_matching(rules, now, default_minutes):
+    """Reglas de exclusion que coinciden con `now` (misma logica que el filtro original) o None para usar Python."""
+    fn = _schedule_lib("srb_exclusions_match")
+    if fn is None:
+        return None
+    try:
+        n = len(rules)
+        if n == 0:
+            return []
+        rows, pairs = [], []
+        for rule in rules:
+            enabled = 1 if rule.get("enabled", True) else 0
+            daymask = _mask_of(rule.get("days", []), 7)
+            if "schedules" in rule:
+                start = len(pairs)
+                for item in rule["schedules"]:
+                    if isinstance(item, list) and len(item) == 2 and all(isinstance(x, (int, float)) and x == int(x) for x in item):
+                        pairs.append((int(item[0]), int(item[1])))
+                rows.append((enabled, daymask, 1, 0, 0, 0, start, len(pairs) - start))
+            else:
+                hours = _mask_of(rule.get("hours", []), 24)
+                minutes = _mask_of(rule.get("minutes", default_minutes), 60)
+                lo, hi = minutes & 0xFFFFFFFF, minutes >> 32
+                lo = lo - (1 << 32) if lo >= (1 << 31) else lo
+                rows.append((enabled, daymask, 0, hours, lo, hi, 0, 0))
+        ra = np.ascontiguousarray(rows, dtype=np.int32)
+        pa = np.ascontiguousarray(pairs if pairs else [(0, 0)], dtype=np.int32)
+        flags = np.zeros(n, dtype=np.uint8)
+        i32 = ctypes.POINTER(ctypes.c_int32)
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [i32, ctypes.c_size_t, i32, ctypes.c_int32, ctypes.c_int32, ctypes.c_int32, ctypes.POINTER(ctypes.c_uint8)]
+            fn.restype = None
+            fn._srb_signature_ready = True
+        fn(ra.ctypes.data_as(i32), n, pa.ctypes.data_as(i32), now.weekday(), now.hour, now.minute,
+           flags.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)))
+        return [rule for rule, flag in zip(rules, flags) if flag]
+    except Exception:
+        return None
+
+
+def rot_pick(count, position, random_order, rnd, saved):
+    """(indice, siguiente) o 'none' si no hay pista; None para usar el codigo Python."""
+    fn = _schedule_lib("srb_rot_pick")
+    if fn is None:
+        return None
+    try:
+        out = (ctypes.c_int64 * 2)()
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_int, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_int64)]
+            fn.restype = ctypes.c_int
+            fn._srb_signature_ready = True
+        if fn(int(count), int(position), 1 if random_order else 0, int(rnd), int(saved), out):
+            return int(out[0]), int(out[1])
+        return "none"
+    except Exception:
+        return None

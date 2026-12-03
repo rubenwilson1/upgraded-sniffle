@@ -3025,3 +3025,147 @@ extern "C" SRB_EXPORT void srb_encoder_pcm16le_f64(unsigned char* dst, const dou
         write_pcm16le(dst + 4*i+2, static_cast<float>(src[i*channels+right]) / divisor);
     }
 }
+
+
+
+// Remuestreo lineal CONTINUO entre bloques. state = {pos, last_l, last_r, inicializado}.
+// Cada bloque conserva la fase fraccionaria y la ultima muestra del anterior, asi no hay saltos
+// ni perdida/duplicado de muestras en las fronteras de bloque (el remuestreo por bloque
+// independiente estiraba cada bloque y producia clics periodicos).
+// step = frecuencia_entrada / frecuencia_salida. Devuelve los frames escritos en dst
+// (dst_cap debe ser >= ceil(n / step) + 2).
+extern "C" SRB_EXPORT std::size_t srb_resample_stream(
+    float* dst, std::size_t dst_cap, const float* src, std::size_t n, double step, double* state) {
+    if (!n || !(step > 0.0) || !std::isfinite(step)) return 0;
+    if (state[3] == 0.0) {  // primer bloque: partir de la primera muestra
+        state[0] = 1.0;
+        state[1] = src[0];
+        state[2] = src[1];
+        state[3] = 1.0;
+    }
+    double pos = state[0];
+    const double limit = static_cast<double>(n);
+    std::size_t out = 0;
+    while (pos < limit && out < dst_cap) {
+        const auto lo = static_cast<std::size_t>(pos);  // indice en y = [ultima, x0..x(n-1)]
+        const double frac = pos - static_cast<double>(lo);
+        for (std::size_t ch = 0; ch < 2; ++ch) {
+            const float a = lo == 0 ? static_cast<float>(state[1 + ch]) : src[2 * (lo - 1) + ch];
+            const float b = src[2 * lo + ch];  // y[lo+1] = x[lo]
+            dst[2 * out + ch] = static_cast<float>(a + (b - a) * frac);
+        }
+        ++out;
+        pos += step;
+    }
+    state[0] = pos - limit;
+    state[1] = src[2 * (n - 1)];
+    state[2] = src[2 * (n - 1) + 1];
+    return out;
+}
+
+
+// ---------------------------------------------------------------------------
+// Logica de eventos programados (solo aritmetica de fecha/hora, sin E/S ni estado).
+// Python aplana los eventos a tablas de enteros; aqui se calcula.
+// ---------------------------------------------------------------------------
+
+// Proximo disparo de cada regla. rows: n filas de 5 int32 {ev, sec_del_dia, mascara_dias, tipo, ordinal}
+// tipo 0 = semanal (hora + dias), tipo 1 = fecha concreta (ordinal Python de la fecha).
+// now: ordinal Python (date.toordinal) y segundo del dia (entero, sin microsegundos).
+// out: n filas de 3 int32 {valido, ordinal, sec}.
+extern "C" SRB_EXPORT void srb_event_next_times(const std::int32_t* rows, std::size_t n,
+                                                std::int32_t now_ordinal, std::int32_t now_sec,
+                                                std::int32_t* out) {
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::int32_t* r = rows + i * 5;
+        std::int32_t* o = out + i * 3;
+        const std::int32_t sec = r[1], mask = r[2], kind = r[3];
+        o[0] = 0; o[1] = 0; o[2] = 0;
+        if (kind == 1) {
+            const std::int32_t ord = r[4];
+            const bool later = ord > now_ordinal || (ord == now_ordinal && sec > now_sec);
+            if (later) { o[0] = 1; o[1] = ord; o[2] = sec; }
+            continue;
+        }
+        std::int32_t ord = now_ordinal;
+        if (sec <= now_sec) ++ord;
+        for (int k = 0; k < 7; ++k) {
+            const std::int32_t weekday = ((ord % 7) + 6) % 7;  // ordinal 1 = lunes
+            if ((mask >> weekday) & 1) break;
+            ++ord;
+        }
+        o[0] = 1; o[1] = ord; o[2] = sec;
+    }
+}
+
+// Eventos que vencen en los segundos dados.
+// rules: n filas de 6 int32 {ev, sec_del_dia, inmediato, tipo, mascara_dias, ordinal}
+// stamps: m filas de 2 int32 {ordinal, sec} en orden cronologico; el ultimo es el segundo actual.
+// Los eventos inmediatos se evaluan contra todos los stamps; el resto solo contra el ultimo.
+// flags: n_events bytes (salida, se ponen a 1 los eventos que vencen).
+extern "C" SRB_EXPORT void srb_events_due(const std::int32_t* rules, std::size_t n,
+                                          const std::int32_t* stamps, std::size_t m,
+                                          std::uint8_t* flags, std::size_t n_events) {
+    for (std::size_t e = 0; e < n_events; ++e) flags[e] = 0;
+    if (!m) return;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::int32_t* r = rules + i * 6;
+        const std::int32_t ev = r[0];
+        if (ev < 0 || static_cast<std::size_t>(ev) >= n_events || flags[ev]) continue;
+        const std::size_t first = r[2] ? 0 : m - 1;
+        for (std::size_t s = first; s < m; ++s) {
+            const std::int32_t ord = stamps[2 * s], sec = stamps[2 * s + 1];
+            if (sec != r[1]) continue;
+            if (r[3] == 1) {
+                if (ord == r[5]) { flags[ev] = 1; break; }
+            } else {
+                const std::int32_t weekday = ((ord % 7) + 6) % 7;
+                if ((r[4] >> weekday) & 1) { flags[ev] = 1; break; }
+            }
+        }
+    }
+}
+
+
+// Reglas de exclusion horaria (toks y locuciones automaticas): cuales coinciden con ahora.
+// rows: n filas de 8 int32 {activa, mascara_dias, usa_schedules, mascara_horas, minutos_bajos(0-31),
+//                           minutos_altos(32-59), schedules_ini, schedules_n}
+// pairs: pares {hora, minuto} de todos los schedules. flags: n bytes de salida.
+extern "C" SRB_EXPORT void srb_exclusions_match(const std::int32_t* rows, std::size_t n,
+                                                const std::int32_t* pairs,
+                                                std::int32_t weekday, std::int32_t hour, std::int32_t minute,
+                                                std::uint8_t* flags) {
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::int32_t* r = rows + i * 8;
+        bool hit = r[0] != 0 && ((r[1] >> weekday) & 1);
+        if (hit) {
+            if (r[2]) {
+                hit = false;
+                for (std::int32_t k = 0; k < r[7]; ++k) {
+                    const std::int32_t* p = pairs + 2 * (static_cast<std::size_t>(r[6]) + k);
+                    if (p[0] == hour && p[1] == minute) { hit = true; break; }
+                }
+            } else {
+                const bool in_hour = (r[3] >> hour) & 1;
+                const bool in_minute = minute < 32 ? ((static_cast<std::uint32_t>(r[4]) >> minute) & 1u)
+                                                    : ((static_cast<std::uint32_t>(r[5]) >> (minute - 32)) & 1u);
+                hit = in_hour && in_minute;
+            }
+        }
+        flags[i] = hit ? 1 : 0;
+    }
+}
+
+// Seleccion de pista en una rotacion (.rot): solo la aritmetica del indice.
+// n: lineas validas; position: 1-based o 0; aleatorio: 1 si orden aleatorio, con rnd ya sorteado en [0,n);
+// guardado: indice almacenado de la ultima vez. Devuelve 1 y rellena out {indice, siguiente}, o 0 si no hay pista.
+extern "C" SRB_EXPORT int srb_rot_pick(std::int64_t n, std::int64_t position, int aleatorio, std::int64_t rnd,
+                                       std::int64_t guardado, std::int64_t* out) {
+    if (n <= 0) return 0;
+    std::int64_t idx = aleatorio ? rnd : (position ? position - 1 : guardado);
+    if (position && !(idx >= 0 && idx < n)) return 0;
+    if (idx >= n) idx = 0;
+    out[0] = idx;
+    out[1] = (idx + 1) % n;
+    return 1;
+}

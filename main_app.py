@@ -26,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock, StreamResampler, next_event_candidates as native_next_event_candidates, events_due as native_events_due, exclusions_matching as native_exclusions_matching, rot_pick as native_rot_pick
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1120,6 +1120,12 @@ class DTMFGeneratorDialog(QDialog):
 # -------------------------------------------------------------
 # 6. GESTOR DE ROTACIONES (.rot)
 # -------------------------------------------------------------
+def _exclusion_any(rules, now, default_minutes, fallback):
+    """True si alguna regla de exclusion coincide ahora (nativo; si no, el codigo Python original)."""
+    matched = native_exclusions_matching(rules, now, default_minutes)
+    return bool(matched) if matched is not None else fallback()
+
+
 class RotFileManager:
     def __init__(self):
         self.rot_indices = {}
@@ -1132,13 +1138,21 @@ class RotFileManager:
                 lines = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
             if not lines:
                 return None
-            idx = random.randrange(len(lines)) if random_order else (position - 1 if position else self.rot_indices.get(rot_path, 0))
-            if position and not 0 <= idx < len(lines):
+            rnd = random.randrange(len(lines)) if random_order else 0
+            picked = native_rot_pick(len(lines), position, random_order, rnd, self.rot_indices.get(rot_path, 0))
+            if picked == "none":
                 return None
-            if idx >= len(lines):
-                idx = 0
+            if picked is not None:
+                idx, next_idx = picked
+            else:
+                idx = rnd if random_order else (position - 1 if position else self.rot_indices.get(rot_path, 0))
+                if position and not 0 <= idx < len(lines):
+                    return None
+                if idx >= len(lines):
+                    idx = 0
+                next_idx = (idx + 1) % len(lines)
             track_path = lines[idx]
-            self.rot_indices[rot_path] = (idx + 1) % len(lines)
+            self.rot_indices[rot_path] = next_idx
 
             if not os.path.isabs(track_path):
                 candidate = os.path.join(os.path.dirname(rot_path), track_path)
@@ -1212,25 +1226,34 @@ class BroadcastMasterBus:
     def submit_audio(self, source_id, audio_chunk, source_sr=44100, dry=None, variants=None):
         if audio_chunk is None or not len(audio_chunk):
             return
-        def convert(x):
+        streams = self.__dict__.setdefault('_stream_resamplers', {})
+        def convert(x, role='wet'):
             x = ensure_stereo_float32(x)
             if not len(x) or source_sr == self.sample_rate or source_sr <= 0 or self.sample_rate <= 0:
                 return x
-            return resample_stereo(x, source_sr, self.sample_rate)
+            # Remuestreo continuo (conserva la fase entre bloques) en vez de estirar cada bloque.
+            key = (source_id, role)
+            rs = streams.get(key)
+            if rs is None or rs.src_sr != int(source_sr) or rs.dst_sr != int(self.sample_rate):
+                rs = streams[key] = StreamResampler(source_sr, self.sample_rate)
+            try:
+                return rs.process(x)
+            except Exception:
+                return resample_stereo(x, source_sr, self.sample_rate)
         converted = {}
-        def convert_once(value):
+        def convert_once(value, role='wet'):
             key = id(value)
             if key not in converted:
-                converted[key] = convert(value)
+                converted[key] = convert(value, role)
             return converted[key]
         wet = convert_once(audio_chunk)
         remote = source_id.startswith('remote:')
         entries = [(self._sources, wet)]
         if not remote:
-            flat = convert_once(dry) if dry is not None else wet
+            flat = convert_once(dry, 'dry') if dry is not None else wet
             entries.append((self._dry, flat))
         if variants is not None:
-            entries.extend((self._variants[key], convert_once(value)) for key, value in variants.items())
+            entries.extend((self._variants[key], convert_once(value, 'v:' + str(key))) for key, value in variants.items())
         with self._lock:
             for store, chunk in entries:
                 buf = store.get(source_id)
@@ -1892,6 +1915,18 @@ class RealtimeHardwarePassThrough:
         return scale_audio(raw, 10.0 ** (db / 20.0))
 
     def _process_worker(self):
+        # Mismo perfil multimedia (MMCSS) que el hilo del mezclador, para el hilo de captura.
+        mmcss = _enter_audio_mmcss() if audio_config.audio_mmcss_enabled else None
+        try:
+            self._process_worker_impl()
+        finally:
+            if mmcss:
+                try:
+                    mmcss[0].AvRevertMmThreadCharacteristics(mmcss[1])
+                except Exception:
+                    pass
+
+    def _process_worker_impl(self):
         while not self._worker_stop.is_set():
             capture = self._in_queue
             if isinstance(capture, NativeCaptureQueue) and capture.native_stream:
@@ -7767,16 +7802,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if messages:
             accessibility.announce_warning(". ".join(messages), cfg.get("mode", "reader"), interrupt=True, beep_volume=cfg.get("beep_volume", 50))
 
-    def _check_next_event_warning(self):
-        e = self.audio_engine
-        cfg = e.event_warning
-        if e.scheduler_paused:
-            self._event_warning_last = None
-            self._next_event_banner.hide()
-            return
-        now = datetime.datetime.now()
+    def _next_event_candidates_python(self, events, now):
         candidates = []
-        for ev in e.scheduled_events:
+        for ev in events:
             if ev.get("disabled", False):
                 continue
             try:
@@ -7806,6 +7834,19 @@ class RadioAutomationMainWindow(QMainWindow):
                     candidates.append((when, ev.get("name") or ev.get("action") or "Evento"))
             except (ValueError, KeyError, TypeError):
                 continue
+        return candidates
+
+    def _check_next_event_warning(self):
+        e = self.audio_engine
+        cfg = e.event_warning
+        if e.scheduler_paused:
+            self._event_warning_last = None
+            self._next_event_banner.hide()
+            return
+        now = datetime.datetime.now()
+        candidates = native_next_event_candidates(e.scheduled_events, now)
+        if candidates is None:
+            candidates = self._next_event_candidates_python(e.scheduled_events, now)
         if not candidates:
             self._event_warning_last = None
             self._next_event_banner.hide()
@@ -7887,7 +7928,9 @@ class RadioAutomationMainWindow(QMainWindow):
         # independently of the GUI clock tick at second 50.
         toks_due = (now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])
         if toks_due and now.second < 55 and toks.get("fade_stop", False):
-            rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and ([now.hour, now.minute] in rule["schedules"] if "schedules" in rule else now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59]))]
+            rules = native_exclusions_matching(toks.get("exclusions", []), now, [29, 59])
+            if rules is None:
+                rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and ([now.hour, now.minute] in rule["schedules"] if "schedules" in rule else now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59]))]
             if not self._event_lock and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
                 bus.toks_music_sources = frozenset(deck.source_id for deck in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias))
                 bus.toks_intro_source = self.audio_engine.player_intro.source_id
@@ -7910,7 +7953,9 @@ class RadioAutomationMainWindow(QMainWindow):
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
         if any(stamp.second == 55 and ((stamp.minute == 29 and toks["half"]) or (stamp.minute == 59 and toks["hour"])) for stamp in due_seconds):
-            matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and ([now.hour, now.minute] in rule["schedules"] if "schedules" in rule else now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59]))]
+            matching_rules = native_exclusions_matching(toks.get("exclusions", []), now, [29, 59])
+            if matching_rules is None:
+                matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and ([now.hour, now.minute] in rule["schedules"] if "schedules" in rule else now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59]))]
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
             if not disabled and (overlay or not self._event_lock) and os.path.isfile(toks["file"]):
@@ -7940,7 +7985,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
 
         time_ann_started = False
-        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not any(rule.get('enabled', True) and now.weekday() in rule.get('days', []) and ([now.hour, now.minute] in rule['schedules'] if 'schedules' in rule else now.hour in rule.get('hours', []) and now.minute in rule.get('minutes', range(60))) for rule in self.audio_engine.automatic_time_exclusions) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
+        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not _exclusion_any(self.audio_engine.automatic_time_exclusions, now, range(60), lambda: any(rule.get('enabled', True) and now.weekday() in rule.get('days', []) and ([now.hour, now.minute] in rule['schedules'] if 'schedules' in rule else now.hour in rule.get('hours', []) and now.minute in rule.get('minutes', range(60))) for rule in self.audio_engine.automatic_time_exclusions)) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             tok = getattr(self, "_hourly_tok_playback", None)
             if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
                 self._deferred_hourly_announcement = tok
@@ -7950,14 +7995,16 @@ class RadioAutomationMainWindow(QMainWindow):
                 time_ann_started = self._start_automatic_hourly_announcement()
 
         if not self.audio_engine.scheduler_paused:
-            matching_events = [
-                ev for ev in self.audio_engine.scheduled_events
-                if not ev.get("disabled", False) and any(
-                    any(stamp.strftime("%H:%M:%S") == (rule["time"] + ":00" if len(rule["time"]) == 5 else rule["time"])
-                        and (stamp.date().isoformat() in ev["emission_dates"] if ev.get("emission_dates") else stamp.weekday() in rule["days"])
-                        for rule in ev.get("schedules", [{"time": v, "days": ev.get("days", range(7))} for v in ev.get("times", [ev.get("time", "")])]))
-                    for stamp in (due_seconds if ev.get("immediate") else [second_key]))
-            ]
+            matching_events = native_events_due(self.audio_engine.scheduled_events, due_seconds, second_key)
+            if matching_events is None:
+                matching_events = [
+                    ev for ev in self.audio_engine.scheduled_events
+                    if not ev.get("disabled", False) and any(
+                        any(stamp.strftime("%H:%M:%S") == (rule["time"] + ":00" if len(rule["time"]) == 5 else rule["time"])
+                            and (stamp.date().isoformat() in ev["emission_dates"] if ev.get("emission_dates") else stamp.weekday() in rule["days"])
+                            for rule in ev.get("schedules", [{"time": v, "days": ev.get("days", range(7))} for v in ev.get("times", [ev.get("time", "")])]))
+                        for stamp in (due_seconds if ev.get("immediate") else [second_key]))
+                ]
             def event_key(ev):
                 return json.dumps({k: v for k, v in ev.items() if not k.startswith("_")}, sort_keys=True, default=str)
             waiting = {event_key(ev) for pending in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events) for ev in pending}
@@ -11055,10 +11102,38 @@ def _keep_windows_audio_timing():
         print("Audio: timer resolution unavailable", exc)
 
 
+def _raise_audio_process_priority():
+    """Prioridad 'por encima de lo normal' (no alta) para que el audio gane a otros programas
+    sin quitarle tiempo a la interfaz ni a NVDA."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x00008000)  # ABOVE_NORMAL_PRIORITY_CLASS
+    except Exception as exc:
+        print("Audio: process priority unavailable", exc)
+
+
+def _tune_garbage_collector():
+    """Evita pausas largas del recolector de basura (que cortan el audio): congela los objetos
+    ya creados y espacia las recolecciones. El recolector sigue activo."""
+    try:
+        import gc
+        gc.collect()
+        gc.freeze()
+        gc.set_threshold(50000, 20, 100)
+    except Exception as exc:
+        print("Audio: GC tuning unavailable", exc)
+
+
 if __name__ == "__main__":
     _keep_windows_audio_timing()
     # Reducir la espera de los hilos Python de audio durante trabajo de interfaz.
     sys.setswitchinterval(0.002)
+    _raise_audio_process_priority()
     app = QApplication(sys.argv)
     profile_lock = QLockFile(os.path.join(DATA_DIR, "instance.lock"))
     if not profile_lock.tryLock(0):
@@ -11073,4 +11148,5 @@ if __name__ == "__main__":
         window.show()
     QTimer.singleShot(0, window._autoplay_startup_playlist)
     integrated_server.start_acme_renewal(window)
+    _tune_garbage_collector()
     sys.exit(app.exec())
