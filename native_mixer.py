@@ -241,6 +241,8 @@ def pcm16le(data):
     if fn is None:
         return None
     data = np.require(data, dtype=np.float32, requirements=["C", "A"])
+    if not data.size:
+        return b""
     out = np.empty(data.size * 2, dtype=np.uint8)
     ptr = _FLOAT_PTR
     byteptr = ctypes.POINTER(ctypes.c_ubyte)
@@ -271,6 +273,8 @@ def clip_audio(block):
             or not block.flags.aligned):
         return np.clip(block, -1, 1)
     out = np.empty_like(block)
+    if not out.size:
+        return out
     ptr = _FLOAT_PTR
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [ptr, ptr, ctypes.c_size_t]
@@ -478,10 +482,12 @@ def resample_track_window(cache, pos, count, scale, offset, total):
 
 def scale_audio(block, gain):
     fn = getattr(_lib, "srb_scale_float", None)
-    if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous
+    if (fn is None or not np.isscalar(gain) or block.dtype != np.float32 or not block.flags.c_contiguous
             or not block.flags.aligned):
         return block * gain
     out = np.empty_like(block)
+    if not block.size:
+        return out
     ptr = _FLOAT_PTR
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_float]
@@ -875,6 +881,8 @@ def input_stereo_gain(data, gain):
     if channels == 2 and gain == 1.0:
         return data
     out = np.empty((len(data),2), dtype=np.float32)
+    if not out.size:
+        return out
     ptr = _FLOAT_PTR
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [ptr,ptr,ctypes.c_size_t,ctypes.c_size_t,ctypes.c_float]
@@ -891,6 +899,8 @@ def stereo_to_mono_into(out, data):
             or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (out,data))
             or not out.flags.writeable or np.may_share_memory(out,data)):
         return False
+    if not len(data):
+        return True
     ptr = _FLOAT_PTR
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [ptr,ptr,ctypes.c_size_t]
