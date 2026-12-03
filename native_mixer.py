@@ -1754,6 +1754,19 @@ def audible_window(block, window, threshold, reverse=False):
 
 
 def resample_track_into(out, audio, scale):
+    if (audio.ndim == 2 and out.ndim == 2 and len(audio)
+            and audio.shape[1] == out.shape[1] and np.isfinite(scale) and scale >= 0
+            and all(a.dtype == np.float64 and a.flags.c_contiguous and a.flags.aligned for a in (audio, out))
+            and out.flags.writeable and not np.may_share_memory(audio, out)):
+        fn64 = getattr(_lib, "srb_resample_track_f64", None)
+        if fn64 is not None:
+            ptr = _DOUBLE_PTR
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double]
+                fn64.restype = None
+                fn64._srb_signature_ready = True
+            fn64(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), len(audio), audio.shape[1], len(out), scale)
+            return True
     fn = getattr(_lib, "srb_resample_track", None)
     if (fn is None or audio.ndim != 2 or out.ndim != 2 or not len(audio)
             or audio.shape[1] != out.shape[1] or not np.isfinite(scale) or scale < 0
