@@ -74,6 +74,22 @@ def serve_audience(connection, secure, registry, assigned_user=None, domains=Non
         if method == "HEAD":
             return
         connection.settimeout(10)
+        native_handle = getattr(listener.audio, "handle", None)
+        if native_handle:
+            try:
+                from remote_bridge_native import stream_available, stream_serve
+                if stream_available():
+                    stream_serve(connection, native_handle, metaint,
+                                 lambda: session.title(mount), secure,
+                                 lambda n: session.record_sent(mount, n))
+                    return
+            except ImportError:
+                pass
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception(
+                    "Fallo el streamer nativo; se usa el bucle Python")
+
         def send_payload(data):
             connection.sendall(data)
             session.record_sent(mount, len(data))
@@ -86,6 +102,10 @@ def serve_audience(connection, secure, registry, assigned_user=None, domains=Non
                 icy = NativeIcyStream.open(metaint)
             except ImportError:
                 pass
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception(
+                    "Fallo el streamer nativo; se usa el bucle Python")
 
         def get_title():
             return session.title(mount)
