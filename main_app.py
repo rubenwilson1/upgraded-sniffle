@@ -580,7 +580,8 @@ def _fast_one_pole_lowpass(data: np.ndarray, alpha: float, state: np.ndarray):
         return out_64.astype(np.float32), out_64[-1].copy()
 
     out = np.empty_like(data, dtype=np.float32)
-    sub_size = 64
+    # Bound inverse powers to avoid overflow in the vectorized recurrence.
+    sub_size = min(64, max(1, int(300.0 / -np.log(beta))))
     y_prev = state.copy()
     powers = beta ** np.arange(sub_size, dtype=np.float64)[:, np.newaxis]
 
