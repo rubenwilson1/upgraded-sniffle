@@ -124,7 +124,7 @@ class RemoteAudioRouter:
             duration = receiver.fade_in if target > start else receiver.fade_out
             if duration <= 0 or start == target:
                 self._fade_gain[index] = target
-                return scale_audio(block, target)
+                return block.copy() if target == 1.0 else scale_audio(block, target)
             step = 1.0 / max(1.0, duration * sample_rate)
             direction = 1.0 if target > start else -1.0
             output, last = remote_fade(block, start, direction * step)
