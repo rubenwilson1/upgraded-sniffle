@@ -1771,7 +1771,7 @@ def resample_track_into(out, audio, scale):
     if (fn is None or audio.ndim != 2 or out.ndim != 2 or not len(audio)
             or audio.shape[1] != out.shape[1] or not np.isfinite(scale) or scale < 0
             or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (audio, out))
-            or not out.flags.writeable):
+            or not out.flags.writeable or np.may_share_memory(audio, out)):
         return False
     ptr = _FLOAT_PTR
     if not getattr(fn, "_srb_signature_ready", False):
