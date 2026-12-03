@@ -1726,6 +1726,18 @@ def max_channel_power(block):
 def audible_window(block, window, threshold, reverse=False):
     if not len(block):
         return None
+    if (block.ndim == 2 and block.shape[1] and block.dtype == np.float64
+            and block.flags.c_contiguous and block.flags.aligned
+            and isinstance(window, (int, np.integer)) and window > 0):
+        fn64 = getattr(_lib, "srb_audible_window_f64", None)
+        if fn64 is not None:
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [_DOUBLE_PTR, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double, ctypes.c_int]
+                fn64.restype = ctypes.c_int64
+                fn64._srb_signature_ready = True
+            hit = fn64(block.ctypes.data_as(_DOUBLE_PTR), len(block), block.shape[1],
+                       window, threshold, int(reverse))
+            return int(hit) if hit >= 0 else None
     fn = getattr(_lib, "srb_audible_window", None)
     if (fn is None or block.ndim != 2 or block.dtype != np.float32
             or not block.flags.c_contiguous or not block.flags.aligned):
