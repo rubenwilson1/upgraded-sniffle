@@ -43,6 +43,8 @@ struct AudioQueue {
     std::size_t frames = 0, offset = 0;
     static constexpr std::size_t max_cached_blocks = 32;
 
+    AudioQueue() { free_blocks.reserve(max_cached_blocks); }
+
     void recycle_front() {
         if (chunks.empty()) return;
         if (free_blocks.size() < max_cached_blocks)
