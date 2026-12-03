@@ -90,7 +90,8 @@ class NativeAudioQueue:
         if frames < 0:
             raise ValueError("Frame count cannot be negative")
         if len(self._read_buffer) < frames:
-            self._read_buffer = np.empty((frames, 2), dtype=np.float32)
+            capacity = max(frames, len(self._read_buffer) * 2)
+            self._read_buffer = np.empty((capacity, 2), dtype=np.float32)
         out = self._read_buffer if len(self._read_buffer) == frames else self._read_buffer[:frames]
         self.read_into(out)
         return out
