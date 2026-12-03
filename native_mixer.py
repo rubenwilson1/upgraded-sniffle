@@ -4,6 +4,7 @@ import os
 import sys
 import subprocess
 import threading
+import time
 import queue
 from pathlib import Path
 import numpy as np
@@ -2018,6 +2019,72 @@ class ToneSampleBuffer:
 
 
 _FADE_CURVES = {"power": 1, "log": 2, "fast": 3, "smooth": 4}
+
+
+class DeckTimeline:
+    """Control the audio clock, cancellation and one-shot overlap per track."""
+
+    def __init__(self, rate, total, paced, reserve, stop_event):
+        self.handle = None
+        self.lib = _lib if sys.platform == "win32" else None
+        if self.lib is not None:
+            p, z, d, i = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_int
+            try:
+                for name, args, restype in (
+                    ("create", [d, z, i, d], p), ("destroy", [p], None), ("stop", [p], None),
+                    ("advance", [p, z, d, i, ctypes.POINTER(z)], i), ("finish", [p], i),
+                ):
+                    fn = getattr(self.lib, "srb_deck_timeline_" + name)
+                    if not getattr(fn, "_srb_signature_ready", False):
+                        fn.argtypes, fn.restype = args, restype
+                        fn._srb_signature_ready = True
+                self.handle = self.lib.srb_deck_timeline_create(rate, total, paced, reserve)
+            except AttributeError:
+                pass
+        self._stop = stop_event
+        self._rate = rate
+        self._total = total
+        self._paced = paced
+        self._reserve = reserve
+        self._deadline = time.perf_counter() - reserve
+        self._position = 0
+        self._transition_sent = False
+
+    def __del__(self):
+        if self.handle:
+            self.lib.srb_deck_timeline_destroy(self.handle)
+
+    def stop(self):
+        self._stop.set()
+        if self.handle:
+            self.lib.srb_deck_timeline_stop(self.handle)
+
+    def advance(self, frames, overlap, can_signal):
+        if self.handle:
+            position = ctypes.c_size_t()
+            result = self.lib.srb_deck_timeline_advance(
+                self.handle, frames, overlap, can_signal, ctypes.byref(position),
+            )
+            return None if result < 0 else (position.value, result == 1)
+        if self._stop.is_set():
+            return None
+        if self._paced:
+            self._deadline += frames / self._rate
+            if self._stop.wait(max(0.0, self._deadline - time.perf_counter())):
+                return None
+        self._position += frames
+        overlap = min(max(0.0, overlap), self._total / self._rate / 2)
+        transition = (can_signal and not self._transition_sent and overlap > 0
+                      and self._total - self._position <= (overlap + self._reserve) * self._rate)
+        self._transition_sent |= transition
+        return self._position, transition
+
+    def finish(self):
+        if self.handle:
+            return bool(self.lib.srb_deck_timeline_finish(self.handle))
+        if self._reserve:
+            self._stop.wait(max(0.0, self._deadline + self._reserve - time.perf_counter()))
+        return not self._stop.is_set()
 
 
 def process_deck_audio(raw, duck, target, volume, pos, total, fade_in, fade_out, curve):

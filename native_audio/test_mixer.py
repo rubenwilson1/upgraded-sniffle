@@ -985,6 +985,39 @@ class NativeMixerTests(unittest.TestCase):
                 for pos in (0, 1000, 16000, reader.total - 777, 161, reader.total):
                     np.testing.assert_array_equal(reader.read(pos, 1024), expected[pos:pos + 1024])
 
+    def test_deck_timeline_signals_overlap_once_and_interrupts_playback_wait(self):
+        import threading
+        from unittest.mock import patch
+
+        for platform in ("win32", "linux"):
+            with patch.object(native_mixer.sys, "platform", platform):
+                timeline = native_mixer.DeckTimeline(1000, 1000, False, 0, threading.Event())
+                paced = native_mixer.DeckTimeline(1000, 10000, True, 0, threading.Event())
+                reserved = native_mixer.DeckTimeline(1000, 1000, True, .14, threading.Event())
+            self.assertEqual(bool(timeline.handle), platform == "win32")
+            self.assertEqual(timeline.advance(450, 5, True), (450, False))
+            self.assertEqual(timeline.advance(50, 5, True), (500, True))
+            self.assertEqual(timeline.advance(500, .1, True), (1000, False))
+            self.assertTrue(timeline.finish())
+            self.assertEqual(reserved.advance(661, .2, True), (661, True))
+            reserved.stop()
+            self.assertFalse(reserved.finish())
+
+            entered = threading.Event()
+            output = []
+
+            def advance():
+                entered.set()
+                output.append(paced.advance(5000, 1, True))
+
+            worker = threading.Thread(target=advance, daemon=True)
+            worker.start()
+            self.assertTrue(entered.wait(1))
+            paced.stop()
+            worker.join(1)
+            self.assertEqual(output, [None])
+            self.assertFalse(paced.finish())
+
     def test_native_deck_preserves_ducking_and_fades_across_blocks(self):
         from unittest.mock import patch
 

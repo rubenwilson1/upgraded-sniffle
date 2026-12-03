@@ -1480,6 +1480,69 @@ extern "C" SRB_EXPORT void srb_player_fade(float* audio, std::size_t frames, dou
     }
 }
 
+struct DeckTimeline {
+    using Clock = std::chrono::steady_clock;
+    using Seconds = std::chrono::duration<double>;
+    double rate, reserve;
+    std::size_t total, position = 0;
+    bool paced, cancelled = false, transition_sent = false;
+    std::chrono::time_point<Clock, Seconds> deadline;
+    std::mutex mutex;
+    std::condition_variable changed;
+
+    DeckTimeline(double rate, std::size_t total, bool paced, double reserve)
+        : rate(rate), reserve(reserve), total(total), paced(paced),
+          deadline(std::chrono::time_point_cast<Seconds>(Clock::now()) - Seconds(reserve)) {}
+
+    bool wait(std::unique_lock<std::mutex>& lock, Seconds extra = Seconds::zero()) {
+        return changed.wait_until(lock, deadline + extra, [this] { return cancelled; });
+    }
+};
+
+extern "C" {
+SRB_EXPORT void* srb_deck_timeline_create(double rate, std::size_t total, int paced, double reserve) {
+    if (!std::isfinite(rate) || rate <= 0 || !std::isfinite(reserve) || reserve < 0) return nullptr;
+    try { return new DeckTimeline(rate, total, paced != 0, reserve); }
+    catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_deck_timeline_destroy(void* p) { delete static_cast<DeckTimeline*>(p); }
+
+SRB_EXPORT void srb_deck_timeline_stop(void* p) {
+    auto& deck = *static_cast<DeckTimeline*>(p);
+    const std::lock_guard<std::mutex> lock(deck.mutex);
+    deck.cancelled = true;
+    deck.changed.notify_one();
+}
+
+// -1 indicates cancellation, 1 indicates that the overlay should start.
+SRB_EXPORT int srb_deck_timeline_advance(void* p, std::size_t frames, double overlap,
+    int can_signal, std::size_t* position) {
+    auto& deck = *static_cast<DeckTimeline*>(p);
+    std::unique_lock<std::mutex> lock(deck.mutex);
+    if (deck.cancelled) return -1;
+    if (deck.paced) {
+        deck.deadline += DeckTimeline::Seconds(frames / deck.rate);
+        if (deck.wait(lock)) return -1;
+    }
+    deck.position += frames;
+    *position = deck.position;
+    overlap = std::min(std::max(0.0, overlap), deck.total / deck.rate / 2.0);
+    const double remaining = static_cast<double>(deck.total) - static_cast<double>(deck.position);
+    if (!can_signal || deck.transition_sent || overlap <= 0 ||
+        remaining > (overlap + deck.reserve) * deck.rate) return 0;
+    deck.transition_sent = true;
+    return 1;
+}
+
+SRB_EXPORT int srb_deck_timeline_finish(void* p) {
+    auto& deck = *static_cast<DeckTimeline*>(p);
+    std::unique_lock<std::mutex> lock(deck.mutex);
+    if (deck.cancelled) return 0;
+    return !deck.reserve || !deck.wait(lock, DeckTimeline::Seconds(deck.reserve));
+}
+}
+
 extern "C" SRB_EXPORT double srb_deck_audio(
     float* dst, const float* src, std::size_t frames, double duck, double target,
     double volume, double pos, double total, double fade_in, double fade_out, int curve) {

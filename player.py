@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, stop_ffmpeg
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, DeckTimeline, stop_ffmpeg
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -553,24 +553,29 @@ class AudioPlayerDeck:
         self.stop_requested = threading.Event()
         self._stream_lock = threading.Lock()
         self._stream = None
+        self._timeline = None
         self._play_token = 0
         self.signal_bridge = signal_bridge
         self.position_seconds = 0.0
         self.duration_seconds = 0.0
         self.fade_parameters = (0.0, 0.0, 0.0)
 
-    def stop(self):
+    def _stop_locked(self):
         self.stop_requested.set()
+        if self._timeline is not None:
+            self._timeline.stop()
         self.is_playing = False
         self.current_track = "Detenido"
+        self._play_token += 1
+        if self._stream is not None:
+            try:
+                self._stream.abort()
+            except Exception:
+                logging.getLogger(__name__).exception("Error deteniendo la salida de audio")
+
+    def stop(self):
         with self._stream_lock:
-            self._play_token += 1
-            if self._stream is not None:
-                try:
-                    self._stream.abort()
-                except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-                    pass
+            self._stop_locked()
 
     def play_track(
         self,
@@ -583,18 +588,19 @@ class AudioPlayerDeck:
         config=None,
         fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear"
     ):
-        self.stop()
-        if engine and engine.master_bus and send_to_broadcast:
-            engine.master_bus.clear_source(self.source_id)
-        self.stop_requested.clear()
-        self.volume_pct = volume_pct
-        self.fade_parameters = (float(fade_in), float(fade_out), float(overlap))
-        self.fade_curve = fade_curve
-        self.is_playing = True
-        self.current_track = file_path
-        self.position_seconds = 0.0
-        self.duration_seconds = 0.0
+        stop_requested = threading.Event()
         with self._stream_lock:
+            self._stop_locked()
+            if engine and engine.master_bus and send_to_broadcast:
+                engine.master_bus.clear_source(self.source_id)
+            self.stop_requested = stop_requested
+            self.volume_pct = volume_pct
+            self.fade_parameters = (float(fade_in), float(fade_out), float(overlap))
+            self.fade_curve = fade_curve
+            self.is_playing = True
+            self.current_track = file_path
+            self.position_seconds = 0.0
+            self.duration_seconds = 0.0
             my_token = self._play_token
 
         def _run():
@@ -602,6 +608,7 @@ class AudioPlayerDeck:
             file_stream = None
             stream_resampler = None
             track_reader = None
+            timeline = None
             completed_normally = False
             mmcss = None
             underflows = 0
@@ -637,7 +644,7 @@ class AudioPlayerDeck:
                                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                     try:
                         while proc.poll() is None:
-                            if my_token != self._play_token or self.stop_requested.wait(0.1):
+                            if my_token != self._play_token or stop_requested.wait(0.1):
                                 return
                         if proc.returncode:
                             raise RuntimeError("No se pudo descargar o decodificar el archivo remoto")
@@ -650,7 +657,10 @@ class AudioPlayerDeck:
                 spec = virtual_spec(file_path)
                 virtual = VirtualAudio(spec, native_sr) if spec is not None else None
                 if virtual is not None and spec.get("zero", True):
-                    self.fade_parameters = (0.,0.,0.)
+                    with self._stream_lock:
+                        if my_token != self._play_token or stop_requested.is_set():
+                            return
+                        self.fade_parameters = (0.0, 0.0, 0.0)
                 try:
                     if virtual is not None:
                         raise LookupError("Pista virtual")
@@ -665,7 +675,7 @@ class AudioPlayerDeck:
                             scanner = NativeTrackReader.open(sf, candidate, 0, last_frame, samplerate)
 
                             def cancelled():
-                                return my_token != self._play_token or self.stop_requested.is_set()
+                                return my_token != self._play_token or stop_requested.is_set()
 
                             # Scan groups of 10 ms windows with one read per group.
                             def scan_windows(reverse=False):
@@ -690,11 +700,11 @@ class AudioPlayerDeck:
                                     cursor = lo if reverse else hi
                                 return None
                             first = scan_windows()
-                            if my_token != self._play_token or self.stop_requested.is_set():
+                            if my_token != self._play_token or stop_requested.is_set():
                                 return
                             if first is not None:
                                 last = scan_windows(True)
-                                if my_token != self._play_token or self.stop_requested.is_set():
+                                if my_token != self._play_token or stop_requested.is_set():
                                     return
                                 if last is not None:
                                     margin = int(samplerate * .03)
@@ -736,13 +746,13 @@ class AudioPlayerDeck:
                             return peak_level(data[start:start + window]) >= threshold
                         first = 0
                         while first < len(data) and not audible(first):
-                            if my_token != self._play_token or self.stop_requested.is_set():
+                            if my_token != self._play_token or stop_requested.is_set():
                                 return
                             first += window
                         if first < len(data):
                             last = ((len(data) - 1) // window) * window
                             while last > first and not audible(last):
-                                if my_token != self._play_token or self.stop_requested.is_set():
+                                if my_token != self._play_token or stop_requested.is_set():
                                     return
                                 last -= window
                             margin = int(samplerate * .03)
@@ -773,7 +783,7 @@ class AudioPlayerDeck:
                     latency=buffer_ms / 1000.0
                 )
                 with self._stream_lock:
-                    if my_token != self._play_token or self.stop_requested.is_set():
+                    if my_token != self._play_token or stop_requested.is_set():
                         if local_stream is not None:
                             local_stream.close()
                         return
@@ -785,15 +795,18 @@ class AudioPlayerDeck:
                     local_stream.start()
                     native_output = NativeBlockingOutput.open(sd, local_stream, channels)
 
-                self.duration_seconds = total_frames / samplerate
+                reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
+                timeline = DeckTimeline(samplerate, total_frames, local_stream is None, reserve, stop_requested)
+                with self._stream_lock:
+                    if my_token != self._play_token or stop_requested.is_set():
+                        return
+                    self._timeline = timeline
+                    self.duration_seconds = total_frames / samplerate
                 pos = 0
                 block_size = 1024
                 duck_factor = 1.0
-                reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
-                deadline = time.perf_counter() - reserve
-                transition_sent = False
 
-                while pos < total_frames and my_token == self._play_token and not self.stop_requested.is_set():
+                while pos < total_frames and my_token == self._play_token and not stop_requested.is_set():
                     if self.deck_num != 92 and engine and engine.is_ducking_needed() and send_to_broadcast:
                         att_pct = getattr(config, 'ducking_attenuation_pct', 30) if config else 30
                         target_duck = att_pct / 100.0
@@ -813,7 +826,6 @@ class AudioPlayerDeck:
                     if not len(raw):
                         break
                     fade_in, fade_out, overlap = self.fade_parameters
-                    effective_overlap = min(max(0.0, overlap), total_frames / samplerate / 2)
                     chunk, duck_factor = process_deck_audio(
                         raw, duck_factor, target_duck, self.volume_pct / 100.0, pos,
                         total_frames, fade_in * samplerate, fade_out * samplerate,
@@ -829,7 +841,7 @@ class AudioPlayerDeck:
 
                     chunk = ensure_stereo_float32(chunk)
 
-                    if my_token != self._play_token or self.stop_requested.is_set():
+                    if my_token != self._play_token or stop_requested.is_set():
                         break
 
                     if native_output is not None:
@@ -841,33 +853,33 @@ class AudioPlayerDeck:
                             underflows += 1
 
                     with self._stream_lock:
-                        if my_token != self._play_token or self.stop_requested.is_set():
+                        if my_token != self._play_token or stop_requested.is_set():
                             break
                         if send_to_broadcast and engine and engine.master_bus:
                             engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
 
                     if pos == 0 and on_started is not None:
                         on_started()
-                    if local_stream is None:
-                        deadline += len(chunk) / samplerate
-                        self.stop_requested.wait(max(0.0, deadline - time.perf_counter()))
-                    pos += len(chunk)
-                    self.position_seconds = pos / samplerate
-                    if effective_overlap > 0 and not transition_sent and total_frames - pos <= (effective_overlap + reserve) * samplerate and self.signal_bridge is not None:
-                        transition_sent = True
+                    progress = timeline.advance(len(chunk), overlap, self.signal_bridge is not None)
+                    if progress is None:
+                        break
+                    pos, transition = progress
+                    with self._stream_lock:
+                        if my_token != self._play_token or stop_requested.is_set():
+                            break
+                        self.position_seconds = pos / samplerate
+                    if transition and self.signal_bridge is not None:
                         self.signal_bridge.transition_ready.emit(self.deck_num, my_token)
 
-                if reserve and my_token == self._play_token:
-                    self.stop_requested.wait(max(0.0, deadline + reserve - time.perf_counter()))
-                if not self.stop_requested.is_set():
-                    completed_normally = True
+                if my_token == self._play_token and not stop_requested.is_set():
+                    completed_normally = timeline.finish()
 
             except Exception as e:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 print(f"Error en reproducción: {e}")
-                if on_error is not None and my_token == self._play_token and not self.stop_requested.is_set():
+                if on_error is not None and my_token == self._play_token and not stop_requested.is_set():
                     on_error(str(e))
-                if not self.stop_requested.is_set():
+                if not stop_requested.is_set():
                     completed_normally = True
             finally:
                 if file_stream is not None:
@@ -881,6 +893,8 @@ class AudioPlayerDeck:
                 with self._stream_lock:
                     if self._stream is local_stream:
                         self._stream = None
+                    if self._timeline is timeline:
+                        self._timeline = None
                 if local_stream is not None:
                     try:
                         local_stream.stop()
@@ -893,7 +907,7 @@ class AudioPlayerDeck:
                     if my_token == self._play_token:
                         if engine and engine.master_bus and send_to_broadcast and not completed_normally:
                             engine.master_bus.clear_source(self.source_id)
-                        if not self.stop_requested.is_set():
+                        if not stop_requested.is_set():
                             self.is_playing = False
                             self.current_track = "Detenido"
                             if completed_normally and self.signal_bridge is not None:
