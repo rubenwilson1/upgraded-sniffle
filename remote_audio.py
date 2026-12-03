@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 import threading
 import numpy as np
-from native_mixer import mix_add, gain_clip_inplace, remote_fade, peak_level
+from native_mixer import mix_add, gain_clip_inplace, remote_fade, peak_level, scale_audio
 
 RECEIVER_COUNT = 10
 
@@ -105,7 +105,7 @@ class RemoteAudioRouter:
             duration = receiver.fade_in if target > start else receiver.fade_out
             if duration <= 0 or start == target:
                 self._fade_gain[index] = target
-                return block * target
+                return scale_audio(block, target)
             step = 1.0 / max(1.0, duration * sample_rate)
             direction = 1.0 if target > start else -1.0
             output, last = remote_fade(block, start, direction * step)
@@ -124,8 +124,12 @@ class RemoteAudioRouter:
             if receiver.automatic_active:
                 destinations.update(automatic_destinations)
             volume = max(0.0, min(1.0, float(receiver.volume)))
-        block = np.asarray(pcm, dtype=np.float32) * volume
-        return {destination: block.copy() for destination in destinations}
+        if not destinations:
+            return {}
+        block = scale_audio(np.asarray(pcm, dtype=np.float32), volume)
+        # Each destination owns its block; avoid an extra copy for the first.
+        first = destinations.pop()
+        return {first: block, **{destination: block.copy() for destination in destinations}}
 
     def mix_for_server(self, sources, frames, channels=2):
         """Sources are synchronized blocks at the same sample rate.
