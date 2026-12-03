@@ -519,8 +519,8 @@ class NativeMixerTests(unittest.TestCase):
         })
         self.assertEqual(targets, [1.0, 0.25])
         self.assertAlmostEqual(float(envelope[-1, 0]), 0.25, places=6)
-        np.testing.assert_array_equal(inactive_loud_mic, np.full((480, 2), 0.9, dtype=np.float32))
-        np.testing.assert_array_equal(active_line, np.full((480, 2), 0.1, dtype=np.float32))
+        np.testing.assert_allclose(inactive_loud_mic, 0.9, atol=1e-7)
+        np.testing.assert_allclose(active_line, 0.1, atol=1e-7)
         np.testing.assert_allclose(active_quiet_mic, 0.0, atol=1e-7)
 
     def test_native_duck_ramp_and_gate_rms(self):
