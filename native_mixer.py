@@ -237,6 +237,58 @@ class NativeAudioQueue:
         self.read_into(out)
         return out
 
+_EncodedObserver = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t)
+
+
+def send_encoded_stream(pipe, sock, observe):
+    """Run the Windows pipe-to-socket loop with handles owned by this sender."""
+    fn = getattr(_lib, "srb_encoded_send", None)
+    if sys.platform != "win32" or fn is None:
+        return False
+    import _winapi
+    import msvcrt
+
+    with sock.dup() as output:
+        timeout = output.gettimeout()
+        if timeout is None or timeout <= 0:
+            return False
+        output.setblocking(False)
+        process = _winapi.GetCurrentProcess()
+        handle = _winapi.DuplicateHandle(
+            process, msvcrt.get_osfhandle(pipe.fileno()), process,
+            0, False, _winapi.DUPLICATE_SAME_ACCESS,
+        )
+        try:
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint,
+                               _EncodedObserver, ctypes.POINTER(ctypes.c_ulong)]
+                fn.restype = ctypes.c_int
+                fn._srb_signature_ready = True
+            callback_error = None
+
+            @_EncodedObserver
+            def deliver(address, size):
+                nonlocal callback_error
+                try:
+                    return bool(observe(address, size))
+                except BaseException as exc:
+                    callback_error = exc
+                    return False
+
+            error = ctypes.c_ulong()
+            result = fn(handle, output.fileno(), min(0xffffffff, round(timeout * 1000)),
+                        deliver, ctypes.byref(error))
+            if callback_error is not None:
+                raise callback_error
+            if error.value:
+                raise ctypes.WinError(error.value)
+            if result != 0:
+                raise EOFError("El codificador dejó de producir audio")
+            return True
+        finally:
+            _winapi.CloseHandle(handle)
+
+
 class NativeEncoderQueue:
     """Single-consumer PCM queue that drops the oldest pending block on overflow."""
 
@@ -269,6 +321,18 @@ class NativeEncoderQueue:
     def push(self, pcm):
         if self.lib.srb_encoder_queue_push(self.handle, pcm, len(pcm)) < 0:
             raise MemoryError("Native encoder queue append")
+
+    def push_monitor(self, address, size):
+        fn = self.lib.srb_encoder_queue_try_push
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+            fn.restype = ctypes.c_int
+            fn._srb_signature_ready = True
+        result = fn(self.handle, address, size)
+        if result == -2:
+            raise queue.Full
+        if result == -1:
+            raise MemoryError("Native encoder monitor queue append")
 
     def feed_pipe(self, stream):
         """Run the Windows PCM writer with a handle owned by this feeder."""

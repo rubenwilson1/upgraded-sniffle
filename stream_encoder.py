@@ -1,3 +1,4 @@
+import ctypes
 import logging
 import os
 import sys
@@ -13,7 +14,7 @@ import time
 import urllib.request
 import urllib.parse
 import numpy as np
-from native_mixer import NativeEncoderQueue, encode_broadcast_pcm16le, pcm16le, peak_level, scale_audio
+from native_mixer import NativeEncoderQueue, send_encoded_stream, encode_broadcast_pcm16le, pcm16le, peak_level, scale_audio
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -249,15 +250,31 @@ class Encoder:
             if os.name == "nt":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             proc = subprocess.Popen([_resolve_ffmpeg_path(), "-hide_banner", "-loglevel", "error", "-f", fmt, "-probesize", "4096", "-analyzeduration", "0", "-i", "pipe:0", "-f", "f32le", "-acodec", "pcm_f32le", "pipe:1"], **kwargs)
-            pending = queue.Queue(maxsize=64)
-            self._monitor = (proc, pending)
+            pending = None
+            if sys.platform == "win32":
+                try:
+                    candidate = NativeEncoderQueue(64)
+                    if hasattr(candidate.lib, "srb_encoder_queue_try_push"):
+                        pending = candidate
+                except (RuntimeError, AttributeError, MemoryError):
+                    pass
+            if pending is None:
+                pending = queue.Queue(maxsize=64)
+            monitor = (proc, pending)
+            with self._lock:
+                self._monitor = monitor
+
             def feed():
                 try:
-                    while self._monitor is not None and self._monitor[0] is proc:
+                    if isinstance(pending, NativeEncoderQueue) and pending.feed_pipe(proc.stdin):
+                        return
+                    while self._monitor is monitor:
                         try:
                             chunk = pending.get(timeout=0.25)
                         except queue.Empty:
                             continue
+                        if chunk is None:
+                            break
                         view = memoryview(chunk)
                         while view:
                             n = proc.stdin.write(view)
@@ -270,7 +287,7 @@ class Encoder:
             def read():
                 tail = b""
                 try:
-                    while self._monitor is not None and self._monitor[0] is proc:
+                    while self._monitor is monitor:
                         chunk = os.read(proc.stdout.fileno(), 8192)
                         if not chunk:
                             break
@@ -279,10 +296,12 @@ class Encoder:
                         tail = data[size:]
                         if size:
                             peak = peak_level(np.frombuffer(data, dtype="<f4", count=size // 4))
-                            if np.isfinite(peak) and self._monitor is not None and self._monitor[0] is proc:
-                                _, _, maximum, clips = self.decoded_peak_levels
-                                self.decoded_peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
-                                self.decoded_peak_time = time.monotonic()
+                            if np.isfinite(peak):
+                                with self._lock:
+                                    if self._monitor is monitor:
+                                        _, _, maximum, clips = self.decoded_peak_levels
+                                        self.decoded_peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
+                                        self.decoded_peak_time = time.monotonic()
                 except Exception:
                     logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     pass
@@ -290,12 +309,17 @@ class Encoder:
             threading.Thread(target=read, daemon=True).start()
         except Exception:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-            self._monitor = None
+            self._stop_peak_monitor()
 
-    def _stop_peak_monitor(self):
-        monitor, self._monitor = self._monitor, None
+    def _stop_peak_monitor(self, expected=None):
+        with self._lock:
+            if expected is not None and self._monitor is not expected:
+                return
+            monitor, self._monitor = self._monitor, None
         if monitor is not None:
-            proc, _ = monitor
+            proc, pending = monitor
+            if isinstance(pending, NativeEncoderQueue):
+                pending.close()
             try:
                 proc.kill()
             except Exception:
@@ -318,8 +342,34 @@ class Encoder:
     def _sender_loop(self, proc, sock):
         if proc is None or proc.stdout is None:
             return
-        fd = proc.stdout.fileno()
         try:
+            if self._stop_event.is_set() or self._ffmpeg_proc is not proc:
+                return
+
+            def monitor_block(encoded=None, address=None, size=0):
+                monitor = self._monitor
+                if monitor is None or self._ffmpeg_proc is not proc:
+                    return
+                pending = monitor[1]
+                try:
+                    if isinstance(pending, NativeEncoderQueue):
+                        if encoded is not None:
+                            address, size = ctypes.cast(ctypes.c_char_p(encoded), ctypes.c_void_p), len(encoded)
+                        pending.push_monitor(address, size)
+                    else:
+                        pending.put_nowait(encoded if encoded is not None else ctypes.string_at(address, size))
+                except (queue.Full, MemoryError):
+                    self._stop_peak_monitor(monitor)
+
+            def observe(address, size):
+                if self._stop_event.is_set() or self._ffmpeg_proc is not proc:
+                    return False
+                monitor_block(address=address, size=size)
+                return True
+
+            if send_encoded_stream(proc.stdout, sock, observe):
+                return
+            fd = proc.stdout.fileno()
             while not self._stop_event.is_set() and self._ffmpeg_proc is proc:
                 encoded = os.read(fd, 4096)
                 if not encoded:
@@ -327,12 +377,7 @@ class Encoder:
                 if self._stop_event.is_set() or self._ffmpeg_proc is not proc:
                     break
                 sock.sendall(encoded)
-                monitor = self._monitor
-                if monitor is not None and self._ffmpeg_proc is proc:
-                    try:
-                        monitor[1].put_nowait(encoded)
-                    except queue.Full:
-                        self._stop_peak_monitor()
+                monitor_block(encoded)
         except Exception as e:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             if self._op_lock.acquire(blocking=False):

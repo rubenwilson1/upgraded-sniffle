@@ -1135,6 +1135,52 @@ class NativeMixerTests(unittest.TestCase):
             self.assertEqual(transferred, expected)
             pending.close()
 
+    def test_encoded_pump_only_observes_fully_sent_blocks(self):
+        import ctypes
+        import queue
+
+        reader_type = ctypes.CFUNCTYPE(
+            ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+        )
+        pump = native_mixer._lib.srb_encoded_pump
+        pump.argtypes = [ctypes.c_void_p, reader_type, ctypes.c_void_p, reader_type,
+                         native_mixer._EncodedObserver]
+        pump.restype = ctypes.c_int
+        for fail in (False, True):
+            pending = native_mixer.NativeEncoderQueue(1)
+            blocks = (b"encoded\x00audio", b"second", b"third")
+            source = iter(blocks)
+            transferred = bytearray()
+            monitor_overflow = []
+
+            @reader_type
+            def read(_, address, size):
+                block = next(source, b"")
+                ctypes.memmove(address, block, len(block))
+                return len(block)
+
+            @reader_type
+            def send(_, address, size):
+                if fail and len(transferred) >= len(blocks[0]) + 2:
+                    return 0
+                taken = min(size, 2)
+                transferred.extend(ctypes.string_at(address, taken))
+                return taken
+
+            @native_mixer._EncodedObserver
+            def observe(address, size):
+                try:
+                    pending.push_monitor(address, size)
+                except queue.Full:
+                    monitor_overflow.append(ctypes.string_at(address, size))
+                return True
+
+            self.assertEqual(pump(None, read, None, send, observe), -1 if fail else 1)
+            self.assertEqual(bytes(pending.get(timeout=0)), blocks[0])
+            self.assertEqual(monitor_overflow, [] if fail else list(blocks[1:]))
+            expected = blocks[0] + blocks[1][:2] if fail else b"".join(blocks)
+            self.assertEqual(transferred, expected)
+
     def test_native_relay_buffer_preserves_fifo_and_wakes_writer_on_close(self):
         import queue
         import threading

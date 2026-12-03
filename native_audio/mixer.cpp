@@ -4,6 +4,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <winsock2.h>
 #include <windows.h>
 #define SRB_EXPORT __declspec(dllexport)
 #else
@@ -112,11 +113,12 @@ SRB_EXPORT void srb_encoder_queue_close(void* p) {
     q.ready.notify_one();
 }
 
-SRB_EXPORT int srb_encoder_queue_push(void* p, const char* data, std::size_t bytes) {
+static int push_encoder_block(void* p, const void* data, std::size_t bytes, bool drop_oldest) {
     auto& q = *static_cast<EncoderQueue*>(p);
     const std::lock_guard<std::mutex> lock(q.mutex);
     if (q.closed) return 0;
     if (!bytes) return 1;
+    if (!drop_oldest && q.count == q.blocks.size()) return -2;
     const auto tail = (q.head + q.count) % q.blocks.size();
     auto& block = q.blocks[tail];
     try { block.resize(bytes); } catch (...) { return -1; }
@@ -128,6 +130,14 @@ SRB_EXPORT int srb_encoder_queue_push(void* p, const char* data, std::size_t byt
     }
     q.ready.notify_one();
     return 1;
+}
+
+SRB_EXPORT int srb_encoder_queue_push(void* p, const char* data, std::size_t bytes) {
+    return push_encoder_block(p, data, bytes, true);
+}
+
+SRB_EXPORT int srb_encoder_queue_try_push(void* p, const void* data, std::size_t bytes) {
+    return push_encoder_block(p, data, bytes, false);
 }
 
 SRB_EXPORT int srb_encoder_queue_take(
@@ -191,6 +201,89 @@ extern "C" SRB_EXPORT unsigned long srb_encoder_queue_feed(void* queue, void* ha
     EncoderPipe pipe{static_cast<HANDLE>(handle)};
     if (srb_encoder_queue_pump(queue, &pipe, write_encoder_pipe)) return ERROR_SUCCESS;
     return pipe.error != ERROR_SUCCESS ? pipe.error : ERROR_BROKEN_PIPE;
+}
+#endif
+
+using StreamRead = std::size_t (*)(void*, unsigned char*, std::size_t);
+using StreamObserve = int (*)(const unsigned char*, std::size_t);
+
+extern "C" SRB_EXPORT int srb_encoded_pump(void* reader, StreamRead read, void* sender,
+    EncoderWrite send, StreamObserve observe) {
+    unsigned char block[4096];
+    for (;;) {
+        const auto count = read(reader, block, sizeof(block));
+        if (!count) return 1;
+        if (count > sizeof(block)) return -1;
+        std::size_t cursor = 0;
+        while (cursor < count) {
+            const auto sent = send(sender, block + cursor, count - cursor);
+            if (!sent || sent > count - cursor) return -1;
+            cursor += sent;
+        }
+        if (observe && !observe(block, count)) return 0;
+    }
+}
+
+#if defined(_WIN32)
+static std::size_t read_encoder_pipe(void* opaque, unsigned char* dst, std::size_t bytes) {
+    auto& pipe = *static_cast<EncoderPipe*>(opaque);
+    DWORD received = 0;
+    if (!ReadFile(pipe.handle, dst, static_cast<DWORD>(bytes), &received, nullptr)) {
+        const auto error = GetLastError();
+        if (error != ERROR_BROKEN_PIPE && error != ERROR_HANDLE_EOF) pipe.error = error;
+        return 0;
+    }
+    return received;
+}
+
+struct EncoderSocket {
+    SOCKET socket;
+    std::chrono::milliseconds timeout;
+    std::chrono::steady_clock::time_point deadline{};
+    std::size_t remaining = 0;
+    int error = 0;
+};
+
+static std::size_t send_encoder_socket(void* opaque, const unsigned char* src, std::size_t bytes) {
+    auto& out = *static_cast<EncoderSocket*>(opaque);
+    using Clock = std::chrono::steady_clock;
+    if (!out.remaining) {
+        out.deadline = Clock::now() + out.timeout;
+        out.remaining = bytes;
+    }
+    for (;;) {
+        const auto left = std::chrono::duration_cast<std::chrono::microseconds>(out.deadline - Clock::now());
+        if (left.count() <= 0) {
+            out.error = WSAETIMEDOUT;
+            return 0;
+        }
+        fd_set writable;
+        FD_ZERO(&writable);
+        FD_SET(out.socket, &writable);
+        timeval wait{static_cast<long>(left.count() / 1000000), static_cast<long>(left.count() % 1000000)};
+        const auto ready = select(0, nullptr, &writable, nullptr, &wait);
+        if (ready <= 0) {
+            out.error = ready == 0 ? WSAETIMEDOUT : WSAGetLastError();
+            if (out.error == WSAEINTR) continue;
+            return 0;
+        }
+        const int sent = send(out.socket, reinterpret_cast<const char*>(src), static_cast<int>(bytes), 0);
+        if (sent > 0) {
+            out.remaining -= static_cast<std::size_t>(sent);
+            return static_cast<std::size_t>(sent);
+        }
+        out.error = sent == 0 ? WSAECONNRESET : WSAGetLastError();
+        if (out.error != WSAEWOULDBLOCK && out.error != WSAEINTR) return 0;
+    }
+}
+
+extern "C" SRB_EXPORT int srb_encoded_send(void* handle, std::size_t socket, unsigned timeout_ms,
+    StreamObserve observe, unsigned long* error) {
+    EncoderPipe input{static_cast<HANDLE>(handle)};
+    EncoderSocket output{static_cast<SOCKET>(socket), std::chrono::milliseconds(timeout_ms)};
+    const int result = srb_encoded_pump(&input, read_encoder_pipe, &output, send_encoder_socket, observe);
+    *error = input.error ? input.error : (result < 0 ? static_cast<DWORD>(output.error) : 0);
+    return result;
 }
 #endif
 
