@@ -1,10 +1,13 @@
 import ctypes
 import numpy as np
-from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer, mf_pair_valid, low_mf_key_index, low_mf_step
+from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer, mf_pair_valid, low_mf_key_index, low_mf_step, generate_mf_native
 
 def generate_mf(f1, f2, duration=1.0, sample_rate=44100):
     if not 10 <= f1 < sample_rate/2 or not 10 <= f2 < sample_rate/2 or f1 == f2:
         raise ValueError("Frecuencias MF inválidas")
+    native = generate_mf_native(int(duration*sample_rate),sample_rate,f1,f2)
+    if native is not None:
+        return native
     t = np.arange(int(duration*sample_rate))/sample_rate
     return (.35*(np.sin(2*np.pi*f1*t)+np.sin(2*np.pi*f2*t))).astype(np.float32)
 

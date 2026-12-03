@@ -1599,6 +1599,15 @@ class NativeMixerTests(unittest.TestCase):
                         actual=native_mixer.generate_dtmf_native(n,duration,f1,f2,fade)
                         np.testing.assert_allclose(actual,expected.astype(np.float32),atol=1e-7)
 
+    def test_generate_mf_native(self):
+        for rate in (8000,44100,48000):
+            for duration in (0.,.001,.12345,1.):
+                n=int(rate*duration)
+                time=np.arange(n)/rate
+                for f1,f2 in ((10,25),(50,100),(700,1700)):
+                    expected=(.35*(np.sin(2*np.pi*f1*time)+np.sin(2*np.pi*f2*time))).astype(np.float32)
+                    np.testing.assert_allclose(native_mixer.generate_mf_native(n,rate,f1,f2),expected,atol=1e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

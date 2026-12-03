@@ -742,3 +742,12 @@ extern "C" SRB_EXPORT void srb_generate_dtmf(float* out, std::size_t n, double d
         out[i]=static_cast<float>((.5*std::sin(tau*f1*time)+.5*std::sin(tau*f2*time))*gain);
     }
 }
+
+
+extern "C" SRB_EXPORT void srb_generate_mf(float* out, std::size_t n, double rate, double f1, double f2) {
+    constexpr double tau=6.283185307179586476925286766559;
+    for (std::size_t i=0;i<n;++i) {
+        const double time=double(i)/rate;
+        out[i]=static_cast<float>(.35*(std::sin(tau*f1*time)+std::sin(tau*f2*time)));
+    }
+}

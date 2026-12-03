@@ -1043,3 +1043,14 @@ def generate_dtmf_native(n,duration,f1,f2,fade):
     fn.restype=None
     fn(out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),n,duration,f1,f2,fade)
     return out
+
+
+def generate_mf_native(n,rate,f1,f2):
+    fn=getattr(_lib,"srb_generate_mf",None)
+    if fn is None or n<0 or rate<=0:
+        return None
+    out=np.empty(n,dtype=np.float32)
+    fn.argtypes=[ctypes.POINTER(ctypes.c_float),ctypes.c_size_t]+[ctypes.c_double]*3
+    fn.restype=None
+    fn(out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),n,rate,f1,f2)
+    return out
