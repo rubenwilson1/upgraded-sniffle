@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, scale_audio
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -786,7 +786,7 @@ class AudioPlayerDeck:
                         raw = data[pos:pos + block_size]
                     if not len(raw):
                         break
-                    chunk = raw * (duck_factor * vol)
+                    chunk = scale_audio(raw, duck_factor * vol)
 
                     fade_in, fade_out, overlap = self.fade_parameters
                     effective_overlap = min(max(0.0, overlap), total_frames / samplerate / 2)
