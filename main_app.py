@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1869,8 +1869,9 @@ class RealtimeHardwarePassThrough:
                             self._out_queue[0] = head[take:]
 
                 if ch_out == 1:
-                    np.add(out_buf[:, 0], out_buf[:, 1], out=outdata[:, 0])
-                    outdata[:, 0] *= 0.5
+                    if not stereo_to_mono_into(outdata, out_buf):
+                        np.add(out_buf[:, 0], out_buf[:, 1], out=outdata[:, 0])
+                        outdata[:, 0] *= 0.5
                 elif ch_out == 2:
                     pass  # Stereo data was written directly to the device buffer.
                 else:
