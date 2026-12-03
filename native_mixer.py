@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 import numpy as np
 
+_FLOAT_PTR = ctypes.POINTER(ctypes.c_float)
+
 _lib = None
 if os.environ.get("SRB_NATIVE_AUDIO", "1") != "0":
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -33,7 +35,7 @@ def mix_add(dst, src, gain):
             or not dst.flags.c_contiguous or not src.flags.c_contiguous
             or not dst.flags.aligned or not src.flags.aligned or not dst.flags.writeable):
         return False
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     if np.isscalar(gain):
         _lib.srb_mix_add(dst.ctypes.data_as(ptr), src.ctypes.data_as(ptr), len(dst), float(gain))
         return True
@@ -126,8 +128,8 @@ class NativeAudioQueue:
         out = np.asarray(out)
         if out.dtype != np.float32 or out.ndim != 2 or out.shape[1] != 2:
             raise ValueError("Expected a float32 stereo output buffer")
-        if not out.flags.c_contiguous or not out.flags.writeable:
-            raise ValueError("Output buffer must be writable and C-contiguous")
+        if not out.flags.c_contiguous or not out.flags.writeable or not out.flags.aligned:
+            raise ValueError("Output buffer must be writable, aligned and C-contiguous")
         frames = len(out)
         if not frames:
             return 0
@@ -1140,7 +1142,7 @@ def programme_gain(pad, duck, previous, toks):
             or not duck.flags.aligned or duck.ndim!=2 or duck.shape[1]!=1):
         return pad*duck*previous*toks
     out=np.empty_like(duck)
-    ptr=ctypes.POINTER(ctypes.c_float)
+    ptr=_FLOAT_PTR
     fn.argtypes=[ptr,ptr,ctypes.c_size_t,ctypes.c_float,ctypes.c_float,ctypes.c_float]
     fn.restype=None
     fn(out.ctypes.data_as(ptr),duck.ctypes.data_as(ptr),duck.size,pad,previous,toks)
