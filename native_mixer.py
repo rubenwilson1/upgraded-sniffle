@@ -1161,14 +1161,22 @@ class DTMFSequence:
     def __init__(self, code):
         keys = "123A456B789C*0#D"
         values = [keys.find(ch) for ch in code]
-        prefix = [0]*len(values)
-        for i in range(1,len(values)):
-            j = prefix[i-1]
-            while j and values[i] != values[j]:
-                j = prefix[j-1]
-            prefix[i] = j + int(values[i] == values[j])
         self.target = (ctypes.c_int*len(values))(*values)
-        self.prefix = (ctypes.c_size_t*len(values))(*prefix)
+        self.prefix = (ctypes.c_size_t*len(values))()
+        fn = getattr(_lib, "srb_dtmf_prefix_build", None)
+        if fn is not None:
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_size_t), ctypes.c_size_t]
+                fn.restype = None
+                fn._srb_signature_ready = True
+            fn(self.target, self.prefix, len(values))
+        else:
+            for i in range(1, len(values)):
+                j = self.prefix[i-1]
+                while j and values[i] != values[j]:
+                    j = self.prefix[j-1]
+                self.prefix[i] = j + int(values[i] == values[j])
+
         self.pos = 0
 
     def step(self, key, flags):
