@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -8859,7 +8859,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 x = converter.convert(x)
                 if not len(x):
                     return
-                x = x[:, int(np.argmax(np.mean(x*x, axis=0)))]
+                x = x[:, loudest_channel(x)]
                 pending = np.concatenate((pending, x))
                 while len(pending) >= n:
                     block, pending = pending[:n], pending[n:]

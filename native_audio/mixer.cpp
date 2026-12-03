@@ -607,3 +607,13 @@ SRB_EXPORT std::size_t srb_capture_read(void* p,float* dst,std::size_t frames) {
     return done;
 }
 }
+
+
+extern "C" SRB_EXPORT int srb_loudest_stereo_channel(const float* src, std::size_t frames) {
+    float left = 0.0f, right = 0.0f;
+    for (std::size_t i = 0; i < frames; ++i) {
+        left += src[2*i] * src[2*i];
+        right += src[2*i+1] * src[2*i+1];
+    }
+    return right > left ? 1 : 0;
+}

@@ -819,3 +819,15 @@ class NativeCaptureQueue:
         if done != frames:
             raise RuntimeError("Incomplete native capture block")
         return out
+
+
+def loudest_channel(src):
+    fn = getattr(_lib, "srb_loudest_stereo_channel", None)
+    if (fn is not None and src.ndim == 2 and src.shape[1] == 2
+            and src.dtype == np.float32 and src.flags.c_contiguous
+            and src.flags.aligned and len(src)):
+        ptr = ctypes.POINTER(ctypes.c_float)
+        fn.argtypes = [ptr, ctypes.c_size_t]
+        fn.restype = ctypes.c_int
+        return fn(src.ctypes.data_as(ptr), len(src))
+    return int(np.argmax(np.mean(src * src, axis=0)))

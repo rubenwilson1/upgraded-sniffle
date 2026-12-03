@@ -1440,6 +1440,12 @@ class NativeMixerTests(unittest.TestCase):
                 np.testing.assert_array_equal(q.popleft(),ref.popleft())
             self.assertEqual(len(q),0)
 
+    def test_loudest_stereo_channel(self):
+        for left, right, expected in ((.5,.1,0),(.1,.5,1),(.5,.5,0),(0,0,0)):
+            block = np.tile(np.array([left,right],dtype=np.float32),(480,1))
+            self.assertEqual(native_mixer.loudest_channel(block),expected)
+            self.assertEqual(native_mixer.loudest_channel(block[::2]),expected)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
