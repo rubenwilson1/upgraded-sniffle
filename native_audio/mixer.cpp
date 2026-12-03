@@ -2863,3 +2863,24 @@ extern "C" SRB_EXPORT void srb_scale_envelope_f64(double* dst, const double* src
         for (std::size_t c = 0; c < channels; ++c)
             dst[i * channels + c] = src[i * channels + c] * gain[i];
 }
+
+extern "C" SRB_EXPORT double srb_channel_power_f64(const double* src, std::size_t frames, std::size_t channels) {
+    if (!frames || !channels) return 0.0;
+    double best = 0.0;
+    for (std::size_t c = 0; c < channels; ++c) {
+        double sum = 0.0;
+        for (std::size_t i = 0; i < frames; ++i) {
+            const double x = src[i * channels + c];
+            sum += x * x;
+        }
+        if (std::isnan(sum)) return sum;
+        best = std::max(best, sum / frames);
+    }
+    return best;
+}
+extern "C" SRB_EXPORT double srb_gate_rms_f64(const double* src, std::size_t n) {
+    if (!n) return 0.0;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < n; ++i) sum += src[i] * src[i];
+    return std::sqrt(sum / n + 1e-12);
+}
