@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -912,6 +912,14 @@ class DTMFGeneratorDialog(QDialog):
                 QMessageBox.warning(self, "MF", "Introduzca frecuencias de 5 a 100 Hz separadas por punto y coma.")
                 return None, None
             sr = self.dtmf.sample_rate
+            tone_frames = int(sr*self.mf_duration.value())
+            pause_frames = int(sr*self.mf_pause.value())
+            ramp = 0 if self.zero_fade.isChecked() else min(tone_frames//2, int(sr*.01))
+            native = virtual_tone(0, len(frequencies)*tone_frames+(len(frequencies)-1)*pause_frames,
+                                  tone_frames, pause_frames, [(f,) for f in frequencies],
+                                  sr, self.volume.value(), max(0, ramp-1))
+            if native is not None and (ramp == 0 or ramp > 1):
+                return sequence, native[:,0].copy()
             t = np.arange(int(sr*self.mf_duration.value()))/sr
             parts = []
             for f in frequencies:
@@ -929,6 +937,16 @@ class DTMFGeneratorDialog(QDialog):
             QMessageBox.warning(self, "Secuencia inválida", "Escriba una secuencia válida para el sistema seleccionado.")
             return None, None
         sr = self.dtmf.sample_rate
+        tone_frames = int(sr * self.duration.value() / 1000)
+        pause_frames = int(sr * self.pause.value() / 1000)
+        frequencies = [(self.dtmf.row_frequencies[mapping[k][0]],
+                        self.dtmf.col_frequencies[mapping[k][1]]) for k in sequence]
+        ramp = 0 if self.zero_fade.isChecked() else min(tone_frames//2, int(sr*.01))
+        native = virtual_tone(0, len(sequence)*tone_frames+(len(sequence)-1)*pause_frames,
+                              tone_frames, pause_frames, frequencies, sr,
+                              self.volume.value(), max(0, ramp-1))
+        if native is not None and (ramp == 0 or ramp > 1):
+            return sequence, native[:,0].copy()
         t = np.arange(int(sr * self.duration.value() / 1000)) / sr
         silence = np.zeros(int(sr * self.pause.value() / 1000), dtype=np.float32)
         parts = []
