@@ -550,3 +550,32 @@ def tone_prepare(x, window):
         return out, energy
     centered = x-x.mean()
     return centered*window, np.mean(centered*centered)
+
+
+class ToneSampleBuffer:
+    """Reusable contiguous double-precision storage for overlapping windows."""
+    def __init__(self, capacity):
+        self.data = np.empty(max(1, int(capacity)), dtype=np.float64)
+        self.start = self.end = 0
+
+    def __len__(self):
+        return self.end - self.start
+
+    def append(self, samples):
+        n = len(samples)
+        if self.end+n > len(self.data):
+            used = len(self)
+            if used+n > len(self.data):
+                data = np.empty(max(used+n, len(self.data)*2), dtype=np.float64)
+                data[:used] = self.data[self.start:self.end]
+                self.data = data
+            else:
+                self.data[:used] = self.data[self.start:self.end]
+            self.start, self.end = 0, used
+        self.data[self.end:self.end+n] = samples
+        self.end += n
+
+    def window(self, n, hop):
+        out = self.data[self.start:self.start+n]
+        self.start += hop
+        return out
