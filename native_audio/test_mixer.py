@@ -747,6 +747,36 @@ class NativeMixerTests(unittest.TestCase):
             self.assertFalse(np.any(actual.buf_l))
             self.assertFalse(np.any(actual.buf_r))
 
+    def test_complete_noise_gate_state(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import patch
+        tree = ast.parse(Path("gate.py").read_text(encoding="utf-8"))
+        nodes = [n for n in tree.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))
+                 and n.name in ("NoiseGateEffect","_ensure_stereo_float32")]
+        ns = dict(np=np, gate_rms=native_mixer.gate_rms,
+                  gate_envelope=native_mixer.gate_envelope, scale_audio=native_mixer.scale_audio)
+        exec(compile(ast.Module(body=nodes,type_ignores=[]),"gate.py","exec"),ns)
+        lib = native_mixer._lib
+        for sr in (44100,48000):
+            ref, actual = [ns["NoiseGateEffect"](sr) for _ in range(2)]
+            for effect in (ref,actual):
+                effect.reduction_db = -30
+            for i,level in enumerate([0,.2,.2]+[.0001]*40+[.2]*4):
+                block = np.full((480 if i%2 else 257,2),level,dtype=np.float32)
+                with patch.object(native_mixer,"_lib",None):
+                    expected = ref.process(block)
+                with patch.object(native_mixer,"_lib",lib):
+                    out = actual.process(block)
+                np.testing.assert_allclose(out,expected,atol=2e-7)
+                self.assertEqual(actual._hold_samples,ref._hold_samples)
+                self.assertAlmostEqual(actual._gate_gain,ref._gate_gain,places=12)
+            actual.enabled = False
+            self.assertIs(actual.process(block),block)
+            actual.reset()
+            self.assertEqual(actual._gate_gain,0)
+            self.assertEqual(actual._hold_samples,0)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
