@@ -810,3 +810,12 @@ extern "C" SRB_EXPORT void srb_programme_gain(float* out,const float* duck,std::
         out[i]=g;
     }
 }
+
+extern "C" SRB_EXPORT double srb_tone_energy_f32(const float* src, std::size_t count) {
+    double energy = 0.0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const float square = src[i] * src[i];
+        energy += square;
+    }
+    return energy;
+}
