@@ -1291,10 +1291,12 @@ def programme_gain(pad, duck, previous, toks):
     fn=getattr(_lib,"srb_programme_gain",None)
     if np.isscalar(duck):
         return pad*duck*previous*toks
-    if (fn is None or duck.dtype!=np.float32 or not duck.flags.c_contiguous
+    if (fn is None or not isinstance(duck, np.ndarray) or duck.dtype!=np.float32 or not duck.flags.c_contiguous
             or not duck.flags.aligned or duck.ndim!=2 or duck.shape[1]!=1):
         return pad*duck*previous*toks
     out=np.empty_like(duck)
+    if not duck.size:
+        return out
     ptr=_FLOAT_PTR
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [ptr,ptr,ctypes.c_size_t,ctypes.c_float,ctypes.c_float,ctypes.c_float]
