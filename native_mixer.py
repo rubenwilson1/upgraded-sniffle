@@ -685,6 +685,15 @@ def tone_loudest_channel(a):
 def tone_energy(a, mean=False):
     if not a.size:
         return 0.0
+    if a.ndim == 1 and a.dtype == np.float32 and a.flags.c_contiguous and a.flags.aligned:
+        fn32 = getattr(_lib, "srb_tone_energy_f32", None)
+        if fn32 is not None:
+            if not getattr(fn32, "_srb_signature_ready", False):
+                fn32.argtypes = [_FLOAT_PTR, ctypes.c_size_t]
+                fn32.restype = ctypes.c_double
+                fn32._srb_signature_ready = True
+            energy = fn32(a.ctypes.data_as(_FLOAT_PTR), a.size)
+            return np.float32(energy / a.size if mean else energy)
     fn = getattr(_lib, "srb_tone_energy", None)
     if (fn is not None and a.ndim == 1 and a.size and a.dtype == np.float64
             and a.flags.c_contiguous and a.flags.aligned):
