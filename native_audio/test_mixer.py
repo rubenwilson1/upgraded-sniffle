@@ -362,6 +362,28 @@ class NativeMixerTests(unittest.TestCase):
                 expected = native_mixer.gate_rms(block)
             self.assertAlmostEqual(actual, expected, places=6)
 
+    def test_native_queue_read_into_reuses_caller_buffer(self):
+        q = native_mixer.NativeAudioQueue()
+        source = np.arange(20, dtype=np.float32).reshape(10, 2)
+        q.append(source[:6])
+        q.append(source[6:])
+        target = np.full((8, 2), -99, dtype=np.float32)
+        returned = q.read_into(target)
+        self.assertEqual(returned, 8)
+        np.testing.assert_array_equal(target, source[:8])
+        self.assertEqual(q.frames, 2)
+        # A short read zero-fills only the unused tail of the caller buffer.
+        tail = np.full((5, 2), -99, dtype=np.float32)
+        returned = q.read_into(tail)
+        self.assertEqual(returned, 2)
+        np.testing.assert_array_equal(tail[:2], source[8:])
+        np.testing.assert_array_equal(tail[2:], 0)
+        self.assertEqual(q.frames, 0)
+        with self.assertRaises(ValueError):
+            q.read_into(np.empty((4, 2), dtype=np.float64))
+        with self.assertRaises(ValueError):
+            q.read_into(np.empty((4, 2), dtype=np.float32)[:, ::-1])
+
     def test_native_queue_variable_blocks_and_overflow(self):
         from collections import deque
         rng = np.random.default_rng(2026)
