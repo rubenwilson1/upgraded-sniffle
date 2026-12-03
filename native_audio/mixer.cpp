@@ -319,3 +319,19 @@ extern "C" SRB_EXPORT double srb_reverb_comb(float* dst, const float* src, std::
     }
     return state;
 }
+
+extern "C" SRB_EXPORT void srb_reverb_predelay(float* dst, const float* src, std::size_t n, float* buffer, std::size_t capacity, std::size_t pos, std::size_t delay) {
+    for (std::size_t i=0; i<n; ++i) {
+        buffer[pos] = (src[2*i]+src[2*i+1])*0.5f;
+        dst[i] = buffer[(pos+capacity-delay)%capacity];
+        if (++pos == capacity) pos=0;
+    }
+}
+extern "C" SRB_EXPORT void srb_reverb_mix(float* dst, const float* src, const float* l, const float* r, std::size_t n, float w1, float w2, float dry, float wet) {
+    for (std::size_t i=0; i<n; ++i) {
+        const float wl = l[i]*w1+r[i]*w2;
+        const float wr = r[i]*w1+l[i]*w2;
+        dst[2*i] = src[2*i]*dry+wl*wet;
+        dst[2*i+1] = src[2*i+1]*dry+wr*wet;
+    }
+}
