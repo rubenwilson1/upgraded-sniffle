@@ -341,3 +341,14 @@ extern "C" SRB_EXPORT double srb_gate_rms(const float* src, std::size_t n) {
     for (std::size_t i=0; i<n; ++i) sum += src[i]*src[i];
     return n ? std::sqrt(static_cast<double>(sum)/n+1e-12) : 0.0;
 }
+
+extern "C" SRB_EXPORT double srb_duck_ramp(double current, double target, double down, double up, double frames, double rate, double floor, double* start) {
+    const double duration = target < current ? down : up;
+    if (duration <= 0 || current == target) {
+        *start = target;
+        return target;
+    }
+    *start = current;
+    const double step = frames*1000.0*std::max(1e-6,1.0-std::min(floor,std::min(current,target)))/(rate*duration);
+    return target < current ? std::max(target,current-step) : std::min(target,current+step);
+}
