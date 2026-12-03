@@ -913,6 +913,57 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertNotIn(sid, bus._remote_primed)
         np.testing.assert_allclose(outputs[0], outputs[1], atol=1e-7)
 
+    def test_multiple_remote_receivers_mix_buffers_independently(self):
+        import ast, os, threading, logging
+        from pathlib import Path
+        from unittest.mock import patch
+        from audio_buffer import AudioChunkBuffer
+        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
+        methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
+                   ("submit_audio", "_pop_remote_frames", "clear_source")]
+        ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
+                  AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
+                  native_resample_stereo=native_mixer.resample_stereo)
+        exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
+        Bus = type("TestBus", (), {n.name: ns[n.name] for n in methods})
+        for enabled in ("0", "1"):
+            with patch.dict(os.environ, {"SRB_NATIVE_QUEUE": enabled}):
+                bus = Bus()
+                bus.sample_rate, bus.block_size = 48000, 480
+                bus._lock = threading.Lock()
+                bus._sources, bus._dry, bus._variants = {}, {}, {}
+                bus._remote_primed, bus._remote_last_sample = set(), {}
+                sources = {
+                    "remote:1": 0.1,
+                    "remote:2": 0.4,
+                    "remote:3": 0.8,
+                }
+                for sid, amplitude in sources.items():
+                    chunk = np.full((480, 2), amplitude, dtype=np.float32)
+                    for _ in range(20):
+                        bus.submit_audio(sid, chunk, 48000)
+
+                first_blocks = {}
+                for sid in sources:
+                    buf = bus._sources[sid]
+                    self.assertIsNotNone(bus._pop_remote_frames(sid, buf))
+                    first_blocks[sid] = bus._dry[sid].copy()
+                for sid, amplitude in sources.items():
+                    block = first_blocks[sid]
+                    self.assertEqual(block.shape, (480, 2))
+                    self.assertGreaterEqual(float(block.max()), amplitude - 1e-6)
+                    self.assertLessEqual(float(block.max()), amplitude + 1e-6)
+
+                # Draining one receiver must not consume or clear another receiver.
+                bus.clear_source("remote:2")
+                self.assertNotIn("remote:2", bus._sources)
+                for sid in ("remote:1", "remote:3"):
+                    self.assertIn(sid, bus._sources)
+                    next_block = bus._pop_remote_frames(sid, bus._sources[sid])
+                    self.assertIsNotNone(next_block)
+                    self.assertAlmostEqual(float(next_block.max()), sources[sid], places=6)
+
     def test_one_pole_lowpass_continuity(self):
         import ast
         from pathlib import Path
