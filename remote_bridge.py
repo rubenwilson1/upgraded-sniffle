@@ -125,6 +125,10 @@ class Bridge:
                 pass
 
 async def run(args):
+    if os.environ.get("SRB_BRIDGE_NATIVE") == "1":
+        from remote_bridge_native import serve_native
+        serve_native(args)
+        return
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(args.cert, args.key)
