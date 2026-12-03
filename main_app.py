@@ -832,7 +832,9 @@ class DTMFGenerator:
             stream = None
             try:
                 audio = self.generate_tone(key, duration_sec)
-                stereo = np.column_stack((audio, audio)).astype(np.float32)
+                stereo = input_stereo_gain(audio, 1.0)
+                if stereo is None:
+                    stereo = np.column_stack((audio, audio)).astype(np.float32)
                 if master_bus is not None:
                     master_bus.submit_audio("dtmf", stereo, self.sample_rate)
                 if device_id == -2:
@@ -8833,7 +8835,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not len(x):
                     return
                 if x.ndim == 1:
-                    x = np.column_stack((x, x))
+                    stereo = input_stereo_gain(x, 1.0)
+                    x = stereo if stereo is not None else np.column_stack((x, x))
                 if converter is None or converter.source_rate != source_sr:
                     converter = StreamingResampler(source_sr, sr)
                     pending = np.empty(0, dtype=np.float32)
