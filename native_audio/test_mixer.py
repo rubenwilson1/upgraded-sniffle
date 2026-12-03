@@ -377,7 +377,7 @@ class NativeMixerTests(unittest.TestCase):
         from pathlib import Path
         from types import SimpleNamespace
         from unittest.mock import patch
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_ducking_envelope")
         ns = {"np": np, "time": time, "voice_rms": lambda block: 1.0,
@@ -421,7 +421,7 @@ class NativeMixerTests(unittest.TestCase):
         import ast
         from pathlib import Path
         from types import SimpleNamespace
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_ducking_envelope")
         clock = SimpleNamespace(now=10.0)
@@ -476,7 +476,7 @@ class NativeMixerTests(unittest.TestCase):
         import ast, time
         from pathlib import Path
         from types import SimpleNamespace
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_ducking_envelope")
         ns = {
@@ -767,7 +767,7 @@ class NativeMixerTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         from audio_buffer import AudioChunkBuffer
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
                    ("submit_audio", "_pop_frames", "clear_source")]
@@ -801,7 +801,7 @@ class NativeMixerTests(unittest.TestCase):
     def test_physical_output_queue_drops_are_isolated_per_output(self):
         import ast, queue
         from pathlib import Path
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_queue_physical_output")
         ns = {"queue": queue}
@@ -850,7 +850,7 @@ class NativeMixerTests(unittest.TestCase):
         import ast, queue
         from pathlib import Path
         from types import SimpleNamespace
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         output = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_output")
         callback = next(
@@ -912,7 +912,7 @@ class NativeMixerTests(unittest.TestCase):
     def test_physical_output_queues_preserve_fifo_without_saturation(self):
         import ast, queue
         from pathlib import Path
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_queue_physical_output")
         ns = {"queue": queue}
@@ -943,7 +943,7 @@ class NativeMixerTests(unittest.TestCase):
     def test_physical_output_queues_remain_bounded_during_long_run(self):
         import ast, queue
         from pathlib import Path
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_queue_physical_output")
         ns = {"queue": queue}
@@ -978,7 +978,7 @@ class NativeMixerTests(unittest.TestCase):
     def test_physical_output_queues_interleaved_stress(self):
         import ast, queue, random
         from pathlib import Path
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_queue_physical_output")
         ns = {"queue": queue}
@@ -1014,7 +1014,7 @@ class NativeMixerTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         from audio_buffer import AudioChunkBuffer
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
                    ("submit_audio", "_pop_remote_frames", "clear_source")]
@@ -1069,7 +1069,7 @@ class NativeMixerTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         from audio_buffer import AudioChunkBuffer
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         names = ("submit_audio", "_pop_remote_frames", "clear_source", "_queue_physical_output")
         methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
@@ -1128,7 +1128,7 @@ class NativeMixerTests(unittest.TestCase):
         from pathlib import Path
         from unittest.mock import patch
         from audio_buffer import AudioChunkBuffer
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
                    ("submit_audio", "_pop_remote_frames", "clear_source")]
@@ -1179,7 +1179,7 @@ class NativeMixerTests(unittest.TestCase):
         import ast
         from pathlib import Path
         from unittest.mock import patch
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         method = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                       and n.name == "_fast_one_pole_lowpass")
         ns = dict(np=np, HAS_SCIPY=False, one_pole_lowpass=native_mixer.one_pole_lowpass)
@@ -1209,7 +1209,7 @@ class NativeMixerTests(unittest.TestCase):
         import ast
         from pathlib import Path
         from unittest.mock import patch
-        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8"))
         classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
                    and n.name in ("StereoChorusEffect", "StereoFlangerEffect")]
         ns = dict(np=np, ensure_stereo_float32=lambda x:x,
