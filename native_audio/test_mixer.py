@@ -344,6 +344,24 @@ class NativeMixerTests(unittest.TestCase):
         expected = audio*np.float32(.7)+np.column_stack((l*np.float32(.8)+r*np.float32(.2),r*np.float32(.8)+l*np.float32(.2)))*np.float32(.5)
         np.testing.assert_allclose(out,expected,atol=2e-7)
 
+    def test_native_duck_ramp_and_gate_rms(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(native_mixer._lib, "srb_duck_ramp"))
+        self.assertTrue(hasattr(native_mixer._lib, "srb_gate_rms"))
+        for current, target in ((1., .2), (.2, 1.), (.4, .4), (.21, .2)):
+            for down, up in ((0, 0), (100, 500), (500, 100)):
+                args = (current, target, down, up, 480, 48000, .2)
+                actual = native_mixer.duck_ramp(*args)
+                with patch.object(native_mixer, "_lib", None):
+                    expected = native_mixer.duck_ramp(*args)
+                np.testing.assert_allclose(actual, expected, atol=1e-12)
+        rng = np.random.default_rng(42)
+        for block in (np.zeros((480,2),np.float32), rng.uniform(-1,1,(480,2)).astype(np.float32)):
+            actual = native_mixer.gate_rms(block)
+            with patch.object(native_mixer, "_lib", None):
+                expected = native_mixer.gate_rms(block)
+            self.assertAlmostEqual(actual, expected, places=6)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
