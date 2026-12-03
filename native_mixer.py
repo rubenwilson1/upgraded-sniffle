@@ -224,6 +224,21 @@ class TonePowerBank:
             self.fn._srb_signature_ready = True
 
     def power(self, samples):
+        if (isinstance(samples, np.ndarray) and samples.dtype == np.float32
+                and samples.shape == (self.real.shape[1],)
+                and samples.flags.c_contiguous and samples.flags.aligned):
+            fn32 = getattr(_lib, "srb_tone_power_f32", None)
+            if fn32 is not None:
+                ptr = _DOUBLE_PTR
+                if not getattr(fn32, "_srb_signature_ready", False):
+                    fn32.argtypes = [ptr, _FLOAT_PTR, ptr, ptr, ctypes.c_size_t, ctypes.c_size_t]
+                    fn32.restype = None
+                    fn32._srb_signature_ready = True
+                out = np.empty(self.real.shape[0], dtype=np.float64)
+                fn32(out.ctypes.data_as(ptr), samples.ctypes.data_as(_FLOAT_PTR),
+                     self.real.ctypes.data_as(ptr), self.imag.ctypes.data_as(ptr),
+                     len(samples), len(out))
+                return out
         if self.fn is None:
             return abs(self.bank @ samples)**2
         samples = np.require(samples, dtype=np.float64, requirements=["C", "A"])
