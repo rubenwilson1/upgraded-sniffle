@@ -497,3 +497,17 @@ def duck_ramp(current, target, down_ms, up_ms, frames, rate, floor=0.0):
     fn.restype = ctypes.c_double
     end = fn(current,target,down_ms,up_ms,frames,rate,floor,ctypes.byref(start))
     return start.value, end
+
+
+def relay_fade_inplace(audio, remaining, total):
+    fn = getattr(_lib, "srb_relay_fade", None)
+    if (fn is not None and total > 0 and audio.ndim == 2 and audio.shape[1] == 2
+            and audio.dtype == np.float32 and audio.flags.c_contiguous
+            and audio.flags.aligned and audio.flags.writeable):
+        ptr = ctypes.POINTER(ctypes.c_float)
+        fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_double, ctypes.c_double]
+        fn.restype = None
+        fn(audio.ctypes.data_as(ptr), len(audio), remaining, total)
+    else:
+        gain = np.clip((remaining - np.arange(1, len(audio) + 1)) / total, 0, 1).astype(np.float32)
+        audio *= gain[:, None]
