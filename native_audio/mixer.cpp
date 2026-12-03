@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <climits>
+#include <cmath>
 #include <algorithm>
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -394,6 +395,93 @@ extern "C" SRB_EXPORT int srb_remote_read_packet(void* source, StreamRead receiv
     return read_exact(dst, size) ? static_cast<int>(size) : 0;
 }
 
+extern "C" SRB_EXPORT int srb_vst_exchange(void* reader, StreamRead read, void* writer,
+    EncoderWrite write, const float* input, float* output, std::size_t frames) {
+    if (!frames || frames > 8192) return -1;
+    const unsigned char expected[] = {'V', 'S', 'T', '1',
+        static_cast<unsigned char>(frames & 255), static_cast<unsigned char>(frames >> 8), 0, 0,
+        2, 0, 0, 0};
+    const auto write_all = [&](const unsigned char* src, std::size_t bytes) {
+        while (bytes) {
+            const auto sent = write(writer, src, bytes);
+            if (!sent || sent > bytes) return false;
+            src += sent;
+            bytes -= sent;
+        }
+        return true;
+    };
+    const auto read_all = [&](unsigned char* dst, std::size_t bytes) {
+        while (bytes) {
+            const auto got = read(reader, dst, bytes);
+            if (!got || got > bytes) return false;
+            dst += got;
+            bytes -= got;
+        }
+        return true;
+    };
+    const auto bytes = frames * 2 * sizeof(float);
+    if (!write_all(expected, sizeof(expected)) ||
+        !write_all(reinterpret_cast<const unsigned char*>(input), bytes)) return 0;
+    unsigned char header[sizeof(expected)];
+    if (!read_all(header, sizeof(header))) return 0;
+    if (std::memcmp(header, expected, sizeof(header)) != 0) return -1;
+    if (!read_all(reinterpret_cast<unsigned char*>(output), bytes)) return 0;
+    return std::all_of(output, output + frames * 2, [](float sample) {
+        return std::isfinite(sample);
+    }) ? 1 : -2;
+}
+
+constexpr std::size_t tunnel_control_limit = 65536;
+constexpr std::size_t tunnel_audio_limit = 262144;
+
+extern "C" SRB_EXPORT std::size_t srb_tunnel_pack(unsigned char* out, unsigned kind,
+    const char* name, std::size_t name_size, const char* data, std::size_t size) {
+    if ((kind != 1 && kind != 2) || !size || name_size > 1024 ||
+        (kind == 1 && name_size) || (kind == 2 && !name_size)) return 0;
+    const auto prefix = kind == 2 ? name_size + 2 : 0;
+    const auto limit = kind == 1 ? tunnel_control_limit : tunnel_audio_limit;
+    if (size > limit - prefix) return 0;
+    const auto payload = prefix + size;
+    out[0] = static_cast<unsigned char>(kind);
+    for (int i = 0; i < 4; ++i) out[i + 1] = static_cast<unsigned char>(payload >> (24 - 8 * i));
+    if (prefix) {
+        out[5] = static_cast<unsigned char>(name_size >> 8);
+        out[6] = static_cast<unsigned char>(name_size);
+        std::memcpy(out + 7, name, name_size);
+    }
+    std::memcpy(out + 5 + prefix, data, size);
+    return 5 + payload;
+}
+
+extern "C" SRB_EXPORT int srb_tunnel_read(StreamRead receive, unsigned char* dst,
+    std::size_t* payload_size, std::size_t* name_size) {
+    const auto exact = [&](unsigned char* target, std::size_t count) {
+        while (count) {
+            const auto got = receive(nullptr, target, count);
+            if (!got || got > count) return false;
+            target += got;
+            count -= got;
+        }
+        return true;
+    };
+    unsigned char header[5];
+    if (!exact(header, sizeof(header))) return 0;
+    const int kind = header[0];
+    if (kind != 1 && kind != 2) return -1;
+    std::size_t size = 0;
+    for (int i = 1; i < 5; ++i) size = (size << 8) | header[i];
+    if (!size || size > (kind == 1 ? tunnel_control_limit : tunnel_audio_limit)) return -2;
+    if (!exact(dst, size)) return 0;
+    *payload_size = size;
+    *name_size = 0;
+    if (kind == 2) {
+        if (size < 3) return -3;
+        *name_size = (static_cast<std::size_t>(dst[0]) << 8) | dst[1];
+        if (!*name_size || *name_size > 1024 || size <= 2 + *name_size) return -4;
+    }
+    return kind;
+}
+
 using StreamObserve = int (*)(const unsigned char*, std::size_t);
 
 extern "C" SRB_EXPORT int srb_encoded_pump(void* reader, StreamRead read, void* sender,
@@ -460,6 +548,14 @@ static std::size_t read_encoder_pipe(void* opaque, unsigned char* dst, std::size
         return 0;
     }
     return received;
+}
+
+extern "C" SRB_EXPORT int srb_vst_pipe_exchange(void* reader, void* writer, const float* input,
+    float* output, std::size_t frames) {
+    EncoderPipe input_pipe{static_cast<HANDLE>(reader)};
+    EncoderPipe output_pipe{static_cast<HANDLE>(writer)};
+    return srb_vst_exchange(&input_pipe, read_encoder_pipe, &output_pipe, write_encoder_pipe,
+                            input, output, frames);
 }
 
 struct EncoderSocket {
@@ -853,7 +949,6 @@ SRB_EXPORT void srb_duck_envelope(float* dst, std::size_t frames, double a, doub
 }
 }
 
-#include <cmath>
 extern "C" SRB_EXPORT float srb_voice_rms(const float* src, std::size_t frames) {
     if (!frames) return 0.0f;
     double left = 0.0, right = 0.0;
@@ -912,6 +1007,35 @@ extern "C" SRB_EXPORT float srb_peak(const float* src, std::size_t samples) {
         peak = std::max(peak, std::fabs(src[i]));
     }
     return peak;
+}
+
+struct PeakState {
+    double peak, maximum;
+    std::size_t clips;
+};
+
+extern "C" SRB_EXPORT void srb_encoder_meter(PeakState* state, const float* block,
+    std::size_t count) {
+    state->peak = srb_peak(block, count);
+    state->maximum = std::max(state->maximum, state->peak);
+    state->clips += state->peak >= 1.0;
+}
+
+extern "C" SRB_EXPORT int srb_encoder_decoded_meter(PeakState* state, const char* data,
+    std::size_t bytes) {
+    float peak = 0.0f;
+    for (std::size_t i = 0; i + sizeof(float) <= bytes; i += sizeof(float)) {
+        float sample;
+        std::memcpy(&sample, data + i, sizeof(sample));
+        // Preserve the peak monitor's suppression of invalid decoder readings.
+        if (!std::isfinite(sample)) return 0;
+        peak = std::max(peak, std::fabs(sample));
+    }
+    if (bytes < sizeof(float)) return 0;
+    state->peak = peak;
+    state->maximum = std::max(state->maximum, state->peak);
+    state->clips += state->peak >= 1.0;
+    return 1;
 }
 
 extern "C" SRB_EXPORT void srb_clip_float(float* dst, const float* src, std::size_t samples) {
@@ -1159,6 +1283,81 @@ SRB_EXPORT std::int64_t srb_recording_write(void* p, const float* stereo, std::s
 }
 }
 
+struct HipHeader {
+    int header_parsed, stereo, samplerate, bitrate, mode, mode_ext, framesize;
+    unsigned long nsamp;
+    int totalframes, framenum;
+};
+
+using HipInit = void* (*)();
+using HipExit = int (*)(void*);
+using HipDecode = int (*)(void*, unsigned char*, std::size_t, short*, short*, HipHeader*);
+
+struct HipTrack {
+    void* decoder;
+    HipExit release;
+    HipDecode decode;
+    HipHeader header{};
+    short left[1152], right[1152];
+    int rate = 0, channels = 0;
+    std::vector<float> output;
+    ~HipTrack() { release(decoder); }
+};
+
+extern "C" {
+SRB_EXPORT void* srb_hip_track_create(HipInit init, HipExit release, HipDecode decode) {
+    auto* handle = init();
+    if (!handle) return nullptr;
+    try { return new HipTrack{handle, release, decode, {}, {}, {}, 0, 0, {}}; }
+    catch (...) { release(handle); return nullptr; }
+}
+
+SRB_EXPORT void srb_hip_track_destroy(void* p) { delete static_cast<HipTrack*>(p); }
+
+SRB_EXPORT int srb_hip_track_feed(void* p, const char* data, std::size_t size) {
+    auto& track = *static_cast<HipTrack*>(p);
+    unsigned char empty = 0;
+    auto* bytes = size ? reinterpret_cast<unsigned char*>(const_cast<char*>(data)) : &empty;
+    try {
+        for (;;) {
+            const int count = track.decode(track.decoder, bytes, size, track.left, track.right,
+                                           &track.header);
+            size = 0;
+            if (count < 0 || count > 1152) return -1;
+            if (!count) return 1;
+            if (track.header.samplerate <= 0 || (track.header.stereo != 1 && track.header.stereo != 2))
+                return -2;
+            if (track.rate && (track.rate != track.header.samplerate || track.channels != track.header.stereo))
+                return -3;
+            track.rate = track.header.samplerate;
+            track.channels = track.header.stereo;
+            for (int i = 0; i < count; ++i) {
+                track.output.push_back(track.left[i] / 32768.0f);
+                const auto right = track.channels == 2 ? track.right[i] : track.left[i];
+                track.output.push_back(right / 32768.0f);
+            }
+        }
+    } catch (...) { return -4; }
+}
+
+SRB_EXPORT const float* srb_hip_track_result(void* p, std::size_t* frames, int* rate) {
+    auto& track = *static_cast<HipTrack*>(p);
+    *frames = track.output.size() / 2;
+    *rate = track.rate;
+    return track.output.data();
+}
+
+SRB_EXPORT std::size_t srb_mp3_tag_offset(const unsigned char* header, std::size_t size) {
+    if (size != 10 || std::memcmp(header, "ID3", 3)) return 0;
+    std::size_t offset = 0;
+    for (std::size_t i = 6; i < 10; ++i) {
+        if (header[i] & 128) return 0;
+        offset = (offset << 7) | header[i];
+    }
+    return offset + 10 + (header[3] == 4 && (header[5] & 16) ? 10 : 0);
+}
+}
+
 using SoundFileRead = std::int64_t (*)(void*, float*, std::int64_t);
 using SoundFileSeek = std::int64_t (*)(void*, std::int64_t, int);
 using SoundFileError = int (*)(void*);
@@ -1285,6 +1484,15 @@ extern "C" SRB_EXPORT void srb_scale_float(float* dst, const float* src, std::si
         dst[i] = src[i] * gain;
 }
 
+extern "C" SRB_EXPORT double srb_vst_output(float* output, const float* audio, std::size_t count,
+    float gain, int protect, double ceiling) {
+    srb_scale_float(output, audio, count, gain);
+    const double peak = srb_peak(output, count);
+    if (protect && peak > ceiling)
+        srb_scale_float(output, output, count, static_cast<float>(ceiling / peak));
+    return peak;
+}
+
 extern "C" SRB_EXPORT void srb_gate_envelope(float* dst, const float* src, std::size_t frames, std::size_t channels, double start, double end) {
     if (!frames) return;
     const double step = (end-start)/static_cast<double>(std::max<std::size_t>(1,frames-1));
@@ -1407,6 +1615,79 @@ extern "C" SRB_EXPORT int srb_receiver_state(
     return enabled && (missing || !(peak >= threshold)) && *silent_frames >= silence_limit;
 }
 
+extern "C" SRB_EXPORT int srb_relay_silence(const float* audio, std::size_t frames,
+    double threshold, double limit, int silent, std::size_t* quiet) {
+    const auto power = srb_max_channel_power(audio, frames, 2);
+    if (!silent) {
+        *quiet = power < threshold ? *quiet + frames : 0;
+        return *quiet >= limit;
+    }
+    if (power >= threshold) {
+        *quiet = 0;
+        return 0;
+    }
+    return 1;
+}
+
+// 0: muted/silent, 1: clocked playback, 2: waiting for connection tone.
+extern "C" SRB_EXPORT double srb_relay_clock(double tick, double now, std::size_t frames, int mode) {
+    if (mode == 0) tick = std::max(tick, now - 0.1);
+    tick += static_cast<double>(frames) / 44100.0;
+    return mode == 1 && tick < now - 0.2 ? now : tick;
+}
+
+struct RelayPacer {
+    using Clock = std::chrono::steady_clock;
+    using Seconds = std::chrono::duration<double>;
+    double tick = 0;
+    bool stopped = false;
+    std::mutex mutex;
+    std::condition_variable changed;
+
+    static double now() { return Seconds(Clock::now().time_since_epoch()).count(); }
+};
+
+extern "C" {
+SRB_EXPORT void* srb_relay_pacer_create() {
+    try { return new RelayPacer; } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_relay_pacer_destroy(void* p) { delete static_cast<RelayPacer*>(p); }
+
+SRB_EXPORT void srb_relay_pacer_reset(void* p) {
+    auto& pacer = *static_cast<RelayPacer*>(p);
+    const std::lock_guard<std::mutex> lock(pacer.mutex);
+    pacer.tick = RelayPacer::now();
+}
+
+SRB_EXPORT void srb_relay_pacer_stop(void* p) {
+    auto& pacer = *static_cast<RelayPacer*>(p);
+    const std::lock_guard<std::mutex> lock(pacer.mutex);
+    pacer.stopped = true;
+    pacer.changed.notify_one();
+}
+
+SRB_EXPORT void srb_relay_pacer_wait(void* p, std::size_t frames, int mode) {
+    auto& pacer = *static_cast<RelayPacer*>(p);
+    std::unique_lock<std::mutex> lock(pacer.mutex);
+    const double now = RelayPacer::now();
+    if (pacer.stopped) return;
+    pacer.tick = srb_relay_clock(pacer.tick, now, frames, mode);
+    pacer.changed.wait_until(lock,
+        std::chrono::time_point<RelayPacer::Clock, RelayPacer::Seconds>(RelayPacer::Seconds(pacer.tick)),
+        [&pacer] { return pacer.stopped; });
+}
+}
+
+extern "C" SRB_EXPORT int srb_remote_jitter_plan(std::size_t available, std::size_t target,
+    std::size_t block, int primed, std::size_t* count) {
+    if (!primed && available < target) return 0;
+    const auto delta = static_cast<double>(available) - static_cast<double>(target);
+    const auto correction = static_cast<int>(std::clamp(delta * 0.008, -12.0, 12.0));
+    *count = correction < 0 ? block - static_cast<std::size_t>(-correction) : block + correction;
+    return available < *count ? -1 : 1;
+}
+
 extern "C" SRB_EXPORT double srb_duck_ramp(double current, double target, double down, double up, double frames, double rate, double floor, double* start) {
     const double duration = target < current ? down : up;
     if (duration <= 0 || current == target) {
@@ -1416,6 +1697,27 @@ extern "C" SRB_EXPORT double srb_duck_ramp(double current, double target, double
     *start = current;
     const double step = frames*1000.0*std::max(1e-6,1.0-std::min(floor,std::min(current,target)))/(rate*duration);
     return target < current ? std::max(target,current-step) : std::min(target,current+step);
+}
+
+struct DuckState {
+    double manual_gain, auto_gain, voice_until;
+};
+
+extern "C" SRB_EXPORT int srb_duck_control(float* envelope, std::size_t frames, double rate,
+    DuckState* state, double now, int voice_enabled, int voice, double hold_ms,
+    double manual_floor, int manual_active, double manual_down, double manual_up,
+    double auto_floor, double auto_down, double auto_up) {
+    if (!voice_enabled) state->voice_until = 0;
+    else if (voice) state->voice_until = now + hold_ms / 1000.0;
+    const bool auto_active = voice_enabled && (voice || now < state->voice_until);
+    double manual_start, auto_start;
+    state->manual_gain = srb_duck_ramp(state->manual_gain, manual_active ? manual_floor : 1.0,
+                                      manual_down, manual_up, frames, rate, manual_floor, &manual_start);
+    state->auto_gain = srb_duck_ramp(state->auto_gain, auto_active ? auto_floor : 1.0,
+                                    auto_down, auto_up, frames, rate, auto_floor, &auto_start);
+    if (manual_start == state->manual_gain && auto_start == state->auto_gain) return 0;
+    srb_duck_envelope(envelope, frames, manual_start, state->manual_gain, auto_start, state->auto_gain);
+    return 1;
 }
 
 extern "C" SRB_EXPORT void srb_relay_fade(float* audio, std::size_t frames, double remaining, double total) {
@@ -1976,6 +2278,18 @@ extern "C" SRB_EXPORT void srb_generate_dtmf(float* out, std::size_t n, double d
     }
 }
 
+
+extern "C" SRB_EXPORT void srb_dtmf_sequence(float* dst, const double* tones,
+    std::size_t count, std::size_t frames, std::size_t gap, double duration, std::size_t fade) {
+    for (std::size_t i = 0; i < count; ++i) {
+        srb_generate_dtmf(dst, frames, duration, tones[2 * i], tones[2 * i + 1], fade);
+        dst += frames;
+        if (i + 1 != count) {
+            std::fill_n(dst, gap, 0.0f);
+            dst += gap;
+        }
+    }
+}
 
 extern "C" SRB_EXPORT void srb_generate_mf(float* out, std::size_t n, double rate, double f1, double f2) {
     constexpr double tau=6.283185307179586476925286766559;

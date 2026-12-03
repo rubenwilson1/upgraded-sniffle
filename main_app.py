@@ -26,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -874,6 +874,22 @@ class DTMFGenerator:
 
         return (tone * envelope).astype(np.float32)
 
+    def sequence_pcm(self, sequence):
+        frequencies = [(self.row_frequencies[row], self.col_frequencies[col])
+                       for row, col in (self.key_mapping[key] for key in sequence)]
+        native = scheduled_dtmf_pcm(frequencies, self.sample_rate)
+        if native is not None:
+            return native
+        pause = np.zeros(int(self.sample_rate * .1), dtype=np.float32)
+        parts = []
+        for key in sequence:
+            if parts:
+                parts.append(pause)
+            parts.append(self.generate_tone(key))
+        samples = np.concatenate(parts)
+        encoded = pcm16le(samples)
+        return encoded if encoded is not None else (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
+
     def play_tone(self, key: str, device_id: int = -1, duration_sec: float = 0.25, master_bus=None):
         def _run():
             stream = None
@@ -1272,14 +1288,10 @@ class BroadcastMasterBus:
         available = buf.frames if isinstance(buf, (AudioChunkBuffer, NativeAudioQueue)) else sum(len(chunk) for chunk in buf)
         # Add 150 ms of receiver jitter margin, independent of local output latency.
         target = self.block_size * 4 + self.sample_rate * 150 // 1000
-        if sid not in self._remote_primed:
-            if available < target:
-                return None
-            self._remote_primed.add(sid)
-        # Correct slow clock drift continuously rather than dropping packets.
-        correction = max(-12, min(12, int((available - target) * 0.008)))
-        count = self.block_size + correction
-        if available < count:
+        status, count = remote_jitter_plan(available, target, self.block_size, sid in self._remote_primed)
+        if status == 0:
+            return None
+        if status < 0:
             self._remote_primed.discard(sid)
             last = self._remote_last_sample.pop(sid, None)
             logging.getLogger(__name__).warning("Buffer remoto insuficiente %s: %s muestras", sid, available)
@@ -1289,6 +1301,7 @@ class BroadcastMasterBus:
             n = min(self.block_size, max(1, self.sample_rate // 200))
             remote_fade(out, n, last)
             return out
+        self._remote_primed.add(sid)
         if isinstance(buf, NativeAudioQueue):
             # Only reuse scratch storage when resampling creates an independent output.
             raw = buf.read_reusable(count) if count != self.block_size else buf.read(count)
@@ -1498,6 +1511,19 @@ class BroadcastMasterBus:
                     if voice_rms(block) >= threshold:
                         voice = True
                         break
+        native = duck_control(
+            self.block_size, self.sample_rate,
+            (getattr(self, "manual_duck_gain", 1.0), getattr(self, "auto_duck_gain", 1.0),
+             getattr(self, "_duck_voice_until", 0.0)),
+            now, cfg.ducking_voice_enabled, voice, cfg.ducking_voice_hold_ms,
+            cfg.ducking_attenuation_pct / 100.0, getattr(self, "manual_ducking", False),
+            (cfg.ducking_manual_down_ms, cfg.ducking_manual_up_ms),
+            cfg.ducking_voice_pct / 100.0, (cfg.ducking_voice_down_ms, cfg.ducking_voice_up_ms),
+        )
+        if native is not None:
+            gain, self.manual_duck_gain, self.auto_duck_gain, self._duck_voice_until = native
+            return gain
+        if cfg.ducking_voice_enabled:
             if voice:
                 self._duck_voice_until = now + cfg.ducking_voice_hold_ms / 1000.0
         else:
@@ -8079,11 +8105,6 @@ class RadioAutomationMainWindow(QMainWindow):
                 sequence = param.strip().upper()
                 if not sequence or len(sequence) > 128 or any(c not in gen.key_mapping for c in sequence):
                     raise ValueError("Secuencia DTMF inválida")
-                parts = []
-                for c in sequence:
-                    if parts:
-                        parts.append(np.zeros(int(gen.sample_rate * .1), dtype=np.float32))
-                    parts.append(gen.generate_tone(c))
                 folder = os.path.join(DATA_DIR, "tonos_dtmf")
                 os.makedirs(folder, exist_ok=True)
                 param = os.path.join(folder, "evento_" + uuid.uuid5(uuid.NAMESPACE_OID, sequence).hex + ".wav")
@@ -8091,9 +8112,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     wav.setnchannels(1)
                     wav.setsampwidth(2)
                     wav.setframerate(gen.sample_rate)
-                    samples = np.concatenate(parts)
-                    encoded = pcm16le(samples)
-                    wav.writeframes(encoded if encoded is not None else (np.clip(samples, -1, 1)*32767).astype("<i2").tobytes())
+                    wav.writeframes(gen.sequence_pcm(sequence))
             elif not (action.startswith("Reproducir Archivo") or action == "Reproducir rotación (.rot)"):
                 raise ValueError("Acción no compatible con superposición")
             if param.lower().endswith(".m3u"):
@@ -8449,11 +8468,6 @@ class RadioAutomationMainWindow(QMainWindow):
                     sequence = param.strip().upper()
                     if not sequence or len(sequence) > 128 or any(c not in gen.key_mapping for c in sequence):
                         raise ValueError("Secuencia DTMF inválida")
-                    parts = []
-                    for c in sequence:
-                        if parts:
-                            parts.append(np.zeros(int(gen.sample_rate * .1), dtype=np.float32))
-                        parts.append(gen.generate_tone(c))
                     folder = os.path.join(DATA_DIR, "tonos_dtmf")
                     os.makedirs(folder, exist_ok=True)
                     path = os.path.join(folder, "evento_" + uuid.uuid5(uuid.NAMESPACE_OID, sequence).hex + ".wav")
@@ -8461,9 +8475,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         wav.setnchannels(1)
                         wav.setsampwidth(2)
                         wav.setframerate(gen.sample_rate)
-                        samples = np.concatenate(parts)
-                        encoded = pcm16le(samples)
-                        wav.writeframes(encoded if encoded is not None else (np.clip(samples, -1, 1)*32767).astype("<i2").tobytes())
+                        wav.writeframes(gen.sequence_pcm(sequence))
                     self._silence_timer.stop()
                     self._intro_timer.stop()
                     self.audio_engine.stop_principal()

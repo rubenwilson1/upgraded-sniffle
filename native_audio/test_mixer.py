@@ -191,6 +191,183 @@ class NativeMixerTests(unittest.TestCase):
         with self.assertRaisesRegex(TimeoutError, "TLS read"):
             native_mixer.NativeRemotePacketReader(fn, timeout).read()
 
+    def test_native_relay_analysis_pacing_and_receiver_drift(self):
+        from unittest.mock import patch
+
+        quiet = np.zeros((2205, 2), dtype=np.float32)
+        loud = np.full((2205, 2), .25, dtype=np.float32)
+        self.assertEqual(native_mixer.relay_silence(quiet, .01, 4410, False, 0), (False, 2205))
+        self.assertEqual(native_mixer.relay_silence(quiet, .01, 4410, False, 2205), (True, 4410))
+        self.assertEqual(native_mixer.relay_silence(loud, .01, 4410, True, 4410), (False, 0))
+        for mode in (0, 1, 2):
+            for tick in (1, 1.8, 2, 2.5):
+                actual = native_mixer.relay_clock(tick, 2, 2205, mode)
+                with patch.object(native_mixer, "_lib", None):
+                    self.assertEqual(actual, native_mixer.relay_clock(tick, 2, 2205, mode))
+        for available in (0, 1024, 5400, 10710, 12400, 64000):
+            for primed in (False, True):
+                args = available, 10710, 1024, primed
+                actual = native_mixer.remote_jitter_plan(*args)
+                with patch.object(native_mixer, "_lib", None):
+                    self.assertEqual(actual, native_mixer.remote_jitter_plan(*args))
+
+    def test_native_relay_pacer_unblocks_on_shutdown(self):
+        import threading
+        from unittest.mock import patch
+
+        stop = threading.Event()
+        with patch.object(native_mixer.sys, "platform", "win32"):
+            pacer = native_mixer.RelayPacer(stop)
+        self.assertTrue(pacer.handle)
+        pacer.reset()
+        entered = threading.Event()
+        finished = threading.Event()
+
+        def run():
+            entered.set()
+            pacer.wait(441000, 2)
+            finished.set()
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        self.assertTrue(entered.wait(1))
+        stop.set()
+        pacer.stop()
+        self.assertTrue(finished.wait(1))
+        worker.join(1)
+
+    def test_native_duck_controller_preserves_hold_and_independent_envelopes(self):
+        import math
+
+        current = (1.0, 1.0, 0.0)
+        manual, auto, deadline = current
+        for now, enabled, voice, manual_active in (
+                (1, True, True, False), (1.02, True, False, True),
+                (1.2, True, False, False), (1.35, True, False, False),
+                (1.4, False, False, True), (1.6, True, False, False)):
+            manual_times, auto_times = (120, 300), (50, 180)
+            got, new_manual, new_auto, new_deadline = native_mixer.duck_control(
+                1024, 44100, current, now, enabled, voice, 300, .3, manual_active,
+                manual_times, .4, auto_times,
+            )
+            if not enabled:
+                deadline = 0
+            elif voice:
+                deadline = now + .3
+            manual_active_target = .3 if manual_active else 1.0
+            automatic_target = .4 if enabled and (voice or now < deadline) else 1.0
+            start_manual, manual = native_mixer.duck_ramp(manual, manual_active_target,
+                                                          *manual_times, 1024, 44100, .3)
+            start_auto, auto = native_mixer.duck_ramp(auto, automatic_target,
+                                                      *auto_times, 1024, 44100, .4)
+            expected = np.minimum(np.linspace(start_manual, manual, 1024, dtype=np.float32),
+                                  np.linspace(start_auto, auto, 1024, dtype=np.float32))[:, None]
+            np.testing.assert_allclose(got, expected, atol=1e-7)
+            self.assertTrue(math.isclose(new_manual, manual) and math.isclose(new_auto, auto))
+            self.assertAlmostEqual(new_deadline, deadline)
+            current = new_manual, new_auto, new_deadline
+
+    def test_native_encoder_meter_and_vst_peak_protection(self):
+        from unittest.mock import patch
+
+        level = (.1, .1, .4, 2)
+        for block in (np.array([-.8, 1.2, .4], dtype=np.float32),
+                      np.array([-.1, .2], dtype=np.float32)):
+            for mode in (False, True):
+                data = block.astype("<f4").tobytes() if mode else block
+                actual = native_mixer.encoder_meter(level, data, decoded=mode)
+                with patch.object(native_mixer, "_lib", None):
+                    self.assertEqual(actual, native_mixer.encoder_meter(level, data, decoded=mode))
+        self.assertIsNone(native_mixer.encoder_meter(level, np.array([np.nan], dtype="<f4").tobytes(),
+                                                     decoded=True))
+        audio = np.array([[.9, -.2], [-.8, .4]], dtype=np.float32)
+        for protect in (False, True):
+            actual, observed = native_mixer.vst_output(audio, 1.5, protect, .89)
+            with patch.object(native_mixer, "_lib", None):
+                expected, peak = native_mixer.vst_output(audio, 1.5, protect, .89)
+            self.assertEqual(observed, peak)
+            np.testing.assert_allclose(actual, expected, atol=1e-7)
+        np.testing.assert_array_equal(audio, np.array([[.9, -.2], [-.8, .4]], dtype=np.float32))
+
+    def test_native_vst_exchange_preserves_wire_format_and_rejects_bad_audio(self):
+        import ctypes
+        import struct
+
+        io_type = ctypes.CFUNCTYPE(ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t)
+        exchange = native_mixer._lib.srb_vst_exchange
+        exchange.argtypes = [ctypes.c_void_p, io_type, ctypes.c_void_p, io_type,
+                             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+        exchange.restype = ctypes.c_int
+        block = np.arange(14, dtype="<f4").reshape(7, 2)
+        header = struct.pack("<4sII", b"VST1", len(block), 2)
+        for response, result in ((header + block.tobytes(), 1), (header[:4], 0),
+                                 (b"BAD!" + header[4:], -1),
+                                 (header + np.full_like(block, np.nan).tobytes(), -2)):
+            pending, sent = bytearray(response), bytearray()
+
+            @io_type
+            def read(_, target, size):
+                data = bytes(pending[:min(3, size)])
+                del pending[:len(data)]
+                ctypes.memmove(target, data, len(data))
+                return len(data)
+
+            @io_type
+            def write(_, data, size):
+                size = min(5, size)
+                sent.extend(ctypes.string_at(data, size))
+                return size
+
+            output = np.empty_like(block)
+            self.assertEqual(exchange(None, read, None, write, block.ctypes.data,
+                                      output.ctypes.data, len(block)), result)
+            self.assertEqual(sent, header + block.tobytes())
+            if result == 1:
+                np.testing.assert_array_equal(output, block)
+
+    def test_native_scheduled_dtmf_preserves_default_tones_and_gaps(self):
+        for rate in (8000, 44100, 48000):
+            tones = [(697, 1209), (941, 1633), (770, 1477)]
+            segments = []
+            for first, second in tones:
+                if segments:
+                    segments.append(np.zeros(int(rate * .1), dtype=np.float32))
+                segments.append(native_mixer.generate_dtmf_native(int(rate * .25), .25,
+                                                                  first, second, int(rate * .01)))
+            expected = native_mixer.pcm16le(np.concatenate(segments))
+            self.assertEqual(native_mixer.scheduled_dtmf_pcm(tones, rate), expected)
+
+    def test_native_distribution_frames_keep_protocol_and_validate_limits(self):
+        import struct
+        from remote_bridge_http_frames import TunnelFrames
+        from unittest.mock import patch
+
+        class Connection:
+            def __init__(self):
+                self.data = bytearray()
+            def sendall(self, value):
+                self.data.extend(value)
+            def recv_into(self, view):
+                count = min(len(self.data), len(view), 3)
+                view[:count] = self.data[:count]
+                del self.data[:count]
+                return count
+
+        wire = Connection()
+        with patch.object(native_mixer.sys, "platform", "win32"):
+            frames = TunnelFrames(wire)
+            self.assertIsNotNone(frames._native)
+        frames.send_control({"title": "emisión"})
+        frames.send_audio("/radio", b"pcm\x00")
+        self.assertEqual(frames.receive(), (1, {"title": "emisión"}))
+        self.assertEqual(frames.receive(), (2, ("/radio", b"pcm\x00")))
+        wire.data.extend(struct.pack("!BIH", 2, 4, 3) + b"ab")
+        with self.assertRaisesRegex(ValueError, "mount length"):
+            frames.receive()
+        wire.data.extend(struct.pack("!BI", 1, 65537))
+        with self.assertRaisesRegex(ValueError, "frame size"):
+            frames.receive()
+
     def test_native_queue(self):
         q = native_mixer.NativeAudioQueue()
         a = np.arange(12, dtype=np.float32).reshape(6, 2)
@@ -494,7 +671,8 @@ class NativeMixerTests(unittest.TestCase):
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_ducking_envelope")
         ns = {"np": np, "time": time, "voice_rms": lambda block: 1.0,
-              "duck_envelope": lambda *args: None, "remote_fade": native_mixer.remote_fade}
+              "duck_envelope": lambda *args: None, "duck_control": lambda *args: None,
+              "remote_fade": native_mixer.remote_fade}
         exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {"_ducking_envelope": ns["_ducking_envelope"]})
 
@@ -542,7 +720,8 @@ class NativeMixerTests(unittest.TestCase):
             "np": np,
             "time": SimpleNamespace(monotonic=lambda: clock.now),
             "voice_rms": lambda block: float(np.max(np.abs(block))),
-            "duck_envelope": lambda *args: None, "remote_fade": native_mixer.remote_fade,
+            "duck_envelope": lambda *args: None, "duck_control": lambda *args: None,
+              "remote_fade": native_mixer.remote_fade,
         }
         exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {"_ducking_envelope": ns["_ducking_envelope"]})
@@ -596,7 +775,8 @@ class NativeMixerTests(unittest.TestCase):
             "np": np,
             "time": SimpleNamespace(monotonic=lambda: 50.0),
             "voice_rms": lambda block: float(np.sqrt(np.mean(np.square(block)))),
-            "duck_envelope": lambda *args: None, "remote_fade": native_mixer.remote_fade,
+            "duck_envelope": lambda *args: None, "duck_control": lambda *args: None,
+              "remote_fade": native_mixer.remote_fade,
         }
         exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {"_ducking_envelope": ns["_ducking_envelope"]})
@@ -1759,6 +1939,7 @@ class NativeMixerTests(unittest.TestCase):
         ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
                   native_resample_stereo=native_mixer.resample_stereo,
+                  remote_jitter_plan=native_mixer.remote_jitter_plan,
                   duck_envelope=native_mixer.duck_envelope, remote_fade=native_mixer.remote_fade)
         exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {n.name:ns[n.name] for n in methods})
@@ -1816,6 +1997,7 @@ class NativeMixerTests(unittest.TestCase):
                   NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
                   native_resample_stereo=native_mixer.resample_stereo,
+                  remote_jitter_plan=native_mixer.remote_jitter_plan,
                   duck_envelope=native_mixer.duck_envelope, remote_fade=native_mixer.remote_fade)
         exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {n.name: ns[n.name] for n in methods})
@@ -1875,6 +2057,7 @@ class NativeMixerTests(unittest.TestCase):
         ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
                   native_resample_stereo=native_mixer.resample_stereo,
+                  remote_jitter_plan=native_mixer.remote_jitter_plan,
                   duck_envelope=native_mixer.duck_envelope, remote_fade=native_mixer.remote_fade)
         exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {n.name: ns[n.name] for n in methods})

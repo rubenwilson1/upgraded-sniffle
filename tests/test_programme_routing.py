@@ -292,6 +292,7 @@ class ProgrammeTests(unittest.TestCase):
                                   mean=lambda x, axis: x)
         fn = method("_ducking_envelope")
         fn.__globals__.update(audio_config=cfg, np=np_stub, voice_rms=lambda block: block.rms,
+                              duck_control=lambda *args: None,
                               time=SimpleNamespace(monotonic=lambda: clock.now))
         bus = SimpleNamespace(block_size=480, sample_rate=48000,
                               manual_ducking=False, _duck_ramp=method("_duck_ramp"))

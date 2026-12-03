@@ -9,7 +9,7 @@ import queue
 import logging
 from player import find_ffmpeg
 import numpy as np
-from native_mixer import max_channel_power, relay_fade_inplace, NativeRelayBuffer, NativeBlockingOutput, stop_ffmpeg
+from native_mixer import relay_silence, RelayPacer, relay_fade_inplace, NativeRelayBuffer, NativeBlockingOutput, stop_ffmpeg
 import sounddevice as sd
 
 class PersistentURLStreamManager:
@@ -18,6 +18,7 @@ class PersistentURLStreamManager:
         self.state_callback = state_callback
         self.stop_event = threading.Event()
         self.thread = None
+        self._pacer = None
         self.process = None
         self.stream_title = ""
         self.ready = threading.Event()
@@ -58,6 +59,9 @@ class PersistentURLStreamManager:
                 self._fade_requested.set()
             return
         self.stop_event.set()
+        pacer = self._pacer
+        if pacer is not None:
+            pacer.stop()
         self.ready.set()
         process = self.process
         if process is not None:
@@ -81,6 +85,7 @@ class PersistentURLStreamManager:
         block_ms = 50
         target_blocks = max(1, latency_ms // block_ms)
         bus_limit_frames = max(block_frames, int(44100 * min(latency_ms, 100) / 1000))
+        pacer = self._pacer = RelayPacer(self.stop_event)
         waiting = self.connection_detector is not None
         deadline = time.monotonic() + self.connection_timeout
         if waiting:
@@ -176,7 +181,7 @@ class PersistentURLStreamManager:
                     raise RuntimeError("Retransmisión cancelada")
                 with (nullcontext(None) if device == -2 else sd.OutputStream(device=device if device >= 0 else None, samplerate=44100, channels=2, dtype="float32", latency="low")) as output:
                     native_output = NativeBlockingOutput.open(sd, output, 2) if output is not None else None
-                    tick = time.monotonic()
+                    pacer.reset()
                     while not self.stop_event.is_set():
                         data = initial.popleft() if initial else blocks.get(timeout=5)
                         audio = data if native_blocks is not None else np.frombuffer(data, dtype="<f4").reshape(-1, 2).copy()
@@ -188,8 +193,7 @@ class PersistentURLStreamManager:
                                 self.stop_event.set()
                                 break
                             if not (self.external_connection_ready.is_set() if self.external_connection else self.connection_detector.process_chunk(audio)):
-                                tick += len(audio)/44100
-                                self.stop_event.wait(max(0, tick-time.monotonic()))
+                                pacer.wait(len(audio), 2)
                                 continue
                             waiting = False
                             if self.connection_callback:
@@ -198,32 +202,28 @@ class PersistentURLStreamManager:
                             self.state_callback("live")
                             if not self.ready.wait(5):
                                 raise RuntimeError("Conexión cancelada")
-                            tick = time.monotonic()
+                            pacer.reset()
                             continue
                         detector = self.detector
                         if detector and not self.external_disconnect and detector.process_chunk(audio) and self.tone_callback:
                             self.tone_callback()
                         if self.silence_enabled and not self.local_break.is_set():
-                            power = max_channel_power(audio)
-                            threshold = 10 ** (self.silence_threshold / 10)
-                            if not silent:
-                                quiet_frames = quiet_frames + len(audio) if power < threshold else 0
-                                if quiet_frames >= self.silence_seconds * 44100:
-                                    silent = True
-                                    self.bus.clear_source("relay")
-                                    self.state_callback("silence")
-                            else:
-                                if power >= threshold:
-                                    silent = False
-                                    quiet_frames = 0
-                                    self.ready.clear()
-                                    self.state_callback("live")
-                                    if not self.ready.wait(5) or self.stop_event.is_set():
-                                        raise RuntimeError("Recuperación cancelada")
-                                    tick = time.monotonic()
+                            was_silent = silent
+                            silent, quiet_frames = relay_silence(
+                                audio, 10 ** (self.silence_threshold / 10),
+                                self.silence_seconds * 44100, silent, quiet_frames,
+                            )
+                            if silent and not was_silent:
+                                self.bus.clear_source("relay")
+                                self.state_callback("silence")
+                            elif was_silent and not silent:
+                                self.ready.clear()
+                                self.state_callback("live")
+                                if not self.ready.wait(5) or self.stop_event.is_set():
+                                    raise RuntimeError("Recuperación cancelada")
+                                pacer.reset()
                         if silent:
-                            tick = max(tick, time.monotonic() - .1) + len(audio)/44100
-                            self.stop_event.wait(max(0, tick-time.monotonic()))
+                            pacer.wait(len(audio), 0)
                             continue
                         fading = self._fade_requested.is_set()
                         if fading:
@@ -242,12 +242,9 @@ class PersistentURLStreamManager:
                             else:
                                 output.write(audio)
                         elif device != -2 or self.local_break.is_set() or not hasattr(self.bus, "source_buffer_frames"):
-                            tick += len(audio) / 44100
-                            if tick < time.monotonic() - .2:
-                                tick = time.monotonic()
-                            self.stop_event.wait(max(0, tick-time.monotonic()))
+                            pacer.wait(len(audio), 1)
                         else:
-                            tick = time.monotonic()
+                            pacer.reset()
                         if fading and self._fade_frames == 0:
                             if device == -2 and hasattr(self.bus, "source_buffer_frames"):
                                 drain_deadline = time.monotonic() + 1.0
@@ -286,4 +283,5 @@ class PersistentURLStreamManager:
                     reader_thread.join(timeout=.2)
                 self.process = None
             self.stop_event.wait(1)
+        self._pacer = None
         self.state_callback("stopped")

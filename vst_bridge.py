@@ -8,6 +8,7 @@ import threading
 import queue
 import logging
 import numpy as np
+from native_mixer import vst_pipe_exchange
 
 HEADER = struct.Struct("<4sII")
 MAX_FRAMES = 8192
@@ -59,25 +60,13 @@ class VSTBridge:
 
     def _worker(self):
         try:
-            while not self.failed:
-                block = self.requests.get()
-                if block is None:
-                    return
-                payload = HEADER.pack(b"VST1", len(block), 2) + block.tobytes()
-                view = memoryview(payload)
-                while view:
-                    n = self.process.stdin.write(view)
-                    if not n:
-                        raise EOFError("Puente desconectado")
-                    view = view[n:]
-                magic, frames, channels = HEADER.unpack(self._read_exact(self.process.stdout, HEADER.size))
-                if magic != b"VST1" or frames != len(block) or channels != 2:
-                    raise ValueError("Respuesta VST inválida")
-                data = self._read_exact(self.process.stdout, frames*channels*4)
-                result = np.frombuffer(data, dtype="<f4").reshape(frames, channels).copy()
-                if not np.isfinite(result).all():
-                    raise ValueError("Audio VST inválido")
-                self.responses.put_nowait(result)
+            with vst_pipe_exchange(self.process) as exchange:
+                while not self.failed:
+                    block = self.requests.get()
+                    if block is None:
+                        return
+                    result = exchange(block) if exchange is not None else self._exchange_python(block)
+                    self.responses.put_nowait(result)
         except Exception as exc:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             self.last_error = str(exc)
@@ -86,6 +75,23 @@ class VSTBridge:
                 self.responses.put_nowait(None)
             except queue.Full:
                 pass
+
+    def _exchange_python(self, block):
+        payload = HEADER.pack(b"VST1", len(block), 2) + block.tobytes()
+        view = memoryview(payload)
+        while view:
+            n = self.process.stdin.write(view)
+            if not n:
+                raise EOFError("Puente desconectado")
+            view = view[n:]
+        magic, frames, channels = HEADER.unpack(self._read_exact(self.process.stdout, HEADER.size))
+        if magic != b"VST1" or frames != len(block) or channels != 2:
+            raise ValueError("Respuesta VST inválida")
+        data = self._read_exact(self.process.stdout, frames*channels*4)
+        result = np.frombuffer(data, dtype="<f4").reshape(frames, channels).copy()
+        if not np.isfinite(result).all():
+            raise ValueError("Audio VST inválido")
+        return result
 
     def process_block(self, audio):
         """Bypass ante error. Llamar desde trabajador DSP, no callback de dispositivo."""

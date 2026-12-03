@@ -5,6 +5,7 @@ import sys
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 import queue
 from pathlib import Path
 import numpy as np
@@ -436,6 +437,47 @@ def encoder_handshake(sock, request, shoutcast=False):
 _EncodedObserver = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t)
 
 
+@contextmanager
+def vst_pipe_exchange(process):
+    fn = getattr(_lib, "srb_vst_pipe_exchange", None)
+    if sys.platform != "win32" or fn is None:
+        yield None
+        return
+    import _winapi
+    import msvcrt
+
+    current = _winapi.GetCurrentProcess()
+
+    def duplicate(pipe):
+        return _winapi.DuplicateHandle(current, msvcrt.get_osfhandle(pipe.fileno()), current,
+                                       0, False, _winapi.DUPLICATE_SAME_ACCESS)
+
+    reader = duplicate(process.stdout)
+    try:
+        writer = duplicate(process.stdin)
+        try:
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, _FLOAT_PTR, _FLOAT_PTR, ctypes.c_size_t]
+                fn.restype = ctypes.c_int
+                fn._srb_signature_ready = True
+
+            def exchange(block):
+                output = np.empty_like(block)
+                result = fn(reader, writer, block.ctypes.data_as(_FLOAT_PTR),
+                            output.ctypes.data_as(_FLOAT_PTR), len(block))
+                if result == 0:
+                    raise EOFError("Puente desconectado")
+                if result < 0:
+                    raise ValueError("Respuesta VST inválida" if result == -1 else "Audio VST inválido")
+                return output
+
+            yield exchange
+        finally:
+            _winapi.CloseHandle(writer)
+    finally:
+        _winapi.CloseHandle(reader)
+
+
 def send_encoded_stream(pipe, sock, observe):
     """Run the Windows pipe-to-socket loop with handles owned by this sender."""
     fn = getattr(_lib, "srb_encoded_send", None)
@@ -530,6 +572,78 @@ class NativeRemotePacketReader:
         if not size:
             raise EOFError("Conexión cerrada")
         return ctypes.string_at(self._payload, size)
+
+
+class NativeDistributionFrames:
+    """Framing for distribution control/audio on an existing TLS connection."""
+
+    @classmethod
+    def open(cls, connection):
+        if sys.platform != "win32" or _lib is None or not hasattr(connection, "recv_into"):
+            return None
+        try:
+            return cls(_lib, connection.recv_into)
+        except (AttributeError, MemoryError):
+            return None
+
+    def __init__(self, lib, receive):
+        self._pack = lib.srb_tunnel_pack
+        self._read = lib.srb_tunnel_read
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        char = ctypes.c_char_p
+        if not getattr(self._pack, "_srb_signature_ready", False):
+            self._pack.argtypes = [p, ctypes.c_uint, char, z, char, z]
+            self._pack.restype = z
+            self._pack._srb_signature_ready = True
+        if not getattr(self._read, "_srb_signature_ready", False):
+            self._read.argtypes = [_RemoteReceive, p, ctypes.POINTER(z), ctypes.POINTER(z)]
+            self._read.restype = ctypes.c_int
+            self._read._srb_signature_ready = True
+        self._payload = ctypes.create_string_buffer(262144)
+        errors = self._errors = []
+
+        @_RemoteReceive
+        def read_into(_, address, size):
+            try:
+                view = memoryview((ctypes.c_ubyte * size).from_address(address)).cast("B")
+                count = receive(view)
+                if not 0 <= count <= size:
+                    raise ValueError("Invalid distribution read")
+                return count
+            except BaseException as exc:
+                errors.append(exc)
+                return 0
+
+        self._receive = read_into
+
+    def pack(self, kind, name, payload):
+        size = len(payload) + (len(name) + 2 if name else 0)
+        if size > 262144:
+            raise ValueError("Invalid tunnel frame size")
+        out = ctypes.create_string_buffer(size + 5)
+        count = self._pack(out, kind, name, len(name), payload, len(payload))
+        if not count:
+            raise ValueError("Invalid tunnel frame size")
+        return memoryview(out).cast("B")[:count]
+
+    def read(self):
+        size, name = ctypes.c_size_t(), ctypes.c_size_t()
+        kind = self._read(self._receive, self._payload, ctypes.byref(size), ctypes.byref(name))
+        if self._errors:
+            raise self._errors.pop()
+        if kind == 0:
+            raise EOFError("Distribution tunnel closed")
+        if kind < 0:
+            raise ValueError({
+                -1: "Unknown tunnel frame", -2: "Invalid tunnel frame size",
+                -3: "Invalid audio frame", -4: "Invalid mount length",
+            }[kind])
+        address = ctypes.addressof(self._payload)
+        if kind == 1:
+            return kind, ctypes.string_at(address, size.value)
+        audio = address + 2 + name.value
+        return kind, (ctypes.string_at(address + 2, name.value),
+                      ctypes.string_at(audio, size.value - 2 - name.value))
 
 
 class NativeRemotePacketHub:
@@ -981,6 +1095,56 @@ def encode_broadcast_pcm16le(data, divisor):
     return out.tobytes()
 
 
+class _PeakState(ctypes.Structure):
+    _fields_ = [("peak", ctypes.c_double), ("maximum", ctypes.c_double), ("clips", ctypes.c_size_t)]
+
+
+def encoder_meter(levels, audio, *, decoded=False):
+    name = "srb_encoder_decoded_meter" if decoded else "srb_encoder_meter"
+    fn = getattr(_lib, name, None)
+    _, _, maximum, clips = levels
+    if decoded:
+        if fn is None:
+            peak = peak_level(np.frombuffer(audio, dtype="<f4", count=len(audio) // 4))
+            return (peak, peak, max(maximum, peak), clips + int(peak >= 1.0)) if np.isfinite(peak) else None
+        src, ptr = audio, ctypes.c_char_p
+        size = len(src)
+    else:
+        if fn is None or audio.dtype != np.float32 or not audio.flags.c_contiguous or not audio.flags.aligned:
+            peak = peak_level(audio)
+            return peak, peak, max(maximum, peak), clips + int(peak >= 1.0)
+        src, ptr = audio.ctypes.data_as(_FLOAT_PTR), _FLOAT_PTR
+        size = audio.size
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ctypes.POINTER(_PeakState), ptr, ctypes.c_size_t]
+        fn.restype = ctypes.c_int if decoded else None
+        fn._srb_signature_ready = True
+    state = _PeakState(0.0, maximum, clips)
+    valid = fn(ctypes.byref(state), src, size)
+    if decoded and not valid:
+        return None
+    return state.peak, state.peak, state.maximum, state.clips
+
+
+def vst_output(audio, gain, protect, ceiling):
+    fn = getattr(_lib, "srb_vst_output", None)
+    if fn is None or audio.dtype != np.float32 or not audio.flags.c_contiguous or not audio.flags.aligned:
+        output = audio * gain
+        peak = peak_level(output)
+        if protect and peak > ceiling:
+            output = output * (ceiling / peak)
+        return output, peak
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [_FLOAT_PTR, _FLOAT_PTR, ctypes.c_size_t, ctypes.c_float,
+                       ctypes.c_int, ctypes.c_double]
+        fn.restype = ctypes.c_double
+        fn._srb_signature_ready = True
+    output = np.empty_like(audio)
+    peak = fn(output.ctypes.data_as(_FLOAT_PTR), audio.ctypes.data_as(_FLOAT_PTR),
+              audio.size, gain, protect, ceiling)
+    return output, peak
+
+
 def peak_level(block):
     if not block.size:
         return 0.0
@@ -1153,6 +1317,128 @@ def remote_gain_ramp(block, start, step):
         fn._srb_signature_ready = True
     last = fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), len(block), block.shape[1], start, step)
     return out, float(last)
+
+
+def relay_silence(block, threshold, limit, silent, quiet_frames):
+    fn = getattr(_lib, "srb_relay_silence", None)
+    if (fn is not None and block.dtype == np.float32 and block.ndim == 2 and block.shape[1] == 2
+            and block.flags.c_contiguous and block.flags.aligned):
+        z, d = ctypes.c_size_t, ctypes.c_double
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [_FLOAT_PTR, z, d, d, ctypes.c_int, ctypes.POINTER(z)]
+            fn.restype = ctypes.c_int
+            fn._srb_signature_ready = True
+        quiet = z(quiet_frames)
+        state = fn(block.ctypes.data_as(_FLOAT_PTR), len(block), threshold, limit,
+                   silent, ctypes.byref(quiet))
+        return bool(state), quiet.value
+    power = max_channel_power(block)
+    if not silent:
+        quiet_frames = quiet_frames + len(block) if power < threshold else 0
+        return quiet_frames >= limit, quiet_frames
+    return (False, 0) if power >= threshold else (True, quiet_frames)
+
+
+def relay_clock(tick, now, frames, mode):
+    fn = getattr(_lib, "srb_relay_clock", None)
+    if fn is None:
+        if mode == 0:
+            tick = max(tick, now - .1)
+        tick += frames / 44100
+        return now if mode == 1 and tick < now - .2 else tick
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ctypes.c_double, ctypes.c_double, ctypes.c_size_t, ctypes.c_int]
+        fn.restype = ctypes.c_double
+        fn._srb_signature_ready = True
+    return fn(tick, now, frames, mode)
+
+
+class RelayPacer:
+    """Maintain the relay deadline and interrupt native waits on shutdown."""
+
+    def __init__(self, stop_event):
+        self._stop = stop_event
+        self._tick = 0.0
+        self.handle = None
+        self.lib = _lib if sys.platform == "win32" else None
+        if self.lib is not None:
+            p = ctypes.c_void_p
+            try:
+                for name, args, restype in (
+                    ("create", [], p), ("destroy", [p], None), ("stop", [p], None),
+                    ("reset", [p], None), ("wait", [p, ctypes.c_size_t, ctypes.c_int], None),
+                ):
+                    fn = getattr(self.lib, "srb_relay_pacer_" + name)
+                    if not getattr(fn, "_srb_signature_ready", False):
+                        fn.argtypes, fn.restype = args, restype
+                        fn._srb_signature_ready = True
+                self.handle = self.lib.srb_relay_pacer_create()
+            except AttributeError:
+                pass
+
+    def __del__(self):
+        if self.handle:
+            self.lib.srb_relay_pacer_destroy(self.handle)
+
+    def stop(self):
+        if self.handle:
+            self.lib.srb_relay_pacer_stop(self.handle)
+
+    def reset(self):
+        if self.handle:
+            self.lib.srb_relay_pacer_reset(self.handle)
+        else:
+            self._tick = time.monotonic()
+
+    def wait(self, frames, mode):
+        if self._stop.is_set():
+            return
+        if self.handle:
+            self.lib.srb_relay_pacer_wait(self.handle, frames, mode)
+        else:
+            self._tick = relay_clock(self._tick, time.monotonic(), frames, mode)
+            self._stop.wait(max(0, self._tick - time.monotonic()))
+
+
+def remote_jitter_plan(available, target, block, primed):
+    fn = getattr(_lib, "srb_remote_jitter_plan", None)
+    if fn is None or block < 12:
+        if not primed and available < target:
+            return 0, 0
+        count = block + max(-12, min(12, int((available - target) * .008)))
+        return (-1 if available < count else 1), count
+    z = ctypes.c_size_t
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [z, z, z, ctypes.c_int, ctypes.POINTER(z)]
+        fn.restype = ctypes.c_int
+        fn._srb_signature_ready = True
+    count = z()
+    status = fn(available, target, block, primed, ctypes.byref(count))
+    return status, count.value
+
+
+class _DuckState(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_double) for name in ("manual_gain", "auto_gain", "voice_until")]
+
+
+def duck_control(frames, rate, current, now, voice_enabled, voice, hold_ms,
+                 manual_floor, manual_active, manual_times, auto_floor, auto_times):
+    fn = getattr(_lib, "srb_duck_control", None)
+    if fn is None or rate <= 0:
+        return None
+    d, i = ctypes.c_double, ctypes.c_int
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [_FLOAT_PTR, ctypes.c_size_t, d, ctypes.POINTER(_DuckState), d,
+                       i, i, d, d, i] + [d] * 5
+        fn.restype = i
+        fn._srb_signature_ready = True
+    state = _DuckState(*current)
+    envelope = np.empty((frames, 1), dtype=np.float32)
+    varies = fn(envelope.ctypes.data_as(_FLOAT_PTR), frames, rate, ctypes.byref(state),
+                now, voice_enabled, voice, hold_ms, manual_floor, manual_active,
+                *manual_times, auto_floor, *auto_times)
+    gain = envelope if varies else min(state.manual_gain, state.auto_gain)
+    return gain, state.manual_gain, state.auto_gain, state.voice_until
 
 
 def max_channel_power(block):
@@ -1488,6 +1774,65 @@ class NativeRecordingWriter:
     def flush(self):
         if self.source.closed or not self.lib.srb_recording_flush(self.handle):
             raise OSError("Escritura incompleta del archivo de grabación")
+
+
+class NativeHipTrack:
+    """Decode LAME HIP blocks and interleave them in native storage."""
+
+    @classmethod
+    def open(cls, lame):
+        if _lib is None or sys.platform != "win32":
+            return None
+        try:
+            return cls(_lib, lame)
+        except (AttributeError, RuntimeError):
+            return None
+
+    def __init__(self, lib, lame):
+        self.lib, self.lame = lib, lame
+        p, z, i = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int
+        for name, args, restype in (
+            ("create", [p, p, p], p), ("destroy", [p], None),
+            ("feed", [p, ctypes.c_char_p, z], i),
+            ("result", [p, ctypes.POINTER(z), ctypes.POINTER(i)], _FLOAT_PTR),
+        ):
+            fn = getattr(lib, "srb_hip_track_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.handle = lib.srb_hip_track_create(lame.hip_decode_init, lame.hip_decode_exit,
+                                                lame.hip_decode1_headers)
+        if not self.handle:
+            raise RuntimeError("No se pudo inicializar HIP")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_hip_track_destroy(handle)
+
+    def decode(self, source):
+        offset = self.lib.srb_mp3_tag_offset
+        offset.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+        offset.restype = ctypes.c_size_t
+        header = source.read(10)
+        source.seek(offset(header, len(header)))
+        while True:
+            data = source.read(4096)
+            result = self.lib.srb_hip_track_feed(self.handle, data, len(data))
+            if result != 1:
+                if result == -4:
+                    raise MemoryError("Búfer de audio HIP")
+                raise RuntimeError({
+                    -2: "Cabecera MP3 no válida",
+                    -3: "El MP3 cambia de formato durante la reproducción",
+                }.get(result, "Error de decodificación HIP"))
+            if not data:
+                break
+        frames, rate = ctypes.c_size_t(), ctypes.c_int()
+        samples = self.lib.srb_hip_track_result(self.handle, ctypes.byref(frames), ctypes.byref(rate))
+        if not frames.value or not rate.value:
+            raise RuntimeError("LAME no obtuvo muestras de audio")
+        return np.ctypeslib.as_array(samples, shape=(frames.value, 2)).copy(), rate.value
 
 
 _TrackCancelled = ctypes.CFUNCTYPE(ctypes.c_int)
@@ -2625,6 +2970,25 @@ def remote_fade(out,n,last=None):
         out[:n]*=envelope
     else:
         out[:n]=envelope*last
+
+
+def scheduled_dtmf_pcm(frequencies, sample_rate, duration=.25, gap_seconds=.1):
+    fn = getattr(_lib, "srb_dtmf_sequence", None)
+    if fn is None:
+        return None
+    tones = np.require(frequencies, dtype=np.float64, requirements=["C", "A"])
+    frames, gap = int(sample_rate * duration), int(sample_rate * gap_seconds)
+    if tones.ndim != 2 or tones.shape[1] != 2 or not len(tones) or frames <= 0 or gap < 0:
+        return None
+    z = ctypes.c_size_t
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [_FLOAT_PTR, _DOUBLE_PTR, z, z, z, ctypes.c_double, z]
+        fn.restype = None
+        fn._srb_signature_ready = True
+    block = np.empty(len(tones) * frames + (len(tones) - 1) * gap, dtype=np.float32)
+    fn(block.ctypes.data_as(_FLOAT_PTR), tones.ctypes.data_as(_DOUBLE_PTR), len(tones), frames,
+       gap, duration, int(sample_rate * .01))
+    return pcm16le(block)
 
 
 def generate_dtmf_native(n,duration,f1,f2,fade):

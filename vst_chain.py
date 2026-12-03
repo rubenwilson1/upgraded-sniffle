@@ -6,6 +6,7 @@ import os
 import time
 import numpy as np
 from vst_bridge import VSTBridge, bridge_path
+from native_mixer import peak_level, scale_audio, vst_output
 
 class VSTChain:
     def __init__(self):
@@ -26,8 +27,7 @@ class VSTChain:
     def reset_peaks(self):
         self.peak_levels = (0.0, 0.0, 0.0, 0)
 
-    def _measure(self, input_peak, output):
-        peak = float(np.max(np.abs(output))) if output.size else 0.0
+    def _measure(self, input_peak, peak):
         _, _, maximum, clips = self.peak_levels
         self.peak_levels = (input_peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
         self.peak_time = time.monotonic()
@@ -87,8 +87,8 @@ class VSTChain:
         if not any(not b.failed for b in bridges):
             return audio
         original = audio
-        audio = audio * (10 ** (self.input_db / 20))
-        input_peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+        audio = scale_audio(audio, 10 ** (self.input_db / 20))
+        input_peak = peak_level(audio)
         for bridge in bridges:
             if not bridge.failed:
                 audio = bridge.process_block(audio)
@@ -96,13 +96,9 @@ class VSTChain:
                     self.failure_callback(os.path.basename(bridge.plugin))
         if not any(not b.failed for b in bridges):
             return original
-        output = audio * (10 ** (self.output_db / 20))
-        self._measure(input_peak, output)
-        if self.protect_peaks:
-            ceiling = 10 ** (-1.0 / 20)
-            peak = self.peak_levels[1]
-            if peak > ceiling:
-                output = output * (ceiling / peak)
+        output, peak = vst_output(audio, 10 ** (self.output_db / 20),
+                                  self.protect_peaks, 10 ** (-1.0 / 20))
+        self._measure(input_peak, peak)
         return output
 
     def close(self):

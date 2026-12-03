@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, DeckTimeline, stop_ffmpeg
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, NativeHipTrack, DeckTimeline, stop_ffmpeg
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -435,6 +435,10 @@ def _decode_mp3_lame(file_path):
             continue
     if lib is None:
         raise RuntimeError("No se encuentra una biblioteca LAME con HIP compatible")
+    native = NativeHipTrack.open(lib)
+    if native is not None:
+        with open(file_path, "rb") as source:
+            return native.decode(source)
     lib.hip_decode_init.argtypes = []
     lib.hip_decode_init.restype = c.c_void_p
     lib.hip_decode_exit.argtypes = [c.c_void_p]

@@ -14,7 +14,7 @@ import time
 import urllib.request
 import urllib.parse
 import numpy as np
-from native_mixer import EncoderReconnectLoop, NativeEncoderQueue, send_encoded_stream, stop_ffmpeg, encoder_handshake, encode_broadcast_pcm16le, pcm16le, peak_level, scale_audio
+from native_mixer import EncoderReconnectLoop, NativeEncoderQueue, send_encoded_stream, stop_ffmpeg, encoder_handshake, encode_broadcast_pcm16le, pcm16le, encoder_meter, scale_audio
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -295,12 +295,11 @@ class Encoder:
                         size = len(data) // 4 * 4
                         tail = data[size:]
                         if size:
-                            peak = peak_level(np.frombuffer(data, dtype="<f4", count=size // 4))
-                            if np.isfinite(peak):
-                                with self._lock:
-                                    if self._monitor is monitor:
-                                        _, _, maximum, clips = self.decoded_peak_levels
-                                        self.decoded_peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
+                            with self._lock:
+                                if self._monitor is monitor:
+                                    levels = encoder_meter(self.decoded_peak_levels, data[:size], decoded=True)
+                                    if levels is not None:
+                                        self.decoded_peak_levels = levels
                                         self.decoded_peak_time = time.monotonic()
                 except Exception:
                     logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
@@ -535,9 +534,7 @@ class Encoder:
     def measure_peak(self, block):
         if block is None or not block.size:
             return
-        peak = peak_level(block)
-        _, _, maximum, clips = self.peak_levels
-        self.peak_levels = (peak, peak, max(maximum, peak), clips + int(peak >= 1.0))
+        self.peak_levels = encoder_meter(self.peak_levels, block)
         self.peak_time = time.monotonic()
 
     def send_audio(self, audio_chunk, sample_rate=None):
