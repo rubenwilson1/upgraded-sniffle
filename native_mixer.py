@@ -609,3 +609,24 @@ def player_fade_inplace(audio, pos, total, fade_in, fade_out, curve):
     elif curve == "smooth":
         envelope = envelope * envelope * (3 - 2 * envelope)
     audio *= envelope[:, None]
+
+
+def virtual_tone(pos, count, tone, pause, freqs, rate, volume, ramp):
+    fn = getattr(_lib, "srb_virtual_tone", None)
+    if fn is None or min(pos, count, tone, pause, ramp) < 0 or rate <= 0:
+        return None
+    frequencies = np.ascontiguousarray(freqs, dtype=np.float64)
+    if not frequencies.size:
+        return np.zeros((count, 2), dtype=np.float32)
+    if frequencies.ndim != 2 or frequencies.shape[1] not in (1, 2):
+        return None
+    out = np.empty((count, 2), dtype=np.float32)
+    fp = ctypes.POINTER(ctypes.c_float)
+    dp = ctypes.POINTER(ctypes.c_double)
+    z = ctypes.c_size_t
+    fn.argtypes = [fp, z, z, z, z, dp, z, z, ctypes.c_double, ctypes.c_double, z]
+    fn.restype = None
+    fn(out.ctypes.data_as(fp), count, pos, tone, pause,
+       frequencies.ctypes.data_as(dp), len(frequencies), frequencies.shape[1],
+       rate, volume, ramp)
+    return out
