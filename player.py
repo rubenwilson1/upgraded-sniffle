@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, scale_audio, player_fade_inplace, virtual_tone
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, scale_audio, player_fade_inplace, virtual_tone, decode_pcm16le
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -468,9 +468,10 @@ def _decode_mp3_lame(file_path):
                     raise RuntimeError("El MP3 cambia de formato durante la reproducción")
                 rate, channels = info.samplerate, info.stereo
                 block = np.empty((n, 2), dtype=np.float32)
-                block[:, 0] = np.ctypeslib.as_array(left)[:n]
-                block[:, 1] = np.ctypeslib.as_array(right if channels == 2 else left)[:n]
-                block *= np.float32(1.0 / 32768.0)
+                left_pcm = decode_pcm16le(np.ctypeslib.as_array(left)[:n].astype("<i2", copy=False))
+                block[:, 0] = left_pcm
+                block[:, 1] = (decode_pcm16le(np.ctypeslib.as_array(right)[:n].astype("<i2", copy=False))
+                               if channels == 2 else left_pcm)
                 blocks.append(block)
 
         with open(file_path, "rb") as source:
