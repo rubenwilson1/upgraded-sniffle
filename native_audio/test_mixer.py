@@ -570,6 +570,61 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertNotIn(sid, bus._dry)
                 self.assertNotIn(sid, bus._variants["delay"])
 
+    def test_master_bus_remote_priming_and_recovery(self):
+        import ast, os, threading, logging
+        from pathlib import Path
+        from unittest.mock import patch
+        from audio_buffer import AudioChunkBuffer
+        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
+        methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
+                   ("submit_audio", "_pop_remote_frames", "clear_source")]
+        ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
+                  AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
+                  native_resample_stereo=native_mixer.resample_stereo)
+        exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
+        Bus = type("TestBus", (), {n.name:ns[n.name] for n in methods})
+        outputs = []
+        for enabled in ("0", "1"):
+            with patch.dict(os.environ, {"SRB_NATIVE_QUEUE":enabled}):
+                bus = Bus()
+                bus.sample_rate, bus.block_size = 48000, 480
+                bus._lock = threading.Lock()
+                bus._sources, bus._dry, bus._variants = {}, {}, {}
+                bus._remote_primed, bus._remote_last_sample = set(), {}
+                sid = "remote:1"
+                chunk = np.full((480,2), .5, dtype=np.float32)
+                bus.submit_audio(sid, chunk, 48000)
+                buf = bus._sources[sid]
+                self.assertIsNone(bus._pop_remote_frames(sid, buf))
+                for _ in range(19):
+                    bus.submit_audio(sid, chunk, 48000)
+                self.assertNotIn(sid, bus._dry)
+                first = bus._pop_remote_frames(sid, buf)
+                self.assertEqual(first.shape, (480,2))
+                self.assertEqual(first[0,0], 0)
+                self.assertAlmostEqual(float(first[-1,0]), .5)
+                self.assertLess(buf.frames, 9600-480)
+                blocks = [first]
+                for _ in range(30):
+                    block = bus._pop_remote_frames(sid, buf)
+                    if block is None:
+                        break
+                    blocks.append(block)
+                self.assertNotIn(sid, bus._remote_primed)
+                self.assertNotIn(sid, bus._remote_last_sample)
+                self.assertEqual(blocks[-1][-1,0], 0)
+                for _ in range(20):
+                    bus.submit_audio(sid, chunk, 48000)
+                recovered = bus._pop_remote_frames(sid, buf)
+                self.assertEqual(recovered[0,0], 0)
+                self.assertAlmostEqual(float(recovered[-1,0]), .5)
+                outputs.append(np.concatenate(blocks+[recovered]))
+                bus.clear_source(sid)
+                self.assertNotIn(sid, bus._sources)
+                self.assertNotIn(sid, bus._remote_primed)
+        np.testing.assert_allclose(outputs[0], outputs[1], atol=1e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
