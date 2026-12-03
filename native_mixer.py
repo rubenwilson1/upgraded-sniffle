@@ -1220,6 +1220,15 @@ def duck_envelope(frames, a, b, c, d):
 def voice_rms(block):
     if not block.size:
         return 0.0
+    if block.ndim == 2 and block.dtype == np.float64 and block.flags.c_contiguous and block.flags.aligned:
+        fn64 = getattr(_lib, "srb_channel_power_f64", None)
+        if fn64 is not None:
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [_DOUBLE_PTR, ctypes.c_size_t, ctypes.c_size_t]
+                fn64.restype = ctypes.c_double
+                fn64._srb_signature_ready = True
+            power = fn64(block.ctypes.data_as(_DOUBLE_PTR), *block.shape)
+            return power ** 0.5
     if (_lib is not None and hasattr(_lib, "srb_voice_rms")
             and block.ndim == 2 and block.shape[1] == 2 and len(block)
             and block.dtype == np.float32 and block.flags.c_contiguous
@@ -1656,6 +1665,15 @@ def duck_control(frames, rate, current, now, voice_enabled, voice, hold_ms,
 def max_channel_power(block):
     if not block.size:
         return 0.0
+    if block.ndim == 2 and block.dtype == np.float64 and block.flags.c_contiguous and block.flags.aligned:
+        fn64 = getattr(_lib, "srb_channel_power_f64", None)
+        if fn64 is not None:
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [_DOUBLE_PTR, ctypes.c_size_t, ctypes.c_size_t]
+                fn64.restype = ctypes.c_double
+                fn64._srb_signature_ready = True
+            power = fn64(block.ctypes.data_as(_DOUBLE_PTR), *block.shape)
+            return power
     fn = getattr(_lib, "srb_max_channel_power", None)
     if (fn is None or block.ndim != 2 or not block.size or block.dtype != np.float32
             or not block.flags.c_contiguous or not block.flags.aligned):
@@ -2464,6 +2482,14 @@ def reverb_mix(audio, left, right, w1, w2, dry, wet):
 
 
 def gate_rms(block):
+    if block.ndim == 2 and block.dtype == np.float64 and block.flags.c_contiguous and block.flags.aligned:
+        fn64 = getattr(_lib, "srb_gate_rms_f64", None)
+        if fn64 is not None:
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [_DOUBLE_PTR, ctypes.c_size_t]
+                fn64.restype = ctypes.c_double
+                fn64._srb_signature_ready = True
+            return fn64(block.ctypes.data_as(_DOUBLE_PTR), block.size)
     fn = getattr(_lib, "srb_gate_rms", None)
     if not block.size:
         return 0.0
