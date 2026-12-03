@@ -1267,7 +1267,11 @@ class BroadcastMasterBus:
             if envelope is None:
                 envelope = np.linspace(0, 1, n, dtype=np.float32)[:, None]
             out[:n] *= envelope
-        self._remote_last_sample[sid] = out[-1].copy()
+        last = self._remote_last_sample.get(sid)
+        if last is None:
+            self._remote_last_sample[sid] = out[-1].copy()
+        else:
+            last[:] = out[-1]
         return out
 
     def _pop_frames(self, buf):
