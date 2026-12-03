@@ -13,7 +13,7 @@ import time
 import urllib.request
 import urllib.parse
 import numpy as np
-from native_mixer import encode_broadcast_pcm16le, pcm16le, peak_level, scale_audio
+from native_mixer import NativeEncoderQueue, encode_broadcast_pcm16le, pcm16le, peak_level, scale_audio
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -124,7 +124,7 @@ class Encoder:
         self._manual_disconnect = False
         self._socket = None
         self._ffmpeg_proc = None
-        self._pcm_queue = queue.Queue(maxsize=64)
+        self._pcm_queue = None
         self._stop_event = threading.Event()
         self._feeder_thread = None
         self._sender_thread = None
@@ -213,29 +213,34 @@ class Encoder:
 
         self._ffmpeg_proc = subprocess.Popen(cmd, **popen_kwargs)
 
-    def _feeder_loop(self):
-        proc = self._ffmpeg_proc
+    def _feeder_loop(self, proc, pending):
         if proc is None or proc.stdin is None:
             return
         try:
-            while not self._stop_event.is_set():
+            if isinstance(pending, NativeEncoderQueue) and pending.feed_pipe(proc.stdin):
+                return
+            while not self._stop_event.is_set() and self._ffmpeg_proc is proc:
                 try:
-                    chunk = self._pcm_queue.get(timeout=0.2)
+                    chunk = pending.get(timeout=0.2)
                 except queue.Empty:
                     continue
                 if chunk is None:
                     break
                 view = memoryview(chunk)
-                while view and not self._stop_event.is_set():
+                while view and not self._stop_event.is_set() and self._ffmpeg_proc is proc:
                     written = proc.stdin.write(view)
                     if not written:
                         raise BrokenPipeError('FFmpeg PCM pipe closed')
                     view = view[written:]
         except Exception as e:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-            if not self._stop_event.is_set():
-                self.last_error = f"Error enviando PCM al codificador: {e}"
-                self.disconnect(manual=False)
+            if self._op_lock.acquire(blocking=False):
+                try:
+                    if not self._stop_event.is_set() and self._ffmpeg_proc is proc:
+                        self.last_error = f"Error enviando PCM al codificador: {e}"
+                        self.disconnect(manual=False)
+                finally:
+                    self._op_lock.release()
 
     def _start_peak_monitor(self):
         try:
@@ -310,38 +315,33 @@ class Encoder:
                         pass
             threading.Thread(target=cleanup, daemon=True).start()
 
-    def _sender_loop(self):
-        proc = self._ffmpeg_proc
+    def _sender_loop(self, proc, sock):
         if proc is None or proc.stdout is None:
             return
         fd = proc.stdout.fileno()
         try:
-            while not self._stop_event.is_set():
+            while not self._stop_event.is_set() and self._ffmpeg_proc is proc:
                 encoded = os.read(fd, 4096)
                 if not encoded:
                     raise EOFError("El codificador dejó de producir audio")
-                with self._lock:
-                    sock = self._socket
-                if sock is None:
-                    raise ConnectionError("Socket del encoder cerrado")
+                if self._stop_event.is_set() or self._ffmpeg_proc is not proc:
+                    break
                 sock.sendall(encoded)
                 monitor = self._monitor
-                if monitor is not None:
+                if monitor is not None and self._ffmpeg_proc is proc:
                     try:
                         monitor[1].put_nowait(encoded)
                     except queue.Full:
                         self._stop_peak_monitor()
         except Exception as e:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-            if not self._stop_event.is_set() and self._ffmpeg_proc is proc:
-                self.last_error = f"Error enviando stream por red: {e}"
-                self.is_connected = False
-                if self._op_lock.acquire(blocking=False):
-                    try:
-                        if self._ffmpeg_proc is proc:
-                            self.disconnect(manual=False)
-                    finally:
-                        self._op_lock.release()
+            if self._op_lock.acquire(blocking=False):
+                try:
+                    if not self._stop_event.is_set() and self._ffmpeg_proc is proc:
+                        self.last_error = f"Error enviando stream por red: {e}"
+                        self.disconnect(manual=False)
+                finally:
+                    self._op_lock.release()
 
     def connect(self):
         with self._op_lock:
@@ -438,18 +438,24 @@ class Encoder:
                     return False, self.last_error
 
                 self._socket.settimeout(10.0)
-                self._stop_event.clear()
-                while not self._pcm_queue.empty():
+                pending = None
+                if sys.platform == "win32":
                     try:
-                        self._pcm_queue.get_nowait()
-                    except queue.Empty:
-                        break
+                        pending = NativeEncoderQueue(64)
+                    except (RuntimeError, AttributeError, MemoryError):
+                        pass
+                self._pcm_queue = pending if pending is not None else queue.Queue(maxsize=64)
+                self._stop_event.clear()
 
                 self.is_connected = True
                 if self.send_metadata:
                     encoder_manager.queue_current_metadata()
-                self._feeder_thread = threading.Thread(target=self._feeder_loop, daemon=True)
-                self._sender_thread = threading.Thread(target=self._sender_loop, daemon=True)
+                self._feeder_thread = threading.Thread(
+                    target=self._feeder_loop, args=(self._ffmpeg_proc, self._pcm_queue), daemon=True,
+                )
+                self._sender_thread = threading.Thread(
+                    target=self._sender_loop, args=(self._ffmpeg_proc, self._socket), daemon=True,
+                )
                 self._feeder_thread.start()
                 self._start_peak_monitor()
                 self._sender_thread.start()
@@ -493,26 +499,34 @@ class Encoder:
             self.disconnect(manual=False)
 
     def send_pcm(self, pcm_data):
-        if not self.is_connected or self._socket is None or self._stop_event.is_set():
+        pending = self._pcm_queue
+        if pending is None or not self.is_connected or self._socket is None or self._stop_event.is_set():
             return
         try:
+            if isinstance(pending, NativeEncoderQueue):
+                pending.push(pcm_data)
+                return
             try:
-                self._pcm_queue.put_nowait(pcm_data)
+                pending.put_nowait(pcm_data)
             except queue.Full:
                 # No bloquear nunca el hilo de audio del automatizador
                 try:
-                    self._pcm_queue.get_nowait()
+                    pending.get_nowait()
                 except queue.Empty:
                     pass
                 try:
-                    self._pcm_queue.put_nowait(pcm_data)
+                    pending.put_nowait(pcm_data)
                 except queue.Full:
                     pass
         except Exception as e:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-            self.last_error = str(e)
-            logging.getLogger(__name__).error("Fallo de encoder %s: %s (errno=%s)", self.server_type, type(e).__name__, getattr(e, "errno", None))
-            self.disconnect(manual=False)
+            if self._op_lock.acquire(blocking=False):
+                try:
+                    if self._pcm_queue is pending and self.is_connected:
+                        self.last_error = str(e)
+                        self.disconnect(manual=False)
+                finally:
+                    self._op_lock.release()
 
     def disconnect(self, manual: bool = True):
         with self._op_lock:
@@ -522,15 +536,14 @@ class Encoder:
             self._stop_event.set()
             self._stop_peak_monitor()
 
-            # Desbloquear feeder si espera en la cola
-            try:
-                self._pcm_queue.put_nowait(None)
-            except queue.Full:
+            pending, self._pcm_queue = self._pcm_queue, None
+            if isinstance(pending, NativeEncoderQueue):
+                pending.close()
+            elif pending is not None:
+                # The feeder checks the stop event after taking the next block.
                 try:
-                    self._pcm_queue.get_nowait()
-                    self._pcm_queue.put_nowait(None)
-                except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    pending.put_nowait(None)
+                except queue.Full:
                     pass
 
             with self._lock:

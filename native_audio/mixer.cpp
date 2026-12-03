@@ -1,5 +1,10 @@
 #include <cstddef>
+#include <algorithm>
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #define SRB_EXPORT __declspec(dllexport)
 #else
 #define SRB_EXPORT __attribute__((visibility("default")))
@@ -81,6 +86,114 @@ extern "C" SRB_EXPORT void srb_resample_stereo(float* dst, const float* src, std
 #include <condition_variable>
 #include <vector>
 #include <cstring>
+struct EncoderQueue {
+    std::vector<std::vector<unsigned char>> blocks;
+    std::vector<unsigned char> current;
+    std::size_t head = 0, count = 0;
+    bool closed = false;
+    std::mutex mutex;
+    std::condition_variable ready;
+
+    explicit EncoderQueue(std::size_t capacity) : blocks(capacity) {}
+};
+
+extern "C" {
+SRB_EXPORT void* srb_encoder_queue_create(std::size_t capacity) {
+    if (!capacity) return nullptr;
+    try { return new EncoderQueue(capacity); } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_encoder_queue_destroy(void* p) { delete static_cast<EncoderQueue*>(p); }
+
+SRB_EXPORT void srb_encoder_queue_close(void* p) {
+    auto& q = *static_cast<EncoderQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    q.closed = true;
+    q.ready.notify_one();
+}
+
+SRB_EXPORT int srb_encoder_queue_push(void* p, const char* data, std::size_t bytes) {
+    auto& q = *static_cast<EncoderQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    if (q.closed) return 0;
+    if (!bytes) return 1;
+    const auto tail = (q.head + q.count) % q.blocks.size();
+    auto& block = q.blocks[tail];
+    try { block.resize(bytes); } catch (...) { return -1; }
+    std::memcpy(block.data(), data, bytes);
+    if (q.count == q.blocks.size()) {
+        q.head = (q.head + 1) % q.blocks.size();
+    } else {
+        ++q.count;
+    }
+    q.ready.notify_one();
+    return 1;
+}
+
+SRB_EXPORT int srb_encoder_queue_take(
+    void* p, const unsigned char** data, std::size_t* bytes, unsigned timeout_ms) {
+    auto& q = *static_cast<EncoderQueue*>(p);
+    std::unique_lock<std::mutex> lock(q.mutex);
+    if (!q.ready.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&q] {
+        return q.closed || q.count != 0;
+    })) return 0;
+    if (q.closed) return -1;
+    q.current.swap(q.blocks[q.head]);
+    q.head = (q.head + 1) % q.blocks.size();
+    --q.count;
+    *data = q.current.data();
+    *bytes = q.current.size();
+    return 1;
+}
+}
+
+using EncoderWrite = std::size_t (*)(void*, const unsigned char*, std::size_t);
+
+extern "C" SRB_EXPORT int srb_encoder_queue_pump(void* p, void* pipe, EncoderWrite write) {
+    auto& q = *static_cast<EncoderQueue*>(p);
+    while (true) {
+        const unsigned char* data = nullptr;
+        std::size_t bytes = 0;
+        const int taken = srb_encoder_queue_take(p, &data, &bytes, 200);
+        if (taken < 0) return 1;
+        if (!taken) continue;
+        while (bytes) {
+            {
+                const std::lock_guard<std::mutex> lock(q.mutex);
+                if (q.closed) return 1;
+            }
+            const auto sent = write(pipe, data, bytes);
+            if (!sent || sent > bytes) return 0;
+            data += sent;
+            bytes -= sent;
+        }
+    }
+}
+
+#if defined(_WIN32)
+struct EncoderPipe {
+    HANDLE handle;
+    DWORD error = ERROR_SUCCESS;
+};
+
+static std::size_t write_encoder_pipe(void* opaque, const unsigned char* src, std::size_t bytes) {
+    auto& pipe = *static_cast<EncoderPipe*>(opaque);
+    DWORD written = 0;
+    const auto request = static_cast<DWORD>(std::min(bytes, static_cast<std::size_t>(MAXDWORD)));
+    if (!WriteFile(pipe.handle, src, request, &written, nullptr)) {
+        pipe.error = GetLastError();
+        return 0;
+    }
+    return written;
+}
+
+extern "C" SRB_EXPORT unsigned long srb_encoder_queue_feed(void* queue, void* handle) {
+    EncoderPipe pipe{static_cast<HANDLE>(handle)};
+    if (srb_encoder_queue_pump(queue, &pipe, write_encoder_pipe)) return ERROR_SUCCESS;
+    return pipe.error != ERROR_SUCCESS ? pipe.error : ERROR_BROKEN_PIPE;
+}
+#endif
+
 struct RelayBuffer {
     std::vector<float> samples;
     std::size_t block_samples, capacity, head = 0, count = 0;
@@ -284,7 +397,6 @@ SRB_EXPORT int srb_portaudio_output_callback(const void*, void* output, unsigned
 }
 }
 
-#include <algorithm>
 extern "C" {
 SRB_EXPORT void srb_transition(float* dst, std::size_t frames, double elapsed, double duration, double rate, int entering) {
     for (std::size_t i = 0; i < frames; ++i) {

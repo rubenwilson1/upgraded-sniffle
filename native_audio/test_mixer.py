@@ -1069,6 +1069,72 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertEqual(handle, 9)
                 np.testing.assert_array_equal(pcm, source[:, :channels].ravel())
 
+    def test_native_encoder_queue_drops_pending_blocks_and_wakes_feeder(self):
+        import queue
+        import threading
+
+        pending = native_mixer.NativeEncoderQueue(2)
+        with self.assertRaises(queue.Empty):
+            pending.get(timeout=0)
+        pending.push(b"\x00first")
+        borrowed = pending.get(timeout=0)
+        pending.push(b"discarded")
+        pending.push(b"second\x00")
+        pending.push(b"third")
+        self.assertEqual(bytes(borrowed), b"\x00first")
+        self.assertEqual(bytes(pending.get(timeout=0)), b"second\x00")
+        self.assertEqual(bytes(pending.get(timeout=0)), b"third")
+
+        received = []
+        started = threading.Event()
+
+        def feed():
+            started.set()
+            received.append(pending.get(timeout=4))
+
+        feeder = threading.Thread(target=feed)
+        feeder.start()
+        self.assertTrue(started.wait(1))
+        pending.close()
+        feeder.join(1)
+        self.assertEqual(received, [None])
+        pending.push(b"stale")
+        self.assertIsNone(pending.get(timeout=0))
+        replacement = native_mixer.NativeEncoderQueue(2)
+        replacement.push(b"new session")
+        self.assertEqual(bytes(replacement.get(timeout=0)), b"new session")
+
+    def test_native_encoder_pump_handles_partial_and_failed_writes(self):
+        import ctypes
+
+        write_type = ctypes.CFUNCTYPE(
+            ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+        )
+        pump = native_mixer._lib.srb_encoder_queue_pump
+        pump.argtypes = [ctypes.c_void_p, ctypes.c_void_p, write_type]
+        pump.restype = ctypes.c_int
+        blocks = (b"partial\x00", b"second", b"third")
+        for fail in (False, True):
+            pending = native_mixer.NativeEncoderQueue(4)
+            for block in blocks:
+                pending.push(block)
+            transferred = bytearray()
+
+            @write_type
+            def write(_, data, count):
+                if fail and transferred:
+                    return 0
+                written = min(count, 3)
+                transferred.extend(ctypes.string_at(data, written))
+                if len(transferred) == sum(map(len, blocks)):
+                    pending.close()
+                return written
+
+            self.assertEqual(pump(pending.handle, None, write), int(not fail))
+            expected = blocks[0][:3] if fail else b"".join(blocks)
+            self.assertEqual(transferred, expected)
+            pending.close()
+
     def test_native_relay_buffer_preserves_fifo_and_wakes_writer_on_close(self):
         import queue
         import threading

@@ -237,6 +237,80 @@ class NativeAudioQueue:
         self.read_into(out)
         return out
 
+class NativeEncoderQueue:
+    """Single-consumer PCM queue that drops the oldest pending block on overflow."""
+
+    def __init__(self, capacity):
+        if _lib is None or capacity <= 0:
+            raise RuntimeError("Native encoder queue unavailable")
+        self.lib = _lib
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        for name, args, result in (
+            ("create", [z], p), ("destroy", [p], None), ("close", [p], None),
+            ("push", [p, ctypes.c_char_p, z], ctypes.c_int),
+            ("take", [p, ctypes.POINTER(p), ctypes.POINTER(z), ctypes.c_uint], ctypes.c_int),
+        ):
+            fn = getattr(self.lib, "srb_encoder_queue_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, result
+                fn._srb_signature_ready = True
+        self.handle = self.lib.srb_encoder_queue_create(capacity)
+        if not self.handle:
+            raise MemoryError("Native encoder queue")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_encoder_queue_destroy(handle)
+
+    def close(self):
+        self.lib.srb_encoder_queue_close(self.handle)
+
+    def push(self, pcm):
+        if self.lib.srb_encoder_queue_push(self.handle, pcm, len(pcm)) < 0:
+            raise MemoryError("Native encoder queue append")
+
+    def feed_pipe(self, stream):
+        """Run the Windows PCM writer with a handle owned by this feeder."""
+        fn = getattr(self.lib, "srb_encoder_queue_feed", None)
+        if sys.platform != "win32" or fn is None:
+            return False
+        import _winapi
+        import msvcrt
+
+        process = _winapi.GetCurrentProcess()
+        handle = _winapi.DuplicateHandle(
+            process, msvcrt.get_osfhandle(stream.fileno()), process,
+            0, False, _winapi.DUPLICATE_SAME_ACCESS,
+        )
+        try:
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                fn.restype = ctypes.c_ulong
+                fn._srb_signature_ready = True
+            error = fn(self.handle, handle)
+            if error:
+                raise ctypes.WinError(error)
+            return True
+        finally:
+            _winapi.CloseHandle(handle)
+
+    def get(self, timeout):
+        """Return a borrowed PCM view valid until the consumer's next get."""
+        address, size = ctypes.c_void_p(), ctypes.c_size_t()
+        result = self.lib.srb_encoder_queue_take(
+            self.handle, ctypes.byref(address), ctypes.byref(size),
+            max(0, min(0xffffffff, round(timeout * 1000))),
+        )
+        if result == 0:
+            raise queue.Empty
+        if result < 0:
+            return None
+        block = (ctypes.c_ubyte * size.value).from_address(address.value)
+        block._queue_owner = self
+        return memoryview(block).cast("B")
+
+
 class NativeRelayBuffer:
     """Fixed stereo PCM blocks with native producer backpressure and timed reads."""
 
