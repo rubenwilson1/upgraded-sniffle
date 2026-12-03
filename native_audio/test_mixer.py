@@ -2411,7 +2411,15 @@ class NativeMixerTests(unittest.TestCase):
                 np.testing.assert_array_equal(data,original)
         data = np.ones((32,2),dtype=np.float32)
         self.assertIsNone(native_mixer.input_stereo_gain(data[::2],2))
-        self.assertIsNone(native_mixer.input_stereo_gain(data.astype(np.float64),2))
+        data64 = data.astype(np.float64)
+        if native_mixer._lib is not None and hasattr(native_mixer._lib, "srb_input_stereo_gain_f64"):
+            out64 = native_mixer.input_stereo_gain(data64,2)
+            self.assertIsNotNone(out64)
+            self.assertEqual(out64.dtype, np.float64)
+            np.testing.assert_array_equal(out64,data64*2)
+            np.testing.assert_array_equal(data64,np.ones((32,2)))
+        else:
+            self.assertIsNone(native_mixer.input_stereo_gain(data64,2))
 
     def test_stereo_to_mono_output(self):
         rng = np.random.default_rng(42)
