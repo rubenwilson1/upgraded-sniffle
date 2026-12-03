@@ -14,7 +14,7 @@ import time
 import urllib.request
 import urllib.parse
 import numpy as np
-from native_mixer import EncoderReconnectLoop, NativeEncoderQueue, send_encoded_stream, stop_ffmpeg, encoder_handshake, encode_broadcast_pcm16le, pcm16le, encoder_meter, scale_audio
+from native_mixer import EncoderReconnectLoop, NativeEncoderQueue, send_encoded_stream, stop_ffmpeg, encoder_handshake, encoder_handshake_raw, encode_broadcast_pcm16le, pcm16le, encoder_meter, scale_audio
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -404,7 +404,9 @@ class Encoder:
 
                 self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 self._socket.settimeout(5.0)
+                _tcp_t0 = time.perf_counter()
                 self._socket.connect((self.host, self.port))
+                _tcp_ms = (time.perf_counter() - _tcp_t0) * 1000.0
 
                 content_type = "audio/mpeg" if self.codec == "MP3" else "audio/aacp"
 
@@ -461,25 +463,49 @@ class Encoder:
                 else:
                     # Shoutcast v1: solo la contraseña; si hay usuario, servidores como
                     # AzuraCast esperan el formato DJ "usuario:clave" en la línea de contraseña.
-                    v1_password = f"{self.user}:{self.password}" if str(self.user or "").strip() else self.password
+                    v1_user = str(self.user or "").strip()
+                    v1_password = f"{v1_user}:{self.password}" if v1_user else self.password
                     request = f"{v1_password}\r\n".encode("latin1")
-                    code = encoder_handshake(self._socket, request, shoutcast=True)
-                    if code is None:
-                        self._socket.sendall(request)
-                        response = bytearray()
-                        while b"OK2" not in response and b"\n" not in response and len(response) < 8192:
-                            part = self._socket.recv(min(1024, 8192 - len(response)))
-                            if not part:
-                                break
-                            response.extend(part)
-                        accepted = b"OK2" in response.split(b"\n", 1)[0]
-                    else:
-                        accepted = code == 200
+                    diag = logging.getLogger(__name__)
+                    diag_target = (f"{self.host}:{self.port} ({self.server_type}, "
+                                   f"formato usuario:clave: {'sí' if v1_user else 'no'}, "
+                                   f"TCP {_tcp_ms:.0f} ms)")
+                    raw = None
+                    try:
+                        result = encoder_handshake_raw(self._socket, request, shoutcast=True)
+                        if result is not None:
+                            code, raw = result
+                        else:
+                            code = encoder_handshake(self._socket, request, shoutcast=True)
+                        if code is None:
+                            self._socket.sendall(request)
+                            response = bytearray()
+                            while b"OK2" not in response and b"\n" not in response and len(response) < 8192:
+                                part = self._socket.recv(min(1024, 8192 - len(response)))
+                                if not part:
+                                    break
+                                response.extend(part)
+                            raw = bytes(response)
+                            accepted = b"OK2" in response.split(b"\n", 1)[0]
+                        else:
+                            accepted = code == 200
+                    except (socket.timeout, TimeoutError):
+                        self.disconnect(manual=False)
+                        self.last_error = "El servidor no respondió a la contraseña (timeout)"
+                        diag.error("Shoutcast v1 %s: timeout esperando respuesta del servidor", diag_target)
+                        return False, self.last_error
+                    except OSError as exc:
+                        self.disconnect(manual=False)
+                        self.last_error = f"Error de red en la conexión Shoutcast: {exc}"
+                        diag.error("Shoutcast v1 %s: error de red durante la autenticación: %s", diag_target, exc)
+                        return False, self.last_error
                     if not accepted:
                         self.disconnect(manual=False)
                         self.last_error = "Contraseña rechazada por servidor Shoutcast"
-                        logging.getLogger(__name__).error("Autenticación Shoutcast rechazada")
+                        diag.error("Shoutcast v1 %s: autenticación rechazada; respuesta cruda del servidor: %r",
+                                   diag_target, raw if raw is not None else b"")
                         return False, self.last_error
+                    diag.info("Shoutcast v1 %s: autenticación aceptada; respuesta cruda: %r", diag_target, raw)
 
                     icy_headers = (
                         f"icy-name:{self.name}\r\n"
