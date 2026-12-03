@@ -1803,6 +1803,15 @@ class NativeMixerTests(unittest.TestCase):
         self.assertTrue(native_mixer.mix_add(block, block, 0.5))
         np.testing.assert_allclose(block, original[:32] * 1.5)
 
+    def test_resample_equal_frame_count_independent_output(self):
+        for frames in (1, 64, 480, 960):
+            source = np.random.default_rng(42).standard_normal((frames, 2)).astype(np.float32)
+            result = native_mixer.resample_stereo(source, frames)
+            np.testing.assert_array_equal(result, source)
+            self.assertFalse(np.shares_memory(result, source))
+            result.fill(0)
+            self.assertTrue(np.any(source))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
