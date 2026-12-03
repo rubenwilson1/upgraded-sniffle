@@ -2319,6 +2319,18 @@ def scale_audio(block, gain):
 
 
 def gate_envelope(block, start, end):
+    if block.ndim == 2 and block.dtype == np.float64 and block.flags.c_contiguous and block.flags.aligned:
+        fn64 = getattr(_lib, "srb_gate_envelope_f64", None)
+        if fn64 is not None:
+            out = np.empty(block.shape, dtype=np.float32)
+            if block.size:
+                if not getattr(fn64, "_srb_signature_ready", False):
+                    fn64.argtypes = [_FLOAT_PTR, _DOUBLE_PTR, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double, ctypes.c_double]
+                    fn64.restype = None
+                    fn64._srb_signature_ready = True
+                fn64(out.ctypes.data_as(_FLOAT_PTR), block.ctypes.data_as(_DOUBLE_PTR),
+                     len(block), block.shape[1], start, end)
+            return out
     fn = getattr(_lib, "srb_gate_envelope", None)
     if (fn is None or block.ndim != 2 or block.dtype != np.float32
             or not block.flags.c_contiguous or not block.flags.aligned):
