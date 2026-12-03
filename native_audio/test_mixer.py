@@ -1876,6 +1876,20 @@ class NativeMixerTests(unittest.TestCase):
             np.testing.assert_allclose(actual, fallback, rtol=1e-6, atol=1e-7)
             self.assertEqual(np.shape(actual), np.shape(expected))
 
+    def test_empty_analysis_buffers(self):
+        from unittest.mock import patch
+        for library in (native_mixer._lib, None):
+            with patch.object(native_mixer, "_lib", library):
+                for dtype in (np.float32, np.float64):
+                    empty = np.empty(0, dtype=dtype)
+                    self.assertEqual(native_mixer.tone_energy(empty), 0.0)
+                    self.assertEqual(native_mixer.tone_energy(empty, mean=True), 0.0)
+                    prepared, energy = native_mixer.tone_prepare(empty, empty)
+                    self.assertEqual(prepared.shape, (0,))
+                    self.assertEqual(prepared.dtype, dtype)
+                    self.assertEqual(energy, 0.0)
+                    self.assertEqual(native_mixer.max_channel_power(empty.reshape(0, 2)), 0.0)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
