@@ -1126,6 +1126,7 @@ class BroadcastMasterBus:
         self.vst_enabled = False
         self._stop_event = threading.Event()
         self._physical_queues = {name: queue.Queue(maxsize=3) for name in audio_config.output_routes}
+        self._physical_queue_drops = {name: 0 for name in self._physical_queues}
         self._physical_threads = [threading.Thread(target=self._physical_output_loop, args=(name,), daemon=True) for name in self._physical_queues]
         for worker in self._physical_threads:
             worker.start()
@@ -1280,14 +1281,17 @@ class BroadcastMasterBus:
         try:
             q.put_nowait(mix)
         except queue.Full:
+            # Prefer the newest programme block so a slow device does not
+            # accumulate stale audio and increase its latency indefinitely.
             try:
                 q.get_nowait()
+                self._physical_queue_drops[name] = self._physical_queue_drops.get(name, 0) + 1
             except queue.Empty:
                 pass
             try:
                 q.put_nowait(mix)
             except queue.Full:
-                pass
+                self._physical_queue_drops[name] = self._physical_queue_drops.get(name, 0) + 1
 
     def _physical_output_loop(self, name):
         q = self._physical_queues[name]
