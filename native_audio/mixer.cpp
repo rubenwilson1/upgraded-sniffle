@@ -63,7 +63,9 @@ SRB_EXPORT void srb_queue_destroy(void* p) { delete static_cast<AudioQueue*>(p);
 SRB_EXPORT int srb_queue_append(void* p, const float* src, std::size_t frames) {
     auto& q = *static_cast<AudioQueue*>(p);
     if (!frames) return 1;
-    if (!src || frames > static_cast<std::size_t>(-1) / (2*sizeof(float))) return 0;
+    const auto max_size = static_cast<std::size_t>(-1);
+    if (!src || frames > max_size / (2*sizeof(float)) ||
+        frames > max_size - q.frames) return 0;
     try {
         std::vector<float> block;
         if (!q.free_blocks.empty()) {
