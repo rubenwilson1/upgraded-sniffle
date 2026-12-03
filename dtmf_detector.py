@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import TonePowerBank, tone_loudest_channel
+from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy
 
 class DTMFDetector:
     """Streaming detector with 40 ms windows and two-window debounce."""
@@ -37,9 +37,9 @@ class DTMFDetector:
             p = self._tone_power.power(w)
             lo, hi = np.argmax(p[:4]), np.argmax(p[4:])+4
             a, b = p[lo], p[hi]
-            total = np.dot(w,w)*self.n
+            total = tone_energy(w)*self.n
             key = None
-            if np.mean(x*x) >= self.threshold and min(a,b)>0 and .16 < a/b < 6.3 and a > 4*np.max(np.delete(p[:4],lo)) and b > 4*np.max(np.delete(p[4:],hi-4)) and a+b > .18*total:
+            if tone_energy(x, mean=True) >= self.threshold and min(a,b)>0 and .16 < a/b < 6.3 and a > 4*np.max(np.delete(p[:4],lo)) and b > 4*np.max(np.delete(p[4:],hi-4)) and a+b > .18*total:
                 key = self.keys[lo][hi-4]
             if key == self.candidate:
                 self.count += 1
