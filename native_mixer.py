@@ -1565,6 +1565,19 @@ def remote_gain_ramp(block, start, step):
 
 
 def relay_silence(block, threshold, limit, silent, quiet_frames):
+    if (block.dtype == np.float64 and block.ndim == 2 and block.flags.c_contiguous
+            and block.flags.aligned and quiet_frames >= 0):
+        fn64 = getattr(_lib, "srb_relay_silence_f64", None)
+        if fn64 is not None:
+            z, d = ctypes.c_size_t, ctypes.c_double
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [_DOUBLE_PTR, z, z, d, d, ctypes.c_int, ctypes.POINTER(z)]
+                fn64.restype = ctypes.c_int
+                fn64._srb_signature_ready = True
+            quiet = z(quiet_frames)
+            state = fn64(block.ctypes.data_as(_DOUBLE_PTR), len(block), block.shape[1],
+                         threshold, limit, silent, ctypes.byref(quiet))
+            return bool(state), quiet.value
     fn = getattr(_lib, "srb_relay_silence", None)
     if (fn is not None and block.dtype == np.float32 and block.ndim == 2 and block.shape[1] == 2
             and block.flags.c_contiguous and block.flags.aligned):
