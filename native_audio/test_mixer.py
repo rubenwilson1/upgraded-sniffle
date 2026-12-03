@@ -727,6 +727,74 @@ class NativeMixerTests(unittest.TestCase):
             self.assertTrue(any(expected))
             self.assertEqual(run(), expected)
 
+    def test_encoder_pcm_matches_fallback_bytes(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import patch
+
+        source = Path(__file__).resolve().parents[1] / "stream_encoder.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        encoder = next(node for node in tree.body if getattr(node, "name", "") == "_encode_pcm_block")
+        scope = {"np": np, "pcm16le": native_mixer.pcm16le,
+                 "encode_broadcast_pcm16le": native_mixer.encode_broadcast_pcm16le}
+        exec(compile(ast.Module(body=[encoder], type_ignores=[]), str(source), "exec"), scope)
+        encode = scope[encoder.name]
+        self.assertTrue(hasattr(native_mixer._lib, "srb_encoder_pcm16le"))
+        rng = np.random.default_rng(42)
+        blocks = [np.array([np.nan, np.inf, -np.inf, -1, 0, 1], dtype=np.float32)]
+        for dtype in (np.int16, np.int32, np.int64, np.uint8, np.uint64):
+            limits = np.iinfo(dtype)
+            block = rng.integers(limits.min, limits.max, size=(31, 4), dtype=dtype)
+            block[0, :2] = limits.min, limits.max
+            blocks.extend([block, block[:, :1], block[:, ::2], block[:, 0]])
+        for block in blocks:
+            with patch.object(native_mixer, "_lib", None):
+                expected = encode(block)
+            self.assertEqual(encode(block), expected)
+
+    def test_native_deck_preserves_ducking_and_fades_across_blocks(self):
+        from unittest.mock import patch
+
+        rng = np.random.default_rng(42)
+        for curve in ("linear", "power", "log", "fast", "smooth"):
+            native_duck = fallback_duck = 1.0
+            pos = 0
+            for frames, target in ((17, .3), (1024, .3), (25, 1.0)):
+                block = rng.uniform(-1, 1, (frames, 2)).astype(np.float32)
+                original = block.copy()
+                args = (target, .75, pos, 1066, 90, 150, curve)
+                out, native_duck = native_mixer.process_deck_audio(block, native_duck, *args)
+                with patch.object(native_mixer, "_lib", None):
+                    expected, fallback_duck = native_mixer.process_deck_audio(block, fallback_duck, *args)
+                self.assertAlmostEqual(native_duck, fallback_duck, places=14)
+                np.testing.assert_allclose(out, expected, atol=2e-7, rtol=2e-6)
+                np.testing.assert_array_equal(block, original)
+                pos += frames
+
+    def test_native_programme_routing_and_ordered_mix(self):
+        from itertools import product
+        from unittest.mock import patch
+
+        source_ids = ["relay", "preview", "deck_1_Principal", "deck_5_Principal B",
+                      "deck_2_Sintonías", "deck_3_Auxiliar", "mic_1", "line_2", "mic_3"]
+        rng = np.random.default_rng(42)
+        blocks = {sid: rng.uniform(-1, 1, (17, 2)).astype(np.float32) for sid in source_ids}
+        for hourly, preview, remote in product((False, True), repeat=3):
+            for routes in (None, {}, {"mic_1": True, "deck_2_Sintonías": False}):
+                for event in (None, "relay", "deck_5_Principal B"):
+                    args = blocks, routes, hourly, preview, remote, event
+                    selection = native_mixer.programme_routes(*args)
+                    with patch.object(native_mixer, "_lib", None):
+                        self.assertEqual(selection, native_mixer.programme_routes(*args))
+                    inputs = [(blocks[sid], .7 if i % 2 else np.linspace(.2, 1, 17, dtype=np.float32)[:, None])
+                              for i, sid in enumerate(selection)]
+                    actual = np.zeros((17, 2), dtype=np.float32)
+                    expected = actual.copy()
+                    self.assertTrue(native_mixer.mix_programme(actual, inputs))
+                    for block, gain in inputs:
+                        expected += block * gain
+                    np.testing.assert_allclose(actual, expected, atol=2e-7, rtol=2e-6)
+
     def test_player_fade_curves(self):
         from unittest.mock import patch
         self.assertTrue(hasattr(native_mixer._lib, "srb_player_fade"))

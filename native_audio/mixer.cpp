@@ -17,6 +17,38 @@ SRB_EXPORT void srb_mix_envelope(float* dst, const float* src, const float* gain
 }
 }
 
+enum ProgrammeSourceFlag : unsigned {
+    source_relay = 1, source_preview = 2, source_replaced = 4,
+    source_event = 8, source_allowed = 16,
+};
+
+extern "C" SRB_EXPORT void srb_programme_routes(
+    unsigned char* selected, const unsigned char* sources, std::size_t count,
+    int exclusive_hourly, int preview, int remote) {
+    for (std::size_t i = 0; i < count; ++i) {
+        const unsigned flags = sources[i];
+        selected[i] = (flags & source_allowed)
+            && !(exclusive_hourly && (flags & source_relay))
+            && !(!preview && (flags & source_preview))
+            && !(remote && (flags & source_replaced) && !(flags & source_event));
+    }
+}
+
+struct ProgrammeMixInput {
+    const float* samples;
+    const float* envelope;
+    float gain;
+};
+
+extern "C" SRB_EXPORT void srb_programme_mix(
+    float* dst, std::size_t frames, const ProgrammeMixInput* inputs, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& input = inputs[i];
+        if (input.envelope) srb_mix_envelope(dst, input.samples, input.envelope, frames);
+        else srb_mix_add(dst, input.samples, frames, input.gain);
+    }
+}
+
 extern "C" SRB_EXPORT void srb_resample_stereo(float* dst, const float* src, std::size_t in_frames, std::size_t out_frames) {
     if (!in_frames || !out_frames) return;
     const double step = out_frames > 1 ? double(in_frames - 1) / double(out_frames - 1) : 0.0;
@@ -216,14 +248,31 @@ extern "C" SRB_EXPORT void srb_tone_power(double* dst, const double* samples, co
 }
 
 #include <cstdint>
+static void write_pcm16le(unsigned char* dst, float value) {
+    if (std::isnan(value)) value = 0.0f;
+    value = std::clamp(value, -1.0f, 1.0f);
+    const auto sample = static_cast<std::uint16_t>(static_cast<std::int16_t>(value * 32767.0f));
+    dst[0] = static_cast<unsigned char>(sample & 255);
+    dst[1] = static_cast<unsigned char>(sample >> 8);
+}
+
 extern "C" SRB_EXPORT void srb_pcm16le(unsigned char* dst, const float* src, std::size_t samples) {
     for (std::size_t i = 0; i < samples; ++i) {
-        float v = src[i];
-        if (std::isnan(v)) v = 0.0f;
-        v = std::clamp(v, -1.0f, 1.0f);
-        const auto n = static_cast<std::uint16_t>(static_cast<std::int16_t>(v * 32767.0f));
-        dst[2*i] = static_cast<unsigned char>(n & 255);
-        dst[2*i+1] = static_cast<unsigned char>(n >> 8);
+        write_pcm16le(dst + 2 * i, src[i]);
+    }
+}
+
+extern "C" SRB_EXPORT void srb_encoder_pcm16le(
+    unsigned char* dst, const float* src, std::size_t frames, std::size_t channels,
+    float divisor) {
+    if (channels == 2 && divisor == 1.0f) {
+        srb_pcm16le(dst, src, frames * 2);
+        return;
+    }
+    const std::size_t right_channel = channels == 1 ? 0 : 1;
+    for (std::size_t i = 0; i < frames; ++i) {
+        write_pcm16le(dst + 4 * i, src[i * channels] / divisor);
+        write_pcm16le(dst + 4 * i + 2, src[i * channels + right_channel] / divisor);
     }
 }
 
@@ -481,6 +530,23 @@ extern "C" SRB_EXPORT int srb_noise_gate(
     return 1;
 }
 
+extern "C" SRB_EXPORT int srb_receiver_state(
+    std::size_t* silent_frames, double* gain, std::size_t frames, int enabled,
+    int missing, double peak, double threshold, double silence_limit, double fade_frames) {
+    if (!enabled || (!missing && peak >= threshold)) {
+        *silent_frames = 0;
+    } else {
+        *silent_frames += frames;
+    }
+    if (missing) {
+        const double step = fade_frames > 0 ? -1.0 / std::max(1.0, fade_frames) : 0.0;
+        *gain = fade_frames > 0
+            ? static_cast<float>(std::clamp(*gain + step * frames, 0.0, 1.0))
+            : 0.0;
+    }
+    return enabled && (missing || !(peak >= threshold)) && *silent_frames >= silence_limit;
+}
+
 extern "C" SRB_EXPORT double srb_duck_ramp(double current, double target, double down, double up, double frames, double rate, double floor, double* start) {
     const double duration = target < current ? down : up;
     if (duration <= 0 || current == target) {
@@ -553,6 +619,18 @@ extern "C" SRB_EXPORT void srb_player_fade(float* audio, std::size_t frames, dou
         audio[2*i+1] *= g;
     }
 }
+
+extern "C" SRB_EXPORT double srb_deck_audio(
+    float* dst, const float* src, std::size_t frames, double duck, double target,
+    double volume, double pos, double total, double fade_in, double fade_out, int curve) {
+    duck += (target - duck) * 0.15;
+    srb_scale_float(dst, src, frames * 2, static_cast<float>(duck * volume));
+    if ((fade_in > 0 && pos < fade_in) || (fade_out > 0 && pos + frames >= total - fade_out)) {
+        srb_player_fade(dst, frames, pos, total, fade_in, fade_out, curve);
+    }
+    return duck;
+}
+
 
 extern "C" SRB_EXPORT void srb_virtual_tone(float* out, std::size_t count, std::size_t pos,
     std::size_t tone, std::size_t pause, const double* freqs, std::size_t segments,

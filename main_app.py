@@ -26,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1679,31 +1679,28 @@ class BroadcastMasterBus:
                 mix = np.zeros((self.block_size, 2), dtype=np.float32)
                 tok = getattr(self, "hourly_tok_exclusive", None)
                 tok_active = tok and tok[0].is_playing and tok[0]._play_token == tok[1]
-                for sid, block in blocks.items():
-                    if tok_active and sid == "relay":
+                inputs = []
+                for sid in programme_routes(blocks, routes, tok_active, preview, remote_here, event_source):
+                    if sid not in source_gains:
+                        local_programme = sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías")
+                        pad = self.pisador_duck if local_programme else 1.0
+                        previous_factor = previous_gain if local_programme or sid == "relay" else 1.0
+                        toks_factor = toks_gain if sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay" else 1.0
+                        source_gains[sid] = programme_gain(
+                            pad, duck_gain if sid in duck_sources else 1.0, previous_factor, toks_factor,
+                        )
+                    inputs.append((blocks[sid], source_gains[sid]))
+                if mix_programme(mix, inputs):
+                    return mix
+                for block, gain in inputs:
+                    if native_mix_add(mix, block, gain):
                         continue
-                    if sid == "preview" and not preview:
-                        continue
-                    if remote_here and sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay") and sid != event_source:
-                        continue
-                    # Hardware inputs require explicit permission on routed destinations.
-                    if routes is not None and sid.startswith(("mic_", "line_")) and not routes.get(sid, False):
-                        continue
-                    if routes is None or routes.get(sid, True):
-                        if sid not in source_gains:
-                            pad = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
-                            previous_factor = previous_gain if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay") else 1.0
-                            toks_factor = toks_gain if sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay" else 1.0
-                            source_gains[sid] = programme_gain(pad, duck_gain if sid in duck_sources else 1.0, previous_factor, toks_factor)
-                        gain = source_gains[sid]
-                        if native_mix_add(mix, block, gain):
-                            continue
-                        scalar_gain = np.isscalar(gain)
-                        if scalar_gain and gain == 1.0:
-                            mix += block
-                        elif not scalar_gain or gain != 0.0:
-                            np.multiply(block, gain, out=gain_scratch)
-                            mix += gain_scratch
+                    scalar_gain = np.isscalar(gain)
+                    if scalar_gain and gain == 1.0:
+                        mix += block
+                    elif not scalar_gain or gain != 0.0:
+                        np.multiply(block, gain, out=gain_scratch)
+                        mix += gain_scratch
                 return mix
             encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True) for kind in ('mic', 'line') for i in range(1, 4)}
             mix = mix_sources(wet, encoder_routes)

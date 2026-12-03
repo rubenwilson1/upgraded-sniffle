@@ -13,7 +13,7 @@ import time
 import urllib.request
 import urllib.parse
 import numpy as np
-from native_mixer import pcm16le, peak_level, scale_audio
+from native_mixer import encode_broadcast_pcm16le, pcm16le, peak_level, scale_audio
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -53,13 +53,18 @@ def _resolve_ffmpeg_path() -> str:
 
 def _encode_pcm_block(audio_chunk):
     arr = np.asarray(audio_chunk)
-    if not arr.size:
+    if not arr.size or arr.ndim not in (1, 2):
         return None
+    divisor = np.float32(1.0)
     if np.issubdtype(arr.dtype, np.integer):
         info = np.iinfo(arr.dtype)
-        data = arr.astype(np.float32) / np.float32(max(abs(info.min), info.max))
-    else:
-        data = arr.astype(np.float32, copy=False)
+        divisor = np.float32(max(abs(info.min), info.max))
+    data = arr.astype(np.float32, copy=False)
+    native = encode_broadcast_pcm16le(data, divisor)
+    if native is not None:
+        return native
+    if divisor != 1.0:
+        data = data / divisor
     if data.ndim == 1:
         data = np.column_stack((data, data))
     elif data.ndim == 2:
@@ -67,8 +72,6 @@ def _encode_pcm_block(audio_chunk):
             data = np.repeat(data, 2, axis=1)
         elif data.shape[1] > 2:
             data = data[:, :2]
-    else:
-        return None
     native = pcm16le(data)
     if native is not None:
         return native

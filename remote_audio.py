@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 import threading
 import numpy as np
-from native_mixer import mix_add, remote_fade, peak_level, scale_audio, sanitize_clip_inplace
+from native_mixer import mix_add, remote_fade, peak_level, scale_audio, sanitize_clip_inplace, receiver_state, mix_programme
 
 RECEIVER_COUNT = 10
 
@@ -81,6 +81,14 @@ class RemoteAudioRouter:
         """Advance silence and fade state without allocating discarded PCM."""
         with self._lock:
             receiver = self.receivers[index]
+            native = receiver_state(
+                self._silence_frames[index], self._fade_gain[index], frames,
+                receiver.enabled and receiver.silence_enabled, True, 0.0, 0.0,
+                sample_rate * receiver.silence_seconds, max(1.0, receiver.fade_out * sample_rate) if receiver.fade_out > 0 else 0.0,
+            )
+            if native is not None:
+                self._silence_frames[index], self._silent[index], self._fade_gain[index] = native
+                return self._silent[index]
             if not receiver.enabled or not receiver.silence_enabled:
                 self._silence_frames[index] = 0
                 self._silent[index] = False
@@ -106,7 +114,15 @@ class RemoteAudioRouter:
                 return False
             block = np.asarray(pcm, dtype=np.float32)
             peak = peak_level(block) if block.size else 0.0
-            if peak >= 10 ** (receiver.silence_db / 20):
+            threshold = 10 ** (receiver.silence_db / 20)
+            native = receiver_state(
+                self._silence_frames[index], self._fade_gain[index], len(block), True, False,
+                peak, threshold, sample_rate * receiver.silence_seconds, 0.0,
+            )
+            if native is not None:
+                self._silence_frames[index], self._silent[index], _ = native
+                return self._silent[index]
+            if peak >= threshold:
                 self._silence_frames[index] = 0
                 self._silent[index] = False
             else:
@@ -163,14 +179,18 @@ class RemoteAudioRouter:
             for i, receiver in enumerate(self.receivers, 1):
                 if not receiver.enabled or receiver.muted:
                     selected.discard(f"remote:{i}")
+        inputs = []
         for key in selected:
             if key not in sources:
                 continue
             block = np.asarray(sources[key], dtype=np.float32)
             if block.shape != result.shape:
                 raise ValueError(f"Formato PCM incompatible: {key}")
-            if not mix_add(result, block, 1.0):
-                result += block
+            inputs.append((block, 1.0))
+        if not mix_programme(result, inputs):
+            for block, gain in inputs:
+                if not mix_add(result, block, gain):
+                    result += block
         return sanitize_clip_inplace(result)
 
     def export_config(self):

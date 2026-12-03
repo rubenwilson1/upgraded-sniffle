@@ -51,6 +51,77 @@ def mix_add(dst, src, gain):
         return True
     return False
 
+_REPLACED_PROGRAMME_SOURCES = frozenset((
+    "deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay",
+))
+
+
+def programme_routes(blocks, routes, exclusive_hourly, preview, remote, event_source):
+    """Select programme sources in insertion order, with fail-closed hardware routes."""
+    fn = getattr(_lib, "srb_programme_routes", None)
+    if fn is None:
+        return [
+            sid for sid in blocks
+            if (routes is None or routes.get(sid, not sid.startswith(("mic_", "line_"))))
+            and (not exclusive_hourly or sid != "relay")
+            and (preview or sid != "preview")
+            and (not remote or sid not in _REPLACED_PROGRAMME_SOURCES or sid == event_source)
+        ]
+    byte = ctypes.c_ubyte
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ctypes.POINTER(byte), ctypes.POINTER(byte), ctypes.c_size_t,
+                       ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        fn.restype = None
+        fn._srb_signature_ready = True
+    roles = {
+        "relay": 1 | 4, "preview": 2, "deck_1_Principal": 4,
+        "deck_5_Principal B": 4, "deck_2_Sintonías": 4,
+    }
+    sources = (byte * len(blocks))(*(
+        roles.get(sid, 0) | (8 if sid == event_source else 0)
+        | (16 if routes is None or routes.get(sid, not sid.startswith(("mic_", "line_"))) else 0)
+        for sid in blocks
+    ))
+    selected = (byte * len(blocks))()
+    fn(selected, sources, len(blocks), bool(exclusive_hourly), bool(preview), bool(remote))
+    return [sid for sid, include in zip(blocks, selected) if include]
+
+
+class _ProgrammeMixInput(ctypes.Structure):
+    _fields_ = [("samples", _FLOAT_PTR), ("envelope", _FLOAT_PTR), ("gain", ctypes.c_float)]
+
+
+def mix_programme(dst, inputs):
+    """Accumulate a destination in one native call, preserving source order."""
+    fn = getattr(_lib, "srb_programme_mix", None)
+    if fn is None:
+        return False
+    if (dst.ndim != 2 or dst.shape[1] != 2 or dst.dtype != np.float32
+            or not dst.flags.c_contiguous or not dst.flags.aligned or not dst.flags.writeable):
+        return False
+    descriptors = (_ProgrammeMixInput * len(inputs))()
+    for entry, (block, gain) in zip(descriptors, inputs):
+        if (block.shape != dst.shape or block.dtype != np.float32
+                or not block.flags.c_contiguous or not block.flags.aligned
+                or np.may_share_memory(dst, block)):
+            return False
+        entry.samples = block.ctypes.data_as(_FLOAT_PTR)
+        if np.isscalar(gain):
+            entry.gain = float(gain)
+        elif (isinstance(gain, np.ndarray) and gain.shape == (len(dst), 1)
+              and gain.dtype == np.float32 and gain.flags.c_contiguous and gain.flags.aligned
+              and not np.may_share_memory(dst, gain)):
+            entry.envelope = gain.ctypes.data_as(_FLOAT_PTR)
+        else:
+            return False
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [_FLOAT_PTR, ctypes.c_size_t, ctypes.POINTER(_ProgrammeMixInput), ctypes.c_size_t]
+        fn.restype = None
+        fn._srb_signature_ready = True
+    fn(dst.ctypes.data_as(_FLOAT_PTR), len(dst), descriptors, len(inputs))
+    return True
+
+
 def resample_stereo(src, frames):
     """Native linear interpolation, or None for the existing NumPy path."""
     if _lib is None or not hasattr(_lib, "srb_resample_stereo"):
@@ -338,6 +409,23 @@ def pcm16le(data):
         fn._srb_signature_ready = True
     fn(out.ctypes.data_as(byteptr), data.ctypes.data_as(ptr), data.size)
     return out.tobytes()
+
+def encode_broadcast_pcm16le(data, divisor):
+    """Prepare interleaved stereo PCM using the encoder's truncating quantizer."""
+    fn = getattr(_lib, "srb_encoder_pcm16le", None)
+    if fn is None or data.ndim not in (1, 2) or not data.size:
+        return None
+    data = np.require(data, dtype=np.float32, requirements=["C", "A"])
+    channels = 1 if data.ndim == 1 else data.shape[1]
+    out = np.empty(len(data) * 4, dtype=np.uint8)
+    byteptr = ctypes.POINTER(ctypes.c_ubyte)
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [byteptr, _FLOAT_PTR, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_float]
+        fn.restype = None
+        fn._srb_signature_ready = True
+    fn(out.ctypes.data_as(byteptr), data.ctypes.data_as(_FLOAT_PTR), len(data), channels, divisor)
+    return out.tobytes()
+
 
 def peak_level(block):
     if not block.size:
@@ -824,6 +912,22 @@ def process_noise_gate(data, sample_rate, threshold_db, attack_ms, hold_ms,
     return (out if changed else data), current_gain.value, int(remaining.value)
 
 
+def receiver_state(previous, gain, frames, enabled, missing, peak, threshold, limit, fade_frames):
+    fn = getattr(_lib, "srb_receiver_state", None)
+    if fn is None or min(previous, frames) < 0 or previous + frames > ctypes.c_size_t(-1).value:
+        return None
+    size = ctypes.c_size_t
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ctypes.POINTER(size), _DOUBLE_PTR, size, ctypes.c_int, ctypes.c_int,
+                       ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+        fn.restype = ctypes.c_int
+        fn._srb_signature_ready = True
+    count, current = size(previous), ctypes.c_double(gain)
+    silent = fn(ctypes.byref(count), ctypes.byref(current), frames, enabled, missing,
+                peak, threshold, limit, fade_frames)
+    return count.value, bool(silent), current.value
+
+
 def duck_ramp(current, target, down_ms, up_ms, frames, rate, floor=0.0):
     fn = getattr(_lib, "srb_duck_ramp", None)
     if fn is None or rate <= 0:
@@ -992,6 +1096,29 @@ class ToneSampleBuffer:
         return out
 
 
+_FADE_CURVES = {"power": 1, "log": 2, "fast": 3, "smooth": 4}
+
+
+def process_deck_audio(raw, duck, target, volume, pos, total, fade_in, fade_out, curve):
+    fn = getattr(_lib, "srb_deck_audio", None)
+    if (fn is not None and raw.ndim == 2 and raw.shape[1] == 2 and raw.dtype == np.float32
+            and raw.flags.c_contiguous and raw.flags.aligned):
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = ([_FLOAT_PTR, _FLOAT_PTR, ctypes.c_size_t] + [ctypes.c_double] * 7
+                           + [ctypes.c_int])
+            fn.restype = ctypes.c_double
+            fn._srb_signature_ready = True
+        out = np.empty_like(raw)
+        duck = fn(out.ctypes.data_as(_FLOAT_PTR), raw.ctypes.data_as(_FLOAT_PTR), len(raw),
+                  duck, target, volume, pos, total, fade_in, fade_out, _FADE_CURVES.get(curve, 0))
+        return out, duck
+    duck += (target - duck) * 0.15
+    out = scale_audio(raw, duck * volume)
+    if (fade_in > 0 and pos < fade_in) or (fade_out > 0 and pos + len(out) >= total - fade_out):
+        player_fade_inplace(out, pos, total, fade_in, fade_out, curve)
+    return out, duck
+
+
 def player_fade_inplace(audio, pos, total, fade_in, fade_out, curve):
     fn = getattr(_lib, "srb_player_fade", None)
     if (fn is not None and audio.ndim == 2 and audio.shape[1] == 2
@@ -1004,7 +1131,7 @@ def player_fade_inplace(audio, pos, total, fade_in, fade_out, curve):
             fn.restype = None
             fn._srb_signature_ready = True
         fn(audio.ctypes.data_as(ptr), len(audio), pos, total, fade_in, fade_out,
-           {"power": 1, "log": 2, "fast": 3, "smooth": 4}.get(curve, 0))
+           _FADE_CURVES.get(curve, 0))
         return
     indices = np.arange(pos, pos + len(audio), dtype=np.float64)
     envelope = np.ones(len(audio), dtype=np.float64)

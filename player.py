@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, scale_audio, player_fade_inplace, virtual_tone, decode_pcm16le
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -104,10 +104,11 @@ class _StreamingResampler:
         self.cache = np.empty((0, 2), dtype=np.float32)
 
     def read(self, pos, count):
-        positions = np.arange(pos, pos + count, dtype=np.float64) * self.scale
-        left = np.minimum(positions.astype(np.int64), self.frames - 1)
-        right = np.minimum(left + 1, self.frames - 1)
-        lo, hi = int(left[0]), int(right[-1]) + 1
+        if count <= 0:
+            return np.empty((0, 2), dtype=np.float32)
+        last_source_frame = self.frames - 1
+        lo = min(int(pos * self.scale), last_source_frame)
+        hi = min(int((pos + count - 1) * self.scale) + 1, last_source_frame) + 1
         if lo < self.start or hi > self.start + len(self.cache):
             self.source.seek(self.first + lo)
             self.cache = ensure_stereo_float32(self.source.read(min(self.frames - lo, max(16384, hi - lo)), dtype="float32", always_2d=True))
@@ -117,6 +118,9 @@ class _StreamingResampler:
         native = resample_track_window(self.cache, pos, count, self.scale, self.start, self.frames)
         if native is not None:
             return native
+        positions = np.arange(pos, pos + count, dtype=np.float64) * self.scale
+        left = np.minimum(positions.astype(np.int64), last_source_frame)
+        right = np.minimum(left + 1, last_source_frame)
         a = self.cache[left - self.start]
         b = self.cache[right - self.start]
         fraction = (positions - left).astype(np.float32)[:, None]
@@ -780,8 +784,6 @@ class AudioPlayerDeck:
                     else:
                         target_duck = 1.0
 
-                    duck_factor += (target_duck - duck_factor) * 0.15
-                    vol = (self.volume_pct / 100.0)
                     if virtual is not None:
                         raw = virtual.read(pos, block_size)
                     elif stream_resampler is not None:
@@ -792,13 +794,13 @@ class AudioPlayerDeck:
                         raw = data[pos:pos + block_size]
                     if not len(raw):
                         break
-                    chunk = scale_audio(raw, duck_factor * vol)
-
                     fade_in, fade_out, overlap = self.fade_parameters
                     effective_overlap = min(max(0.0, overlap), total_frames / samplerate / 2)
-                    if (fade_in > 0 and pos < fade_in * samplerate) or (fade_out > 0 and pos + len(chunk) >= total_frames - fade_out * samplerate):
-                        player_fade_inplace(chunk, pos, total_frames, fade_in * samplerate,
-                                             fade_out * samplerate, getattr(self, 'fade_curve', 'linear'))
+                    chunk, duck_factor = process_deck_audio(
+                        raw, duck_factor, target_duck, self.volume_pct / 100.0, pos,
+                        total_frames, fade_in * samplerate, fade_out * samplerate,
+                        getattr(self, 'fade_curve', 'linear'),
+                    )
                     flat = chunk.copy() if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False) else chunk
                     if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False):
                         try:
