@@ -98,11 +98,30 @@ class NativeAudioQueue:
     def drop(self):
         self.lib.srb_queue_drop(self.handle)
 
-    def read(self, frames):
-        out = np.empty((frames, 2), dtype=np.float32)
-        done = self.lib.srb_queue_read(self.handle, out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), frames)
+    def read_into(self, out):
+        """Read queued frames into a caller-owned contiguous float32 stereo array."""
+        out = np.asarray(out)
+        if out.dtype != np.float32 or out.ndim != 2 or out.shape[1] != 2:
+            raise ValueError("Expected a float32 stereo output buffer")
+        if not out.flags.c_contiguous or not out.flags.writeable:
+            raise ValueError("Output buffer must be writable and C-contiguous")
+        frames = len(out)
+        if not frames:
+            return 0
+        done = self.lib.srb_queue_read(
+            self.handle,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            frames,
+        )
         if done < frames:
             out[done:].fill(0)
+        return done
+
+    def read(self, frames):
+        if frames < 0:
+            raise ValueError("Frame count cannot be negative")
+        out = np.empty((frames, 2), dtype=np.float32)
+        self.read_into(out)
         return out
 
 def transition_envelope(frames, elapsed, duration, rate, entering):
