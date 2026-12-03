@@ -871,3 +871,7 @@ extern "C" SRB_EXPORT double srb_peak_f64(const double* src, std::size_t n) {
 extern "C" SRB_EXPORT void srb_clip_f64(double* dst, const double* src, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) dst[i] = std::clamp(src[i], -1.0, 1.0);
 }
+
+extern "C" SRB_EXPORT void srb_scale_f64(double* dst, const double* src, std::size_t n, double gain) {
+    for (std::size_t i = 0; i < n; ++i) dst[i] = src[i] * gain;
+}
