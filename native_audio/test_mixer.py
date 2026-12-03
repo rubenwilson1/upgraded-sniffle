@@ -913,6 +913,60 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertNotIn(sid, bus._remote_primed)
         np.testing.assert_allclose(outputs[0], outputs[1], atol=1e-7)
 
+    def test_remote_receivers_feed_independent_physical_outputs(self):
+        import ast, os, queue, threading, logging
+        from pathlib import Path
+        from unittest.mock import patch
+        from audio_buffer import AudioChunkBuffer
+        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
+        names = ("submit_audio", "_pop_remote_frames", "clear_source", "_queue_physical_output")
+        methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
+        ns = dict(np=np, os=os, queue=queue, threading=threading, logging=logging,
+                  NativeAudioQueue=native_mixer.NativeAudioQueue,
+                  AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
+                  native_resample_stereo=native_mixer.resample_stereo)
+        exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
+        Bus = type("TestBus", (), {n.name: ns[n.name] for n in methods})
+        for enabled in ("0", "1"):
+            with patch.dict(os.environ, {"SRB_NATIVE_QUEUE": enabled}):
+                bus = Bus()
+                bus.sample_rate, bus.block_size = 48000, 480
+                bus._lock = threading.Lock()
+                bus._sources, bus._dry, bus._variants = {}, {}, {}
+                bus._remote_primed, bus._remote_last_sample = set(), {}
+                output_names = ("master1", "master2", "monitor")
+                bus._physical_queues = {name: queue.Queue(maxsize=2) for name in output_names}
+                bus._physical_queue_drops = {name: 0 for name in output_names}
+                bus._output_stats = {
+                    name: {"underflow": 0, "overflow": 0, "driver": 0, "queue_drops": 0}
+                    for name in output_names
+                }
+                sources = {"remote:1": 0.1, "remote:2": 0.4, "remote:3": 0.8}
+                for sid, amplitude in sources.items():
+                    chunk = np.full((480, 2), amplitude, dtype=np.float32)
+                    for _ in range(20):
+                        bus.submit_audio(sid, chunk, 48000)
+
+                received = {}
+                for sid, output in zip(sources, output_names):
+                    block = bus._pop_remote_frames(sid, bus._sources[sid])
+                    self.assertIsNotNone(block)
+                    received[output] = block.copy()
+                    bus._queue_physical_output(output, block)
+
+                for output in output_names:
+                    queued = bus._physical_queues[output].get_nowait()
+                    np.testing.assert_array_equal(queued, received[output])
+                    self.assertEqual(bus._physical_queue_drops[output], 0)
+                    self.assertEqual(bus._output_stats[output]["queue_drops"], 0)
+
+                # Clearing one receiver must not disturb another output's queued block.
+                bus.clear_source("remote:2")
+                self.assertEqual(bus._physical_queues["master1"].qsize(), 1)
+                self.assertEqual(bus._physical_queues["monitor"].qsize(), 1)
+                self.assertEqual(bus._physical_queues["master2"].qsize(), 0)
+
     def test_multiple_remote_receivers_mix_buffers_independently(self):
         import ast, os, threading, logging
         from pathlib import Path
