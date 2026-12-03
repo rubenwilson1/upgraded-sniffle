@@ -583,6 +583,9 @@ class ToneSampleBuffer:
 
 def player_fade_inplace(audio, pos, total, fade_in, fade_out, curve):
     fn = getattr(_lib, "srb_player_fade", None)
+    # Preserve legacy NumPy float32 index semantics for long tracks.
+    if total > 2**24 or pos + len(audio) > 2**24:
+        fn = None
     if (fn is not None and audio.ndim == 2 and audio.shape[1] == 2
             and audio.dtype == np.float32 and audio.flags.c_contiguous
             and audio.flags.aligned and audio.flags.writeable):
