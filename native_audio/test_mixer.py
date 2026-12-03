@@ -1919,6 +1919,236 @@ class NativeMixerTests(unittest.TestCase):
         block = np.empty((0, 2), dtype=np.float32)
         self.assertIs(native_mixer.sanitize_clip_inplace(block), block)
 
+    def test_native_matrix_mix_44100_1(self):
+        t = np.arange(1, dtype=np.float64) / 44100
+        src = np.column_stack((np.sin(2*np.pi*697*t), np.sin(2*np.pi*1209*t))).astype(np.float32)
+        gain = np.linspace(.1, .9, 1, dtype=np.float32)[:, None]
+        dst = np.full_like(src, .125)
+        expected = dst + src * gain
+        self.assertTrue(native_mixer.mix_add(dst, src, gain))
+        np.testing.assert_allclose(dst, expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_matrix_transition_44100_1(self):
+        for entering in (True, False):
+            p = np.clip((.003 + np.arange(1) / 44100) / .015, 0, 1)
+            expected = (p if entering else 1-p).astype(np.float32)[:, None]
+            actual = native_mixer.transition_envelope(1, .003, .015, 44100, entering)
+            np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_duck_44100_1(self):
+        duration = 1 / 44100
+        end = max(.2, 1. - duration * 20)
+        expected = np.minimum(np.linspace(1., end, 1, dtype=np.float32), np.linspace(.3, .9, 1, dtype=np.float32))[:, None]
+        actual = native_mixer.duck_envelope(1, 1., end, .3, .9)
+        np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_mix_44100_17(self):
+        t = np.arange(17, dtype=np.float64) / 44100
+        src = np.column_stack((np.sin(2*np.pi*697*t), np.sin(2*np.pi*1209*t))).astype(np.float32)
+        gain = np.linspace(.1, .9, 17, dtype=np.float32)[:, None]
+        dst = np.full_like(src, .125)
+        expected = dst + src * gain
+        self.assertTrue(native_mixer.mix_add(dst, src, gain))
+        np.testing.assert_allclose(dst, expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_matrix_transition_44100_17(self):
+        for entering in (True, False):
+            p = np.clip((.003 + np.arange(17) / 44100) / .015, 0, 1)
+            expected = (p if entering else 1-p).astype(np.float32)[:, None]
+            actual = native_mixer.transition_envelope(17, .003, .015, 44100, entering)
+            np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_duck_44100_17(self):
+        duration = 17 / 44100
+        end = max(.2, 1. - duration * 20)
+        expected = np.minimum(np.linspace(1., end, 17, dtype=np.float32), np.linspace(.3, .9, 17, dtype=np.float32))[:, None]
+        actual = native_mixer.duck_envelope(17, 1., end, .3, .9)
+        np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_mix_44100_64(self):
+        t = np.arange(64, dtype=np.float64) / 44100
+        src = np.column_stack((np.sin(2*np.pi*697*t), np.sin(2*np.pi*1209*t))).astype(np.float32)
+        gain = np.linspace(.1, .9, 64, dtype=np.float32)[:, None]
+        dst = np.full_like(src, .125)
+        expected = dst + src * gain
+        self.assertTrue(native_mixer.mix_add(dst, src, gain))
+        np.testing.assert_allclose(dst, expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_matrix_transition_44100_64(self):
+        for entering in (True, False):
+            p = np.clip((.003 + np.arange(64) / 44100) / .015, 0, 1)
+            expected = (p if entering else 1-p).astype(np.float32)[:, None]
+            actual = native_mixer.transition_envelope(64, .003, .015, 44100, entering)
+            np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_duck_44100_64(self):
+        duration = 64 / 44100
+        end = max(.2, 1. - duration * 20)
+        expected = np.minimum(np.linspace(1., end, 64, dtype=np.float32), np.linspace(.3, .9, 64, dtype=np.float32))[:, None]
+        actual = native_mixer.duck_envelope(64, 1., end, .3, .9)
+        np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_mix_44100_256(self):
+        t = np.arange(256, dtype=np.float64) / 44100
+        src = np.column_stack((np.sin(2*np.pi*697*t), np.sin(2*np.pi*1209*t))).astype(np.float32)
+        gain = np.linspace(.1, .9, 256, dtype=np.float32)[:, None]
+        dst = np.full_like(src, .125)
+        expected = dst + src * gain
+        self.assertTrue(native_mixer.mix_add(dst, src, gain))
+        np.testing.assert_allclose(dst, expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_matrix_transition_44100_256(self):
+        for entering in (True, False):
+            p = np.clip((.003 + np.arange(256) / 44100) / .015, 0, 1)
+            expected = (p if entering else 1-p).astype(np.float32)[:, None]
+            actual = native_mixer.transition_envelope(256, .003, .015, 44100, entering)
+            np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_duck_44100_256(self):
+        duration = 256 / 44100
+        end = max(.2, 1. - duration * 20)
+        expected = np.minimum(np.linspace(1., end, 256, dtype=np.float32), np.linspace(.3, .9, 256, dtype=np.float32))[:, None]
+        actual = native_mixer.duck_envelope(256, 1., end, .3, .9)
+        np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_mix_44100_1024(self):
+        t = np.arange(1024, dtype=np.float64) / 44100
+        src = np.column_stack((np.sin(2*np.pi*697*t), np.sin(2*np.pi*1209*t))).astype(np.float32)
+        gain = np.linspace(.1, .9, 1024, dtype=np.float32)[:, None]
+        dst = np.full_like(src, .125)
+        expected = dst + src * gain
+        self.assertTrue(native_mixer.mix_add(dst, src, gain))
+        np.testing.assert_allclose(dst, expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_matrix_transition_44100_1024(self):
+        for entering in (True, False):
+            p = np.clip((.003 + np.arange(1024) / 44100) / .015, 0, 1)
+            expected = (p if entering else 1-p).astype(np.float32)[:, None]
+            actual = native_mixer.transition_envelope(1024, .003, .015, 44100, entering)
+            np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_duck_44100_1024(self):
+        duration = 1024 / 44100
+        end = max(.2, 1. - duration * 20)
+        expected = np.minimum(np.linspace(1., end, 1024, dtype=np.float32), np.linspace(.3, .9, 1024, dtype=np.float32))[:, None]
+        actual = native_mixer.duck_envelope(1024, 1., end, .3, .9)
+        np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_mix_48000_1(self):
+        t = np.arange(1, dtype=np.float64) / 48000
+        src = np.column_stack((np.sin(2*np.pi*697*t), np.sin(2*np.pi*1209*t))).astype(np.float32)
+        gain = np.linspace(.1, .9, 1, dtype=np.float32)[:, None]
+        dst = np.full_like(src, .125)
+        expected = dst + src * gain
+        self.assertTrue(native_mixer.mix_add(dst, src, gain))
+        np.testing.assert_allclose(dst, expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_matrix_transition_48000_1(self):
+        for entering in (True, False):
+            p = np.clip((.003 + np.arange(1) / 48000) / .015, 0, 1)
+            expected = (p if entering else 1-p).astype(np.float32)[:, None]
+            actual = native_mixer.transition_envelope(1, .003, .015, 48000, entering)
+            np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_duck_48000_1(self):
+        duration = 1 / 48000
+        end = max(.2, 1. - duration * 20)
+        expected = np.minimum(np.linspace(1., end, 1, dtype=np.float32), np.linspace(.3, .9, 1, dtype=np.float32))[:, None]
+        actual = native_mixer.duck_envelope(1, 1., end, .3, .9)
+        np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_mix_48000_17(self):
+        t = np.arange(17, dtype=np.float64) / 48000
+        src = np.column_stack((np.sin(2*np.pi*697*t), np.sin(2*np.pi*1209*t))).astype(np.float32)
+        gain = np.linspace(.1, .9, 17, dtype=np.float32)[:, None]
+        dst = np.full_like(src, .125)
+        expected = dst + src * gain
+        self.assertTrue(native_mixer.mix_add(dst, src, gain))
+        np.testing.assert_allclose(dst, expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_matrix_transition_48000_17(self):
+        for entering in (True, False):
+            p = np.clip((.003 + np.arange(17) / 48000) / .015, 0, 1)
+            expected = (p if entering else 1-p).astype(np.float32)[:, None]
+            actual = native_mixer.transition_envelope(17, .003, .015, 48000, entering)
+            np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_duck_48000_17(self):
+        duration = 17 / 48000
+        end = max(.2, 1. - duration * 20)
+        expected = np.minimum(np.linspace(1., end, 17, dtype=np.float32), np.linspace(.3, .9, 17, dtype=np.float32))[:, None]
+        actual = native_mixer.duck_envelope(17, 1., end, .3, .9)
+        np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_mix_48000_64(self):
+        t = np.arange(64, dtype=np.float64) / 48000
+        src = np.column_stack((np.sin(2*np.pi*697*t), np.sin(2*np.pi*1209*t))).astype(np.float32)
+        gain = np.linspace(.1, .9, 64, dtype=np.float32)[:, None]
+        dst = np.full_like(src, .125)
+        expected = dst + src * gain
+        self.assertTrue(native_mixer.mix_add(dst, src, gain))
+        np.testing.assert_allclose(dst, expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_matrix_transition_48000_64(self):
+        for entering in (True, False):
+            p = np.clip((.003 + np.arange(64) / 48000) / .015, 0, 1)
+            expected = (p if entering else 1-p).astype(np.float32)[:, None]
+            actual = native_mixer.transition_envelope(64, .003, .015, 48000, entering)
+            np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_duck_48000_64(self):
+        duration = 64 / 48000
+        end = max(.2, 1. - duration * 20)
+        expected = np.minimum(np.linspace(1., end, 64, dtype=np.float32), np.linspace(.3, .9, 64, dtype=np.float32))[:, None]
+        actual = native_mixer.duck_envelope(64, 1., end, .3, .9)
+        np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_mix_48000_256(self):
+        t = np.arange(256, dtype=np.float64) / 48000
+        src = np.column_stack((np.sin(2*np.pi*697*t), np.sin(2*np.pi*1209*t))).astype(np.float32)
+        gain = np.linspace(.1, .9, 256, dtype=np.float32)[:, None]
+        dst = np.full_like(src, .125)
+        expected = dst + src * gain
+        self.assertTrue(native_mixer.mix_add(dst, src, gain))
+        np.testing.assert_allclose(dst, expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_matrix_transition_48000_256(self):
+        for entering in (True, False):
+            p = np.clip((.003 + np.arange(256) / 48000) / .015, 0, 1)
+            expected = (p if entering else 1-p).astype(np.float32)[:, None]
+            actual = native_mixer.transition_envelope(256, .003, .015, 48000, entering)
+            np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_duck_48000_256(self):
+        duration = 256 / 48000
+        end = max(.2, 1. - duration * 20)
+        expected = np.minimum(np.linspace(1., end, 256, dtype=np.float32), np.linspace(.3, .9, 256, dtype=np.float32))[:, None]
+        actual = native_mixer.duck_envelope(256, 1., end, .3, .9)
+        np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_mix_48000_1024(self):
+        t = np.arange(1024, dtype=np.float64) / 48000
+        src = np.column_stack((np.sin(2*np.pi*697*t), np.sin(2*np.pi*1209*t))).astype(np.float32)
+        gain = np.linspace(.1, .9, 1024, dtype=np.float32)[:, None]
+        dst = np.full_like(src, .125)
+        expected = dst + src * gain
+        self.assertTrue(native_mixer.mix_add(dst, src, gain))
+        np.testing.assert_allclose(dst, expected, rtol=1e-6, atol=2e-7)
+
+    def test_native_matrix_transition_48000_1024(self):
+        for entering in (True, False):
+            p = np.clip((.003 + np.arange(1024) / 48000) / .015, 0, 1)
+            expected = (p if entering else 1-p).astype(np.float32)[:, None]
+            actual = native_mixer.transition_envelope(1024, .003, .015, 48000, entering)
+            np.testing.assert_allclose(actual, expected, atol=2e-7)
+
+    def test_native_matrix_duck_48000_1024(self):
+        duration = 1024 / 48000
+        end = max(.2, 1. - duration * 20)
+        expected = np.minimum(np.linspace(1., end, 1024, dtype=np.float32), np.linspace(.3, .9, 1024, dtype=np.float32))[:, None]
+        actual = native_mixer.duck_envelope(1024, 1., end, .3, .9)
+        np.testing.assert_allclose(actual, expected, atol=2e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
