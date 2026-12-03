@@ -2,6 +2,7 @@
 import ctypes
 import os
 import sys
+import subprocess
 import queue
 from pathlib import Path
 import numpy as np
@@ -236,6 +237,58 @@ class NativeAudioQueue:
         out = np.empty((frames, 2), dtype=np.float32)
         self.read_into(out)
         return out
+
+def stop_ffmpeg(process, timeout=2, *, try_terminate=False):
+    """Stop the owned child before callers close either of its pipes."""
+    fn = getattr(_lib, "srb_ffmpeg_stop", None)
+    if sys.platform == "win32" and fn is not None and hasattr(process, "_handle"):
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint]
+            fn.restype = ctypes.c_ulong
+            fn._srb_signature_ready = True
+        wait = timeout is not None
+        milliseconds = min(0xffffffff - 1, max(0, round(timeout * 1000))) if wait else 0
+        error = fn(int(process._handle), wait, milliseconds)
+        if error == 1460:  # ERROR_TIMEOUT
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        if error:
+            raise ctypes.WinError(error)
+        if wait:
+            process.poll()
+        return
+    if try_terminate and process.poll() is None:
+        try:
+            process.terminate()
+            process.wait(timeout=1)
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if process.poll() is None:
+        process.kill()
+    if timeout is not None:
+        process.wait(timeout=timeout)
+
+
+def encoder_handshake(sock, request, shoutcast=False):
+    """Send the encoder login and receive its status through Winsock."""
+    fn = getattr(_lib, "srb_encoder_handshake", None)
+    if sys.platform != "win32" or fn is None:
+        return None
+    timeout = sock.gettimeout()
+    if timeout is None or timeout <= 0:
+        return None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ctypes.c_size_t, ctypes.c_uint, ctypes.c_char_p, ctypes.c_size_t,
+                       ctypes.c_int, ctypes.POINTER(ctypes.c_ulong)]
+        fn.restype = ctypes.c_int
+        fn._srb_signature_ready = True
+    error = ctypes.c_ulong()
+    status = fn(sock.fileno(), min(0xffffffff, round(timeout * 1000)), request, len(request),
+                shoutcast, ctypes.byref(error))
+    if error.value:
+        raise ctypes.WinError(error.value)
+    return status
+
 
 _EncodedObserver = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t)
 

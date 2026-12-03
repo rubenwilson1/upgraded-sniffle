@@ -14,7 +14,7 @@ import time
 import urllib.request
 import urllib.parse
 import numpy as np
-from native_mixer import NativeEncoderQueue, send_encoded_stream, encode_broadcast_pcm16le, pcm16le, peak_level, scale_audio
+from native_mixer import NativeEncoderQueue, send_encoded_stream, stop_ffmpeg, encoder_handshake, encode_broadcast_pcm16le, pcm16le, peak_level, scale_audio
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -320,17 +320,13 @@ class Encoder:
             proc, pending = monitor
             if isinstance(pending, NativeEncoderQueue):
                 pending.close()
-            try:
-                proc.kill()
-            except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-                pass
             def cleanup():
                 try:
-                    proc.wait(timeout=2)
-                except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-                    pass
+                    stop_ffmpeg(proc)
+                except (OSError, subprocess.TimeoutExpired):
+                    logging.getLogger(__name__).exception("Error cerrando el medidor del codificador")
+                    if proc.poll() is None:
+                        return
                 for pipe in (proc.stdin, proc.stdout):
                     try:
                         pipe.close()
@@ -427,17 +423,22 @@ class Encoder:
                         f"ice-audio-info: bitrate={self.bitrate};samplerate={self.sample_rate};channels={self.channels}\r\n"
                         f"ice-public: 1\r\n\r\n"
                     )
-                    self._socket.sendall(headers.encode("latin1"))
-                    # Leer la línea de estado completa aunque TCP la fragmente.
-                    response = bytearray()
-                    while b"\n" not in response and len(response) < 8192:
-                        part = self._socket.recv(1024)
-                        if not part:
-                            break
-                        response.extend(part)
-                    status = bytes(response).split(b"\n", 1)[0].decode("latin1").strip()
-                    fields = status.split()
-                    code = int(fields[1]) if len(fields) >= 2 and fields[0].startswith(("HTTP/", "ICE/")) and fields[1].isdigit() and len(fields[1]) == 3 else None
+                    request = headers.encode("latin1")
+                    code = encoder_handshake(self._socket, request)
+                    if code is None:
+                        self._socket.sendall(request)
+                        response = bytearray()
+                        while b"\n" not in response and len(response) < 8192:
+                            part = self._socket.recv(min(1024, 8192 - len(response)))
+                            if not part:
+                                break
+                            response.extend(part)
+                        status = bytes(response).split(b"\n", 1)[0].decode("latin1").strip()
+                        fields = status.split()
+                        code = int(fields[1]) if (len(fields) >= 2 and fields[0].startswith(("HTTP/", "ICE/"))
+                            and len(fields[1]) == 3 and fields[1].isascii() and fields[1].isdigit()) else -1
+                    if code < 0:
+                        code = None
                     if code != 200:
                         self.disconnect(manual=False)
                         reasons = {
@@ -457,9 +458,20 @@ class Encoder:
                         return False, self.last_error
                 else:
                     # Shoutcast v1
-                    self._socket.sendall(f"{self.password}\r\n".encode("latin1"))
-                    resp = self._socket.recv(1024).decode("latin1", errors="ignore")
-                    if "OK2" not in resp:
+                    request = f"{self.password}\r\n".encode("latin1")
+                    code = encoder_handshake(self._socket, request, shoutcast=True)
+                    if code is None:
+                        self._socket.sendall(request)
+                        response = bytearray()
+                        while b"OK2" not in response and b"\n" not in response and len(response) < 8192:
+                            part = self._socket.recv(min(1024, 8192 - len(response)))
+                            if not part:
+                                break
+                            response.extend(part)
+                        accepted = b"OK2" in response.split(b"\n", 1)[0]
+                    else:
+                        accepted = code == 200
+                    if not accepted:
                         self.disconnect(manual=False)
                         self.last_error = "Contraseña rechazada por servidor Shoutcast"
                         logging.getLogger(__name__).error("Autenticación Shoutcast rechazada")
@@ -609,18 +621,10 @@ class Encoder:
             proc = self._ffmpeg_proc
             self._ffmpeg_proc = None
             if proc is not None:
-                # Stop the child before closing buffered pipes: a feeder may be blocked writing.
                 try:
-                    proc.terminate()
-                    proc.wait(timeout=1.0)
-                except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=2.0)
-                    except Exception:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-                        pass
+                    stop_ffmpeg(proc, try_terminate=True)
+                except (OSError, subprocess.TimeoutExpired):
+                    logging.getLogger(__name__).exception("Error cerrando FFmpeg del codificador")
                 if proc.poll() is not None:
                     for pipe in (proc.stdin, proc.stdout, proc.stderr):
                         if pipe is not None:

@@ -1,4 +1,5 @@
 #include <cstddef>
+#include <climits>
 #include <algorithm>
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -224,6 +225,43 @@ extern "C" SRB_EXPORT int srb_encoded_pump(void* reader, StreamRead read, void* 
     }
 }
 
+extern "C" SRB_EXPORT int srb_encoder_response(void* reader, StreamRead read, int shoutcast) {
+    unsigned char response[8192];
+    std::size_t size = 0;
+    while (size < sizeof(response)) {
+        const auto capacity = std::min<std::size_t>(1024, sizeof(response) - size);
+        const auto received = read(reader, response + size, capacity);
+        if (!received || received > capacity) break;
+        size += received;
+        const auto end = std::find(response, response + size, static_cast<unsigned char>('\n'));
+        if (shoutcast) {
+            const unsigned char token[] = {'O', 'K', '2'};
+            if (std::search(response, end, token, token + sizeof(token)) != end) return 200;
+        }
+        if (end != response + size) {
+            size = static_cast<std::size_t>(end - response);
+            break;
+        }
+    }
+    if (shoutcast) return -1;
+
+    const auto whitespace = [](unsigned char ch) {
+        return ch == ' ' || (ch >= '\t' && ch <= '\r') || ch == 0x85 || ch == 0xa0
+            || (ch >= 0x1c && ch <= 0x1f);
+    };
+    const auto end = response + size;
+    const auto first = std::find_if_not(response, end, whitespace);
+    const auto first_end = std::find_if(first, end, whitespace);
+    if (!((first_end - first >= 5 && std::memcmp(first, "HTTP/", 5) == 0)
+          || (first_end - first >= 4 && std::memcmp(first, "ICE/", 4) == 0))) return -1;
+    const auto code = std::find_if_not(first_end, end, whitespace);
+    const auto code_end = std::find_if(code, end, whitespace);
+    if (code_end - code != 3 || !std::all_of(code, code_end, [](unsigned char ch) {
+        return ch >= '0' && ch <= '9';
+    })) return -1;
+    return (code[0] - '0') * 100 + (code[1] - '0') * 10 + code[2] - '0';
+}
+
 #if defined(_WIN32)
 static std::size_t read_encoder_pipe(void* opaque, unsigned char* dst, std::size_t bytes) {
     auto& pipe = *static_cast<EncoderPipe*>(opaque);
@@ -267,13 +305,80 @@ static std::size_t send_encoder_socket(void* opaque, const unsigned char* src, s
             if (out.error == WSAEINTR) continue;
             return 0;
         }
-        const int sent = send(out.socket, reinterpret_cast<const char*>(src), static_cast<int>(bytes), 0);
+        const auto request = static_cast<int>(std::min(bytes, static_cast<std::size_t>(INT_MAX)));
+        const int sent = send(out.socket, reinterpret_cast<const char*>(src), request, 0);
         if (sent > 0) {
             out.remaining -= static_cast<std::size_t>(sent);
             return static_cast<std::size_t>(sent);
         }
         out.error = sent == 0 ? WSAECONNRESET : WSAGetLastError();
         if (out.error != WSAEWOULDBLOCK && out.error != WSAEINTR) return 0;
+    }
+}
+
+static std::size_t receive_encoder_socket(void* opaque, unsigned char* dst, std::size_t bytes) {
+    auto& input = *static_cast<EncoderSocket*>(opaque);
+    const auto deadline = std::chrono::steady_clock::now() + input.timeout;
+    for (;;) {
+        const auto left = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) {
+            input.error = WSAETIMEDOUT;
+            return 0;
+        }
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(input.socket, &readable);
+        timeval wait{static_cast<long>(left.count() / 1000000), static_cast<long>(left.count() % 1000000)};
+        const auto ready = select(0, &readable, nullptr, nullptr, &wait);
+        if (ready <= 0) {
+            input.error = ready == 0 ? WSAETIMEDOUT : WSAGetLastError();
+            if (input.error == WSAEINTR) continue;
+            return 0;
+        }
+        const int received = recv(input.socket, reinterpret_cast<char*>(dst), static_cast<int>(bytes), 0);
+        if (received >= 0) {
+            input.error = 0;
+            return static_cast<std::size_t>(received);
+        }
+        input.error = WSAGetLastError();
+        if (input.error != WSAEWOULDBLOCK && input.error != WSAEINTR) return 0;
+    }
+}
+
+extern "C" SRB_EXPORT int srb_encoder_handshake(std::size_t socket, unsigned timeout_ms,
+    const unsigned char* request, std::size_t size, int shoutcast, unsigned long* error) {
+    EncoderSocket transport{static_cast<SOCKET>(socket), std::chrono::milliseconds(timeout_ms)};
+    while (size) {
+        const auto sent = send_encoder_socket(&transport, request, size);
+        if (!sent) {
+            *error = static_cast<DWORD>(transport.error);
+            return -1;
+        }
+        request += sent;
+        size -= sent;
+    }
+    transport.error = 0;
+    const int code = srb_encoder_response(&transport, receive_encoder_socket, shoutcast);
+    *error = static_cast<DWORD>(transport.error);
+    return code;
+}
+
+extern "C" SRB_EXPORT unsigned long srb_ffmpeg_stop(void* handle, int wait, unsigned timeout_ms) {
+    HANDLE child = static_cast<HANDLE>(handle);
+    const auto state = WaitForSingleObject(child, 0);
+    if (state == WAIT_OBJECT_0) return ERROR_SUCCESS;
+    if (state == WAIT_FAILED) return GetLastError();
+    if (!TerminateProcess(child, 1)) {
+        const auto error = GetLastError();
+        // Another thread or natural EOF may have completed the process.
+        if (WaitForSingleObject(child, 0) != WAIT_OBJECT_0) return error;
+        return ERROR_SUCCESS;
+    }
+    if (!wait) return ERROR_SUCCESS;
+    switch (WaitForSingleObject(child, timeout_ms)) {
+        case WAIT_OBJECT_0: return ERROR_SUCCESS;
+        case WAIT_TIMEOUT: return ERROR_TIMEOUT;
+        default: return GetLastError();
     }
 }
 

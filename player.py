@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput, stop_ffmpeg
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -641,9 +641,7 @@ class AudioPlayerDeck:
                         if proc.returncode:
                             raise RuntimeError("No se pudo descargar o decodificar el archivo remoto")
                     finally:
-                        if proc.poll() is None:
-                            proc.kill()
-                        proc.wait()
+                        stop_ffmpeg(proc)
                 else:
                     local_path = file_path
                 # Stream native-rate long files without allocating the complete recording.

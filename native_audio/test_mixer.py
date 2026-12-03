@@ -1135,6 +1135,36 @@ class NativeMixerTests(unittest.TestCase):
             self.assertEqual(transferred, expected)
             pending.close()
 
+    def test_native_encoder_status_handles_fragmented_icecast_and_shoutcast(self):
+        import ctypes
+
+        reader_type = ctypes.CFUNCTYPE(
+            ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+        )
+        parse = native_mixer._lib.srb_encoder_response
+        parse.argtypes = [ctypes.c_void_p, reader_type, ctypes.c_int]
+        parse.restype = ctypes.c_int
+        cases = (
+            (False, (b"HT", b"TP/1.0 2", b"00 OK\r", b"\nIce-Public: 1"), 200),
+            (False, (b"ICE/1.0 403 Forbidden\r\n",), 403),
+            (False, (b"HTTP/1.0 2000 Invalid\n",), -1),
+            (False, (b"garbage\nHTTP/1.0 200 OK\n",), -1),
+            (False, (b"HTTP/1.0",), -1),
+            (True, (b"O", b"K", b"2\r\n"), 200),
+            (True, (b"DENIED\r\nOK2",), -1),
+            (True, (), -1),
+        )
+        for shoutcast, chunks, expected in cases:
+            source = iter(chunks)
+
+            @reader_type
+            def read(_, target, capacity):
+                chunk = next(source, b"")
+                ctypes.memmove(target, chunk, len(chunk))
+                return len(chunk)
+
+            self.assertEqual(parse(None, read, shoutcast), expected)
+
     def test_encoded_pump_only_observes_fully_sent_blocks(self):
         import ctypes
         import queue

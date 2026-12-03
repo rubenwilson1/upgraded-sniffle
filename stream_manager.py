@@ -9,7 +9,7 @@ import queue
 import logging
 from player import find_ffmpeg
 import numpy as np
-from native_mixer import max_channel_power, relay_fade_inplace, NativeRelayBuffer, NativeBlockingOutput
+from native_mixer import max_channel_power, relay_fade_inplace, NativeRelayBuffer, NativeBlockingOutput, stop_ffmpeg
 import sounddevice as sd
 
 class PersistentURLStreamManager:
@@ -59,9 +59,10 @@ class PersistentURLStreamManager:
             return
         self.stop_event.set()
         self.ready.set()
-        if self.process:
+        process = self.process
+        if process is not None:
             try:
-                self.process.kill()
+                stop_ffmpeg(process, timeout=None)
             except OSError:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
@@ -277,8 +278,7 @@ class PersistentURLStreamManager:
                 self.bus.clear_source("relay")
                 if proc:
                     try:
-                        proc.kill()
-                        proc.wait(timeout=2)
+                        stop_ffmpeg(proc)
                     except Exception:
                         logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         pass
