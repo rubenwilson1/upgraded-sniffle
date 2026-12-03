@@ -393,12 +393,18 @@ class NativeMixerTests(unittest.TestCase):
         second.append(b)
 
         first_view = first.read_reusable(16)
-        self.assertIs(first_view, first.read_reusable(16))
-        np.testing.assert_array_equal(first_view, a)
+        first_snapshot = first_view.copy()
+        np.testing.assert_array_equal(first_snapshot, a)
 
         second_view = second.read_reusable(16)
+        second_snapshot = second_view.copy()
         self.assertIsNot(first_view, second_view)
-        np.testing.assert_array_equal(second_view, b)
+        np.testing.assert_array_equal(second_snapshot, b)
+
+        first.append(a)
+        reused = first.read_reusable(16)
+        self.assertIs(first_view, reused)
+        np.testing.assert_array_equal(reused, a)
 
         first.append(a)
         resized = first.read_reusable(8)
