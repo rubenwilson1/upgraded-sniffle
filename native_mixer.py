@@ -29,7 +29,9 @@ def mix_add(dst, src, gain):
     """Return True only if the native kernel handled this block."""
     if _lib is None or dst.shape != src.shape or dst.ndim != 2 or dst.shape[1] != 2:
         return False
-    if not all(a.dtype == np.float32 and a.flags.c_contiguous and a.flags.aligned for a in (dst, src)) or not dst.flags.writeable:
+    if (dst.dtype != np.float32 or src.dtype != np.float32
+            or not dst.flags.c_contiguous or not src.flags.c_contiguous
+            or not dst.flags.aligned or not src.flags.aligned or not dst.flags.writeable):
         return False
     ptr = ctypes.POINTER(ctypes.c_float)
     if np.isscalar(gain):
