@@ -3483,6 +3483,20 @@ def sanitize_clip_inplace(block):
 
 def programme_gain(pad, duck, previous, toks):
     """Combine programme gain stages in their original order."""
+    if (isinstance(duck, np.ndarray) and duck.dtype == np.float64
+            and duck.flags.c_contiguous and duck.flags.aligned
+            and all(isinstance(v, (float, np.float64)) for v in (pad, previous, toks))):
+        fn64 = getattr(_lib, "srb_programme_gain_f64", None)
+        if fn64 is not None:
+            out = np.empty_like(duck)
+            if duck.size:
+                ptr = _DOUBLE_PTR
+                if not getattr(fn64, "_srb_signature_ready", False):
+                    fn64.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+                    fn64.restype = None
+                    fn64._srb_signature_ready = True
+                fn64(out.ctypes.data_as(ptr), duck.ctypes.data_as(ptr), duck.size, pad, previous, toks)
+            return out
     fn=getattr(_lib,"srb_programme_gain",None)
     if np.isscalar(duck):
         return pad*duck*previous*toks
