@@ -2993,6 +2993,21 @@ def modulated_delay_ring(data, ring, cursor, sr, phase, rate, depth, delay, widt
 
 
 def input_stereo_gain(data, gain):
+    if data.dtype == np.float64 and data.ndim in (1, 2) and data.flags.c_contiguous and data.flags.aligned:
+        fn64 = getattr(_lib, "srb_input_stereo_gain_f64", None)
+        channels = 1 if data.ndim == 1 else data.shape[1]
+        if fn64 is not None and channels > 0:
+            if channels == 2 and gain == 1.0:
+                return data
+            out = np.empty((len(data), 2), dtype=np.float64)
+            if out.size:
+                ptr, z = _DOUBLE_PTR, ctypes.c_size_t
+                if not getattr(fn64, "_srb_signature_ready", False):
+                    fn64.argtypes = [ptr, ptr, z, z, ctypes.c_double]
+                    fn64.restype = None
+                    fn64._srb_signature_ready = True
+                fn64(out.ctypes.data_as(ptr), data.ctypes.data_as(ptr), len(data), channels, gain)
+            return out
     fn = getattr(_lib, "srb_input_stereo_gain", None)
     if fn is None or data.ndim not in (1,2) or data.dtype != np.float32 or not data.flags.c_contiguous or not data.flags.aligned:
         return None
@@ -3014,6 +3029,19 @@ def input_stereo_gain(data, gain):
 
 
 def stereo_to_mono_into(out, data):
+    if (data.ndim == 2 and data.shape[1] == 2 and out.shape in ((len(data),), (len(data), 1))
+            and all(a.dtype == np.float64 and a.flags.c_contiguous and a.flags.aligned for a in (out, data))
+            and out.flags.writeable and not np.may_share_memory(out, data)):
+        fn64 = getattr(_lib, "srb_stereo_to_mono_f64", None)
+        if fn64 is not None:
+            if len(data):
+                ptr = _DOUBLE_PTR
+                if not getattr(fn64, "_srb_signature_ready", False):
+                    fn64.argtypes = [ptr, ptr, ctypes.c_size_t]
+                    fn64.restype = None
+                    fn64._srb_signature_ready = True
+                fn64(out.ctypes.data_as(ptr), data.ctypes.data_as(ptr), len(data))
+            return True
     fn = getattr(_lib, "srb_stereo_to_mono", None)
     if (fn is None or data.ndim != 2 or data.shape[1] != 2
             or out.shape not in ((len(data),), (len(data),1))
