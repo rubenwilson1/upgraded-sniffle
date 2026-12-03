@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -610,6 +610,7 @@ class StereoChorusEffect:
         self._phase = 0.0
         self._history = None
         self._joined = None
+        self._cursor = 0
 
     def process(self, audio):
         if not self.enabled or not len(audio):
@@ -619,7 +620,16 @@ class StereoChorusEffect:
         size = int(sr * 0.065) + 4
         if self._history is None or len(self._history) != size:
             self._history = np.zeros((size, 2), dtype=np.float32)
+            self._cursor = 0
         n = len(data)
+        native_ring = modulated_delay_ring(data, self._history, self._cursor, sr, self._phase, self.rate, self.depth, self.delay, self.width, self.mix / 100.0)
+        if native_ring is not None:
+            out, self._cursor = native_ring
+            self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
+            return out
+        if self._cursor:
+            self._history[:] = np.roll(self._history, -self._cursor, axis=0)
+            self._cursor = 0
         if self._joined is None or self._joined.shape != (size+n, 2):
             self._joined = np.empty((size+n, 2), dtype=np.float32)
         joined = self._joined
@@ -658,6 +668,7 @@ class StereoFlangerEffect:
         self._phase = 0.0
         self._history = None
         self._joined = None
+        self._cursor = 0
 
     def process(self, audio):
         if not self.enabled or not len(audio):
@@ -667,7 +678,16 @@ class StereoFlangerEffect:
         size = int(sr * 0.025) + 4
         if self._history is None or len(self._history) != size:
             self._history = np.zeros((size, 2), dtype=np.float32)
+            self._cursor = 0
         n = len(data)
+        native_ring = modulated_delay_ring(data, self._history, self._cursor, sr, self._phase, self.rate, self.depth, self.delay, self.width, self.mix / 100.0)
+        if native_ring is not None:
+            out, self._cursor = native_ring
+            self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
+            return out
+        if self._cursor:
+            self._history[:] = np.roll(self._history, -self._cursor, axis=0)
+            self._cursor = 0
         if self._joined is None or self._joined.shape != (size+n, 2):
             self._joined = np.empty((size+n, 2), dtype=np.float32)
         joined = self._joined
