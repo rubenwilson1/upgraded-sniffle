@@ -1790,6 +1790,19 @@ class NativeMixerTests(unittest.TestCase):
         np.testing.assert_array_equal(result[480:], 0)
         self.assertEqual(queue.frames, 0)
 
+    def test_mix_overlapping_buffers(self):
+        storage = np.arange(66, dtype=np.float32).reshape(33, 2)
+        original = storage.copy()
+        self.assertFalse(native_mixer.mix_add(storage[1:], storage[:-1], 0.5))
+        self.assertFalse(native_mixer.mix_add(storage[:-1], storage[1:], 0.5))
+        np.testing.assert_array_equal(storage, original)
+        block = storage[:32]
+        envelope = storage.reshape(-1)[:32].reshape(32, 1)
+        self.assertFalse(native_mixer.mix_add(block, block.copy(), envelope))
+        np.testing.assert_array_equal(storage, original)
+        self.assertTrue(native_mixer.mix_add(block, block, 0.5))
+        np.testing.assert_allclose(block, original[:32] * 1.5)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
