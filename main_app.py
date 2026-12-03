@@ -1684,7 +1684,12 @@ class BroadcastMasterBus:
                             remote = None if event_active else remote_outputs.get(f"encoder:{enc.id}")
                             manual_remote = monitor_remote_outputs.get(f"encoder:{enc.id}")
                             if manual_remote is not None:
-                                remote = manual_remote if remote is None else remote + manual_remote
+                                if remote is None:
+                                    remote = manual_remote
+                                else:
+                                    remote = remote.copy()
+                                    if not native_mix_add(remote, manual_remote, 1.0):
+                                        remote += manual_remote
                             chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
                             if chain is not None:
                                 if remote is not None:
