@@ -608,8 +608,8 @@ def tone_prepare(x, window):
 
 class ToneSampleBuffer:
     """Reusable contiguous double-precision storage for overlapping windows."""
-    def __init__(self, capacity):
-        self.data = np.empty(max(1, int(capacity)), dtype=np.float64)
+    def __init__(self, capacity, dtype=np.float64):
+        self.data = np.empty(max(1, int(capacity)), dtype=dtype)
         self.start = self.end = 0
 
     def __len__(self):
@@ -620,7 +620,7 @@ class ToneSampleBuffer:
         if self.end+n > len(self.data):
             used = len(self)
             if used+n > len(self.data):
-                data = np.empty(max(used+n, len(self.data)*2), dtype=np.float64)
+                data = np.empty(max(used+n, len(self.data)*2), dtype=self.data.dtype)
                 data[:used] = self.data[self.start:self.end]
                 self.data = data
             else:

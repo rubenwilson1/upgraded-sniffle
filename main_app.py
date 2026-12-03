@@ -26,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -8824,7 +8824,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if isinstance(line, str) and line.startswith("remote:"):
             index = int(line.split(":")[1])
             from remote_controller import StreamingResampler
-            pending = np.empty(0, dtype=np.float32)
+            pending = ToneSampleBuffer(n*2, dtype=np.float32)
             converter = None
             def feed(pcm, source_sr):
                 nonlocal pending, converter
@@ -8839,17 +8839,15 @@ class RadioAutomationMainWindow(QMainWindow):
                     x = stereo if stereo is not None else np.column_stack((x, x))
                 if converter is None or converter.source_rate != source_sr:
                     converter = StreamingResampler(source_sr, sr)
-                    pending = np.empty(0, dtype=np.float32)
+                    pending = ToneSampleBuffer(n*2, dtype=np.float32)
                 x = converter.convert(x)
                 if not len(x):
                     return
                 x = x[:, loudest_channel(x)]
-                pending = np.concatenate((pending, x)) if len(pending) else x
+                pending.append(x)
                 while len(pending) >= n:
-                    block, pending = pending[:n], pending[n:]
+                    block = pending.window(n, n)
                     callback(block[:, None], n, None, None)
-                # Own any retained samples: the upstream PCM buffer may be reused.
-                pending = pending.copy() if len(pending) else np.empty(0, dtype=np.float32)
             self.audio_engine.master_bus.remote_tone_callbacks[index] = feed
             logging.getLogger(__name__).warning("Detector DTMF/MF activo en receptor %s, %s reglas", index+1, len(rules))
             return

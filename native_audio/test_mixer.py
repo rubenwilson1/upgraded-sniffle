@@ -1608,6 +1608,21 @@ class NativeMixerTests(unittest.TestCase):
                     expected=(.35*(np.sin(2*np.pi*f1*time)+np.sin(2*np.pi*f2*time))).astype(np.float32)
                     np.testing.assert_allclose(native_mixer.generate_mf_native(n,rate,f1,f2),expected,atol=1e-7)
 
+    def test_remote_tone_float32_buffer(self):
+        rng=np.random.default_rng(42)
+        buf=native_mixer.ToneSampleBuffer(1280,dtype=np.float32)
+        pending=np.empty(0,dtype=np.float32)
+        for count in rng.integers(1,2500,500):
+            x=rng.random(count).astype(np.float32)
+            pending=np.concatenate((pending,x))
+            buf.append(x)
+            x[:]=0
+            while len(pending)>=640:
+                np.testing.assert_array_equal(buf.window(640,640),pending[:640])
+                pending=pending[640:]
+            self.assertEqual(len(buf),len(pending))
+            self.assertEqual(buf.data.dtype,np.float32)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
