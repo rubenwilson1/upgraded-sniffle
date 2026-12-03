@@ -2271,7 +2271,8 @@ def scale_audio(block, gain):
                 fn64(out.ctypes.data_as(_DOUBLE_PTR), block.ctypes.data_as(_DOUBLE_PTR), block.size, gain)
             return out
     if (isinstance(gain, np.ndarray) and block.ndim == 2
-            and block.shape[1] == 2 and gain.shape == (len(block), 1)):
+            and (block.shape[1] == 2 or block.dtype == np.float64)
+            and gain.shape == (len(block), 1)):
         return scale_envelope(block, gain)
     fn = getattr(_lib, "srb_scale_float", None)
     if (fn is None or not np.isscalar(gain) or block.dtype != np.float32 or not block.flags.c_contiguous
@@ -3377,6 +3378,22 @@ def interleave_planar(data):
 
 
 def scale_envelope(block,gain):
+    if (isinstance(gain, np.ndarray) and block.ndim == 2
+            and gain.shape == (len(block), 1)
+            and all(a.dtype == np.float64 and a.flags.c_contiguous and a.flags.aligned
+                    for a in (block, gain))):
+        fn64 = getattr(_lib, "srb_scale_envelope_f64", None)
+        if fn64 is not None:
+            out = np.empty_like(block)
+            if block.size:
+                ptr = _DOUBLE_PTR
+                if not getattr(fn64, "_srb_signature_ready", False):
+                    fn64.argtypes = [ptr, ptr, ptr, ctypes.c_size_t, ctypes.c_size_t]
+                    fn64.restype = None
+                    fn64._srb_signature_ready = True
+                fn64(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr),
+                     gain.ctypes.data_as(ptr), len(block), block.shape[1])
+            return out
     fn=getattr(_lib,"srb_scale_envelope",None)
     if (fn is None or not isinstance(gain, np.ndarray) or not block.size or block.ndim!=2 or block.shape[1]!=2 or gain.shape!=(len(block),1)
             or not all(a.dtype==np.float32 and a.flags.c_contiguous and a.flags.aligned for a in (block,gain))):
