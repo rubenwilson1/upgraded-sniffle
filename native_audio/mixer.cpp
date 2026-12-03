@@ -2857,3 +2857,9 @@ extern "C" SRB_EXPORT int srb_dtmf_sequence_step(const int* target, const std::s
     if (*pos == n) { *pos = 0; return 1; }
     return 0;
 }
+
+extern "C" SRB_EXPORT void srb_scale_envelope_f64(double* dst, const double* src, const double* gain, std::size_t frames, std::size_t channels) {
+    for (std::size_t i = 0; i < frames; ++i)
+        for (std::size_t c = 0; c < channels; ++c)
+            dst[i * channels + c] = src[i * channels + c] * gain[i];
+}
