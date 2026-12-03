@@ -60,7 +60,7 @@ class NativeMixerTests(unittest.TestCase):
         import av
         tree = ast.parse((Path(__file__).resolve().parents[1] / "remote_controller.py").read_text(encoding="utf-8"))
         node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "StreamingResampler")
-        ns = {"np": np}
+        ns = {"np": np, "NativeRemoteResampler": native_mixer.NativeRemoteResampler}
         exec(compile(ast.Module(body=[node], type_ignores=[]), "<resampler>", "exec"), ns)
         rng = np.random.default_rng(42)
         for source, target in ((44100, 48000), (48000, 44100), (48000, 48000)):
@@ -77,6 +77,58 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertEqual(out.dtype, np.float32)
                 self.assertTrue(out.flags.c_contiguous)
                 np.testing.assert_allclose(out, expected, rtol=1e-5, atol=2e-6)
+
+    def test_native_remote_resampler_and_opus_match_pyav(self):
+        import av
+        import ctypes
+        import sys
+        from pathlib import Path
+        from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder
+        from unittest.mock import patch
+
+        def dependency(name):
+            if sys.platform == "win32":
+                return native_mixer._pyav_library(av, name)
+            root = Path(av.__file__).resolve().parent.parent / "av.libs"
+            if not name.startswith("lib"):
+                name = "lib" + name
+            paths = sorted(root.glob(f"{name}-*.so*"))
+            return ctypes.CDLL(str(paths[0])) if paths else None
+
+        swr, avutil, opus = (dependency(name) for name in ("swresample", "avutil", "libopus"))
+        if any(lib is None for lib in (swr, avutil, opus)):
+            self.skipTest("PyAV's optional bundled library paths are unavailable")
+        rng = np.random.default_rng(42)
+        for source, target in ((44100, 48000), (48000, 44100), (48000, 11025)):
+            native = native_mixer.NativeRemoteResampler(native_mixer._lib, swr, avutil, source, target)
+            reference = av.AudioResampler(format="flt", layout="stereo", rate=target)
+            for count in (1, 960, 317, 882, 17, 1024):
+                block = rng.uniform(-.75, .75, (count, 2)).astype(np.float32)
+                frame = av.AudioFrame.from_ndarray(block.reshape(1, -1), format="flt", layout="stereo")
+                frame.sample_rate = source
+                frames = reference.resample(frame)
+                expected = (np.concatenate([item.to_ndarray().reshape(-1, 2) for item in frames])
+                            if frames else np.empty((0, 2), dtype=np.float32))
+                np.testing.assert_array_equal(native.convert(block), expected)
+        for channels in (1, 2):
+            for bitrate in (64000, 128000, 256000):
+                native = native_mixer.NativeRemoteOpusEncoder(native_mixer._lib, opus, bitrate, channels)
+                with patch.object(native_mixer.NativeRemoteOpusEncoder, "open", return_value=None):
+                    reference = RemoteOpusEncoder(bitrate, channels)
+                with patch.object(native_mixer.NativeRemoteOpusDecoder, "open", return_value=None):
+                    receiver = RemoteOpusDecoder(2)
+                native_receiver = native_mixer.NativeRemoteOpusDecoder(native_mixer._lib, opus, 2)
+                for _ in range(5):
+                    block = rng.uniform(-.75, .75, (960, channels)).astype(np.float32)
+                    packets = native.encode(block)
+                    self.assertEqual(packets, reference.encode(block))
+                    expected = receiver.decode(packets[0])
+                    actual = native_receiver.decode(packets[0])
+                    self.assertEqual([frame.shape for frame in actual], [(960, 2)])
+                    np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=2e-6)
+        with patch.object(native_mixer.sys, "platform", "win32"):
+            self.assertIsNone(native_mixer.NativeRemoteOpusDecoder.open(av, 1))
+
 
     def test_native_queue(self):
         q = native_mixer.NativeAudioQueue()

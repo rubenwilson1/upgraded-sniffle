@@ -8,7 +8,7 @@ from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
 from remote_pcm import PCM_FORMATS
-from native_mixer import decode_remote_pcm16le, encode_remote_pcm16le, NativeAudioQueue
+from native_mixer import decode_remote_pcm16le, encode_remote_pcm16le, NativeAudioQueue, NativeRemoteResampler
 
 LOG = logging.getLogger(__name__)
 
@@ -18,12 +18,17 @@ class StreamingResampler:
         self.source_rate = source_rate
         self.target_rate = target_rate
         self.converter = None
+        self.native = None
         if source_rate != target_rate:
             import av
-            self.av = av
-            self.converter = av.AudioResampler(format="flt", layout="stereo", rate=target_rate)
+            self.native = NativeRemoteResampler.open(av, source_rate, target_rate)
+            if self.native is None:
+                self.av = av
+                self.converter = av.AudioResampler(format="flt", layout="stereo", rate=target_rate)
 
     def convert(self, block):
+        if self.native is not None:
+            return self.native.convert(block)
         if self.converter is None:
             return block
         frame = self.av.AudioFrame.from_ndarray(

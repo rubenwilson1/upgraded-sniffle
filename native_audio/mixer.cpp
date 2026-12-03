@@ -852,6 +852,54 @@ extern "C" SRB_EXPORT void srb_resample_track_window(float* dst, const float* sr
     }
 }
 
+using SwrAlloc = void* (*)();
+using SwrFree = void (*)(void**);
+using SwrInit = int (*)(void*);
+using SwrSet = int (*)(void*, const char*, const char*, int);
+using SwrCapacity = int (*)(void*, int);
+using SwrConvert = int (*)(void*, unsigned char**, int, const unsigned char**, int);
+
+struct RemoteResampler {
+    void* context;
+    SwrFree release;
+    SwrCapacity capacity;
+    SwrConvert convert;
+    ~RemoteResampler() { release(&context); }
+};
+
+extern "C" {
+SRB_EXPORT void* srb_remote_resampler_create(SwrAlloc alloc, SwrFree release, SwrInit init,
+    SwrSet set, SwrCapacity capacity, SwrConvert convert, const char* source_rate, const char* target_rate) {
+    auto* context = alloc();
+    if (!context) return nullptr;
+    if (set(context, "in_chlayout", "stereo", 0) < 0 || set(context, "out_chlayout", "stereo", 0) < 0
+        || set(context, "in_sample_fmt", "flt", 0) < 0 || set(context, "out_sample_fmt", "flt", 0) < 0
+        || set(context, "in_sample_rate", source_rate, 0) < 0
+        || set(context, "out_sample_rate", target_rate, 0) < 0 || init(context) < 0) {
+        release(&context);
+        return nullptr;
+    }
+    try { return new RemoteResampler{context, release, capacity, convert}; }
+    catch (...) { release(&context); return nullptr; }
+}
+
+SRB_EXPORT void srb_remote_resampler_destroy(void* p) { delete static_cast<RemoteResampler*>(p); }
+
+SRB_EXPORT int srb_remote_resampler_capacity(void* p, int frames) {
+    auto& resampler = *static_cast<RemoteResampler*>(p);
+    return resampler.capacity(resampler.context, frames);
+}
+
+SRB_EXPORT int srb_remote_resampler_convert(void* p, float* dst, int capacity,
+    const float* src, int frames) {
+    auto& resampler = *static_cast<RemoteResampler*>(p);
+    if (!frames) return 0;
+    auto* out = reinterpret_cast<unsigned char*>(dst);
+    const auto* in = reinterpret_cast<const unsigned char*>(src);
+    return resampler.convert(resampler.context, &out, capacity, &in, frames);
+}
+}
+
 using SoundFileRead = std::int64_t (*)(void*, float*, std::int64_t);
 using SoundFileSeek = std::int64_t (*)(void*, std::int64_t, int);
 using SoundFileError = int (*)(void*);
@@ -1640,6 +1688,84 @@ extern "C" SRB_EXPORT void srb_opus_headroom(float* dst, const float* src, std::
         for(std::size_t i=0;i<n;++i) dst[i]*=gain;
     }
 }
+
+using OpusCreate = void* (*)(std::int32_t, int, int, int*);
+using OpusDestroy = void (*)(void*);
+using OpusControl = int (*)(void*, int, ...);
+using OpusEncode = std::int32_t (*)(void*, const float*, int, unsigned char*, std::int32_t);
+
+struct RemoteOpusEncoder {
+    void* context;
+    OpusDestroy destroy;
+    OpusEncode encode;
+    int channels;
+    float prepared[960 * 2];
+    ~RemoteOpusEncoder() { destroy(context); }
+};
+
+extern "C" {
+SRB_EXPORT void* srb_remote_opus_create(OpusCreate create, OpusDestroy destroy, OpusControl control,
+    OpusEncode encode, int channels, int bitrate) {
+    constexpr int application_audio = 2049;
+    constexpr int set_bitrate = 4002;
+    constexpr int set_vbr = 4006;
+    constexpr int set_complexity = 4010;
+    constexpr int set_vbr_constraint = 4020;
+    if (channels != 1 && channels != 2) return nullptr;
+    int error = 0;
+    auto* context = create(48000, channels, application_audio, &error);
+    if (!context) return nullptr;
+    if (error || control(context, set_bitrate, bitrate) || control(context, set_vbr, 1)
+        || control(context, set_complexity, 10) || control(context, set_vbr_constraint, 0)) {
+        destroy(context);
+        return nullptr;
+    }
+    try { return new RemoteOpusEncoder{context, destroy, encode, channels, {}}; }
+    catch (...) { destroy(context); return nullptr; }
+}
+
+SRB_EXPORT void srb_remote_opus_destroy(void* p) { delete static_cast<RemoteOpusEncoder*>(p); }
+
+SRB_EXPORT int srb_remote_opus_encode(void* p, const float* stereo, unsigned char* dst, int capacity) {
+    auto& codec = *static_cast<RemoteOpusEncoder*>(p);
+    srb_opus_headroom(codec.prepared, stereo, 960 * codec.channels);
+    return codec.encode(codec.context, codec.prepared, 960, dst, capacity);
+}
+
+using OpusDecode = int (*)(void*, const unsigned char*, std::int32_t, float*, int, int);
+using OpusDecoderCreate = void* (*)(std::int32_t, int, int*);
+
+struct RemoteOpusDecoder {
+    void* context;
+    OpusDestroy destroy;
+    OpusDecode decode;
+    ~RemoteOpusDecoder() { destroy(context); }
+};
+
+SRB_EXPORT void* srb_remote_opus_decoder_create(OpusDecoderCreate create, OpusDestroy destroy,
+                                               OpusDecode decode, int channels) {
+    if (channels != 2) return nullptr;
+    int error = 0;
+    auto* context = create(48000, channels, &error);
+    if (!context) return nullptr;
+    if (error) {
+        destroy(context);
+        return nullptr;
+    }
+    try { return new RemoteOpusDecoder{context, destroy, decode}; }
+    catch (...) { destroy(context); return nullptr; }
+}
+
+SRB_EXPORT void srb_remote_opus_decoder_destroy(void* p) { delete static_cast<RemoteOpusDecoder*>(p); }
+
+SRB_EXPORT int srb_remote_opus_decode(void* p, const unsigned char* packet, int size,
+                                    float* output, int capacity) {
+    auto& codec = *static_cast<RemoteOpusDecoder*>(p);
+    return codec.decode(codec.context, packet, size, output, capacity, 0);
+}
+
+}
+
 
 
 extern "C" SRB_EXPORT void srb_interleave_planar(float* dst, const float* src, std::size_t frames, int channels) {

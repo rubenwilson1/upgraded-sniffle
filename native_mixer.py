@@ -1024,6 +1024,180 @@ def resample_track_into(out, audio, scale):
     return True
 
 
+def _pyav_library(av, name):
+    package = Path(av.__file__).resolve().parent
+    directories = (package.parent / "av.libs", package / ".libs", package,
+                   Path(getattr(sys, "_MEIPASS", package.parent)))
+    for directory in directories:
+        for path in sorted(directory.glob(f"{name}-*.dll")):
+            try:
+                return ctypes.CDLL(str(path))
+            except OSError:
+                continue
+    return None
+
+
+class NativeRemoteOpusEncoder:
+    """Encode the remote protocol's 20 ms frames through PyAV's libopus."""
+
+    @classmethod
+    def open(cls, av, bitrate, channels):
+        if _lib is None or sys.platform != "win32":
+            return None
+        try:
+            opus = _pyav_library(av, "libopus")
+            return cls(_lib, opus, bitrate, channels) if opus is not None else None
+        except (AttributeError, OSError, RuntimeError):
+            return None
+
+    def __init__(self, lib, opus, bitrate, channels):
+        self.lib = lib
+        self.opus = opus
+        self.channels = channels
+        p, i = ctypes.c_void_p, ctypes.c_int
+        for name, args, restype in (
+            ("create", [p] * 4 + [i, i], p), ("destroy", [p], None),
+            ("encode", [p, _FLOAT_PTR, p, i], i),
+        ):
+            fn = getattr(lib, "srb_remote_opus_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.handle = lib.srb_remote_opus_create(
+            opus.opus_encoder_create, opus.opus_encoder_destroy, opus.opus_encoder_ctl,
+            opus.opus_encode_float, channels, bitrate,
+        )
+        if not self.handle:
+            raise RuntimeError("No se pudo inicializar el codificador Opus")
+        self.packet = ctypes.create_string_buffer(4000)
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_remote_opus_destroy(handle)
+
+    def encode(self, block):
+        block = np.require(block, dtype=np.float32, requirements=["C", "A"])
+        if block.shape != (960, self.channels):
+            raise ValueError("Se requiere un bloque Opus de 20 ms a 48 kHz")
+        size = self.lib.srb_remote_opus_encode(self.handle, block.ctypes.data_as(_FLOAT_PTR),
+                                               self.packet, len(self.packet))
+        if size < 0:
+            raise RuntimeError(f"Error codificando audio Opus ({size})")
+        return [ctypes.string_at(self.packet, size)] if size else []
+
+
+class NativeRemoteOpusDecoder:
+    """Decode raw Opus packets directly into interleaved float32 frames."""
+
+    @classmethod
+    def open(cls, av, channels):
+        # libopus and FFmpeg can use different downmixes on intensity-stereo packets.
+        if channels != 2 or _lib is None or sys.platform != "win32":
+            return None
+        try:
+            opus = _pyav_library(av, "libopus")
+            return cls(_lib, opus, channels) if opus is not None else None
+        except (AttributeError, OSError, RuntimeError):
+            return None
+
+    def __init__(self, lib, opus, channels):
+        self.lib = lib
+        self.opus = opus
+        self.channels = channels
+        p, i = ctypes.c_void_p, ctypes.c_int
+        for name, args, restype in (
+            ("decoder_create", [p, p, p, i], p), ("decoder_destroy", [p], None),
+            ("decode", [p, ctypes.c_char_p, i, _FLOAT_PTR, i], i),
+        ):
+            fn = getattr(lib, "srb_remote_opus_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.handle = lib.srb_remote_opus_decoder_create(
+            opus.opus_decoder_create, opus.opus_decoder_destroy, opus.opus_decode_float, channels,
+        )
+        if not self.handle:
+            raise RuntimeError("No se pudo inicializar el decodificador Opus")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_remote_opus_decoder_destroy(handle)
+
+    def decode(self, packet):
+        if not packet or len(packet) > 4000:
+            raise ValueError("Paquete Opus inválido")
+        # A single Opus packet may represent up to 120 ms at 48 kHz.
+        output = np.empty((5760, self.channels), dtype=np.float32)
+        frames = self.lib.srb_remote_opus_decode(
+            self.handle, bytes(packet), len(packet), output.ctypes.data_as(_FLOAT_PTR), len(output),
+        )
+        if frames < 0:
+            raise ValueError(f"Paquete Opus inválido ({frames})")
+        return [output[:frames]] if frames else []
+
+
+class NativeRemoteResampler:
+    """Process interleaved stereo directly through PyAV's libswresample."""
+
+    @classmethod
+    def open(cls, av, source_rate, target_rate):
+        if _lib is None or sys.platform != "win32":
+            return None
+        try:
+            libraries = (_pyav_library(av, "swresample"), _pyav_library(av, "avutil"))
+            if any(lib is None for lib in libraries):
+                return None
+            return cls(_lib, *libraries, source_rate, target_rate)
+        except (AttributeError, OSError, RuntimeError):
+            return None
+
+    def __init__(self, lib, swr, avutil, source_rate, target_rate):
+        self.lib = lib
+        self.dependencies = swr, avutil
+        p, i = ctypes.c_void_p, ctypes.c_int
+        for name, args, restype in (
+            ("create", [p] * 6 + [ctypes.c_char_p] * 2, p),
+            ("destroy", [p], None), ("capacity", [p, i], i),
+            ("convert", [p, _FLOAT_PTR, i, _FLOAT_PTR, i], i),
+        ):
+            fn = getattr(lib, "srb_remote_resampler_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.handle = lib.srb_remote_resampler_create(
+            swr.swr_alloc, swr.swr_free, swr.swr_init, avutil.av_opt_set,
+            swr.swr_get_out_samples, swr.swr_convert,
+            str(source_rate).encode("ascii"), str(target_rate).encode("ascii"),
+        )
+        if not self.handle:
+            raise RuntimeError("No se pudo inicializar el remuestreador remoto")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_remote_resampler_destroy(handle)
+
+    def convert(self, block):
+        block = np.require(block, dtype=np.float32, requirements=["C", "A"]).reshape(-1, 2)
+        if not len(block):
+            return block
+        if len(block) > 0x7fffffff:
+            raise ValueError("Bloque remoto demasiado largo")
+        capacity = self.lib.srb_remote_resampler_capacity(self.handle, len(block))
+        if capacity < 0:
+            raise RuntimeError(f"No se pudo dimensionar el remuestreo remoto ({capacity})")
+        out = np.empty((capacity, 2), dtype=np.float32)
+        frames = self.lib.srb_remote_resampler_convert(
+            self.handle, out.ctypes.data_as(_FLOAT_PTR), capacity,
+            block.ctypes.data_as(_FLOAT_PTR), len(block),
+        )
+        if frames < 0:
+            raise RuntimeError(f"Error remuestreando audio remoto ({frames})")
+        return out[:frames]
+
+
 _TrackCancelled = ctypes.CFUNCTYPE(ctypes.c_int)
 
 
