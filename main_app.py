@@ -1239,7 +1239,7 @@ class BroadcastMasterBus:
             out[:n] = np.linspace(1, 0, n, dtype=np.float32)[:, None] * last
             return out
         if isinstance(buf, NativeAudioQueue):
-            raw = buf.read_reusable(count)
+            raw = buf.read(count)
         else:
             raw = np.empty((count, 2), dtype=np.float32)
             pos = 0
@@ -1267,7 +1267,7 @@ class BroadcastMasterBus:
 
     def _pop_frames(self, buf):
         if isinstance(buf, NativeAudioQueue):
-            return buf.read_reusable(self.block_size)
+            return buf.read(self.block_size)
         if buf and len(buf[0]) == self.block_size:
             return buf.popleft()
         out = np.zeros((self.block_size, 2), dtype=np.float32)
