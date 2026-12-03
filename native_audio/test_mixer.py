@@ -1773,6 +1773,23 @@ class NativeMixerTests(unittest.TestCase):
         with patch.object(native_mixer, "_lib", None):
             self.assertEqual(native_mixer.peak_level(empty), 0.0)
 
+    def test_playback_buffer_growth_and_zero_fill(self):
+        queue = native_mixer.NativeAudioQueue()
+        source = np.ones((480, 2), dtype=np.float32)
+        queue.append(source)
+        np.testing.assert_array_equal(queue.read_reusable(480), source)
+        queue.append(source)
+        result = queue.read_reusable(481)
+        np.testing.assert_array_equal(result[:480], source)
+        np.testing.assert_array_equal(result[480:], 0)
+        storage = queue._read_buffer
+        queue.append(source)
+        result = queue.read_reusable(600)
+        self.assertIs(queue._read_buffer, storage)
+        np.testing.assert_array_equal(result[:480], source)
+        np.testing.assert_array_equal(result[480:], 0)
+        self.assertEqual(queue.frames, 0)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
