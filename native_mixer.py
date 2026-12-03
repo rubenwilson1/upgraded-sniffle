@@ -3487,6 +3487,16 @@ def generate_mf_native(n,rate,f1,f2):
 def opus_headroom(block):
     if not np.size(block):
         return np.array(block, dtype=np.float32, order='C', copy=True)
+    if isinstance(block, np.ndarray) and block.dtype == np.float64 and block.flags.c_contiguous and block.flags.aligned:
+        fn64 = getattr(_lib, "srb_opus_headroom_f64", None)
+        if fn64 is not None:
+            out = np.empty(block.shape, dtype=np.float32)
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [_FLOAT_PTR, _DOUBLE_PTR, ctypes.c_size_t]
+                fn64.restype = None
+                fn64._srb_signature_ready = True
+            fn64(out.ctypes.data_as(_FLOAT_PTR), block.ctypes.data_as(_DOUBLE_PTR), block.size)
+            return out
     fn=getattr(_lib,"srb_opus_headroom",None)
     if fn is not None:
         src=np.require(block,dtype=np.float32,requirements=["C","A"])
