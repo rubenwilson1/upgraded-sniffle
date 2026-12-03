@@ -74,6 +74,16 @@ class NativeAudioQueue:
         self.handle = self.lib.srb_queue_create()
         if not self.handle:
             raise MemoryError("Native audio queue")
+        self._read_buffer = np.empty((0, 2), dtype=np.float32)
+
+    def read_reusable(self, frames):
+        """Read into this queue's worker-owned buffer; caller must consume before next call."""
+        if frames < 0:
+            raise ValueError("Frame count cannot be negative")
+        if len(self._read_buffer) != frames:
+            self._read_buffer = np.empty((frames, 2), dtype=np.float32)
+        self.read_into(self._read_buffer)
+        return self._read_buffer
 
     def __del__(self):
         handle = getattr(self, "handle", None)
