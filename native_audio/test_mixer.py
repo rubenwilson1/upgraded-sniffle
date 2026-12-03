@@ -809,6 +809,28 @@ class NativeMixerTests(unittest.TestCase):
         self.assertFalse(native_mixer.stereo_to_mono_into(np.empty(16,np.float32),data))
         self.assertFalse(native_mixer.stereo_to_mono_into(np.empty(32,np.float64),data))
 
+    def test_native_capture_queue_boundaries(self):
+        for channels in (1,2):
+            q = native_mixer.NativeCaptureQueue(channels,8)
+            blocks = [np.full((i+1,channels),i,dtype=np.float32) for i in range(12)]
+            for block in blocks:
+                q.append(block)
+            self.assertEqual(len(q),8)
+            np.testing.assert_array_equal(q.popleft(),blocks[4])
+            out = np.empty((3,channels),dtype=np.float32)
+            self.assertEqual(q.read_into(out),3)
+            np.testing.assert_array_equal(out,blocks[5][:3])
+            np.testing.assert_array_equal(q.popleft(),blocks[5][3:])
+            expected = np.concatenate(blocks[6:])
+            out = np.full((len(expected)+5,channels),-1,dtype=np.float32)
+            self.assertEqual(q.read_into(out),len(expected))
+            np.testing.assert_array_equal(out[:len(expected)],expected)
+            np.testing.assert_array_equal(out[len(expected):],-1)
+            self.assertEqual(len(q),0)
+            q.append(blocks[0])
+            q.clear()
+            self.assertEqual(len(q),0)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
