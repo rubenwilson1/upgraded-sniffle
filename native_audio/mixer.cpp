@@ -381,3 +381,17 @@ extern "C" SRB_EXPORT double srb_tone_energy(const double* src, std::size_t n) {
     for (std::size_t i=0; i<n; ++i) sum += src[i]*src[i];
     return sum;
 }
+
+extern "C" SRB_EXPORT double srb_tone_prepare(const double* src, const double* window, double* dst, std::size_t n) {
+    if (!n) return 0.0;
+    double mean = 0.0;
+    for (std::size_t i=0; i<n; ++i) mean += src[i];
+    mean /= double(n);
+    double energy = 0.0;
+    for (std::size_t i=0; i<n; ++i) {
+        const double x = src[i]-mean;
+        dst[i] = x*window[i];
+        energy += x*x;
+    }
+    return energy/double(n);
+}
