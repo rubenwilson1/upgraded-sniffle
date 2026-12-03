@@ -655,6 +655,33 @@ class NativeMixerTests(unittest.TestCase):
                     np.testing.assert_allclose(np.concatenate(outputs),expected,atol=2e-7)
                     np.testing.assert_allclose(state,reference[-1],atol=1e-12)
 
+    def test_modulated_delay_ring_effect_continuity(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import patch
+        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
+                   and n.name in ("StereoChorusEffect", "StereoFlangerEffect")]
+        ns = dict(np=np, ensure_stereo_float32=lambda x:x,
+                  modulated_delay=native_mixer.modulated_delay,
+                  modulated_delay_ring=native_mixer.modulated_delay_ring)
+        exec(compile(ast.Module(body=classes, type_ignores=[]), "main_app.py", "exec"), ns)
+        rng = np.random.default_rng(2026)
+        lib = native_mixer._lib
+        for cls in classes:
+            for sr in (44100,48000):
+                ref, actual = ns[cls.name](sr), ns[cls.name](sr)
+                ref.enabled = actual.enabled = True
+                for i,n in enumerate((17,480,4096,1,960,127,8192,480)):
+                    block = rng.uniform(-1,1,(n,2)).astype(np.float32)
+                    with patch.object(native_mixer,"_lib",None):
+                        expected = ref.process(block)
+                    with patch.object(native_mixer,"_lib",None if i in (3,6) else lib):
+                        out = actual.process(block)
+                    np.testing.assert_allclose(out,expected,atol=3e-7,rtol=1e-6)
+                    np.testing.assert_allclose(np.roll(actual._history,-actual._cursor,axis=0),ref._history,atol=0)
+                    self.assertAlmostEqual(actual._phase,ref._phase,places=12)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
