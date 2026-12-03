@@ -935,6 +935,41 @@ SRB_EXPORT int srb_relay_get(void* p, float* dst, unsigned timeout_ms) {
 }
 }
 
+extern "C" SRB_EXPORT int srb_relay_pump(void* p, void* pipe, StreamRead receive) {
+    auto& buffer = *static_cast<RelayBuffer*>(p);
+    try {
+        std::vector<float> staging(buffer.block_samples);
+        auto* bytes = reinterpret_cast<unsigned char*>(staging.data());
+        const auto size = staging.size() * sizeof(float);
+        for (;;) {
+            {
+                const std::lock_guard<std::mutex> lock(buffer.mutex);
+                if (buffer.closed) return 1;
+            }
+            std::size_t filled = 0;
+            while (filled < size) {
+                const auto received = receive(pipe, bytes + filled, size - filled);
+                if (!received) return 1;
+                if (received > size - filled) return 0;
+                filled += received;
+            }
+            int result;
+            do {
+                result = srb_relay_put(p, staging.data(), 200);
+            } while (result == 0);
+            if (result < 0) return 1;
+        }
+    } catch (...) { return 0; }
+}
+
+#if defined(_WIN32)
+extern "C" SRB_EXPORT unsigned long srb_relay_feed(void* p, void* handle) {
+    EncoderPipe input{static_cast<HANDLE>(handle)};
+    const bool success = srb_relay_pump(p, &input, read_encoder_pipe) != 0;
+    return input.error ? input.error : (success ? ERROR_SUCCESS : ERROR_READ_FAULT);
+}
+#endif
+
 struct AudioQueue {
     std::deque<std::vector<float>> chunks;
     // Keep a small pool of consumed blocks so steady-state append/read cycles
@@ -1006,6 +1041,102 @@ SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
         if (q.offset == head.size()/2) q.recycle_front();
     }
     return done;
+}
+}
+
+struct BusDispatchQueue {
+    std::vector<float> audio;
+    std::vector<unsigned char> has_audio;
+    std::size_t samples, capacity, head = 0, count = 0;
+    bool closed = false;
+    std::mutex mutex;
+    std::condition_variable ready;
+
+    BusDispatchQueue(std::size_t frames, std::size_t slots)
+        : audio(frames * 2 * slots), has_audio(slots), samples(frames * 2), capacity(slots) {}
+};
+
+extern "C" {
+SRB_EXPORT void* srb_bus_queue_create(std::size_t frames, std::size_t capacity) {
+    if (!frames || !capacity || frames > (static_cast<std::size_t>(-1) / 2) / capacity)
+        return nullptr;
+    try { return new BusDispatchQueue(frames, capacity); } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_bus_queue_destroy(void* p) { delete static_cast<BusDispatchQueue*>(p); }
+
+SRB_EXPORT void srb_bus_queue_close(void* p) {
+    auto& q = *static_cast<BusDispatchQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    q.closed = true;
+    q.ready.notify_all();
+}
+
+SRB_EXPORT int srb_bus_queue_push(void* p, const float* block) {
+    auto& q = *static_cast<BusDispatchQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    if (q.closed) return 0;
+    const auto tail = (q.head + q.count) % q.capacity;
+    q.has_audio[tail] = block != nullptr;
+    if (block) std::memcpy(q.audio.data() + tail * q.samples, block, q.samples * sizeof(float));
+    const bool dropped = q.count == q.capacity;
+    if (dropped) q.head = (q.head + 1) % q.capacity;
+    else ++q.count;
+    q.ready.notify_one();
+    return dropped;
+}
+
+// 0 = timeout/closed, 1 = PCM, 2 = output reconfiguration marker.
+SRB_EXPORT int srb_bus_queue_take(void* p, float* dst, unsigned timeout_ms) {
+    auto& q = *static_cast<BusDispatchQueue*>(p);
+    std::unique_lock<std::mutex> lock(q.mutex);
+    if (!q.ready.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                          [&q] { return q.closed || q.count != 0; }) || q.closed) return 0;
+    const auto index = q.head;
+    q.head = (q.head + 1) % q.capacity;
+    --q.count;
+    if (!q.has_audio[index]) return 2;
+    std::memcpy(dst, q.audio.data() + index * q.samples, q.samples * sizeof(float));
+    return 1;
+}
+}
+
+struct BusClock {
+    using Clock = std::chrono::steady_clock;
+    using Seconds = std::chrono::duration<double>;
+    std::mutex mutex;
+    std::condition_variable ready;
+    const Seconds period;
+    std::chrono::time_point<Clock, Seconds> next;
+    bool stopped = false;
+
+    explicit BusClock(double interval)
+        : period(interval), next(std::chrono::time_point_cast<Seconds>(Clock::now())) {}
+};
+
+extern "C" {
+SRB_EXPORT void* srb_bus_clock_create(double period) {
+    if (!std::isfinite(period) || period <= 0) return nullptr;
+    try { return new BusClock(period); } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_bus_clock_destroy(void* p) { delete static_cast<BusClock*>(p); }
+
+SRB_EXPORT void srb_bus_clock_stop(void* p) {
+    auto& clock = *static_cast<BusClock*>(p);
+    const std::lock_guard<std::mutex> lock(clock.mutex);
+    clock.stopped = true;
+    clock.ready.notify_one();
+}
+
+SRB_EXPORT int srb_bus_clock_next(void* p) {
+    auto& clock = *static_cast<BusClock*>(p);
+    std::unique_lock<std::mutex> lock(clock.mutex);
+    if (clock.ready.wait_until(lock, clock.next, [&clock] { return clock.stopped; })) return 0;
+    clock.next += clock.period;
+    const auto now = BusClock::Clock::now();
+    if (clock.next < now - clock.period * 12) clock.next = now - clock.period * 4;
+    return 1;
 }
 }
 

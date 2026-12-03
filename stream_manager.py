@@ -130,25 +130,32 @@ class PersistentURLStreamManager:
                 blocks = native_blocks if native_blocks is not None else queue.Queue(maxsize=target_blocks + 2)
 
                 def reader(p=proc, q=blocks, native=native_blocks is not None):
-                    if native:
-                        audio = np.empty((block_frames, 2), dtype=np.float32)
-                        pcm_bytes = memoryview(audio).cast("B")
-                    while not self.stop_event.is_set():
+                    try:
+                        if native and q.feed_pipe(p.stdout):
+                            return
                         if native:
-                            if p.stdout.readinto(pcm_bytes) != block_bytes:
-                                break
-                        else:
-                            audio = p.stdout.read(block_bytes)
-                            if len(audio) != block_bytes:
-                                break
-                        while not self.stop_event.is_set() and p.poll() is None:
-                            try:
-                                q.put(audio, timeout=.2)
-                                break
-                            except queue.Full:
-                                pass
-                            except EOFError:
-                                return
+                            audio = np.empty((block_frames, 2), dtype=np.float32)
+                            pcm_bytes = memoryview(audio).cast("B")
+                        while not self.stop_event.is_set():
+                            if native:
+                                if p.stdout.readinto(pcm_bytes) != block_bytes:
+                                    break
+                            else:
+                                audio = p.stdout.read(block_bytes)
+                                if len(audio) != block_bytes:
+                                    break
+                            while not self.stop_event.is_set() and p.poll() is None:
+                                try:
+                                    q.put(audio, timeout=.2)
+                                    break
+                                except queue.Full:
+                                    pass
+                                except EOFError:
+                                    return
+
+                    except OSError:
+                        if not self.stop_event.is_set():
+                            logging.exception("Error leyendo PCM de la retransmisión")
 
                 reader_thread = threading.Thread(target=reader, daemon=True)
                 reader_thread.start()

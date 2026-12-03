@@ -26,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1168,7 +1168,7 @@ class BroadcastMasterBus:
         self._lock = threading.Lock()
         self._sources = {}
         self.remote_audio = RemoteAudioRouter()
-        self.remote_send_queue = queue.Queue(maxsize=8)
+        self.remote_send_queue = NativeBusQueue.open(block_size, 8) or queue.Queue(maxsize=8)
         self._remote_primed = set()
         self._remote_last_sample = {}
         self.remote_monitor_slots = set()
@@ -1197,7 +1197,11 @@ class BroadcastMasterBus:
         self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
         self._stop_event = threading.Event()
-        self._physical_queues = {name: queue.Queue(maxsize=3) for name in audio_config.output_routes}
+        self._mix_clock = None
+        self._physical_queues = {
+            name: NativeBusQueue.open(block_size, 3) or queue.Queue(maxsize=3)
+            for name in audio_config.output_routes
+        }
         self._physical_queue_drops = {name: 0 for name in self._physical_queues}
         self._physical_threads = [threading.Thread(target=self._physical_output_loop, args=(name,), daemon=True) for name in self._physical_queues]
         for worker in self._physical_threads:
@@ -1354,6 +1358,12 @@ class BroadcastMasterBus:
 
     def _queue_physical_output(self, name, mix):
         q = self._physical_queues[name]
+        push_latest = getattr(q, "push_latest", None)
+        if push_latest is not None:
+            if push_latest(mix):
+                self._physical_queue_drops[name] = self._physical_queue_drops.get(name, 0) + 1
+                self._output_stats[name]['queue_drops'] += 1
+            return
         try:
             q.put_nowait(mix)
         except queue.Full:
@@ -1550,8 +1560,8 @@ class BroadcastMasterBus:
 
     def _mix_loop_impl(self):
         interval = self.block_size / self.sample_rate
-        tick = time.perf_counter()
-        next_report = tick + 10
+        clock = self._mix_clock = BroadcastClock(interval, self._stop_event)
+        next_report = time.perf_counter() + 10
         reported = {}
         gain_scratch = np.empty((self.block_size, 2), dtype=np.float32)
         while not self._stop_event.is_set():
@@ -1563,11 +1573,8 @@ class BroadcastMasterBus:
                         self._audio_diagnostics.append((name, snapshot))
                     reported[name] = snapshot
                 next_report = time.perf_counter() + 10
-            if self._stop_event.wait(max(0, tick - time.perf_counter())):
+            if not clock.next():
                 break
-            tick += interval
-            if tick < time.perf_counter() - interval * 12:
-                tick = time.perf_counter() - interval * 4
             with self._lock:
                 wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items() if buf and not sid.startswith('remote:')}
                 for sid, buf in self._sources.items():
@@ -1679,14 +1686,17 @@ class BroadcastMasterBus:
                     send = self.remote_audio.mix_for_server(server_sources, self.block_size)
                     if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
                         send = clip_audio(self.vst_remote_server.process(send))
-                    try:
-                        self.remote_send_queue.put_nowait(send)
-                    except queue.Full:
+                    if isinstance(self.remote_send_queue, NativeBusQueue):
+                        self.remote_send_queue.push_latest(send)
+                    else:
                         try:
-                            self.remote_send_queue.get_nowait()
-                        except queue.Empty:
-                            pass
-                        self.remote_send_queue.put_nowait(send)
+                            self.remote_send_queue.put_nowait(send)
+                        except queue.Full:
+                            try:
+                                self.remote_send_queue.get_nowait()
+                            except queue.Empty:
+                                pass
+                            self.remote_send_queue.put_nowait(send)
                 except Exception:
                     logging.getLogger(__name__).exception("Error en mezcla de audio remoto")
             active = self.pisador_source
@@ -1827,6 +1837,12 @@ class BroadcastMasterBus:
 
     def stop(self):
         self._stop_event.set()
+        clock = self._mix_clock
+        if clock is not None:
+            clock.stop()
+        for pending in (*self._physical_queues.values(), self.remote_send_queue):
+            if isinstance(pending, NativeBusQueue):
+                pending.close()
         self._thread.join(timeout=2)
         for worker in self._physical_threads:
             worker.join(timeout=2)

@@ -1036,6 +1036,30 @@ class NativeRelayBuffer:
         if result < 0:
             raise EOFError
 
+    def feed_pipe(self, stream):
+        fn = getattr(self.lib, "srb_relay_feed", None)
+        if sys.platform != "win32" or fn is None:
+            return False
+        import _winapi
+        import msvcrt
+
+        process = _winapi.GetCurrentProcess()
+        handle = _winapi.DuplicateHandle(
+            process, msvcrt.get_osfhandle(stream.fileno()), process,
+            0, False, _winapi.DUPLICATE_SAME_ACCESS,
+        )
+        try:
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                fn.restype = ctypes.c_ulong
+                fn._srb_signature_ready = True
+            error = fn(self.handle, handle)
+            if error:
+                raise ctypes.WinError(error)
+            return True
+        finally:
+            _winapi.CloseHandle(handle)
+
     def get(self, timeout):
         block = np.empty((self.frames, 2), dtype=np.float32)
         result = self.lib.srb_relay_get(self.handle, block.ctypes.data_as(_FLOAT_PTR),
@@ -1850,6 +1874,111 @@ class NativeRemoteResampler:
         if frames < 0:
             raise RuntimeError(f"Error remuestreando audio remoto ({frames})")
         return out[:frames]
+
+
+class NativeBusQueue:
+    """Fixed-capacity destination queue with atomic oldest-block eviction."""
+
+    @classmethod
+    def open(cls, frames, capacity):
+        if _lib is None or sys.platform != "win32":
+            return None
+        try:
+            return cls(_lib, frames, capacity)
+        except (AttributeError, MemoryError):
+            return None
+
+    def __init__(self, lib, frames, capacity):
+        self.lib, self.frames = lib, frames
+        p, z, i = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int
+        for name, args, restype in (
+            ("create", [z, z], p), ("destroy", [p], None), ("close", [p], None),
+            ("push", [p, _FLOAT_PTR], i), ("take", [p, _FLOAT_PTR, ctypes.c_uint], i),
+        ):
+            fn = getattr(lib, "srb_bus_queue_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.handle = lib.srb_bus_queue_create(frames, capacity)
+        if not self.handle:
+            raise MemoryError("Native broadcast destination queue")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_bus_queue_destroy(handle)
+
+    def push_latest(self, block):
+        address = None
+        if block is not None:
+            block = np.require(block, dtype=np.float32, requirements=["C", "A"])
+            if block.shape != (self.frames, 2):
+                raise ValueError("Invalid broadcast destination PCM block")
+            address = block.ctypes.data_as(_FLOAT_PTR)
+        return self.lib.srb_bus_queue_push(self.handle, address)
+
+    def get(self, timeout):
+        block = np.empty((self.frames, 2), dtype=np.float32)
+        result = self.lib.srb_bus_queue_take(
+            self.handle, block.ctypes.data_as(_FLOAT_PTR),
+            max(0, min(0xffffffff, round(timeout * 1000))),
+        )
+        if not result:
+            raise queue.Empty
+        return block if result == 1 else None
+
+    def get_nowait(self):
+        return self.get(timeout=0)
+
+    def close(self):
+        self.lib.srb_bus_queue_close(self.handle)
+
+
+class BroadcastClock:
+    """Pace master bus blocks and cap catch-up after a stall."""
+
+    def __init__(self, interval, stop_event):
+        self.handle = None
+        self.lib = _lib if sys.platform == "win32" else None
+        if self.lib is not None:
+            p = ctypes.c_void_p
+            try:
+                for name, args, restype in (
+                    ("create", [ctypes.c_double], p), ("destroy", [p], None),
+                    ("stop", [p], None), ("next", [p], ctypes.c_int),
+                ):
+                    fn = getattr(self.lib, "srb_bus_clock_" + name)
+                    if not getattr(fn, "_srb_signature_ready", False):
+                        fn.argtypes, fn.restype = args, restype
+                        fn._srb_signature_ready = True
+                self.handle = self.lib.srb_bus_clock_create(interval)
+            except AttributeError:
+                pass
+        self._stop = stop_event
+        self._interval = interval
+        self._next = time.perf_counter()
+
+    def __del__(self):
+        if self.handle:
+            self.lib.srb_bus_clock_destroy(self.handle)
+
+    def next(self):
+        if self._stop.is_set():
+            return False
+        if self.handle:
+            return bool(self.lib.srb_bus_clock_next(self.handle))
+        if self._stop.wait(max(0, self._next - time.perf_counter())):
+            return False
+        self._next += self._interval
+        now = time.perf_counter()
+        if self._next < now - self._interval * 12:
+            self._next = now - self._interval * 4
+        return True
+
+    def stop(self):
+        self._stop.set()
+        if self.handle:
+            self.lib.srb_bus_clock_stop(self.handle)
 
 
 class NativeRecordingQueue:

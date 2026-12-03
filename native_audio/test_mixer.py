@@ -436,6 +436,56 @@ class NativeMixerTests(unittest.TestCase):
             self.assertTrue(native_mixer.pump_audience_source(Socket(), lambda: current, publish))
         self.assertEqual(sent, [b"first", b"second"])
 
+    def test_native_bus_dispatch_preserves_markers_ownership_and_destination_isolation(self):
+        import queue
+
+        first = native_mixer.NativeBusQueue(native_mixer._lib, 4, 3)
+        second = native_mixer.NativeBusQueue(native_mixer._lib, 4, 3)
+        def block(value):
+            return np.full((4, 2), value, dtype=np.float32)
+
+        self.assertEqual(first.push_latest(block(1)), 0)
+        self.assertEqual(first.push_latest(None), 0)
+        self.assertEqual(first.push_latest(block(2)), 0)
+        self.assertEqual(first.push_latest(block(3)), 1)
+        self.assertEqual(second.push_latest(block(9)), 0)
+        self.assertIsNone(first.get_nowait())
+        previous = first.get_nowait()
+        np.testing.assert_array_equal(previous, block(2))
+        np.testing.assert_array_equal(first.get_nowait(), block(3))
+        np.testing.assert_array_equal(second.get_nowait(), block(9))
+        np.testing.assert_array_equal(previous, block(2))
+        with self.assertRaises(queue.Empty):
+            first.get_nowait()
+        first.close()
+        self.assertEqual(first.push_latest(block(4)), 0)
+        with self.assertRaises(queue.Empty):
+            first.get(timeout=1)
+
+    def test_native_broadcast_clock_cancel_interrupts_next_block(self):
+        import threading
+        from unittest.mock import patch
+
+        stop = threading.Event()
+        with patch.object(native_mixer.sys, "platform", "win32"):
+            clock = native_mixer.BroadcastClock(10.0, stop)
+        self.assertTrue(clock.handle)
+        self.assertTrue(clock.next())
+        entered = threading.Event()
+        advances = []
+
+        def wait():
+            entered.set()
+            advances.append(clock.next())
+
+        worker = threading.Thread(target=wait, daemon=True)
+        worker.start()
+        self.assertTrue(entered.wait(1))
+        clock.stop()
+        worker.join(1)
+        self.assertEqual(advances, [False])
+        self.assertFalse(clock.next())
+
     def test_native_queue(self):
         q = native_mixer.NativeAudioQueue()
         a = np.arange(12, dtype=np.float32).reshape(6, 2)
@@ -1811,6 +1861,33 @@ class NativeMixerTests(unittest.TestCase):
             self.assertEqual(monitor_overflow, [] if fail else list(blocks[1:]))
             expected = blocks[0] + blocks[1][:2] if fail else b"".join(blocks)
             self.assertEqual(transferred, expected)
+
+    def test_native_relay_pipe_pump_reassembles_pcm_without_padding_eof(self):
+        import ctypes
+        import queue
+
+        pending = native_mixer.NativeRelayBuffer(3, 3)
+        samples = np.arange(12, dtype="<f4").reshape(6, 2)
+        wire = bytearray(samples.tobytes() + b"partial")
+        receive_type = ctypes.CFUNCTYPE(
+            ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+        )
+
+        @receive_type
+        def receive(pipe, address, capacity):
+            data = bytes(wire[:min(5, capacity)])
+            del wire[:len(data)]
+            ctypes.memmove(address, data, len(data))
+            return len(data)
+
+        pump = native_mixer._lib.srb_relay_pump
+        pump.argtypes = [ctypes.c_void_p, ctypes.c_void_p, receive_type]
+        pump.restype = ctypes.c_int
+        self.assertEqual(pump(pending.handle, None, receive), 1)
+        np.testing.assert_array_equal(pending.get(timeout=0), samples[:3])
+        np.testing.assert_array_equal(pending.get(timeout=0), samples[3:])
+        with self.assertRaises(queue.Empty):
+            pending.get(timeout=0)
 
     def test_native_relay_buffer_preserves_fifo_and_wakes_writer_on_close(self):
         import queue
