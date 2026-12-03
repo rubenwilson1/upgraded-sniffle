@@ -1850,6 +1850,20 @@ class NativeMixerTests(unittest.TestCase):
                     np.testing.assert_array_equal(buf.window(18, 18), [4, 5, 6, 7, 0, 1, 2, 3] + list(range(10)))
                     self.assertEqual(len(buf), 0)
 
+    def test_empty_ducking_and_transition_blocks(self):
+        from unittest.mock import patch
+        empty = np.empty((0, 2), dtype=np.float32)
+        self.assertEqual(native_mixer.voice_rms(empty), 0.0)
+        with patch.object(native_mixer, "_lib", None):
+            self.assertEqual(native_mixer.voice_rms(empty), 0.0)
+        for entering in (False, True):
+            result = native_mixer.transition_envelope(0, 0., 1., 48000., entering)
+            self.assertEqual(result.shape, (0, 1))
+            self.assertEqual(result.dtype, np.float32)
+        result = native_mixer.duck_envelope(0, 1., .2, 0., 1.)
+        self.assertEqual(result.shape, (0, 1))
+        self.assertEqual(result.dtype, np.float32)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
