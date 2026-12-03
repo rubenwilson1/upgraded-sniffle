@@ -1647,8 +1647,8 @@ class RealtimeHardwarePassThrough:
         self._lock = threading.Lock()
         self._in_buf_lock = threading.Lock()
         self._buf_lock = threading.Lock()
-        self._in_queue = deque()
-        self._out_queue = deque()
+        self._in_queue = deque(maxlen=8)
+        self._out_queue = deque(maxlen=8)
         self._worker_event = threading.Event()
         self._worker_stop = threading.Event()
         self._worker_thread = None
@@ -1717,8 +1717,6 @@ class RealtimeHardwarePassThrough:
                     monitor_audio = resample_stereo(audio, self._in_sr, self._out_sr) if self._in_sr != self._out_sr else audio
                     with self._buf_lock:
                         self._out_queue.append(monitor_audio)
-                        while len(self._out_queue) > 8:
-                            self._out_queue.popleft()
 
     def start(self, in_dev_id, out_dev_id, volume_pct=100, use_dsp=False, dsp_processor=None):
         self.stop()
@@ -1771,18 +1769,25 @@ class RealtimeHardwarePassThrough:
                     return
                 with self._in_buf_lock:
                     self._in_queue.append(indata.copy())
-                    while len(self._in_queue) > 8:
-                        self._in_queue.popleft()
                 self._worker_event.set()
 
+            mono_scratch = np.empty((512, 2), dtype=np.float32) if ch_out == 1 else None
+
             def out_callback(outdata, frames, time_info, status):
+                nonlocal mono_scratch
                 if not self.is_active:
                     outdata.fill(0)
                     return
 
                 needed = frames
                 outdata.fill(0)
-                out_buf = outdata if ch_out == 2 else np.zeros((needed, 2), dtype=np.float32)
+                if ch_out == 2:
+                    out_buf = outdata
+                else:
+                    if mono_scratch is None or len(mono_scratch) < needed:
+                        mono_scratch = np.empty((needed, 2), dtype=np.float32)
+                    out_buf = mono_scratch[:needed]
+                    out_buf.fill(0)
                 filled = 0
                 with self._buf_lock:
                     while self._out_queue and filled < needed:
@@ -1796,7 +1801,8 @@ class RealtimeHardwarePassThrough:
                             self._out_queue[0] = head[take:]
 
                 if ch_out == 1:
-                    outdata[:, 0] = 0.5 * (out_buf[:, 0] + out_buf[:, 1])
+                    np.add(out_buf[:, 0], out_buf[:, 1], out=outdata[:, 0])
+                    outdata[:, 0] *= 0.5
                 elif ch_out == 2:
                     pass  # Stereo data was written directly to the device buffer.
                 else:
