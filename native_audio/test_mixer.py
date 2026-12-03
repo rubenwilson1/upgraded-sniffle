@@ -472,6 +472,57 @@ class NativeMixerTests(unittest.TestCase):
         self.assertEqual(bus.manual_duck_gain, 0.5)
         self.assertEqual(bus.auto_duck_gain, 1.0)
 
+    def test_ducking_scans_all_selected_inputs_and_ignores_inactive_sources(self):
+        import ast, time
+        from pathlib import Path
+        from types import SimpleNamespace
+        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
+        method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_ducking_envelope")
+        ns = {
+            "np": np,
+            "time": SimpleNamespace(monotonic=lambda: 50.0),
+            "voice_rms": lambda block: float(np.sqrt(np.mean(np.square(block)))),
+            "duck_envelope": lambda *args: None,
+        }
+        exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
+        Bus = type("TestBus", (), {"_ducking_envelope": ns["_ducking_envelope"]})
+        cfg = SimpleNamespace(
+            ducking_voice_enabled=True, ducking_voice_threshold_db=-30.0,
+            ducking_voice_sources=["mic_1", "line_1", "mic_2"],
+            ducking_voice_hold_ms=250, ducking_attenuation_pct=50.0,
+            ducking_voice_pct=25.0, ducking_manual_down_ms=100,
+            ducking_manual_up_ms=200, ducking_voice_down_ms=150,
+            ducking_voice_up_ms=300, mic1_active=False,
+            line1_active=True, mic2_active=True,
+        )
+        ns["audio_config"] = cfg
+        bus = Bus()
+        bus.block_size, bus.sample_rate = 480, 48000
+        bus.manual_ducking = False
+        bus.manual_duck_gain = 1.0
+        bus.auto_duck_gain = 1.0
+        targets = []
+
+        def ramp(current, target, down, up, frames, rate, floor):
+            targets.append(target)
+            return current, target
+
+        bus._duck_ramp = ramp
+        inactive_loud_mic = np.full((480, 2), 0.9, dtype=np.float32)
+        active_line = np.full((480, 2), 0.1, dtype=np.float32)
+        active_quiet_mic = np.zeros((480, 2), dtype=np.float32)
+        envelope = bus._ducking_envelope({
+            "mic_1": inactive_loud_mic,
+            "line_1": active_line,
+            "mic_2": active_quiet_mic,
+        })
+        self.assertEqual(targets, [1.0, 0.25])
+        self.assertAlmostEqual(float(envelope[-1, 0]), 0.25, places=6)
+        np.testing.assert_array_equal(inactive_loud_mic, np.full((480, 2), 0.9, dtype=np.float32))
+        np.testing.assert_array_equal(active_line, np.full((480, 2), 0.1, dtype=np.float32))
+        np.testing.assert_array_equal(active_quiet_mic, 0.0)
+
     def test_native_duck_ramp_and_gate_rms(self):
         from unittest.mock import patch
         self.assertTrue(hasattr(native_mixer._lib, "srb_duck_ramp"))
