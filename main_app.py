@@ -26,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -8773,8 +8773,9 @@ class RadioAutomationMainWindow(QMainWindow):
         tone_power = None if remote_source else TonePowerBank(bank)
         window = None if remote_source else np.hanning(n)
         local_state = (ctypes.c_double*4)(-1,0,-1,0)
-        local_sequence = ""
         rules = sorted(cfg["rules"], key=lambda r: -len(r["code"]))
+        local_rules = [r for r in rules if r["kind"] == "DTMF"]
+        local_matcher = DTMFRuleMatcher([r["code"] for r in local_rules])
         low_detectors = []
         for rule in rules:
             if rule["kind"] == "MF":
@@ -8786,7 +8787,6 @@ class RadioAutomationMainWindow(QMainWindow):
         sample_clock = [0.0]
         dtmf_rules = [(rule, DTMFDetector(rule["code"], sr, duration_ms=cfg["duration"], gap_ms=cfg["gap"], threshold=cfg["threshold"])) for rule in rules if rule["kind"] == "DTMF"]
         def callback(indata, frames, timing, status):
-            nonlocal local_sequence
             if frames != n:
                 return
             x = indata[:,0].astype(float)*cfg["gain"]/100
@@ -8810,19 +8810,12 @@ class RadioAutomationMainWindow(QMainWindow):
             index = local_dtmf_key(p, energy, 10**(cfg["threshold"]/10), total)
             sample_clock[0] += n / sr
             flags = local_dtmf_step(local_state,index,sample_clock[0],cfg["gap"]/1000,(cfg["duration"]+39)//40)
-            if flags & 1:
-                local_sequence = ""
-            if flags & 2:
-                key = DTMFDetector.keys[index//4][index%4]
-                local_sequence = (local_sequence+key)[-32:]
-                for rule in rules:
-                    if rule["kind"]=="DTMF" and local_sequence.endswith(rule["code"]):
-                        try:
-                            self._tone_messages.put_nowait(rule)
-                        except queue.Full:
-                            pass
-                        local_sequence = ""
-                        break
+            match = local_matcher.step(index, flags)
+            if match >= 0:
+                try:
+                    self._tone_messages.put_nowait(local_rules[match])
+                except queue.Full:
+                    pass
         if isinstance(line, str) and line.startswith("remote:"):
             index = int(line.split(":")[1])
             from remote_controller import StreamingResampler

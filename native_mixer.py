@@ -978,3 +978,40 @@ def local_dtmf_step(state,key,now,gap,required):
             state[3]=now
             flags|=2
     return flags
+
+
+class DTMFRuleMatcher:
+    def __init__(self, codes):
+        self.codes = tuple(codes)
+        alphabet = "123A456B789C*0#D"
+        values, offsets = [], [0]
+        for code in self.codes:
+            values.extend(alphabet.find(ch) for ch in code)
+            offsets.append(len(values))
+        self.values = (ctypes.c_int*len(values))(*values)
+        self.offsets = (ctypes.c_size_t*len(offsets))(*offsets)
+        self.history = (ctypes.c_int*32)()
+        self.length = 0
+
+    def step(self, key, flags):
+        if flags & 1:
+            self.length = 0
+        if not flags & 2:
+            return -1
+        if self.length == 32:
+            ctypes.memmove(self.history, ctypes.byref(self.history,ctypes.sizeof(ctypes.c_int)),31*ctypes.sizeof(ctypes.c_int))
+            self.length = 31
+        self.history[self.length] = key
+        self.length += 1
+        fn = getattr(_lib,"srb_dtmf_rule_match",None)
+        if fn is not None:
+            ptr = ctypes.POINTER(ctypes.c_int)
+            fn.argtypes = [ptr,ctypes.c_size_t,ptr,ctypes.POINTER(ctypes.c_size_t),ctypes.c_size_t]
+            fn.restype = ctypes.c_int
+            result = fn(self.history,self.length,self.values,self.offsets,len(self.codes))
+        else:
+            sequence = "".join("123A456B789C*0#D"[self.history[i]] for i in range(self.length))
+            result = next((i for i,code in enumerate(self.codes) if sequence.endswith(code)),-1)
+        if result >= 0:
+            self.length = 0
+        return result

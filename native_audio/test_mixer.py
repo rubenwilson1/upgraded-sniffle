@@ -1551,6 +1551,27 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertEqual(native_mixer.local_dtmf_step(b,int(key),i*.04,.2,required),expected)
                 self.assertEqual(list(a),list(b))
 
+    def test_dtmf_rule_matcher_original_parity(self):
+        from unittest.mock import patch
+        rng = np.random.default_rng(42)
+        alphabet = "123A456B789C*0#D"
+        for codes in (["121","21","1"],["1"*33,"#A","X"],[""],[]):
+            a = native_mixer.DTMFRuleMatcher(codes)
+            b = native_mixer.DTMFRuleMatcher(codes)
+            sequence = ""
+            for key,flags in zip(rng.integers(0,16,2000),rng.integers(0,4,2000)):
+                expected = -1
+                if flags & 1:
+                    sequence = ""
+                if flags & 2:
+                    sequence = (sequence+alphabet[key])[-32:]
+                    expected = next((i for i,code in enumerate(codes) if sequence.endswith(code)),-1)
+                    if expected >= 0:
+                        sequence = ""
+                with patch.object(native_mixer,"_lib",None):
+                    self.assertEqual(a.step(int(key),int(flags)),expected)
+                self.assertEqual(b.step(int(key),int(flags)),expected)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

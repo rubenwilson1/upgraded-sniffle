@@ -702,3 +702,15 @@ extern "C" SRB_EXPORT int srb_local_dtmf_step(int key, double now, double gap, d
     }
     return flags;
 }
+
+
+extern "C" SRB_EXPORT int srb_dtmf_rule_match(const int* history, std::size_t n, const int* codes, const std::size_t* offsets, std::size_t count) {
+    for (std::size_t i=0;i<count;++i) {
+        const std::size_t len=offsets[i+1]-offsets[i];
+        if (len>n) continue;
+        bool match=true;
+        for (std::size_t j=0;j<len;++j) if(history[n-len+j]!=codes[offsets[i]+j]) {match=false;break;}
+        if(match) return static_cast<int>(i);
+    }
+    return -1;
+}
