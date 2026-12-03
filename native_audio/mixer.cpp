@@ -395,3 +395,21 @@ extern "C" SRB_EXPORT double srb_tone_prepare(const double* src, const double* w
     }
     return energy/double(n);
 }
+
+extern "C" SRB_EXPORT void srb_player_fade(float* audio, std::size_t frames, double pos, double total, double fade_in, double fade_out, int curve) {
+    for (std::size_t i=0; i<frames; ++i) {
+        const float index = static_cast<float>(pos+double(i));
+        float g = 1.0f;
+        if (fade_in > 0) g = std::min(g, index/static_cast<float>(fade_in));
+        if (fade_out > 0) g = std::min(g, (static_cast<float>(total-1)-index)/static_cast<float>(fade_out));
+        g = std::clamp(g, 0.0f, 1.0f);
+        switch (curve) {
+            case 1: g = std::sin(g*1.5707963267948966f); break;
+            case 2: g = std::log10(1.0f+9.0f*g); break;
+            case 3: g = g*g; break;
+            case 4: g = g*g*(3.0f-2.0f*g); break;
+        }
+        audio[2*i] *= g;
+        audio[2*i+1] *= g;
+    }
+}
