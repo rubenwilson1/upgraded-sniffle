@@ -1492,6 +1492,19 @@ class NativeMixerTests(unittest.TestCase):
                     self.assertEqual(native_mixer.dtmf_debounce(b,int(key),required,gap),expected)
                     self.assertEqual(list(a),list(b))
 
+    def test_low_mf_step_native_parity(self):
+        import ctypes
+        from unittest.mock import patch
+        freqs = (ctypes.c_double*3)(10,20,10)
+        a = (ctypes.c_double*5)(0,0,0,0,-1)
+        b = (ctypes.c_double*5)(0,0,0,0,-1)
+        keys = [10]*5+[-1]*3+[20]*5+[-1]*3+[10]*5+[-1]*50
+        for key in keys*100:
+            with patch.object(native_mixer,"_lib",None):
+                expected = native_mixer.low_mf_step(a,key,freqs,.1,1.,2.,.3)
+            self.assertEqual(native_mixer.low_mf_step(b,key,freqs,.1,1.,2.,.3),expected)
+            np.testing.assert_allclose(list(a),list(b))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

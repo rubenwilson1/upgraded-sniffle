@@ -1,5 +1,6 @@
+import ctypes
 import numpy as np
-from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer, mf_pair_valid, low_mf_key_index
+from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer, mf_pair_valid, low_mf_key_index, low_mf_step
 
 def generate_mf(f1, f2, duration=1.0, sample_rate=44100):
     if not 10 <= f1 < sample_rate/2 or not 10 <= f2 < sample_rate/2 or f1 == f2:
@@ -59,11 +60,8 @@ class LowMFSequenceDetector:
         self.reset()
     def reset(self):
         self.buffer = ToneSampleBuffer(self.n * 2)
-        self.index = 0
-        self.held = 0.
-        self.wait = 0.
-        self.latched = False
-        self.previous = None
+        self._sequence_state = (ctypes.c_double*5)(0,0,0,0,-1)
+        self._sequence_freqs = (ctypes.c_double*len(self.freqs))(*self.freqs)
     def process_chunk(self, chunk):
         a = np.asarray(chunk,dtype=float)
         if a.ndim == 2:
@@ -78,21 +76,6 @@ class LowMFSequenceDetector:
             p = self._tone_power.power(w)
             index = low_mf_key_index(p, energy, self.threshold, total)
             key = self.freqs[index] if index >= 0 else None
-            if key != self.previous:
-                self.held = 0.
-                self.latched = False
-                self.previous = key
-            if self.index:
-                self.wait += dt
-                if self.wait>self.gap+self.duration:
-                    self.index=0
-            if key == self.freqs[self.index] and not self.latched:
-                self.held += dt
-                if self.held + 1e-9 >= max(dt,self.duration-self.n/self.sr):
-                    self.latched=True
-                    self.index+=1
-                    self.wait=0.
-                    if self.index==len(self.freqs):
-                        matched=True
-                        self.index=0
+            if low_mf_step(self._sequence_state, -1. if key is None else key, self._sequence_freqs, dt, self.gap, self.duration, max(dt,self.duration-self.n/self.sr)):
+                matched = True
         return matched

@@ -655,3 +655,17 @@ extern "C" SRB_EXPORT int srb_dtmf_debounce(int key, int required, int max_gap, 
     }
     return result;
 }
+
+
+extern "C" SRB_EXPORT int srb_low_mf_step(double key, const double* freqs, std::size_t n, double dt, double gap, double duration, double minimum, double* state) {
+    if (key != state[4]) { state[1]=0; state[3]=0; state[4]=key; }
+    if (state[0]) { state[2]+=dt; if (state[2]>gap+duration) state[0]=0; }
+    if (key==freqs[static_cast<std::size_t>(state[0])] && !state[3]) {
+        state[1]+=dt;
+        if (state[1]+1e-9>=minimum) {
+            state[3]=1; state[0]+=1; state[2]=0;
+            if (state[0]==n) { state[0]=0; return 1; }
+        }
+    }
+    return 0;
+}

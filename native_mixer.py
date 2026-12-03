@@ -885,3 +885,26 @@ def dtmf_debounce(state, key, required, max_gap):
             state[3] = 0
             result |= 2
     return result
+
+
+def low_mf_step(state, key, freqs, dt, gap, duration, minimum):
+    fn = getattr(_lib, "srb_low_mf_step", None)
+    if fn is not None:
+        ptr = ctypes.POINTER(ctypes.c_double)
+        fn.argtypes = [ctypes.c_double, ptr, ctypes.c_size_t] + [ctypes.c_double]*4 + [ptr]
+        fn.restype = ctypes.c_int
+        return bool(fn(key, freqs, len(freqs), dt, gap, duration, minimum, state))
+    if key != state[4]:
+        state[1], state[3], state[4] = 0., 0., key
+    if state[0]:
+        state[2] += dt
+        if state[2] > gap+duration:
+            state[0] = 0.
+    if key == freqs[int(state[0])] and not state[3]:
+        state[1] += dt
+        if state[1]+1e-9 >= minimum:
+            state[3], state[0], state[2] = 1., state[0]+1, 0.
+            if state[0] == len(freqs):
+                state[0] = 0.
+                return True
+    return False
