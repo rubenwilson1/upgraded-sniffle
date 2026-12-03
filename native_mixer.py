@@ -1534,6 +1534,20 @@ def gain_clip_inplace(block, gain):
 
 
 def remote_gain_ramp(block, start, step):
+    if (block.ndim == 2 and len(block) and block.dtype == np.float64
+            and block.flags.c_contiguous and block.flags.aligned
+            and np.isfinite(start) and np.isfinite(step)):
+        fn64 = getattr(_lib, "srb_remote_gain_ramp_f64", None)
+        if fn64 is not None:
+            out = np.empty_like(block)
+            ptr = _DOUBLE_PTR
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double, ctypes.c_double]
+                fn64.restype = ctypes.c_float
+                fn64._srb_signature_ready = True
+            last = fn64(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr),
+                        len(block), block.shape[1], start, step)
+            return out, float(last)
     fn = getattr(_lib, "srb_remote_gain_ramp", None)
     if (fn is None or block.ndim != 2 or not len(block) or block.dtype != np.float32
             or not block.flags.c_contiguous or not block.flags.aligned
@@ -3079,6 +3093,8 @@ def loudest_channel(src):
             fn.restype = ctypes.c_int
             fn._srb_signature_ready = True
         return fn(src.ctypes.data_as(ptr), len(src))
+    if src.ndim == 2 and src.dtype in (np.dtype(np.float32), np.dtype(np.float64)):
+        return tone_loudest_channel(src)
     return int(np.argmax(np.mean(src * src, axis=0)))
 
 
