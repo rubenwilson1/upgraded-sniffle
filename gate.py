@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import gate_envelope, scale_audio
+from native_mixer import gate_envelope, scale_audio, gate_rms
 
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QCheckBox,
@@ -51,7 +51,7 @@ class NoiseGateEffect:
         if data.size == 0:
             return data
 
-        rms = float(np.sqrt(np.einsum('ij,ij->', data, data) / data.size + 1e-12))
+        rms = gate_rms(data)
         rms_db = 20.0 * np.log10(rms + 1e-12)
 
         floor_gain = 0.0 if self.reduction_db <= -79.5 else float(10.0 ** (self.reduction_db / 20.0))
