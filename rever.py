@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import reverb_allpass_into, reverb_comb_into, reverb_predelay, reverb_mix
+from native_mixer import reverb_allpass_into, reverb_comb_into, reverb_comb_accumulate, reverb_predelay, reverb_mix
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QSpinBox,
@@ -153,6 +153,15 @@ class CombFilter:
         self.pos = pos
         return out
 
+    def accumulate_block(self, acc, x, feedback, damp):
+        state = reverb_comb_accumulate(acc, x, self.buffer, self.pos,
+                                       feedback, damp, self.filter_state)
+        if state is None:
+            acc += self.process_block(x, feedback, damp)
+        else:
+            self.filter_state = state
+            self.pos = (self.pos + len(x)) % self.delay
+
 
 class StereoReverbEffect:
     """Motor de reverberación de ultra-alta densidad y decaimiento masivo (hasta 24s)."""
@@ -250,12 +259,12 @@ class StereoReverbEffect:
         acc_l = self._acc_l[:m]
         acc_l.fill(0)
         for comb in self.combs_l:
-            acc_l += comb.process_block(diff_in, fb, damp)
+            comb.accumulate_block(acc_l, diff_in, fb, damp)
 
         acc_r = self._acc_r[:m]
         acc_r.fill(0)
         for comb in self.combs_r:
-            acc_r += comb.process_block(diff_in, fb, damp)
+            comb.accumulate_block(acc_r, diff_in, fb, damp)
 
         acc_l *= comb_norm
         acc_r *= comb_norm
