@@ -172,8 +172,10 @@ def duck_envelope(frames, a, b, c, d):
     out = np.empty((frames, 1), dtype=np.float32)
     ptr = _FLOAT_PTR
     fn = _lib.srb_duck_envelope
-    fn.argtypes = [ptr, ctypes.c_size_t] + [ctypes.c_double]*4
-    fn.restype = None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ptr, ctypes.c_size_t] + [ctypes.c_double]*4
+        fn.restype = None
+        fn._srb_signature_ready = True
     fn(out.ctypes.data_as(ptr), frames, a, b, c, d)
     return out
 
@@ -266,8 +268,10 @@ def modulated_delay(joined, history, sr, phase, rate, depth, delay, width, mix):
         return None
     out = np.empty((len(joined)-history, 2), dtype=np.float32)
     ptr = _FLOAT_PTR
-    fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t] + [ctypes.c_double]*7
-    fn.restype = None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t] + [ctypes.c_double]*7
+        fn.restype = None
+        fn._srb_signature_ready = True
     fn(out.ctypes.data_as(ptr), joined.ctypes.data_as(ptr), history, len(out),
        sr, phase, rate, depth, delay, width, mix)
     return out
@@ -433,9 +437,11 @@ def resample_track_window(cache, pos, count, scale, offset, total):
         return None
     out = np.empty((count, cache.shape[1]), dtype=np.float32)
     ptr = _FLOAT_PTR
-    fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
-                   ctypes.c_double, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t]
-    fn.restype = None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+                       ctypes.c_double, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t]
+        fn.restype = None
+        fn._srb_signature_ready = True
     fn(out.ctypes.data_as(ptr), cache.ctypes.data_as(ptr), len(cache), cache.shape[1],
        count, scale, pos, offset, total)
     return out
@@ -568,8 +574,10 @@ def reverb_mix(audio, left, right, w1, w2, dry, wet):
         return None
     out = np.empty_like(audio)
     ptr = _FLOAT_PTR
-    fn.argtypes = [ptr, ptr, ptr, ptr, ctypes.c_size_t] + [ctypes.c_float]*4
-    fn.restype = None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ptr, ptr, ptr, ptr, ctypes.c_size_t] + [ctypes.c_float]*4
+        fn.restype = None
+        fn._srb_signature_ready = True
     fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), left.ctypes.data_as(ptr), right.ctypes.data_as(ptr), len(audio), w1, w2, dry, wet)
     return out
 
@@ -686,8 +694,10 @@ class ToneSampleBuffer:
             else:
                 fn = getattr(_lib, "srb_tone_buffer_compact", None)
                 if fn is not None and self.data.dtype in (np.dtype(np.float32),np.dtype(np.float64)):
-                    fn.argtypes = [ctypes.c_void_p]+[ctypes.c_size_t]*3
-                    fn.restype = None
+                    if not getattr(fn, "_srb_signature_ready", False):
+                        fn.argtypes = [ctypes.c_void_p]+[ctypes.c_size_t]*3
+                        fn.restype = None
+                        fn._srb_signature_ready = True
                     fn(self.data.ctypes.data,self.start,used,self.data.itemsize)
                 else:
                     self.data[:used] = self.data[self.start:self.end]
@@ -696,8 +706,10 @@ class ToneSampleBuffer:
         if (fn is not None and isinstance(samples,np.ndarray) and samples.ndim==1
                 and samples.dtype==self.data.dtype and samples.flags.c_contiguous
                 and samples.dtype in (np.dtype(np.float32),np.dtype(np.float64))):
-            fn.argtypes=[ctypes.c_void_p,ctypes.c_void_p,ctypes.c_size_t,ctypes.c_size_t]
-            fn.restype=None
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes = [ctypes.c_void_p,ctypes.c_void_p,ctypes.c_size_t,ctypes.c_size_t]
+                fn.restype = None
+                fn._srb_signature_ready = True
             fn(self.data.ctypes.data+self.end*self.data.itemsize,samples.ctypes.data,n,self.data.itemsize)
         else:
             self.data[self.end:self.end+n] = samples
@@ -715,9 +727,11 @@ def player_fade_inplace(audio, pos, total, fade_in, fade_out, curve):
             and audio.dtype == np.float32 and audio.flags.c_contiguous
             and audio.flags.aligned and audio.flags.writeable):
         ptr = _FLOAT_PTR
-        fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_double, ctypes.c_double,
-                       ctypes.c_double, ctypes.c_double, ctypes.c_int]
-        fn.restype = None
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_double, ctypes.c_double,
+                           ctypes.c_double, ctypes.c_double, ctypes.c_int]
+            fn.restype = None
+            fn._srb_signature_ready = True
         fn(audio.ctypes.data_as(ptr), len(audio), pos, total, fade_in, fade_out,
            {"power": 1, "log": 2, "fast": 3, "smooth": 4}.get(curve, 0))
         return
@@ -800,8 +814,10 @@ def modulated_delay_ring(data, ring, cursor, sr, phase, rate, depth, delay, widt
     out = np.empty_like(data)
     fp = _FLOAT_PTR
     sp = ctypes.POINTER(ctypes.c_size_t)
-    fn.argtypes = [fp, fp, fp, ctypes.c_size_t, ctypes.c_size_t, sp] + [ctypes.c_double]*7
-    fn.restype = None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [fp, fp, fp, ctypes.c_size_t, ctypes.c_size_t, sp] + [ctypes.c_double]*7
+        fn.restype = None
+        fn._srb_signature_ready = True
     index = ctypes.c_size_t(cursor)
     fn(out.ctypes.data_as(fp), data.ctypes.data_as(fp), ring.ctypes.data_as(fp),
        len(ring), len(data), ctypes.byref(index), sr, phase, rate, depth, delay, width, mix)
@@ -936,8 +952,10 @@ def dtmf_key_index(p, energy, threshold, total):
 def mf_pair_valid(p, total, floor):
     fn = getattr(_lib, "srb_mf_pair_valid", None)
     if fn is not None and len(p) == 2:
-        fn.argtypes = [ctypes.c_double]*4
-        fn.restype = ctypes.c_int
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ctypes.c_double]*4
+            fn.restype = ctypes.c_int
+            fn._srb_signature_ready = True
         return bool(fn(float(p[0]), float(p[1]), total, floor))
     return total > floor and min(p) > .08*total and sum(p) > .25*total
 
@@ -945,8 +963,10 @@ def mf_pair_valid(p, total, floor):
 def low_mf_key_index(p, energy, threshold, total):
     fn = getattr(_lib, "srb_low_mf_key", None)
     if fn is not None and p.ndim == 1 and p.dtype == np.float64 and p.flags.c_contiguous and p.flags.aligned and len(p) and np.isfinite(p).all():
-        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.c_size_t] + [ctypes.c_double]*3
-        fn.restype = ctypes.c_int
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.c_size_t] + [ctypes.c_double]*3
+            fn.restype = ctypes.c_int
+            fn._srb_signature_ready = True
         return fn(p.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), len(p), energy, threshold, total)
     if total > 0 and energy >= threshold and len(p) and max(p) > .18*total:
         return int(np.argmax(p))
@@ -1043,8 +1063,10 @@ def local_dtmf_key(p, energy, threshold, total):
     fn = getattr(_lib, "srb_local_dtmf_key", None)
     if fn is not None and p.shape == (8,) and p.dtype == np.float64 and p.flags.c_contiguous and p.flags.aligned and np.isfinite(p).all():
         ptr = ctypes.POINTER(ctypes.c_double)
-        fn.argtypes = [ptr]+[ctypes.c_double]*3
-        fn.restype = ctypes.c_int
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ptr]+[ctypes.c_double]*3
+            fn.restype = ctypes.c_int
+            fn._srb_signature_ready = True
         return fn(p.ctypes.data_as(ptr),energy,threshold,total)
     if total>0 and energy>=threshold:
         lo,hi = int(np.argmax(p[:4])),int(np.argmax(p[4:8]))+4
@@ -1122,8 +1144,10 @@ def remote_fade(out,n,last=None):
             and out.dtype==np.float32 and out.flags.c_contiguous and out.flags.aligned and out.flags.writeable
             and (last is None or (last.shape==(2,) and last.dtype==np.float32 and last.flags.c_contiguous and last.flags.aligned))):
         ptr=ctypes.POINTER(ctypes.c_float)
-        fn.argtypes=[ptr,ptr,ctypes.c_size_t,ctypes.c_int]
-        fn.restype=None
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ptr,ptr,ctypes.c_size_t,ctypes.c_int]
+            fn.restype = None
+            fn._srb_signature_ready = True
         fn(out.ctypes.data_as(ptr),None if last is None else last.ctypes.data_as(ptr),n,int(last is None))
         return
     envelope=np.linspace(0 if last is None else 1,1 if last is None else 0,n,dtype=np.float32)[:,None]
@@ -1138,8 +1162,10 @@ def generate_dtmf_native(n,duration,f1,f2,fade):
     if fn is None or n<0 or fade<0:
         return None
     out=np.empty(n,dtype=np.float32)
-    fn.argtypes=[ctypes.POINTER(ctypes.c_float),ctypes.c_size_t]+[ctypes.c_double]*3+[ctypes.c_size_t]
-    fn.restype=None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ctypes.POINTER(ctypes.c_float),ctypes.c_size_t]+[ctypes.c_double]*3+[ctypes.c_size_t]
+        fn.restype = None
+        fn._srb_signature_ready = True
     fn(out.ctypes.data_as(_FLOAT_PTR),n,duration,f1,f2,fade)
     return out
 
@@ -1149,8 +1175,10 @@ def generate_mf_native(n,rate,f1,f2):
     if fn is None or n<0 or rate<=0:
         return None
     out=np.empty(n,dtype=np.float32)
-    fn.argtypes=[ctypes.POINTER(ctypes.c_float),ctypes.c_size_t]+[ctypes.c_double]*3
-    fn.restype=None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ctypes.POINTER(ctypes.c_float),ctypes.c_size_t]+[ctypes.c_double]*3
+        fn.restype = None
+        fn._srb_signature_ready = True
     fn(out.ctypes.data_as(_FLOAT_PTR),n,rate,f1,f2)
     return out
 
@@ -1161,8 +1189,10 @@ def opus_headroom(block):
         src=np.require(block,dtype=np.float32,requirements=["C","A"])
         out=np.empty_like(src)
         ptr=ctypes.POINTER(ctypes.c_float)
-        fn.argtypes=[ptr,ptr,ctypes.c_size_t]
-        fn.restype=None
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ptr,ptr,ctypes.c_size_t]
+            fn.restype = None
+            fn._srb_signature_ready = True
         fn(out.ctypes.data_as(ptr),src.ctypes.data_as(ptr),src.size)
         return out
     block=np.nan_to_num(block,nan=0.0,posinf=0.0,neginf=0.0)
@@ -1183,8 +1213,10 @@ def interleave_planar(data):
     channels,frames=src.shape
     out=np.empty((frames,channels),dtype=np.float32)
     ptr=ctypes.POINTER(ctypes.c_float)
-    fn.argtypes=[ptr,ptr,ctypes.c_size_t,ctypes.c_int]
-    fn.restype=None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ptr,ptr,ctypes.c_size_t,ctypes.c_int]
+        fn.restype = None
+        fn._srb_signature_ready = True
     fn(out.ctypes.data_as(ptr),src.ctypes.data_as(ptr),frames,channels)
     return out
 
@@ -1196,8 +1228,10 @@ def scale_envelope(block,gain):
         return block*gain
     out=np.empty_like(block)
     ptr=ctypes.POINTER(ctypes.c_float)
-    fn.argtypes=[ptr,ptr,ptr,ctypes.c_size_t]
-    fn.restype=None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ptr,ptr,ptr,ctypes.c_size_t]
+        fn.restype = None
+        fn._srb_signature_ready = True
     fn(out.ctypes.data_as(ptr),block.ctypes.data_as(ptr),gain.ctypes.data_as(ptr),len(block))
     return out
 
@@ -1208,8 +1242,10 @@ def sanitize_clip_inplace(block):
         np.nan_to_num(block,copy=False,nan=0.0,posinf=1.0,neginf=-1.0)
         return gain_clip_inplace(block,1.0)
     ptr=ctypes.POINTER(ctypes.c_float)
-    fn.argtypes=[ptr,ctypes.c_size_t]
-    fn.restype=None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ptr,ctypes.c_size_t]
+        fn.restype = None
+        fn._srb_signature_ready = True
     fn(block.ctypes.data_as(ptr),block.size)
     return block
 
@@ -1224,7 +1260,9 @@ def programme_gain(pad, duck, previous, toks):
         return pad*duck*previous*toks
     out=np.empty_like(duck)
     ptr=_FLOAT_PTR
-    fn.argtypes=[ptr,ptr,ctypes.c_size_t,ctypes.c_float,ctypes.c_float,ctypes.c_float]
-    fn.restype=None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ptr,ptr,ctypes.c_size_t,ctypes.c_float,ctypes.c_float,ctypes.c_float]
+        fn.restype = None
+        fn._srb_signature_ready = True
     fn(out.ctypes.data_as(ptr),duck.ctypes.data_as(ptr),duck.size,pad,previous,toks)
     return out
