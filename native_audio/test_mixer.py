@@ -635,6 +635,10 @@ class NativeMixerTests(unittest.TestCase):
             "monitor": queue.Queue(maxsize=1),
         }
         bus._physical_queue_drops = {name: 0 for name in bus._physical_queues}
+        bus._output_stats = {
+            name: {'underflow': 0, 'overflow': 0, 'driver': 0, 'queue_drops': 0}
+            for name in bus._physical_queues
+        }
 
         first_old = np.full((4, 2), 0.1, dtype=np.float32)
         first_new = np.full((4, 2), 0.2, dtype=np.float32)
