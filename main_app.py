@@ -1296,6 +1296,7 @@ class BroadcastMasterBus:
                 q.put_nowait(mix)
             except queue.Full:
                 self._physical_queue_drops[name] = self._physical_queue_drops.get(name, 0) + 1
+                self._output_stats.setdefault(name, {'underflow': 0, 'overflow': 0, 'driver': 0, 'queue_drops': 0})['queue_drops'] += 1
 
     def _physical_output_loop(self, name):
         q = self._physical_queues[name]
