@@ -629,3 +629,8 @@ extern "C" SRB_EXPORT int srb_dtmf_key(const double* p, double energy, double th
     for (int i = 4; i < 8; ++i) if (i != hi && !(b > 4*p[i])) return -1;
     return lo*4 + hi-4;
 }
+
+
+extern "C" SRB_EXPORT int srb_mf_pair_valid(double a, double b, double total, double floor) {
+    return total > floor && a > .08*total && b > .08*total && a+b > .25*total;
+}

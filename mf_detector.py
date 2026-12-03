@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer
+from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer, mf_pair_valid
 
 def generate_mf(f1, f2, duration=1.0, sample_rate=44100):
     if not 10 <= f1 < sample_rate/2 or not 10 <= f2 < sample_rate/2 or f1 == f2:
@@ -31,7 +31,7 @@ class MFDetector:
             w, _ = tone_prepare(x, self.window)
             p = self._tone_power.power(w)
             total = tone_energy(w)*self.n
-            valid = total > self.n**2*1e-7 and min(p)> .08*total and sum(p)>.25*total
+            valid = mf_pair_valid(p, total, self.n**2*1e-7)
             if valid and not self.latched:
                 matched = True
             self.latched = valid

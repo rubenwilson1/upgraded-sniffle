@@ -1458,6 +1458,14 @@ class NativeMixerTests(unittest.TestCase):
                 expected = native_mixer.dtmf_key_index(p, .1, .01, 20.)
             self.assertEqual(native_mixer.dtmf_key_index(p, .1, .01, 20.), expected)
 
+    def test_mf_pair_valid_native_parity(self):
+        from unittest.mock import patch
+        rng = np.random.default_rng(42)
+        for p, total, floor in [(np.array([8., 20.]),100.,1.), (np.array([13.,12.]),100.,1.), (np.array([20.,20.]),100.,100.)] + [(rng.random(2)*100,100.,1.) for _ in range(500)]:
+            with patch.object(native_mixer, "_lib", None):
+                expected = native_mixer.mf_pair_valid(p,total,floor)
+            self.assertEqual(native_mixer.mf_pair_valid(p,total,floor),expected)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

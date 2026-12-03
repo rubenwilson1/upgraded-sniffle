@@ -845,3 +845,12 @@ def dtmf_key_index(p, energy, threshold, total):
     if energy >= threshold and min(a,b)>0 and .16 < a/b < 6.3 and a > 4*np.max(np.delete(p[:4],lo)) and b > 4*np.max(np.delete(p[4:],hi-4)) and a+b > .18*total:
         return int(lo*4+hi-4)
     return -1
+
+
+def mf_pair_valid(p, total, floor):
+    fn = getattr(_lib, "srb_mf_pair_valid", None)
+    if fn is not None and len(p) == 2:
+        fn.argtypes = [ctypes.c_double]*4
+        fn.restype = ctypes.c_int
+        return bool(fn(float(p[0]), float(p[1]), total, floor))
+    return total > floor and min(p) > .08*total and sum(p) > .25*total
