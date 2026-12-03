@@ -9,6 +9,9 @@ on:
       - 'player.py'
       - 'remote_audio.py'
       - 'stream_manager.py'
+      - 'stream_encoder.py'
+      - 'dtmf_detector.py'
+      - 'mf_detector.py'
       - 'gate.py'
       - 'delay.py'
       - 'rever.py'
@@ -26,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m py_compile main_app.py player.py remote_audio.py remote_controller.py stream_manager.py gate.py delay.py rever.py native_mixer.py
+      - run: python -m py_compile main_app.py player.py remote_audio.py remote_controller.py stream_manager.py gate.py delay.py rever.py native_mixer.py stream_encoder.py dtmf_detector.py mf_detector.py
       - run: python -m pip install numpy av
       - run: cmake -S native_audio -B native-build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build native-build --config Release
