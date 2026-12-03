@@ -2195,6 +2195,37 @@ class NativeMixerTests(unittest.TestCase):
                             expected = .8 * gain * .7 * .6
                         np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-7)
 
+    def test_gain_pcm_and_channel_edge_matrix(self):
+        for frames in (0, 1, 17, 64, 128, 256, 480, 512, 960, 1024):
+            for gain in (0., .1, .5, 1., 2.):
+                for layout in ("contiguous", "reversed", "strided", "float64"):
+                    block = np.linspace(-1.5, 1.5, frames * 4, dtype=np.float32).reshape(-1, 2)
+                    block = block[::2] if layout == "strided" else block[:frames].copy()
+                    if layout == "reversed":
+                        block = block[::-1]
+                    elif layout == "float64":
+                        block = block.astype(np.float64)
+                    for operation in ("scale", "clip", "envelope", "power", "voice"):
+                        with self.subTest(frames=frames, gain=gain, layout=layout, operation=operation):
+                            src = block * gain
+                            if operation == "scale":
+                                actual = native_mixer.scale_audio(block, gain)
+                                expected = src
+                            elif operation == "clip":
+                                actual = native_mixer.clip_audio(src)
+                                expected = np.clip(src, -1, 1)
+                            elif operation == "envelope":
+                                envelope = np.full((frames, 1), gain, dtype=np.float32)
+                                actual = native_mixer.scale_audio(block, envelope)
+                                expected = block * envelope
+                            elif operation == "power":
+                                actual = native_mixer.max_channel_power(src)
+                                expected = np.max(np.mean(src.astype(np.float64)**2, axis=0)) if frames else 0.
+                            else:
+                                actual = native_mixer.voice_rms(src)
+                                expected = np.sqrt(np.max(np.mean(src.astype(np.float64)**2, axis=0))) if frames else 0.
+                            np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
