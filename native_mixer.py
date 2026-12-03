@@ -468,3 +468,15 @@ def reverb_mix(audio, left, right, w1, w2, dry, wet):
     fn.restype = None
     fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), left.ctypes.data_as(ptr), right.ctypes.data_as(ptr), len(audio), w1, w2, dry, wet)
     return out
+
+
+def gate_rms(block):
+    fn = getattr(_lib, "srb_gate_rms", None)
+    if not block.size:
+        return 0.0
+    if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous or not block.flags.aligned):
+        return float(np.sqrt(np.einsum('ij,ij->', block, block) / block.size + 1e-12))
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ctypes.c_size_t]
+    fn.restype = ctypes.c_double
+    return fn(block.ctypes.data_as(ptr), block.size)
