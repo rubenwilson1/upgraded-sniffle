@@ -13,7 +13,7 @@ import time
 import urllib.request
 import urllib.parse
 import numpy as np
-from native_mixer import pcm16le, peak_level
+from native_mixer import pcm16le, peak_level, scale_audio
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -474,7 +474,7 @@ class Encoder:
             return
         try:
             if not self.processed:
-                audio_chunk = audio_chunk * (self.volume / 100.0)
+                audio_chunk = scale_audio(audio_chunk, self.volume / 100.0)
             self.measure_peak(audio_chunk)
             pcm_data = _encode_pcm_block(audio_chunk)
             if pcm_data is not None:
@@ -710,13 +710,14 @@ class EncoderManager:
                 block = audio_chunk if enc.processed or dry is None else dry
                 gain = 100 if enc.processed else enc.volume
                 key = (id(block), gain)
-                if gain != 100:
-                    block = block * (gain / 100.0)
-                enc.measure_peak(block)
                 if key not in pcm:
-                    pcm[key] = _encode_pcm_block(block)
-                if pcm[key] is not None:
-                    enc.send_pcm(pcm[key])
+                    if gain != 100:
+                        block = scale_audio(block, gain / 100.0)
+                    pcm[key] = (block, _encode_pcm_block(block))
+                scaled, payload = pcm[key]
+                enc.measure_peak(scaled)
+                if payload is not None:
+                    enc.send_pcm(payload)
 
     def disconnect_all(self):
         for enc in self.encoders:
