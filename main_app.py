@@ -1224,7 +1224,7 @@ class BroadcastMasterBus:
                 return None
             self._remote_primed.add(sid)
         # Correct slow clock drift continuously rather than dropping packets.
-        correction = int(np.clip((available - target) * 0.008, -12, 12))
+        correction = max(-12, min(12, int((available - target) * 0.008)))
         count = self.block_size + correction
         if available < count:
             self._remote_primed.discard(sid)
