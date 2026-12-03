@@ -646,9 +646,6 @@ class NativeMixerTests(unittest.TestCase):
                 reference.append(state.copy())
             expected = np.asarray(reference, dtype=np.float32)
             for lib in (native_mixer._lib, None):
-                # The legacy vectorized fallback can overflow for alpha near one.
-                if lib is None and alpha > .99:
-                    continue
                 with patch.object(native_mixer, "_lib", lib):
                     state = np.array([.25,0.], dtype=np.float64)
                     outputs = []
