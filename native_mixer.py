@@ -624,7 +624,13 @@ class ToneSampleBuffer:
                 data[:used] = self.data[self.start:self.end]
                 self.data = data
             else:
-                self.data[:used] = self.data[self.start:self.end]
+                fn = getattr(_lib, "srb_tone_buffer_compact", None)
+                if fn is not None and self.data.dtype in (np.dtype(np.float32),np.dtype(np.float64)):
+                    fn.argtypes = [ctypes.c_void_p]+[ctypes.c_size_t]*3
+                    fn.restype = None
+                    fn(self.data.ctypes.data,self.start,used,self.data.itemsize)
+                else:
+                    self.data[:used] = self.data[self.start:self.end]
             self.start, self.end = 0, used
         self.data[self.end:self.end+n] = samples
         self.end += n

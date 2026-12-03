@@ -1623,6 +1623,21 @@ class NativeMixerTests(unittest.TestCase):
             self.assertEqual(len(buf),len(pending))
             self.assertEqual(buf.data.dtype,np.float32)
 
+    def test_tone_buffer_compaction_parity(self):
+        from unittest.mock import patch
+        for dtype in (np.float32,np.float64):
+            a=native_mixer.ToneSampleBuffer(16,dtype=dtype)
+            b=native_mixer.ToneSampleBuffer(16,dtype=dtype)
+            for i in range(100):
+                x=np.arange(i,i+7,dtype=dtype)
+                with patch.object(native_mixer,"_lib",None):
+                    a.append(x)
+                b.append(x)
+                while len(a)>=8:
+                    np.testing.assert_array_equal(a.window(8,5),b.window(8,5))
+                self.assertEqual(len(a),len(b))
+                np.testing.assert_array_equal(a.data[a.start:a.end],b.data[b.start:b.end])
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

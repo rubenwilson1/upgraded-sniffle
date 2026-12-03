@@ -751,3 +751,10 @@ extern "C" SRB_EXPORT void srb_generate_mf(float* out, std::size_t n, double rat
         out[i]=static_cast<float>(.35*(std::sin(tau*f1*time)+std::sin(tau*f2*time)));
     }
 }
+
+
+extern "C" SRB_EXPORT void srb_tone_buffer_compact(void* data, std::size_t start, std::size_t used, std::size_t itemsize) {
+    if (!used || !start) return;
+    auto* bytes=static_cast<unsigned char*>(data);
+    std::memmove(bytes,bytes+start*itemsize,used*itemsize);
+}
