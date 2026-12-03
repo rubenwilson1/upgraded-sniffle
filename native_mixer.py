@@ -719,3 +719,54 @@ def stereo_to_mono_into(out, data):
     fn.restype = None
     fn(out.ctypes.data_as(ptr),data.ctypes.data_as(ptr),len(data))
     return True
+
+
+class NativeCaptureQueue:
+    """Bounded capture queue; callers retain their existing locks."""
+    def __init__(self, channels, capacity=8):
+        if _lib is None or channels not in (1, 2) or capacity < 1:
+            raise RuntimeError("Native capture unavailable")
+        self.lib = _lib
+        self.channels = channels
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        f = ctypes.POINTER(ctypes.c_float)
+        for name, args, result in (
+            ("create", [z,z], p), ("destroy", [p], None),
+            ("clear", [p], None), ("chunks", [p], z), ("head", [p], z),
+            ("append", [p,f,z], ctypes.c_int), ("read", [p,f,z], z)):
+            fn = getattr(self.lib, "srb_capture_"+name)
+            fn.argtypes, fn.restype = args, result
+        self.handle = self.lib.srb_capture_create(channels,capacity)
+        if not self.handle:
+            raise MemoryError("Native capture queue")
+
+    def __del__(self):
+        if getattr(self,"handle",None):
+            self.lib.srb_capture_destroy(self.handle)
+            self.handle = None
+
+    def __len__(self):
+        return self.lib.srb_capture_chunks(self.handle)
+
+    def clear(self):
+        self.lib.srb_capture_clear(self.handle)
+
+    def append(self, data):
+        data = np.require(data,dtype=np.float32,requirements=["C","A"])
+        if data.ndim != 2 or data.shape[1] != self.channels:
+            raise ValueError("Invalid capture channels")
+        if not self.lib.srb_capture_append(self.handle,data.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),len(data)):
+            raise MemoryError("Native capture append")
+
+    def read_into(self, out):
+        if (out.ndim != 2 or out.shape[1] != self.channels or out.dtype != np.float32
+                or not out.flags.c_contiguous or not out.flags.aligned or not out.flags.writeable):
+            raise ValueError("Invalid capture destination")
+        return self.lib.srb_capture_read(self.handle,out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),len(out))
+
+    def popleft(self):
+        if not len(self):
+            raise IndexError("Empty capture queue")
+        out = np.empty((self.lib.srb_capture_head(self.handle),self.channels),dtype=np.float32)
+        self.read_into(out)
+        return out
