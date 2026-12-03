@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, scale_audio, player_fade_inplace
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, scale_audio, player_fade_inplace, virtual_tone
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -311,6 +311,11 @@ class VirtualAudio:
 
     def read(self, pos, count):
         count = min(count,self.total-pos)
+        ramp = 0 if self.spec.get("zero",True) else max(1,min(self.tone//2,round(self.rate*.01)))
+        native = virtual_tone(pos, count, self.tone, self.pause, self.freqs,
+                              self.rate, self.spec.get("volume", 0), ramp)
+        if native is not None:
+            return native
         out = np.zeros(count,dtype=np.float32)
         if self.freqs:
             idx = np.arange(pos,pos+count)
