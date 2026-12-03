@@ -1473,8 +1473,8 @@ extern "C" SRB_EXPORT std::int64_t srb_audible_window(const float* src, std::siz
 extern "C" SRB_EXPORT void srb_resample_track(float* dst, const float* src, std::size_t frames, std::size_t channels, std::size_t count, double scale) {
     if (!frames) return;
     for (std::size_t i = 0; i < count; ++i) {
-        const double pos = i * scale;
-        const std::size_t left = std::min(static_cast<std::size_t>(pos), frames-1);
+        const double pos = std::min(static_cast<double>(i) * scale, static_cast<double>(frames-1));
+        const std::size_t left = static_cast<std::size_t>(pos);
         const std::size_t right = std::min(left+1, frames-1);
         const float fraction = static_cast<float>(pos-left);
         for (std::size_t ch = 0; ch < channels; ++ch) {
@@ -1487,8 +1487,8 @@ extern "C" SRB_EXPORT void srb_resample_track(float* dst, const float* src, std:
 extern "C" SRB_EXPORT void srb_resample_track_window(float* dst, const float* src, std::size_t frames, std::size_t channels, std::size_t count, double scale, std::size_t pos, std::size_t offset, std::size_t total) {
     if (!frames || !total) return;
     for (std::size_t i = 0; i < count; ++i) {
-        const double p = (pos+i)*scale;
-        const std::size_t left = std::min(static_cast<std::size_t>(p), total-1);
+        const double p = std::min((static_cast<double>(pos)+i)*scale, static_cast<double>(total-1));
+        const std::size_t left = static_cast<std::size_t>(p);
         const std::size_t right = std::min(left+1, total-1);
         const float fraction = static_cast<float>(p-left);
         for (std::size_t ch = 0; ch < channels; ++ch) {
