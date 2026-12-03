@@ -405,6 +405,8 @@ def remote_gain_ramp(block, start, step):
 
 
 def max_channel_power(block):
+    if not block.size:
+        return 0.0
     fn = getattr(_lib, "srb_max_channel_power", None)
     if (fn is None or block.ndim != 2 or not block.size or block.dtype != np.float32
             or not block.flags.c_contiguous or not block.flags.aligned):
@@ -670,6 +672,8 @@ def tone_loudest_channel(a):
 
 
 def tone_energy(a, mean=False):
+    if not a.size:
+        return 0.0
     fn = getattr(_lib, "srb_tone_energy", None)
     if (fn is not None and a.ndim == 1 and a.size and a.dtype == np.float64
             and a.flags.c_contiguous and a.flags.aligned):
@@ -684,6 +688,8 @@ def tone_energy(a, mean=False):
 
 
 def tone_prepare(x, window):
+    if not x.size and x.shape == window.shape:
+        return x * window, 0.0
     fn = getattr(_lib, "srb_tone_prepare", None)
     if (fn is not None and x.ndim == 1 and x.size and x.shape == window.shape
             and all(a.dtype == np.float64 and a.flags.c_contiguous and a.flags.aligned
