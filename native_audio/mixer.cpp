@@ -2928,3 +2928,22 @@ extern "C" SRB_EXPORT int srb_relay_silence_f64(const double* audio, std::size_t
     if (power >= threshold) { *quiet = 0; return 0; }
     return 1;
 }
+
+extern "C" SRB_EXPORT std::int64_t srb_audible_window_f64(const double* src, std::size_t frames, std::size_t channels, std::size_t window, double threshold, int reverse) {
+    if (!window || !frames || !channels) return -1;
+    const std::size_t count = 1 + (frames-1)/window;
+    for (std::size_t k = 0; k < count; ++k) {
+        const std::size_t w = reverse ? count-1-k : k;
+        const std::size_t begin = w*window;
+        const std::size_t end = begin + std::min(window, frames-begin);
+        double peak = 0.0;
+        bool valid = true;
+        for (std::size_t i = begin*channels; i < end*channels; ++i) {
+            if (std::isnan(src[i])) { valid = false; break; }
+            peak = std::max(peak, std::fabs(src[i]));
+        }
+        if (valid && peak >= threshold) return static_cast<std::int64_t>(w);
+    }
+    return -1;
+}
+
