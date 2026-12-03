@@ -2947,3 +2947,17 @@ extern "C" SRB_EXPORT std::int64_t srb_audible_window_f64(const double* src, std
     return -1;
 }
 
+
+extern "C" SRB_EXPORT void srb_resample_track_f64(double* dst, const double* src, std::size_t frames, std::size_t channels, std::size_t count, double scale) {
+    if (!frames) return;
+    for (std::size_t i = 0; i < count; ++i) {
+        const double pos = std::min(static_cast<double>(i) * scale, static_cast<double>(frames - 1));
+        const std::size_t left = static_cast<std::size_t>(pos);
+        const std::size_t right = std::min(left + 1, frames - 1);
+        const double fraction = pos - left;
+        for (std::size_t c = 0; c < channels; ++c) {
+            const double a = src[left * channels + c], b = src[right * channels + c];
+            dst[i * channels + c] = a + (b - a) * fraction;
+        }
+    }
+}
