@@ -166,6 +166,8 @@ class StereoReverbEffect:
         self.width = 0.95
         self.mix = 0.45
         self._filters_ready = False
+        self._acc_l = np.empty(0, dtype=np.float32)
+        self._acc_r = np.empty(0, dtype=np.float32)
 
     def _build_filters(self, sr):
         self.sample_rate = max(8000, int(sr))
@@ -242,11 +244,16 @@ class StereoReverbEffect:
         for ap in self.input_diffusers:
             diff_in = ap.process_block(diff_in)
 
-        acc_l = np.zeros(m, dtype=np.float32)
+        if len(self._acc_l) < m:
+            self._acc_l = np.empty(m, dtype=np.float32)
+            self._acc_r = np.empty(m, dtype=np.float32)
+        acc_l = self._acc_l[:m]
+        acc_l.fill(0)
         for comb in self.combs_l:
             acc_l += comb.process_block(diff_in, fb, damp)
 
-        acc_r = np.zeros(m, dtype=np.float32)
+        acc_r = self._acc_r[:m]
+        acc_r.fill(0)
         for comb in self.combs_r:
             acc_r += comb.process_block(diff_in, fb, damp)
 
