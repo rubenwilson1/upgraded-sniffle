@@ -1442,6 +1442,7 @@ class BroadcastMasterBus:
             if time.perf_counter() >= next_report:
                 for name, stats in list(self._output_stats.items()):
                     snapshot = dict(stats)
+                    snapshot['queue_drops'] = self._physical_queue_drops.get(name, 0)
                     previous = reported.get(name, {})
                     if snapshot != previous and any(snapshot.values()):
                         self._audio_diagnostics.append((name, snapshot))
