@@ -24,6 +24,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>  // tcp_keepalive, SIO_KEEPALIVE_VALS
 #include <windows.h>
 #define SRB_EXPORT __declspec(dllexport)
 using srb_socket_t = SOCKET;
