@@ -1511,19 +1511,17 @@ class BroadcastMasterBus:
                 if not self.remote_audio.receivers[index].enabled:
                     continue
                 block = remote_blocks.get(sid)
-                if block is None:
-                    block = np.zeros((self.block_size, 2), dtype=np.float32)
                 with self.remote_audio._lock:
                     was_silent = self.remote_audio._silent[index]
-                    silent = self.remote_audio.detect_silence(index, block, self.sample_rate)
+                    if block is None:
+                        silent = self.remote_audio.advance_missing_audio(index, self.block_size, self.sample_rate)
+                    else:
+                        silent = self.remote_audio.detect_silence(index, block, self.sample_rate)
                     notify = self.remote_audio.receivers[index].silence_enabled and was_silent != silent
-                stopping = index in getattr(self, "remote_fading_out", set())
-                # Do not consume the fade-in envelope while waiting for PCM.
-                has_audio = sid in remote_blocks
-                faded = self.remote_audio.apply_fade(index, block, self.sample_rate,
-                    audible=has_audio and not silent and not stopping)
-                if sid in remote_blocks:
-                    remote_blocks[sid] = faded
+                if block is not None:
+                    stopping = index in getattr(self, "remote_fading_out", set())
+                    remote_blocks[sid] = self.remote_audio.apply_fade(index, block, self.sample_rate,
+                        audible=not silent and not stopping)
                 if notify:
                     callback = getattr(self, "remote_silence_callback", None)
                     if callback is not None:

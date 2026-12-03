@@ -77,6 +77,24 @@ class RemoteAudioRouter:
             receiver.enabled = not receiver.enabled
             return receiver.enabled
 
+    def advance_missing_audio(self, index, frames, sample_rate):
+        """Advance silence and fade state without allocating discarded PCM."""
+        with self._lock:
+            receiver = self.receivers[index]
+            if not receiver.enabled or not receiver.silence_enabled:
+                self._silence_frames[index] = 0
+                self._silent[index] = False
+            else:
+                self._silence_frames[index] += frames
+                self._silent[index] = self._silence_frames[index] >= sample_rate * receiver.silence_seconds
+            start = self._fade_gain[index]
+            if receiver.fade_out <= 0 or start == 0.0:
+                self._fade_gain[index] = 0.0
+            else:
+                # Match the existing envelope's final sample calculation.
+                self._fade_gain[index] = max(0.0, start - frames / max(1.0, receiver.fade_out * sample_rate))
+            return self._silent[index]
+
     def detect_silence(self, index, pcm, sample_rate):
         """Return current silence state; recover on the first audible block."""
         with self._lock:
