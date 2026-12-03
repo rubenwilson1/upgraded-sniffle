@@ -885,3 +885,16 @@ extern "C" SRB_EXPORT void srb_dtmf_prefix_build(const int* values, std::size_t*
         prefix[i] = j + (values[i] == values[j] ? 1 : 0);
     }
 }
+
+extern "C" SRB_EXPORT int srb_dtmf_rule_step(int* history, std::size_t* length, const int* codes, const std::size_t* offsets, std::size_t count, int key, int flags) {
+    if (flags & 1) *length = 0;
+    if (!(flags & 2)) return -1;
+    if (*length >= 32) {
+        for (std::size_t i = 0; i < 31; ++i) history[i] = history[i + 1];
+        *length = 31;
+    }
+    history[(*length)++] = key;
+    const int result = srb_dtmf_rule_match(history, *length, codes, offsets, count);
+    if (result >= 0) *length = 0;
+    return result;
+}
