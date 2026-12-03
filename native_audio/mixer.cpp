@@ -2908,3 +2908,13 @@ extern "C" SRB_EXPORT void srb_programme_gain_f64(double* dst, const double* duc
     for (std::size_t i = 0; i < n; ++i)
         dst[i] = ((pad * duck[i]) * previous) * toks;
 }
+
+extern "C" SRB_EXPORT float srb_remote_gain_ramp_f64(double* dst, const double* src, std::size_t frames, std::size_t channels, double start, double step) {
+    float gain = 0.0f;
+    for (std::size_t i = 0; i < frames; ++i) {
+        gain = static_cast<float>(std::clamp(start + step * (i + 1), 0.0, 1.0));
+        for (std::size_t c = 0; c < channels; ++c)
+            dst[i * channels + c] = src[i * channels + c] * gain;
+    }
+    return gain;
+}
