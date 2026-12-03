@@ -1492,8 +1492,12 @@ class BroadcastMasterBus:
                 receiver = self.remote_audio.receivers[index]
                 block = remote_blocks.get(f"remote:{index+1}")
                 if block is not None and receiver.enabled:
-                    for destination in tuple(receiver.monitor_destinations):
-                        monitor_candidates.append((index, destination, scale_audio(block, receiver.volume)))
+                    destinations = tuple(receiver.monitor_destinations)
+                    if destinations:
+                        # Shared read-only candidate; each destination accumulator owns its copy.
+                        scaled = scale_audio(block, receiver.volume)
+                        for destination in destinations:
+                            monitor_candidates.append((index, destination, scaled))
             # Count missing PCM as silence as well as quiet received blocks.
             for index in range(10):
                 sid = f"remote:{index+1}"
