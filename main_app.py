@@ -1498,6 +1498,7 @@ class BroadcastMasterBus:
             previous = getattr(self, "remote_previous_transition", None)
             previous_gain = self._toks_fade_gain(previous[0], time.monotonic(), previous[1]) if previous else 1.0
             remote_program = bool(remote_outputs)
+            source_gains = {}
             def mix_sources(blocks, routes=None, preview=False, destination=None):
                 event_deck = getattr(self, "scheduled_event_deck", None)
                 event_source = event_deck[0].source_id if event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1] else None
@@ -1516,13 +1517,16 @@ class BroadcastMasterBus:
                     if routes is not None and sid.startswith(("mic_", "line_")) and not routes.get(sid, False):
                         continue
                     if routes is None or routes.get(sid, True):
-                        gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
-                        if sid in duck_sources:
-                            gain = gain * duck_gain
-                        if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay"):
-                            gain *= previous_gain
-                        if sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay":
-                            gain *= toks_gain
+                        if sid not in source_gains:
+                            gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
+                            if sid in duck_sources:
+                                gain = gain * duck_gain
+                            if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay"):
+                                gain *= previous_gain
+                            if sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay":
+                                gain *= toks_gain
+                            source_gains[sid] = gain
+                        gain = source_gains[sid]
                         if native_mix_add(mix, block, gain):
                             continue
                         if np.isscalar(gain) and gain == 1.0:
