@@ -1629,11 +1629,12 @@ class BroadcastMasterBus:
                                 gain *= toks_gain
                             source_gains[sid] = gain
                         gain = source_gains[sid]
+                        scalar_gain = np.isscalar(gain)
                         if native_mix_add(mix, block, gain):
                             continue
-                        if np.isscalar(gain) and gain == 1.0:
+                        if scalar_gain and gain == 1.0:
                             mix += block
-                        elif not np.isscalar(gain) or gain != 0.0:
+                        elif not scalar_gain or gain != 0.0:
                             np.multiply(block, gain, out=gain_scratch)
                             mix += gain_scratch
                 return mix
