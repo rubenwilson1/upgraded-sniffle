@@ -875,3 +875,13 @@ extern "C" SRB_EXPORT void srb_clip_f64(double* dst, const double* src, std::siz
 extern "C" SRB_EXPORT void srb_scale_f64(double* dst, const double* src, std::size_t n, double gain) {
     for (std::size_t i = 0; i < n; ++i) dst[i] = src[i] * gain;
 }
+
+extern "C" SRB_EXPORT void srb_dtmf_prefix_build(const int* values, std::size_t* prefix, std::size_t n) {
+    if (!n) return;
+    prefix[0] = 0;
+    for (std::size_t i = 1; i < n; ++i) {
+        std::size_t j = prefix[i - 1];
+        while (j && values[i] != values[j]) j = prefix[j - 1];
+        prefix[i] = j + (values[i] == values[j] ? 1 : 0);
+    }
+}
