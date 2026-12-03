@@ -160,6 +160,11 @@ class LocalRecorder:
                     n = min(len(data) - pos, len(self._batch) - self._batch_frames)
                     if limit is not None:
                         n = min(n, limit - self._frames_written)
+                    if self._batch_frames == 0 and n == len(self._batch):
+                        self._soundfile.write(data[pos:pos+n])
+                        self._frames_written += n
+                        pos += n
+                        continue
                     self._batch[self._batch_frames:self._batch_frames + n] = data[pos:pos + n]
                     self._batch_frames += n
                     self._frames_written += n
