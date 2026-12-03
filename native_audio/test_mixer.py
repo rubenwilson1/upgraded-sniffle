@@ -432,6 +432,20 @@ class NativeMixerTests(unittest.TestCase):
                 np.testing.assert_allclose(native_mixer.tone_energy(actual),
                                            np.dot(actual, actual), rtol=1e-12, atol=1e-12)
 
+    def test_tone_sample_buffer_continuity(self):
+        rng = np.random.default_rng(42)
+        for n, hop in ((1764, 882), (5292, 2646), (44100, 4410)):
+            buf = native_mixer.ToneSampleBuffer(n*2)
+            reference = np.empty(0)
+            for size in (1, 479, n, 2*n+13, 0, 512, n//2)*5:
+                chunk = rng.normal(size=size)
+                buf.append(chunk)
+                reference = np.concatenate((reference, chunk))
+                while len(reference) >= n:
+                    np.testing.assert_array_equal(buf.window(n, hop), reference[:n])
+                    reference = reference[hop:]
+                self.assertEqual(len(buf), len(reference))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
