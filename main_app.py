@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -8769,6 +8769,7 @@ class RadioAutomationMainWindow(QMainWindow):
         remote_source = isinstance(line, str) and line.startswith("remote:")
         freqs = [697,770,852,941,1209,1336,1477,1633,700,900,1100,1300,1500,1700]
         bank = None if remote_source else np.exp(-2j*np.pi*np.array(freqs)[:,None]*np.arange(n)/sr)
+        tone_power = None if remote_source else TonePowerBank(bank)
         window = None if remote_source else np.hanning(n)
         states = {} if remote_source else {k: [None,0,None,"",0.] for k in ("DTMF","MF")}
         rules = sorted(cfg["rules"], key=lambda r: -len(r["code"]))
@@ -8800,12 +8801,11 @@ class RadioAutomationMainWindow(QMainWindow):
                         except queue.Full:
                             pass
                 return
-            x -= x.mean()
-            w = x*window
-            p = abs(bank @ w)**2
-            total = np.dot(w,w)*n
+            w, energy = tone_prepare(x, window)
+            p = tone_power.power(w)
+            total = tone_energy(w)*n
             keys = {"DTMF":None,"MF":None}
-            if total>0 and np.mean(x*x)>=10**(cfg["threshold"]/10):
+            if total>0 and energy>=10**(cfg["threshold"]/10):
                 lo,hi = int(np.argmax(p[:4])),int(np.argmax(p[4:8]))+4
                 if min(p[lo],p[hi])>.05*total and p[lo]>3*max(np.delete(p[:4],lo)) and p[hi]>3*max(np.delete(p[4:8],hi-4)):
                     keys["DTMF"]=DTMFDetector.keys[lo][hi-4]
