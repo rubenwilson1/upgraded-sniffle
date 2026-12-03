@@ -1024,6 +1024,88 @@ def resample_track_into(out, audio, scale):
     return True
 
 
+_TrackCancelled = ctypes.CFUNCTYPE(ctypes.c_int)
+
+
+class NativeTrackReader:
+    """Own stereo cache and cursor while SoundFile owns the open file handle."""
+
+    @classmethod
+    def open(cls, sf, source, first, last, target_rate):
+        if sys.platform != "win32" or _lib is None or not source.seekable() or last <= first:
+            return None
+        try:
+            def address(value):
+                return int(sf._ffi.cast("uintptr_t", value))
+
+            handle = address(source._file)
+            functions = [address(getattr(sf._snd, name)) for name in
+                         ("sf_readf_float", "sf_seek", "sf_error")]
+            return cls(_lib, source, handle, functions, first, last, target_rate)
+        except (AttributeError, TypeError, ValueError, MemoryError):
+            return None
+
+    def __init__(self, lib, source, file_handle, functions, first, last, target_rate):
+        self.lib = lib
+        self.source = source
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        for name, args, result in (
+            ("create", [p, p, p, p, z, z, z, z, ctypes.c_int], p),
+            ("destroy", [p], None),
+            ("read", [p, _FLOAT_PTR, z, z], ctypes.c_int64),
+        ):
+            fn = getattr(lib, "srb_track_reader_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, result
+                fn._srb_signature_ready = True
+        frames = last - first
+        self.total = max(1, round(frames * target_rate / source.samplerate))
+        self.handle = lib.srb_track_reader_create(
+            file_handle, *functions, first, frames, source.channels, self.total,
+            target_rate != source.samplerate,
+        )
+        if not self.handle:
+            raise MemoryError("Native track reader")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_track_reader_destroy(handle)
+
+    def read(self, pos, count):
+        if pos < 0 or count < 0:
+            raise ValueError("Invalid track position or frame count")
+        count = max(0, min(count, self.total - pos))
+        block = np.empty((count, 2), dtype=np.float32)
+        if not count:
+            return block
+        if self.source.closed:
+            raise RuntimeError("Archivo de audio cerrado")
+        got = self.lib.srb_track_reader_read(self.handle, block.ctypes.data_as(_FLOAT_PTR), pos, count)
+        if got == -3:
+            raise MemoryError("Búfer de lectura de audio")
+        if got < 0:
+            raise RuntimeError("Lectura incompleta del archivo de audio")
+        return block if got == count else block[:got]
+
+
+    def scan(self, window, threshold, reverse, cancelled):
+        fn = getattr(self.lib, "srb_track_reader_scan", None)
+        if fn is None:
+            return NotImplemented
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_float, ctypes.c_int,
+                           _TrackCancelled]
+            fn.restype = ctypes.c_int64
+            fn._srb_signature_ready = True
+        result = fn(self.handle, window, threshold, reverse, _TrackCancelled(cancelled))
+        if result == -3:
+            raise MemoryError("Búfer de análisis de audio")
+        if result == -2:
+            raise RuntimeError("Lectura incompleta durante el análisis de silencio")
+        return None if result == -1 else result
+
+
 def resample_track_window(cache, pos, count, scale, offset, total):
     fn = getattr(_lib, "srb_resample_track_window", None)
     if (fn is None or cache.ndim != 2 or cache.dtype != np.float32

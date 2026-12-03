@@ -852,6 +852,127 @@ extern "C" SRB_EXPORT void srb_resample_track_window(float* dst, const float* sr
     }
 }
 
+using SoundFileRead = std::int64_t (*)(void*, float*, std::int64_t);
+using SoundFileSeek = std::int64_t (*)(void*, std::int64_t, int);
+using SoundFileError = int (*)(void*);
+
+struct TrackReader {
+    void* file;
+    SoundFileRead read;
+    SoundFileSeek seek;
+    SoundFileError error;
+    std::size_t first, frames, channels, total;
+    double scale;
+    bool resample;
+    std::int64_t next = -1;
+    std::size_t cached_at = 0, cached_frames = 0;
+    std::vector<float> cache;
+    std::vector<float> input;
+
+    std::int64_t read_stereo(float* out, std::size_t position, std::size_t count) {
+        const auto absolute = static_cast<std::int64_t>(first + position);
+        if (next != absolute) {
+            next = seek(file, absolute, 0);
+            if (next != absolute) return -1;
+        }
+        float* samples = out;
+        if (channels != 2) {
+            if (count > input.max_size() / channels) return -3;
+            input.resize(count * channels);
+            samples = input.data();
+        }
+        const auto got = read(file, samples, static_cast<std::int64_t>(count));
+        if (got < 0 || got > static_cast<std::int64_t>(count) || error(file)) {
+            next = -1;
+            return -1;
+        }
+        next = absolute + got;
+        if (channels != 2) {
+            for (std::size_t i = 0; i < static_cast<std::size_t>(got); ++i) {
+                out[2 * i] = samples[channels * i];
+                out[2 * i + 1] = samples[channels * i + (channels > 1)];
+            }
+        }
+        return got;
+    }
+};
+
+extern "C" {
+SRB_EXPORT void* srb_track_reader_create(void* file, SoundFileRead read, SoundFileSeek seek,
+    SoundFileError error, std::size_t first, std::size_t frames, std::size_t channels,
+    std::size_t total, int resample) {
+    if (!file || !read || !seek || !error || !frames || !channels || !total ||
+        first > INT64_MAX || frames > static_cast<std::size_t>(INT64_MAX) - first) return nullptr;
+    const auto scale = double(frames - 1) / std::max<std::size_t>(1, total - 1);
+    try { return new TrackReader{file, read, seek, error, first, frames, channels, total, scale, resample != 0}; }
+    catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_track_reader_destroy(void* p) { delete static_cast<TrackReader*>(p); }
+
+SRB_EXPORT std::int64_t srb_track_reader_read(void* p, float* dst, std::size_t pos, std::size_t count) {
+    auto& track = *static_cast<TrackReader*>(p);
+    if (!count || pos >= track.total) return 0;
+    count = std::min(count, track.total - pos);
+    try {
+        if (!track.resample) return track.read_stereo(dst, pos, count);
+        const auto last = track.frames - 1;
+        const auto lo = std::min(static_cast<std::size_t>(pos * track.scale), last);
+        const auto hi = std::min(static_cast<std::size_t>((pos + count - 1) * track.scale) + 1, last) + 1;
+        if (lo < track.cached_at || hi > track.cached_at + track.cached_frames) {
+            const auto reserve = std::min(track.frames - lo, std::max<std::size_t>(16384, hi - lo));
+            if (reserve > track.cache.max_size() / 2) return -3;
+            track.cache.resize(reserve * 2);
+            const auto got = track.read_stereo(track.cache.data(), lo, reserve);
+            track.cached_at = lo;
+            track.cached_frames = got > 0 ? static_cast<std::size_t>(got) : 0;
+            if (got < 0) return got;
+            if (hi > lo + track.cached_frames) return -2;
+        }
+        srb_resample_track_window(dst, track.cache.data(), track.cached_frames, 2, count,
+                                  track.scale, pos, track.cached_at, track.frames);
+        return static_cast<std::int64_t>(count);
+    } catch (...) {
+        track.cached_frames = 0;
+        return -3;
+    }
+}
+
+using TrackCancelled = int (*)(void);
+
+SRB_EXPORT std::int64_t srb_track_reader_scan(void* p, std::size_t window,
+    float threshold, int reverse, TrackCancelled cancelled) {
+    auto& track = *static_cast<TrackReader*>(p);
+    if (!window) return -1;
+    const auto windows = 1 + (track.frames - 1) / window;
+    std::vector<float> block;
+    auto cursor = reverse ? windows : 0;
+    try {
+        while (reverse ? cursor > 0 : cursor < windows) {
+            if (cancelled && cancelled()) return -1;
+            const auto lo = reverse ? cursor - std::min<std::size_t>(64, cursor) : cursor;
+            const auto hi = reverse ? cursor : cursor + std::min<std::size_t>(64, windows - cursor);
+            const auto start = lo * window;
+            const auto end = hi == windows ? track.frames : hi * window;
+            const auto count = end - start;
+            if (count > block.max_size() / 2) return -3;
+            block.resize(count * 2);
+            const auto got = track.read_stereo(block.data(), start, count);
+            if (got < 0) return got == -3 ? -3 : -2;
+            if (!got) return -1;
+            const auto hit = srb_audible_window(block.data(), static_cast<std::size_t>(got), 2,
+                                                window, threshold, reverse);
+            if (hit >= 0) return static_cast<std::int64_t>((lo + hit) * window);
+            cursor = reverse ? lo : hi;
+        }
+    } catch (...) {
+        return -3;
+    }
+    return -1;
+}
+
+}
+
 extern "C" SRB_EXPORT void srb_scale_float(float* dst, const float* src, std::size_t samples, float gain) {
     for (std::size_t i = 0; i < samples; ++i)
         dst[i] = src[i] * gain;

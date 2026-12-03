@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput, stop_ffmpeg
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, stop_ffmpeg
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -601,6 +601,7 @@ class AudioPlayerDeck:
             local_stream = None
             file_stream = None
             stream_resampler = None
+            track_reader = None
             completed_normally = False
             mmcss = None
             underflows = 0
@@ -661,12 +662,21 @@ class AudioPlayerDeck:
                         if trim_silence:
                             window = max(1, int(samplerate * .01))
                             threshold = 10.0 ** (float(silence_db) / 20.0)
+                            scanner = NativeTrackReader.open(sf, candidate, 0, last_frame, samplerate)
+
+                            def cancelled():
+                                return my_token != self._play_token or self.stop_requested.is_set()
+
                             # Scan groups of 10 ms windows with one read per group.
                             def scan_windows(reverse=False):
+                                if scanner is not None:
+                                    hit = scanner.scan(window, threshold, reverse, cancelled)
+                                    if hit is not NotImplemented:
+                                        return hit
                                 count = (last_frame + window - 1) // window
                                 cursor = count if reverse else 0
                                 while (cursor > 0 if reverse else cursor < count):
-                                    if my_token != self._play_token or self.stop_requested.is_set():
+                                    if cancelled():
                                         return None
                                     lo = max(0, cursor - 64) if reverse else cursor
                                     hi = cursor if reverse else min(count, cursor + 64)
@@ -690,9 +700,14 @@ class AudioPlayerDeck:
                                     margin = int(samplerate * .03)
                                     first_frame = max(0, first - margin)
                                     last_frame = min(last_frame, last + window + margin)
+                            scanner = None
                         candidate.seek(first_frame)
                         total_frames = last_frame - first_frame
-                        if samplerate != native_sr and total_frames:
+                        track_reader = NativeTrackReader.open(sf, candidate, first_frame, last_frame, native_sr)
+                        if track_reader is not None:
+                            total_frames = track_reader.total
+                            samplerate = native_sr
+                        elif samplerate != native_sr and total_frames:
                             stream_resampler = _StreamingResampler(candidate, first_frame, last_frame, native_sr)
                             total_frames = stream_resampler.total
                             samplerate = native_sr
@@ -704,6 +719,7 @@ class AudioPlayerDeck:
                         file_stream.close()
                         file_stream = None
                         stream_resampler = None
+                        track_reader = None
                 if virtual is not None:
                     samplerate = native_sr
                     total_frames = virtual.total
@@ -786,6 +802,8 @@ class AudioPlayerDeck:
 
                     if virtual is not None:
                         raw = virtual.read(pos, block_size)
+                    elif track_reader is not None:
+                        raw = track_reader.read(pos, min(block_size, total_frames - pos))
                     elif stream_resampler is not None:
                         raw = stream_resampler.read(pos, min(block_size, total_frames - pos))
                     elif file_stream is not None:

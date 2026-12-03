@@ -752,6 +752,56 @@ class NativeMixerTests(unittest.TestCase):
                 expected = encode(block)
             self.assertEqual(encode(block), expected)
 
+    def test_native_track_reader_remaps_resamples_and_scans_across_cache_boundaries(self):
+        import ctypes
+        from types import SimpleNamespace
+
+        read_type = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_void_p,
+                                     ctypes.POINTER(ctypes.c_float), ctypes.c_int64)
+        seek_type = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_void_p, ctypes.c_int64, ctypes.c_int)
+        error_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+        rng = np.random.default_rng(42)
+        for channels in (1, 2, 4):
+            source = np.zeros((34023, channels), dtype=np.float32)
+            source[325:33695] = rng.uniform(-.8, .8, source[325:33695].shape)
+            state = {"position": 0}
+
+            @read_type
+            def read(_, target, count):
+                block = source[state["position"]:state["position"] + count]
+                ctypes.memmove(target, block.ctypes.data, block.nbytes)
+                state["position"] += len(block)
+                return len(block)
+
+            @seek_type
+            def seek(_, offset, mode):
+                state["position"] = offset
+                return offset
+
+            @error_type
+            def error(_):
+                return 0
+
+            codecs = [ctypes.cast(fn, ctypes.c_void_p).value for fn in (read, seek, error)]
+            info = SimpleNamespace(samplerate=44100, channels=channels, closed=False)
+            stereo = np.repeat(source, 2, axis=1) if channels == 1 else source[:, :2].copy()
+            scanner = native_mixer.NativeTrackReader(native_mixer._lib, info, 1, codecs, 0, len(source), 44100)
+            self.assertEqual(scanner.scan(100, .1, False, lambda: False), 300)
+            self.assertEqual(scanner.scan(100, .1, True, lambda: False), 33600)
+            self.assertIsNone(scanner.scan(100, .1, True, lambda: True))
+            for rate in (44100, 48000, 32000):
+                start, end = 297, len(source) - 219
+                reader = native_mixer.NativeTrackReader(native_mixer._lib, info, 1, codecs, start, end, rate)
+                trimmed = stereo[start:end]
+                expected = np.empty((reader.total, 2), dtype=np.float32)
+                if rate == 44100:
+                    expected[:] = trimmed
+                else:
+                    scale = (len(trimmed) - 1) / max(1, reader.total - 1)
+                    self.assertTrue(native_mixer.resample_track_into(expected, trimmed, scale))
+                for pos in (0, 1000, 16000, reader.total - 777, 161, reader.total):
+                    np.testing.assert_array_equal(reader.read(pos, 1024), expected[pos:pos + 1024])
+
     def test_native_deck_preserves_ducking_and_fades_across_blocks(self):
         from unittest.mock import patch
 
