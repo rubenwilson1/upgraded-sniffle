@@ -785,3 +785,10 @@ extern "C" SRB_EXPORT void srb_interleave_planar(float* dst, const float* src, s
         dst[2*i]=src[i]; dst[2*i+1]=src[frames+i];
     }
 }
+
+
+extern "C" SRB_EXPORT void srb_scale_envelope(float* dst,const float* src,const float* gain,std::size_t frames) {
+    for(std::size_t i=0;i<frames;++i) {
+        dst[2*i]=src[2*i]*gain[i]; dst[2*i+1]=src[2*i+1]*gain[i];
+    }
+}

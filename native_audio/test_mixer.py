@@ -1688,6 +1688,14 @@ class NativeMixerTests(unittest.TestCase):
                     np.testing.assert_array_equal(actual,np.ascontiguousarray(src.T,dtype=np.float32))
                     self.assertTrue(actual.flags.c_contiguous)
 
+    def test_scale_envelope(self):
+        rng=np.random.default_rng(42)
+        for n in (0,1,64,960):
+            x=rng.random((n,2)).astype(np.float32)
+            g=rng.random((n,1)).astype(np.float32)
+            for block,gain in ((x,g),(x[::2],g[::2]),(x.astype(np.float64),g)):
+                np.testing.assert_array_equal(native_mixer.scale_envelope(block,gain),block*gain)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

@@ -1102,3 +1102,16 @@ def interleave_planar(data):
     fn.restype=None
     fn(out.ctypes.data_as(ptr),src.ctypes.data_as(ptr),frames,channels)
     return out
+
+
+def scale_envelope(block,gain):
+    fn=getattr(_lib,"srb_scale_envelope",None)
+    if (fn is None or block.ndim!=2 or block.shape[1]!=2 or gain.shape!=(len(block),1)
+            or not all(a.dtype==np.float32 and a.flags.c_contiguous and a.flags.aligned for a in (block,gain))):
+        return block*gain
+    out=np.empty_like(block)
+    ptr=ctypes.POINTER(ctypes.c_float)
+    fn.argtypes=[ptr,ptr,ptr,ctypes.c_size_t]
+    fn.restype=None
+    fn(out.ctypes.data_as(ptr),block.ctypes.data_as(ptr),gain.ctypes.data_as(ptr),len(block))
+    return out
