@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 import threading
 import numpy as np
-from native_mixer import mix_add, gain_clip_inplace, remote_fade, peak_level, scale_audio, sanitize_clip_inplace
+from native_mixer import mix_add, remote_fade, peak_level, scale_audio, sanitize_clip_inplace
 
 RECEIVER_COUNT = 10
 
@@ -145,7 +145,8 @@ class RemoteAudioRouter:
             volume = max(0.0, min(1.0, float(receiver.volume)))
         if not destinations:
             return {}
-        block = scale_audio(np.asarray(pcm, dtype=np.float32), volume)
+        source = np.asarray(pcm, dtype=np.float32)
+        block = source.copy() if volume == 1.0 else scale_audio(source, volume)
         # Each destination owns its block; avoid an extra copy for the first.
         first = destinations.pop()
         return {first: block, **{destination: block.copy() for destination in destinations}}
