@@ -256,8 +256,6 @@ class StereoReverbEffect:
         out_l = self.out_ap_l2.process_block(self.out_ap_l1.process_block(acc_l))
         out_r = self.out_ap_r2.process_block(self.out_ap_r1.process_block(acc_r))
 
-        wet_l = (out_l * w1) + (out_r * w2)
-        wet_r = (out_r * w1) + (out_l * w2)
 
         # Mezcla equilibrada para que la voz directa no pierda fuerza y la cola sea bien audible
         dry_gain = np.float32(1.0 - (mix * 0.35))
@@ -266,6 +264,8 @@ class StereoReverbEffect:
         native = reverb_mix(stereo_chunk, out_l, out_r, w1, w2, dry_gain, wet_gain)
         if native is not None:
             return native
+        wet_l = (out_l * w1) + (out_r * w2)
+        wet_r = (out_r * w1) + (out_l * w2)
         out = np.empty((m, 2), dtype=np.float32)
         out[:, 0] = (stereo_chunk[:, 0] * dry_gain) + (wet_l * wet_gain)
         out[:, 1] = (stereo_chunk[:, 1] * dry_gain) + (wet_r * wet_gain)
