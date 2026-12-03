@@ -36,11 +36,16 @@ def mix_add(dst, src, gain):
             or not dst.flags.c_contiguous or not src.flags.c_contiguous
             or not dst.flags.aligned or not src.flags.aligned or not dst.flags.writeable):
         return False
+    # Shifted overlapping views cannot be mixed safely by a forward native loop.
+    if np.may_share_memory(dst, src) and dst.ctypes.data != src.ctypes.data:
+        return False
     ptr = _FLOAT_PTR
     if np.isscalar(gain):
         _lib.srb_mix_add(dst.ctypes.data_as(ptr), src.ctypes.data_as(ptr), len(dst), float(gain))
         return True
     if isinstance(gain, np.ndarray) and gain.shape == (len(dst), 1) and gain.dtype == np.float32 and gain.flags.c_contiguous and gain.flags.aligned:
+        if np.may_share_memory(dst, gain):
+            return False
         _lib.srb_mix_envelope(dst.ctypes.data_as(ptr), src.ctypes.data_as(ptr), gain.ctypes.data_as(ptr), len(dst))
         return True
     return False
