@@ -34,6 +34,17 @@ extern "C" SRB_EXPORT void srb_programme_routes(
     }
 }
 
+using PortAudioWrite = int (*)(void*, const void*, unsigned long);
+
+extern "C" SRB_EXPORT int srb_portaudio_write_stereo(
+    PortAudioWrite write, void* stream, const float* stereo, unsigned long frames, float* mono) {
+    if (mono) {
+        for (unsigned long i = 0; i < frames; ++i)
+            mono[i] = stereo[static_cast<std::size_t>(i) * 2];
+    }
+    return write(stream, mono ? mono : stereo, frames);
+}
+
 struct ProgrammeMixInput {
     const float* samples;
     const float* envelope;
@@ -70,6 +81,71 @@ extern "C" SRB_EXPORT void srb_resample_stereo(float* dst, const float* src, std
 #include <condition_variable>
 #include <vector>
 #include <cstring>
+struct RelayBuffer {
+    std::vector<float> samples;
+    std::size_t block_samples, capacity, head = 0, count = 0;
+    bool closed = false;
+    std::mutex mutex;
+    std::condition_variable readable, writable;
+
+    RelayBuffer(std::size_t frames, std::size_t blocks)
+        : samples(frames * 2 * blocks), block_samples(frames * 2), capacity(blocks) {}
+};
+
+extern "C" {
+SRB_EXPORT void* srb_relay_create(std::size_t frames, std::size_t capacity) {
+    if (!frames || !capacity || frames > (static_cast<std::size_t>(-1) / 2) / capacity)
+        return nullptr;
+    try { return new RelayBuffer(frames, capacity); } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_relay_destroy(void* p) { delete static_cast<RelayBuffer*>(p); }
+
+SRB_EXPORT void srb_relay_close(void* p) {
+    auto& buffer = *static_cast<RelayBuffer*>(p);
+    const std::lock_guard<std::mutex> lock(buffer.mutex);
+    buffer.closed = true;
+    buffer.readable.notify_all();
+    buffer.writable.notify_all();
+}
+
+SRB_EXPORT int srb_relay_empty(void* p) {
+    auto& buffer = *static_cast<RelayBuffer*>(p);
+    const std::lock_guard<std::mutex> lock(buffer.mutex);
+    return buffer.count == 0;
+}
+
+SRB_EXPORT int srb_relay_put(void* p, const float* src, unsigned timeout_ms) {
+    auto& buffer = *static_cast<RelayBuffer*>(p);
+    std::unique_lock<std::mutex> lock(buffer.mutex);
+    if (!buffer.writable.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&buffer] {
+        return buffer.closed || buffer.count < buffer.capacity;
+    })) return 0;
+    if (buffer.closed) return -1;
+    const auto tail = (buffer.head + buffer.count) % buffer.capacity;
+    std::memcpy(buffer.samples.data() + tail * buffer.block_samples, src,
+                buffer.block_samples * sizeof(float));
+    ++buffer.count;
+    buffer.readable.notify_one();
+    return 1;
+}
+
+SRB_EXPORT int srb_relay_get(void* p, float* dst, unsigned timeout_ms) {
+    auto& buffer = *static_cast<RelayBuffer*>(p);
+    std::unique_lock<std::mutex> lock(buffer.mutex);
+    if (!buffer.readable.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&buffer] {
+        return buffer.closed || buffer.count != 0;
+    })) return 0;
+    if (!buffer.count) return -1;
+    std::memcpy(dst, buffer.samples.data() + buffer.head * buffer.block_samples,
+                buffer.block_samples * sizeof(float));
+    buffer.head = (buffer.head + 1) % buffer.capacity;
+    --buffer.count;
+    buffer.writable.notify_one();
+    return 1;
+}
+}
+
 struct AudioQueue {
     std::deque<std::vector<float>> chunks;
     // Keep a small pool of consumed blocks so steady-state append/read cycles

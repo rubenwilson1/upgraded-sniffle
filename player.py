@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -766,8 +766,10 @@ class AudioPlayerDeck:
                     self._stream = local_stream
                 if getattr(config, 'audio_mmcss_enabled', True):
                     mmcss = _enter_audio_mmcss()
+                native_output = None
                 if local_stream is not None:
                     local_stream.start()
+                    native_output = NativeBlockingOutput.open(sd, local_stream, channels)
 
                 self.duration_seconds = total_frames / samplerate
                 pos = 0
@@ -814,8 +816,11 @@ class AudioPlayerDeck:
                     if my_token != self._play_token or self.stop_requested.is_set():
                         break
 
-                    out_chunk = chunk[:, :1] if channels == 1 else chunk
-                    if local_stream is not None:
+                    if native_output is not None:
+                        if native_output.write(chunk):
+                            underflows += 1
+                    elif local_stream is not None:
+                        out_chunk = chunk[:, :1] if channels == 1 else chunk
                         if local_stream.write(np.ascontiguousarray(out_chunk, dtype=np.float32)):
                             underflows += 1
 

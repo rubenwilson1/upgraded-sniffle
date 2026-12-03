@@ -1,5 +1,6 @@
 import logging
 import sys
+from collections import deque
 from contextlib import nullcontext
 import subprocess
 import threading
@@ -8,7 +9,7 @@ import queue
 import logging
 from player import find_ffmpeg
 import numpy as np
-from native_mixer import max_channel_power, relay_fade_inplace
+from native_mixer import max_channel_power, relay_fade_inplace, NativeRelayBuffer, NativeBlockingOutput
 import sounddevice as sd
 
 class PersistentURLStreamManager:
@@ -92,6 +93,8 @@ class PersistentURLStreamManager:
                 self.state_callback("backup")
             first_attempt = False
             proc = None
+            native_blocks = None
+            reader_thread = None
             started = time.monotonic()
             decoded = False
             try:
@@ -113,20 +116,37 @@ class PersistentURLStreamManager:
                     self.detector.reset()
                 if waiting and self.connection_detector:
                     self.connection_detector.reset()
-                blocks = queue.Queue(maxsize=target_blocks + 2)
-                def reader(p=proc, q=blocks):
+                if sys.platform == "win32":
+                    try:
+                        native_blocks = NativeRelayBuffer(block_frames, target_blocks + 2)
+                    except (RuntimeError, AttributeError, MemoryError):
+                        pass
+                blocks = native_blocks if native_blocks is not None else queue.Queue(maxsize=target_blocks + 2)
+
+                def reader(p=proc, q=blocks, native=native_blocks is not None):
+                    if native:
+                        audio = np.empty((block_frames, 2), dtype=np.float32)
+                        pcm_bytes = memoryview(audio).cast("B")
                     while not self.stop_event.is_set():
-                        data = p.stdout.read(block_bytes)
-                        if len(data) != block_bytes:
-                            break
+                        if native:
+                            if p.stdout.readinto(pcm_bytes) != block_bytes:
+                                break
+                        else:
+                            audio = p.stdout.read(block_bytes)
+                            if len(audio) != block_bytes:
+                                break
                         while not self.stop_event.is_set() and p.poll() is None:
                             try:
-                                q.put(data, timeout=.2)
+                                q.put(audio, timeout=.2)
                                 break
                             except queue.Full:
                                 pass
-                threading.Thread(target=reader, daemon=True).start()
-                initial = []
+                            except EOFError:
+                                return
+
+                reader_thread = threading.Thread(target=reader, daemon=True)
+                reader_thread.start()
+                initial = deque()
                 startup_deadline = time.monotonic() + (8 if fast_probe else 15)
                 # Shorter initial wait; retain the configured steady-state queue capacity.
                 startup_blocks = min(target_blocks, 4) if fast_probe and latency_ms <= 600 else target_blocks
@@ -154,10 +174,11 @@ class PersistentURLStreamManager:
                 if (not waiting and not self.ready.wait(5)) or self.stop_event.is_set():
                     raise RuntimeError("Retransmisión cancelada")
                 with (nullcontext(None) if device == -2 else sd.OutputStream(device=device if device >= 0 else None, samplerate=44100, channels=2, dtype="float32", latency="low")) as output:
+                    native_output = NativeBlockingOutput.open(sd, output, 2) if output is not None else None
                     tick = time.monotonic()
                     while not self.stop_event.is_set():
-                        data = initial.pop(0) if initial else blocks.get(timeout=5)
-                        audio = np.frombuffer(data, dtype="<f4").reshape(-1, 2).copy()
+                        data = initial.popleft() if initial else blocks.get(timeout=5)
+                        audio = data if native_blocks is not None else np.frombuffer(data, dtype="<f4").reshape(-1, 2).copy()
                         external_feed = getattr(self, "external_tone_feed", None)
                         if external_feed:
                             external_feed(audio, 44100)
@@ -215,7 +236,10 @@ class PersistentURLStreamManager:
                             if not self.stop_event.is_set() and not self.local_break.is_set():
                                 self.bus.submit_audio("relay", audio, 44100)
                         if output is not None and not self.local_break.is_set():
-                            output.write(audio)
+                            if native_output is not None:
+                                native_output.write(audio)
+                            else:
+                                output.write(audio)
                         elif device != -2 or self.local_break.is_set() or not hasattr(self.bus, "source_buffer_frames"):
                             tick += len(audio) / 44100
                             if tick < time.monotonic() - .2:
@@ -248,6 +272,8 @@ class PersistentURLStreamManager:
                     fast_probe = False
                     logging.info("Retransmisión: reintento con análisis normal de formato")
             finally:
+                if native_blocks is not None:
+                    native_blocks.close()
                 self.bus.clear_source("relay")
                 if proc:
                     try:
@@ -256,6 +282,8 @@ class PersistentURLStreamManager:
                     except Exception:
                         logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         pass
+                if reader_thread is not None:
+                    reader_thread.join(timeout=.2)
                 self.process = None
             self.stop_event.wait(1)
         self.state_callback("stopped")

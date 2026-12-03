@@ -1036,6 +1036,73 @@ class NativeMixerTests(unittest.TestCase):
         ))
         return SimpleNamespace(_StreamBase=SimpleNamespace, _ffi=ffi)
 
+    def test_native_blocking_portaudio_keeps_mono_left_and_reports_underflows(self):
+        import ctypes
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        callback_type = ctypes.CFUNCTYPE(
+            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
+        )
+        source = np.arange(14, dtype=np.float32).reshape(7, 2)
+        for channels in (1, 2):
+            received = []
+
+            @callback_type
+            def write(handle, samples, frames):
+                pcm = ctypes.cast(samples, ctypes.POINTER(ctypes.c_float))
+                received.append((handle, np.ctypeslib.as_array(pcm, shape=(frames * channels,)).copy()))
+                return -9980 if len(received) == 1 else 0
+
+            def check(result):
+                self.assertEqual(result, 0)
+
+            address = ctypes.cast(write, ctypes.c_void_p).value
+            ffi = SimpleNamespace(cast=lambda _, value: value)
+            lib = SimpleNamespace(paOutputUnderflowed=-9980, Pa_WriteStream=address)
+            sd = SimpleNamespace(_ffi=ffi, _lib=lib, _check=check)
+            with patch.object(native_mixer.sys, "platform", "win32"):
+                output = native_mixer.NativeBlockingOutput.open(sd, SimpleNamespace(_ptr=9), channels)
+            self.assertTrue(output.write(source))
+            self.assertFalse(output.write(source))
+            for handle, pcm in received:
+                self.assertEqual(handle, 9)
+                np.testing.assert_array_equal(pcm, source[:, :channels].ravel())
+
+    def test_native_relay_buffer_preserves_fifo_and_wakes_writer_on_close(self):
+        import queue
+        import threading
+
+        buf = native_mixer.NativeRelayBuffer(3, 2)
+        source = np.arange(6, dtype=np.float32).reshape(3, 2)
+        buf.put(source, timeout=0)
+        buf.put(source + 10, timeout=0)
+        with self.assertRaises(queue.Full):
+            buf.put(source + 20, timeout=0)
+        np.testing.assert_array_equal(buf.get(timeout=0), source)
+        buf.put(source + 20, timeout=0)
+        started = threading.Event()
+        stopped = threading.Event()
+
+        def wait_for_space():
+            started.set()
+            try:
+                buf.put(source, timeout=2)
+            except EOFError:
+                stopped.set()
+
+        producer = threading.Thread(target=wait_for_space)
+        producer.start()
+        self.assertTrue(started.wait(1))
+        buf.close()
+        producer.join(1)
+        self.assertTrue(stopped.is_set())
+        np.testing.assert_array_equal(buf.get(timeout=0), source + 10)
+        np.testing.assert_array_equal(buf.get(timeout=0), source + 20)
+        self.assertTrue(buf.empty())
+        with self.assertRaises(queue.Empty):
+            buf.get(timeout=0)
+
     def test_native_portaudio_callback_renders_and_counts_underflows(self):
         sd = self._portaudio_callback_test_driver()
         playback = native_mixer.NativePlaybackQueue(capacity=2)

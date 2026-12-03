@@ -237,6 +237,108 @@ class NativeAudioQueue:
         self.read_into(out)
         return out
 
+class NativeRelayBuffer:
+    """Fixed stereo PCM blocks with native producer backpressure and timed reads."""
+
+    def __init__(self, frames, capacity):
+        if _lib is None or frames <= 0 or capacity <= 0:
+            raise RuntimeError("Native relay buffer unavailable")
+        self.lib = _lib
+        self.frames = frames
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        for name, args, result in (
+            ("create", [z, z], p), ("destroy", [p], None), ("close", [p], None),
+            ("empty", [p], ctypes.c_int),
+            ("put", [p, _FLOAT_PTR, ctypes.c_uint], ctypes.c_int),
+            ("get", [p, _FLOAT_PTR, ctypes.c_uint], ctypes.c_int),
+        ):
+            fn = getattr(self.lib, "srb_relay_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, result
+                fn._srb_signature_ready = True
+        self.handle = self.lib.srb_relay_create(frames, capacity)
+        if not self.handle:
+            raise MemoryError("Native relay buffer")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_relay_destroy(handle)
+
+    def close(self):
+        self.lib.srb_relay_close(self.handle)
+
+    def empty(self):
+        return bool(self.lib.srb_relay_empty(self.handle))
+
+    def put(self, block, timeout):
+        block = np.require(block, dtype=np.float32, requirements=["C", "A"])
+        if block.shape != (self.frames, 2):
+            raise ValueError("Invalid relay PCM block")
+        result = self.lib.srb_relay_put(self.handle, block.ctypes.data_as(_FLOAT_PTR),
+                                       max(0, min(0xffffffff, round(timeout * 1000))))
+        if result == 0:
+            raise queue.Full
+        if result < 0:
+            raise EOFError
+
+    def get(self, timeout):
+        block = np.empty((self.frames, 2), dtype=np.float32)
+        result = self.lib.srb_relay_get(self.handle, block.ctypes.data_as(_FLOAT_PTR),
+                                       max(0, min(0xffffffff, round(timeout * 1000))))
+        if result <= 0:
+            raise queue.Empty
+        return block
+
+
+class NativeBlockingOutput:
+    """Write a stereo deck block to a blocking PortAudio stream."""
+
+    @classmethod
+    def open(cls, sd, stream, channels):
+        fn = getattr(_lib, "srb_portaudio_write_stereo", None)
+        if sys.platform != "win32" or fn is None or channels not in (1, 2):
+            return None
+        try:
+            address = int(sd._ffi.cast("uintptr_t", sd._lib.Pa_WriteStream))
+            handle = int(sd._ffi.cast("uintptr_t", stream._ptr))
+            underflow = sd._lib.paOutputUnderflowed
+            check = sd._check
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if not address or not handle:
+            return None
+        return cls(fn, stream, address, handle, channels, underflow, check)
+
+    def __init__(self, fn, stream, address, handle, channels, underflow, check):
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, _FLOAT_PTR, ctypes.c_ulong, _FLOAT_PTR]
+            fn.restype = ctypes.c_int
+            fn._srb_signature_ready = True
+        self._write = fn
+        self._stream = stream
+        self._address = address
+        self._handle = handle
+        self._channels = channels
+        self._underflow = underflow
+        self._check = check
+        self._mono = np.empty(1024, dtype=np.float32) if channels == 1 else None
+
+    def write(self, stereo):
+        stereo = np.require(stereo, dtype=np.float32, requirements=["C", "A"])
+        if stereo.ndim != 2 or stereo.shape[1] != 2:
+            raise ValueError("Expected stereo deck audio")
+        if self._mono is not None and len(self._mono) < len(stereo):
+            self._mono = np.empty(len(stereo), dtype=np.float32)
+        mono = None if self._mono is None else self._mono.ctypes.data_as(_FLOAT_PTR)
+        result = self._write(self._address, self._handle, stereo.ctypes.data_as(_FLOAT_PTR),
+                             len(stereo), mono)
+        if result == self._underflow:
+            return True
+        self._check(result)
+        return False
+
+
 def _open_portaudio_stream(sd, owner, kind, callback, options):
     """Use sounddevice's library-author API to give PortAudio a C callback."""
     stream_class = getattr(sd, "_StreamBase", None)
