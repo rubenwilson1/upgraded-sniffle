@@ -589,6 +589,12 @@ class NativeMixerTests(unittest.TestCase):
         resized = first.read_reusable(8)
         self.assertEqual(resized.shape, (8, 2))
         np.testing.assert_array_equal(resized, a[:8])
+        self.assertTrue(np.shares_memory(first_view, resized))
+        first.append(a)
+        grown = first.read_reusable(16)
+        self.assertIs(grown, first_view)
+        np.testing.assert_array_equal(grown, a)
+        np.testing.assert_array_equal(second_view, b)
 
     def test_native_queue_trim_partial_head_and_last_block(self):
         q = native_mixer.NativeAudioQueue()
