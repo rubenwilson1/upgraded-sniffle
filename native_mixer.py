@@ -2,7 +2,6 @@
 import ctypes
 import os
 import sys
-import threading
 import queue
 from pathlib import Path
 import numpy as np
@@ -167,40 +166,74 @@ class NativeAudioQueue:
         self.read_into(out)
         return out
 
+def _open_portaudio_stream(sd, owner, kind, callback, options):
+    """Use sounddevice's library-author API to give PortAudio a C callback."""
+    stream_class = getattr(sd, "_StreamBase", None)
+    ffi = getattr(sd, "_ffi", None)
+    if stream_class is None or ffi is None or callback is None:
+        return None
+    address = ctypes.cast(callback, ctypes.c_void_p).value
+    stream = stream_class(kind=kind, callback=ffi.cast("PaStreamCallback*", address),
+                          userdata=ffi.cast("void*", owner.handle), **options)
+    # Keep userdata valid for the lifetime of the PortAudio stream.
+    stream._srb_callback_owner = owner
+    return stream
+
+
 class NativePlaybackQueue:
     """Bounded PortAudio FIFO with a partially consumed head kept in C++."""
 
     def __init__(self, capacity):
-        p, z = ctypes.c_void_p, ctypes.c_size_t
-        self._push = getattr(_lib, "srb_playback_push", None)
-        self._render = getattr(_lib, "srb_playback_render", None)
-        if self._push is None or self._render is None:
+        if _lib is None or capacity < 1:
             raise RuntimeError("Native playback unavailable")
-        self._push.argtypes = [p, _FLOAT_PTR, z, z]
-        self._push.restype = ctypes.c_int
-        self._render.argtypes = [p, _FLOAT_PTR, z]
-        self._render.restype = z
-        self._queue = NativeAudioQueue()
-        self._lock = threading.Lock()
-        self._capacity = capacity
+        self.lib = _lib
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        size_ptr = ctypes.POINTER(z)
+        for name, args, result in (
+            ("create", [z], p), ("destroy", [p], None),
+            ("push", [p, _FLOAT_PTR, z], ctypes.c_int),
+            ("render", [p, _FLOAT_PTR, z], z),
+            ("take_stats", [p, size_ptr, size_ptr], None),
+        ):
+            fn = getattr(self.lib, "srb_portaudio_output_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, result
+                fn._srb_signature_ready = True
+        self.handle = self.lib.srb_portaudio_output_create(capacity)
+        if not self.handle:
+            raise MemoryError("Native playback")
+        self._underflow = z()
+        self._driver = z()
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_portaudio_output_destroy(handle)
+            self.handle = None
 
     def put_nowait(self, block):
         block = np.require(block, dtype=np.float32, requirements=["C", "A"])
         if block.ndim != 2 or block.shape[1] != 2:
             raise ValueError("Expected stereo playback audio")
-        if not len(block):
-            return
-        with self._lock:
-            if not self._push(self._queue.handle, block.ctypes.data_as(_FLOAT_PTR),
-                              len(block), self._capacity):
-                raise queue.Full
+        if len(block) and not self.lib.srb_portaudio_output_push(
+                self.handle, block.ctypes.data_as(_FLOAT_PTR), len(block)):
+            raise queue.Full
 
     def render(self, out):
         if (out.ndim != 2 or out.shape[1] != 2 or out.dtype != np.float32
                 or not out.flags.c_contiguous or not out.flags.aligned or not out.flags.writeable):
             raise ValueError("Expected a writable contiguous float32 stereo output buffer")
-        with self._lock:
-            return self._render(self._queue.handle, out.ctypes.data_as(_FLOAT_PTR), len(out))
+        return self.lib.srb_portaudio_output_render(self.handle, out.ctypes.data_as(_FLOAT_PTR), len(out))
+
+    def open_portaudio_stream(self, sd, **options):
+        callback = getattr(self.lib, "srb_portaudio_output_callback", None)
+        return _open_portaudio_stream(sd, self, "output", callback, options)
+
+    def update_stats(self, stats):
+        self.lib.srb_portaudio_output_take_stats(
+            self.handle, ctypes.byref(self._underflow), ctypes.byref(self._driver))
+        stats["underflow"] += self._underflow.value
+        stats["driver"] += self._driver.value
 
 
 def transition_envelope(frames, elapsed, duration, rate, entering):
@@ -1065,6 +1098,17 @@ class NativeCaptureQueue:
             if not getattr(fn, "_srb_signature_ready", False):
                 fn.argtypes, fn.restype = args, result
                 fn._srb_signature_ready = True
+        self._read_block = getattr(self.lib, "srb_capture_read_block", None)
+        self._wait = getattr(self.lib, "srb_capture_wait", None)
+        self._interrupt = getattr(self.lib, "srb_capture_interrupt", None)
+        for fn, args, result in (
+            (self._read_block, [p, f, z], z),
+            (self._wait, [p], None), (self._interrupt, [p], None),
+        ):
+            if fn is not None and not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, result
+                fn._srb_signature_ready = True
+        self.native_stream = False
         self.handle = self.lib.srb_capture_create(channels,capacity)
         if not self.handle:
             raise MemoryError("Native capture queue")
@@ -1097,7 +1141,39 @@ class NativeCaptureQueue:
             return 0
         return self.lib.srb_capture_read(self.handle,out.ctypes.data_as(_FLOAT_PTR),len(out))
 
+    def open_portaudio_stream(self, sd, **options):
+        if self._read_block is None or self._wait is None or self._interrupt is None:
+            return None
+        callback = getattr(self.lib, "srb_portaudio_input_callback", None)
+        stream = _open_portaudio_stream(sd, self, "input", callback, options)
+        self.native_stream = stream is not None
+        return stream
+
+    def open_monitor_stream(self, sd, **options):
+        if self.channels != 2 or options["channels"] not in (1, 2):
+            return None
+        name = "mono" if options["channels"] == 1 else "stereo"
+        callback = getattr(self.lib, "srb_portaudio_monitor_" + name, None)
+        return _open_portaudio_stream(sd, self, "output", callback, options)
+
+    def wait(self):
+        self._wait(self.handle)
+
+    def interrupt(self):
+        if self.native_stream:
+            self._interrupt(self.handle)
+
     def popleft(self):
+        if self._read_block is not None:
+            while True:
+                frames = self._read_block(
+                    self.handle, self._scratch.ctypes.data_as(_FLOAT_PTR), len(self._scratch))
+                if not frames:
+                    raise IndexError("Empty capture queue")
+                if frames <= len(self._scratch):
+                    return self._scratch[:frames]
+                self._scratch = np.empty((max(frames, len(self._scratch) * 2), self.channels),
+                                         dtype=np.float32)
         if not len(self):
             raise IndexError("Empty capture queue")
         frames = self.lib.srb_capture_head(self.handle)

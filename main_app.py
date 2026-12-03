@@ -1329,6 +1329,8 @@ class BroadcastMasterBus:
             if existing:
                 try:
                     existing[1].close()
+                    if isinstance(existing[2], NativePlaybackQueue):
+                        existing[2].update_stats(self._output_stats[name])
                 except Exception:
                     logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     pass
@@ -1342,6 +1344,8 @@ class BroadcastMasterBus:
         if existing and (existing[0] != device or device == -2 or self._output_buffer_settings.get(name) != buffer_ms):
             try:
                 existing[1].close()
+                if isinstance(existing[2], NativePlaybackQueue):
+                    existing[2].update_stats(self._output_stats[name])
             except Exception:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
@@ -1388,8 +1392,7 @@ class BroadcastMasterBus:
             def native_callback(outdata, frames, time_info, status):
                 if status.output_underflow:
                     stats['driver'] += 1
-                if q.render(outdata) < frames:
-                    stats['underflow'] += 1
+                q.render(outdata)
 
             stream = None
             try:
@@ -1397,7 +1400,16 @@ class BroadcastMasterBus:
                 info = sd.query_devices(selected, "output")
                 host = sd.query_hostapis(info["hostapi"])["name"]
                 extra = sd.WasapiSettings(exclusive=False, auto_convert=True) if sys.platform == "win32" and "WASAPI" in host.upper() else None
-                stream = sd.OutputStream(device=selected, samplerate=self.sample_rate, channels=2, blocksize=0 if extra is not None else self.block_size, dtype="float32", latency=max(0.02, float(info["default_low_output_latency"])) if extra is not None else "low", callback=native_callback if isinstance(q, NativePlaybackQueue) else callback, extra_settings=extra)
+                options = dict(
+                    device=selected, samplerate=self.sample_rate, channels=2, dtype="float32",
+                    blocksize=0 if extra is not None else self.block_size, extra_settings=extra,
+                    latency=max(0.02, float(info["default_low_output_latency"])) if extra is not None else "low",
+                )
+                native_queue = isinstance(q, NativePlaybackQueue)
+                if native_queue and sys.platform == "win32":
+                    stream = q.open_portaudio_stream(sd, **options)
+                if stream is None:
+                    stream = sd.OutputStream(callback=native_callback if native_queue else callback, **options)
                 stream.start()
                 existing = (device, stream, q)
                 self._outputs[name] = existing
@@ -1412,6 +1424,8 @@ class BroadcastMasterBus:
                 self._output_retry[(name, device)] = time.monotonic() + 5
                 print(f"Salida {name}: {exc}")
                 return
+        if isinstance(existing[2], NativePlaybackQueue):
+            existing[2].update_stats(self._output_stats[name])
         if mix is None:
             return
         try:
@@ -1793,8 +1807,12 @@ class RealtimeHardwarePassThrough:
 
     def _process_worker(self):
         while not self._worker_stop.is_set():
-            self._worker_event.wait(timeout=0.05)
-            self._worker_event.clear()
+            capture = self._in_queue
+            if isinstance(capture, NativeCaptureQueue) and capture.native_stream:
+                capture.wait()
+            else:
+                self._worker_event.wait(timeout=0.05)
+                self._worker_event.clear()
 
             while self.is_active and not self._worker_stop.is_set():
                 with self._in_buf_lock:
@@ -1901,8 +1919,6 @@ class RealtimeHardwarePassThrough:
 
             self._worker_stop.clear()
             self._worker_event.clear()
-            self._worker_thread = threading.Thread(target=self._process_worker, daemon=True)
-            self._worker_thread.start()
 
             def in_callback(indata, frames, time_info, status):
                 if not self.is_active:
@@ -1968,26 +1984,29 @@ class RealtimeHardwarePassThrough:
                     outdata[:, :2] = out_buf
 
             try:
-                self._out_stream = None if out_dev_id == -2 else sd.OutputStream(
-                    samplerate=out_sr,
-                    device=target_out,
-                    extra_settings=_shared_audio_settings(target_out, 'output'),
-                    channels=ch_out,
-                    dtype='float32',
-                    blocksize=512,
-                    latency='low',
-                    callback=out_callback
-                )
-                self._in_stream = sd.InputStream(
-                    samplerate=in_sr,
-                    device=target_in,
+                self._out_stream = None
+                if out_dev_id != -2:
+                    output_options = dict(
+                        samplerate=out_sr, device=target_out,
+                        extra_settings=_shared_audio_settings(target_out, 'output'),
+                        channels=ch_out, dtype='float32', blocksize=512, latency='low',
+                    )
+                    if sys.platform == "win32" and isinstance(monitor_queue, NativeCaptureQueue):
+                        self._out_stream = monitor_queue.open_monitor_stream(sd, **output_options)
+                    if self._out_stream is None:
+                        self._out_stream = sd.OutputStream(callback=out_callback, **output_options)
+                input_options = dict(
+                    samplerate=in_sr, device=target_in,
                     extra_settings=_shared_audio_settings(target_in, 'input'),
-                    channels=ch_in,
-                    dtype='float32',
-                    blocksize=512,
-                    latency='low',
-                    callback=in_callback
+                    channels=ch_in, dtype='float32', blocksize=512, latency='low',
                 )
+                self._in_stream = None
+                if sys.platform == "win32" and isinstance(capture_queue, NativeCaptureQueue):
+                    self._in_stream = capture_queue.open_portaudio_stream(sd, **input_options)
+                if self._in_stream is None:
+                    self._in_stream = sd.InputStream(callback=in_callback, **input_options)
+                self._worker_thread = threading.Thread(target=self._process_worker, daemon=True)
+                self._worker_thread.start()
                 if self._out_stream is not None:
                     self._out_stream.start()
                 self._in_stream.start()
@@ -1997,6 +2016,8 @@ class RealtimeHardwarePassThrough:
                 self.is_active = False
                 self._worker_stop.set()
                 self._worker_event.set()
+                if isinstance(capture_queue, NativeCaptureQueue):
+                    capture_queue.interrupt()
                 self._cleanup_streams()
 
     def set_volume(self, vol_pct):
@@ -2019,6 +2040,8 @@ class RealtimeHardwarePassThrough:
             self.is_active = False
             self._worker_stop.set()
             self._worker_event.set()
+            if isinstance(self._in_queue, NativeCaptureQueue):
+                self._in_queue.interrupt()
             self._cleanup_streams()
             if self._worker_thread is not None and self._worker_thread.is_alive():
                 self._worker_thread.join(timeout=0.5)

@@ -33,6 +33,9 @@ extern "C" SRB_EXPORT void srb_resample_stereo(float* dst, const float* src, std
 }
 
 #include <deque>
+#include <mutex>
+#include <chrono>
+#include <condition_variable>
 #include <vector>
 #include <cstring>
 struct AudioQueue {
@@ -107,21 +110,70 @@ SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
     }
     return done;
 }
-// An already-started block belongs to the callback, outside the pending limit.
-SRB_EXPORT int srb_playback_push(void* p, const float* src, std::size_t frames,
-                                 std::size_t capacity) {
-    auto& q = *static_cast<AudioQueue*>(p);
-    const auto pending = q.chunks.size() - (q.offset != 0 ? 1 : 0);
-    if (pending >= capacity) return 0;
-    return srb_queue_append(p, src, frames);
 }
 
-SRB_EXPORT std::size_t srb_playback_render(void* p, float* dst, std::size_t frames) {
-    const auto copied = srb_queue_read(p, dst, frames);
-    if (copied < frames) std::memset(dst + copied * 2, 0, (frames - copied) * 2 * sizeof(float));
-    return copied;
+struct PlaybackQueue {
+    AudioQueue audio;
+    std::mutex mutex;
+    std::size_t capacity;
+    std::size_t underflow = 0;
+    std::size_t driver_underflow = 0;
+
+    explicit PlaybackQueue(std::size_t capacity) : capacity(capacity) {}
+
+    std::size_t render(float* dst, std::size_t frames) {
+        const auto copied = srb_queue_read(&audio, dst, frames);
+        if (copied < frames) {
+            std::memset(dst + copied * 2, 0, (frames - copied) * 2 * sizeof(float));
+            ++underflow;
+        }
+        return copied;
+    }
+};
+
+extern "C" {
+SRB_EXPORT void* srb_portaudio_output_create(std::size_t capacity) {
+    if (!capacity) return nullptr;
+    try { return new PlaybackQueue(capacity); } catch (...) { return nullptr; }
 }
 
+SRB_EXPORT void srb_portaudio_output_destroy(void* p) { delete static_cast<PlaybackQueue*>(p); }
+
+SRB_EXPORT int srb_portaudio_output_push(void* p, const float* src, std::size_t frames) {
+    auto& q = *static_cast<PlaybackQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    // An already-started block belongs to the callback, outside the pending limit.
+    const auto pending = q.audio.chunks.size() - (q.audio.offset != 0 ? 1 : 0);
+    if (pending >= q.capacity) return 0;
+    return srb_queue_append(&q.audio, src, frames);
+}
+
+SRB_EXPORT std::size_t srb_portaudio_output_render(void* p, float* dst, std::size_t frames) {
+    auto& q = *static_cast<PlaybackQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    return q.render(dst, frames);
+}
+
+SRB_EXPORT void srb_portaudio_output_take_stats(void* p, std::size_t* underflow, std::size_t* driver) {
+    auto& q = *static_cast<PlaybackQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    *underflow = q.underflow;
+    *driver = q.driver_underflow;
+    q.underflow = 0;
+    q.driver_underflow = 0;
+}
+
+// PortAudio's callback ABI uses unsigned long for both the frame count and flags.
+struct PaStreamCallbackTimeInfo;
+SRB_EXPORT int srb_portaudio_output_callback(const void*, void* output, unsigned long frames,
+    const PaStreamCallbackTimeInfo*, unsigned long flags, void* p) {
+    constexpr unsigned long paOutputUnderflow = 0x00000004;
+    auto& q = *static_cast<PlaybackQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    if (flags & paOutputUnderflow) ++q.driver_underflow;
+    q.render(static_cast<float*>(output), frames);
+    return 0; // paContinue
+}
 }
 
 #include <algorithm>
@@ -601,6 +653,13 @@ struct CaptureQueue {
     static constexpr std::size_t initial_block_frames=8192;
     std::size_t channels, capacity, head=0, count=0, offset=0;
     std::vector<CaptureSlot> slots;
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool interrupted = false;
+
+    std::size_t head_frames() const { return count ? slots[head].frames - offset : 0; }
+    std::size_t read(float* dst, std::size_t frames, std::size_t output_channels);
+
     CaptureQueue(std::size_t c, std::size_t n): channels(c), capacity(n), slots(n) {
         for (auto& slot: slots) slot.data.resize(initial_block_frames*c);
     }
@@ -613,16 +672,23 @@ SRB_EXPORT void* srb_capture_create(std::size_t channels, std::size_t capacity) 
 SRB_EXPORT void srb_capture_destroy(void* p) { delete static_cast<CaptureQueue*>(p); }
 SRB_EXPORT void srb_capture_clear(void* p) {
     auto& q=*static_cast<CaptureQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
     q.head=0; q.count=0; q.offset=0;
     for (auto& slot:q.slots) slot.frames=0;
 }
-SRB_EXPORT std::size_t srb_capture_chunks(void* p) { return static_cast<CaptureQueue*>(p)->count; }
-SRB_EXPORT std::size_t srb_capture_head(void* p) {
-    auto& q=*static_cast<CaptureQueue*>(p);
-    return q.count?q.slots[q.head].frames-q.offset:0;
+SRB_EXPORT std::size_t srb_capture_chunks(void* p) {
+    auto& q = *static_cast<CaptureQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    return q.count;
 }
-SRB_EXPORT int srb_capture_append(void* p,const float* src,std::size_t frames) {
-    auto& q=*static_cast<CaptureQueue*>(p);
+SRB_EXPORT std::size_t srb_capture_head(void* p) {
+    auto& q = *static_cast<CaptureQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    return q.head_frames();
+}
+SRB_EXPORT int srb_capture_append(void* p, const float* src, std::size_t frames) {
+    auto& q = *static_cast<CaptureQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
     if (!frames) return 1;
     if (!src || frames > static_cast<std::size_t>(-1) / (q.channels * sizeof(float))) return 0;
     const auto tail = (q.head + q.count) % q.capacity;
@@ -641,25 +707,90 @@ SRB_EXPORT int srb_capture_append(void* p,const float* src,std::size_t frames) {
     std::memcpy(slot.data.data(), src, samples * sizeof(float));
     slot.frames=frames;
     ++q.count;
+    q.ready.notify_one();
     return 1;
 }
-SRB_EXPORT std::size_t srb_capture_read(void* p,float* dst,std::size_t frames) {
-    auto& q=*static_cast<CaptureQueue*>(p);
-    std::size_t done=0;
-    while (done<frames && q.count) {
-        auto& slot=q.slots[q.head];
-        const auto n=std::min(frames-done,slot.frames-q.offset);
-        std::memcpy(dst+done*q.channels,slot.data.data()+q.offset*q.channels,n*q.channels*sizeof(float));
-        done+=n; q.offset+=n;
-        if (q.offset==slot.frames) {
-            slot.frames=0;
-            q.head=(q.head+1)%q.capacity;
-            --q.count;
-            q.offset=0;
+
+SRB_EXPORT std::size_t srb_capture_read(void* p, float* dst, std::size_t frames) {
+    auto& q = *static_cast<CaptureQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    return q.read(dst, frames, q.channels);
+}
+
+SRB_EXPORT std::size_t srb_capture_read_block(void* p, float* dst, std::size_t capacity) {
+    auto& q = *static_cast<CaptureQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    const auto frames = q.head_frames();
+    // Return the size without consuming the block if the worker must grow its scratch.
+    return frames <= capacity ? q.read(dst, frames, q.channels) : frames;
+}
+
+SRB_EXPORT void srb_capture_wait(void* p) {
+    auto& q = *static_cast<CaptureQueue*>(p);
+    std::unique_lock<std::mutex> lock(q.mutex);
+    q.ready.wait_for(lock, std::chrono::milliseconds(50), [&q] {
+        return q.count != 0 || q.interrupted;
+    });
+}
+
+SRB_EXPORT void srb_capture_interrupt(void* p) {
+    auto& q = *static_cast<CaptureQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    q.interrupted = true;
+    q.ready.notify_one();
+}
+
+SRB_EXPORT int srb_portaudio_input_callback(const void* input, void*, unsigned long frames,
+    const PaStreamCallbackTimeInfo*, unsigned long, void* p) {
+    if (input) srb_capture_append(p, static_cast<const float*>(input), frames);
+    return 0; // paContinue
+}
+
+static int render_input_monitor(void* output, unsigned long frames, void* p,
+                                std::size_t channels) {
+    auto& q = *static_cast<CaptureQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    auto* dst = static_cast<float*>(output);
+    const auto copied = q.read(dst, frames, channels);
+    if (copied < frames) {
+        std::memset(dst + copied * channels, 0, (frames - copied) * channels * sizeof(float));
+    }
+    return 0; // paContinue
+}
+
+SRB_EXPORT int srb_portaudio_monitor_mono(const void*, void* output, unsigned long frames,
+    const PaStreamCallbackTimeInfo*, unsigned long, void* p) {
+    return render_input_monitor(output, frames, p, 1);
+}
+
+SRB_EXPORT int srb_portaudio_monitor_stereo(const void*, void* output, unsigned long frames,
+    const PaStreamCallbackTimeInfo*, unsigned long, void* p) {
+    return render_input_monitor(output, frames, p, 2);
+}
+
+}
+
+std::size_t CaptureQueue::read(float* dst, std::size_t frames, std::size_t output_channels) {
+    std::size_t done = 0;
+    while (done < frames && count) {
+        auto& slot = slots[head];
+        const auto n = std::min(frames - done, slot.frames - offset);
+        const float* src = slot.data.data() + offset * channels;
+        if (output_channels == channels) {
+            std::memcpy(dst + done * channels, src, n * channels * sizeof(float));
+        } else {
+            srb_stereo_to_mono(dst + done, src, n);
+        }
+        done += n;
+        offset += n;
+        if (offset == slot.frames) {
+            slot.frames = 0;
+            head = (head + 1) % capacity;
+            --count;
+            offset = 0;
         }
     }
     return done;
-}
 }
 
 

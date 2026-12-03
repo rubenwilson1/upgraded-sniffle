@@ -954,6 +954,69 @@ class NativeMixerTests(unittest.TestCase):
         np.testing.assert_array_equal(out[:5], np.concatenate((first[2:], second)))
         np.testing.assert_array_equal(out[5:], 0)
 
+    @staticmethod
+    def _portaudio_callback_test_driver():
+        import ctypes
+        from types import SimpleNamespace
+
+        callback_type = ctypes.CFUNCTYPE(
+            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p,
+        )
+        ffi = SimpleNamespace(cast=lambda signature, ptr: (
+            callback_type(ptr) if signature == "PaStreamCallback*" else ctypes.c_void_p(ptr)
+        ))
+        return SimpleNamespace(_StreamBase=SimpleNamespace, _ffi=ffi)
+
+    def test_native_portaudio_callback_renders_and_counts_underflows(self):
+        sd = self._portaudio_callback_test_driver()
+        playback = native_mixer.NativePlaybackQueue(capacity=2)
+        stream = playback.open_portaudio_stream(sd, channels=2, dtype="float32")
+        self.assertEqual(stream.kind, "output")
+        source = np.arange(6, dtype=np.float32).reshape(3, 2)
+        playback.put_nowait(source)
+        out = np.empty((4, 2), dtype=np.float32)
+        self.assertEqual(stream.callback(None, out.ctypes.data, len(out), None, 4, stream.userdata), 0)
+        np.testing.assert_array_equal(out[:3], source)
+        np.testing.assert_array_equal(out[3:], 0)
+        stats = {"underflow": 0, "driver": 0}
+        playback.update_stats(stats)
+        playback.update_stats(stats)
+        self.assertEqual(stats, {"underflow": 1, "driver": 1})
+
+    def test_native_portaudio_capture_and_monitor_callbacks(self):
+        sd = self._portaudio_callback_test_driver()
+        capture = native_mixer.NativeCaptureQueue(channels=2, capacity=2)
+        stream = capture.open_portaudio_stream(sd, channels=2, dtype="float32")
+        self.assertTrue(capture.native_stream)
+        self.assertEqual(stream.kind, "input")
+        blocks = [np.full((frames, 2), frames, dtype=np.float32) for frames in (2, 9000, 3)]
+        for block in blocks:
+            self.assertEqual(stream.callback(block.ctypes.data, None, len(block), None, 0,
+                                             stream.userdata), 0)
+        capture.wait()
+        np.testing.assert_array_equal(capture.popleft(), blocks[1])
+        np.testing.assert_array_equal(capture.popleft(), blocks[2])
+        capture.interrupt()
+        capture.wait()
+        self.assertFalse(len(capture))
+
+        for channels in (1, 2):
+            monitor = native_mixer.NativeCaptureQueue(channels=2)
+            stream = monitor.open_monitor_stream(sd, channels=channels, dtype="float32")
+            self.assertEqual(stream.kind, "output")
+            source = np.arange(6, dtype=np.float32).reshape(3, 2)
+            monitor.append(source)
+            first = np.empty((1, channels), dtype=np.float32)
+            tail = np.empty((3, channels), dtype=np.float32)
+            for out in (first, tail):
+                self.assertEqual(stream.callback(None, out.ctypes.data, len(out), None, 0,
+                                                 stream.userdata), 0)
+            expected = source if channels == 2 else source.mean(axis=1, keepdims=True)
+            np.testing.assert_array_equal(first, expected[:1])
+            np.testing.assert_array_equal(tail[:2], expected[1:])
+            np.testing.assert_array_equal(tail[2:], 0)
+
     def test_physical_output_queues_preserve_fifo_without_saturation(self):
         import ast, queue
         from pathlib import Path
