@@ -1100,7 +1100,7 @@ class BroadcastMasterBus:
             for store, chunk in entries:
                 buf = store.get(source_id)
                 if buf is None:
-                    if os.environ.get('SRB_NATIVE_QUEUE' if source_id.startswith('remote:') else 'SRB_NATIVE_LOCAL_QUEUE', '0') == '1':
+                    if (os.environ.get('SRB_NATIVE_QUEUE', '0') if source_id.startswith('remote:') else os.environ.get('SRB_NATIVE_LOCAL_QUEUE', '1')) == '1':
                         try:
                             buf = NativeAudioQueue()
                         except (RuntimeError, AttributeError, MemoryError):
