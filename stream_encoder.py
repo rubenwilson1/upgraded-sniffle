@@ -459,8 +459,10 @@ class Encoder:
                         logging.getLogger(__name__).error("Conexión %s rechazada: código %s; %s", self.server_type, code, reason)
                         return False, self.last_error
                 else:
-                    # Shoutcast v1
-                    request = f"{self.password}\r\n".encode("latin1")
+                    # Shoutcast v1: solo la contraseña; si hay usuario, servidores como
+                    # AzuraCast esperan el formato DJ "usuario:clave" en la línea de contraseña.
+                    v1_password = f"{self.user}:{self.password}" if str(self.user or "").strip() else self.password
+                    request = f"{v1_password}\r\n".encode("latin1")
                     code = encoder_handshake(self._socket, request, shoutcast=True)
                     if code is None:
                         self._socket.sendall(request)
