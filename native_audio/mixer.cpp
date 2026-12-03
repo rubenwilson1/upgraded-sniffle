@@ -490,3 +490,11 @@ extern "C" SRB_EXPORT double srb_reverb_comb_accumulate(float* acc, const float*
     }
     return state;
 }
+
+extern "C" SRB_EXPORT void srb_input_stereo_gain(float* dst, const float* src,
+    std::size_t frames, std::size_t channels, float gain) {
+    for (std::size_t i=0; i<frames; ++i) {
+        dst[2*i]=src[i*channels]*gain;
+        dst[2*i+1]=src[i*channels+(channels>1 ? 1 : 0)]*gain;
+    }
+}
