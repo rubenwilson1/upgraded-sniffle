@@ -1340,6 +1340,51 @@ class NativeMixerTests(unittest.TestCase):
                 loop.signal(stop=True)
                 worker.join(2)
 
+    def test_remote_retry_stops_single_attempt_and_interrupts_trust_wait(self):
+        import threading
+        from unittest.mock import patch
+
+        Retry = native_mixer.RemoteRetryLoop
+        for platform in ("win32", "linux"):
+            with patch.object(native_mixer.sys, "platform", platform):
+                single, regular, parked = Retry(), Retry(), Retry()
+            self.assertEqual(single._run is not None, platform == "win32")
+            calls = []
+            single.run(lambda: calls.append("direct") or Retry.DIRECT_TRUST,
+                       single_attempt=True, trust_ms=0)
+            self.assertEqual(calls, ["direct"])
+            states = [Retry.RETRY, Retry.CONNECTED, Retry.DIRECT_TRUST, Retry.TRUST, Retry.STOP]
+            attempts = iter(states)
+            trace = []
+
+            def step():
+                state = next(attempts)
+                trace.append(state)
+                return state
+
+            regular.run(step, initial_ms=0, maximum_ms=0, trust_ms=0)
+            self.assertEqual(trace, states)
+
+            entered = threading.Event()
+            visits = []
+
+            def wait_for_trust():
+                visits.append("trust")
+                entered.set()
+                return Retry.TRUST
+
+            worker = threading.Thread(target=parked.run, args=(wait_for_trust,), daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                parked.set()
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(visits, ["trust"])
+            finally:
+                parked.set()
+                worker.join(2)
+
     def test_native_encoder_status_handles_fragmented_icecast_and_shoutcast(self):
         import ctypes
 

@@ -319,6 +319,67 @@ class EncoderReconnectLoop:
                 self._changed.wait_for(lambda: self._stopped or self._wake, retry_ms / 1000)
 
 
+class RemoteRetryLoop:
+    """Cancelable retry schedule for one direct or bridge audio session."""
+
+    STOP = -1
+    RETRY = 0
+    CONNECTED = 1
+    TRUST = 2
+    DIRECT_TRUST = 6
+
+    def __init__(self):
+        self._signal = EncoderReconnectLoop()
+        self._run = getattr(self._signal.lib, "srb_remote_retry_run", None) if self._signal.handle else None
+        self._fallback = threading.Event() if self._run is None else None
+        if self._run is not None and not getattr(self._run, "_srb_signature_ready", False):
+            self._run.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+                                  ctypes.c_int, _ReconnectScan]
+            self._run.restype = None
+            self._run._srb_signature_ready = True
+
+    def set(self):
+        if self._fallback is not None:
+            self._fallback.set()
+        else:
+            self._signal.signal(stop=True)
+
+    def is_set(self):
+        return self._fallback.is_set() if self._fallback is not None else self._signal.stopped()
+
+    def run(self, attempt, single_attempt=False, *, initial_ms=1000, maximum_ms=30000, trust_ms=10000):
+        if self._run is not None:
+            error = None
+
+            @_ReconnectScan
+            def step():
+                nonlocal error
+                try:
+                    return attempt()
+                except BaseException as exc:
+                    error = exc
+                    return self.STOP
+
+            self._run(self._signal.handle, initial_ms, maximum_ms, trust_ms, single_attempt, step)
+            if error is not None:
+                raise error
+            return
+        delay = initial_ms
+        while not self._fallback.is_set():
+            result = attempt()
+            if result < 0 or single_attempt or self._fallback.is_set():
+                return
+            if result & self.CONNECTED:
+                delay = initial_ms
+            if result & self.TRUST and self._fallback.wait(trust_ms / 1000):
+                return
+            if result == self.DIRECT_TRUST:
+                continue
+            if self._fallback.wait(delay / 1000):
+                return
+            delay = min(delay * 2, maximum_ms)
+
+
 def stop_ffmpeg(process, timeout=2, *, try_terminate=False):
     """Stop the owned child before callers close either of its pipes."""
     fn = getattr(_lib, "srb_ffmpeg_stop", None)

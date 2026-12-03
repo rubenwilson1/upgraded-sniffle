@@ -134,6 +134,29 @@ SRB_EXPORT void srb_reconnect_run(void* p, unsigned retry_ms, ReconnectScan scan
         });
     }
 }
+
+SRB_EXPORT void srb_remote_retry_run(void* p, unsigned initial_ms, unsigned maximum_ms,
+    unsigned trust_ms, int single_attempt, ReconnectScan attempt) {
+    auto& loop = *static_cast<ReconnectLoop*>(p);
+    std::unique_lock<std::mutex> lock(loop.mutex);
+    const auto cancelled = [&loop] { return loop.stopped; };
+    unsigned delay = initial_ms;
+    while (!loop.stopped) {
+        lock.unlock();
+        const int result = attempt();
+        lock.lock();
+        if (result < 0 || single_attempt || loop.stopped) return;
+        // A successful stream resets the delay even if it eventually disconnects.
+        if (result & 1) delay = initial_ms;
+        if ((result & 2) && loop.changed.wait_for(lock, std::chrono::milliseconds(trust_ms), cancelled))
+            return;
+        // A direct certificate prompt has its own cooldown instead of exponential delay.
+        if (result & 4) continue;
+        if (loop.changed.wait_for(lock, std::chrono::milliseconds(delay), cancelled)) return;
+        delay = delay > maximum_ms / 2 ? maximum_ms : delay * 2;
+    }
+}
+
 }
 
 constexpr std::size_t remote_packet_limit = 4000;

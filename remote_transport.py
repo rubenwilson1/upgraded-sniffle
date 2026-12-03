@@ -7,7 +7,7 @@ import ssl
 import struct
 import threading
 import queue
-from native_mixer import NativeRemotePacketHub, NativeRemotePacketReader
+from native_mixer import NativeRemotePacketHub, NativeRemotePacketReader, RemoteRetryLoop
 
 LOG = logging.getLogger(__name__)
 MAX_PACKET = 4000
@@ -196,12 +196,12 @@ class DirectAudioReceiver:
             if not self.context.check_hostname or self.context.verify_mode != ssl.CERT_REQUIRED:
                 raise ValueError("Se requiere validación TLS del servidor")
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.stop_event = threading.Event()
+        self.stop_event = RemoteRetryLoop()
         self.sock = None
 
     def run(self):
-        delay = 1
-        while not self.stop_event.is_set():
+        def attempt():
+            result = RemoteRetryLoop.RETRY
             try:
                 self.on_state('conectando')
                 with socket.create_connection((self.host, self.port), timeout=5) as raw:
@@ -209,7 +209,7 @@ class DirectAudioReceiver:
                     with self.context.wrap_socket(raw, server_hostname=self.host) as sock:
                         self.sock = sock
                         if self.stop_event.is_set():
-                            break
+                            return RemoteRetryLoop.STOP
                         if self.fingerprint:
                             actual = hashlib.sha256(sock.getpeercert(binary_form=True)).hexdigest()
                             if not hmac.compare_digest(actual, self.fingerprint):
@@ -219,7 +219,7 @@ class DirectAudioReceiver:
                             raise ValueError("Autenticación rechazada")
                         # Authentication has a deadline; idle audio reception does not.
                         sock.settimeout(None)
-                        delay = 1
+                        result = RemoteRetryLoop.CONNECTED
                         self.on_state('conectada')
                         receive = _packet_reader(sock)
                         while not self.stop_event.is_set():
@@ -240,9 +240,7 @@ class DirectAudioReceiver:
                                         pin = hashlib.sha256(peer.getpeercert(binary_form=True)).hexdigest()
                                 if not self.stop_event.is_set():
                                     self.on_state("certificado pendiente:directo:" + pin)
-                                    if not self.single_attempt:
-                                        self.stop_event.wait(10)
-                                    continue
+                                    return RemoteRetryLoop.DIRECT_TRUST
                             except Exception:
                                 LOG.exception("No se pudo consultar el certificado remoto")
                     elif isinstance(exc, ssl.SSLError):
@@ -254,9 +252,9 @@ class DirectAudioReceiver:
                     self.on_state("desconectada, " + reason + ", reintentando")
             finally:
                 self.sock = None
-            if self.single_attempt or self.stop_event.wait(delay):
-                break
-            delay = min(delay * 2, 30)
+            return result
+
+        self.stop_event.run(attempt, single_attempt=self.single_attempt)
 
     def stop(self):
         self.stop_event.set()
@@ -276,27 +274,27 @@ class BridgeAudioReceiver:
         self.fingerprint = fingerprint
         self.on_packet = on_packet
         self.on_state = on_state or (lambda state: None)
-        self.stop_event = threading.Event()
+        self.stop_event = RemoteRetryLoop()
         self.sock = None
 
     def run(self):
         from remote_bridge_client import connect_bridge, InnerTLS, CertificateTrustRequired
-        delay = 1
-        while not self.stop_event.is_set():
+        def attempt():
+            result = RemoteRetryLoop.RETRY
             tunnel = None
             try:
                 self.on_state("conectando mediante puente")
                 tunnel = connect_bridge(**self.bridge, role="receive", stop_event=self.stop_event)
                 self.sock = tunnel
                 if self.stop_event.is_set():
-                    break
+                    return RemoteRetryLoop.STOP
                 stream = InnerTLS(tunnel, None, fingerprint=self.fingerprint)
                 write_packet(stream, self.token)
                 if read_packet(stream) != b"OK":
                     raise ValueError("Autenticación del origen rechazada")
                 # Keep the authenticated tunnel alive during audio silence.
                 stream.settimeout(None)
-                delay = 1
+                result = RemoteRetryLoop.CONNECTED
                 self.on_state("conectada mediante puente")
                 receive = _packet_reader(stream)
                 while not self.stop_event.is_set():
@@ -304,7 +302,7 @@ class BridgeAudioReceiver:
             except CertificateTrustRequired as exc:
                 if not self.stop_event.is_set():
                     self.on_state("certificado pendiente:" + exc.layer + ":" + exc.fingerprint)
-                    self.stop_event.wait(10)
+                    result = RemoteRetryLoop.TRUST
             except Exception:
                 if not self.stop_event.is_set():
                     LOG.exception("Error de recepción mediante puente")
@@ -313,9 +311,9 @@ class BridgeAudioReceiver:
                 self.sock = None
                 if tunnel is not None:
                     tunnel.close()
-            if self.stop_event.wait(delay):
-                break
-            delay = min(delay * 2, 30)
+            return result
+
+        self.stop_event.run(attempt)
 
     def stop(self):
         self.stop_event.set()
@@ -334,29 +332,31 @@ class BridgeAudioSender:
         self.on_trust = on_trust
         self.server = server
         self.bridge = dict(bridge)
-        self.stop_event = threading.Event()
+        self.stop_event = RemoteRetryLoop()
         self.sock = None
 
     def run(self):
         from remote_bridge_client import connect_bridge, InnerTLS, CertificateTrustRequired
-        delay = 1
-        while not self.stop_event.is_set() and not self.server.stop_event.is_set():
+        def attempt():
+            if self.server.stop_event.is_set():
+                return RemoteRetryLoop.STOP
+            result = RemoteRetryLoop.RETRY
             tunnel = stream = None
             try:
                 tunnel = connect_bridge(**self.bridge, role="send", stop_event=self.stop_event)
                 self.sock = tunnel
-                if self.stop_event.is_set():
-                    break
+                if self.stop_event.is_set() or self.server.stop_event.is_set():
+                    return RemoteRetryLoop.STOP
                 stream = InnerTLS(tunnel, self.server.context, server_side=True)
                 rate, name = authenticate(stream, self.server.users, self.server.bitrate)
                 pending = self.server._register_client(stream, rate, name)
                 write_packet(stream, b"OK")
-                delay = 1
+                result = RemoteRetryLoop.CONNECTED
                 self.server._send_pending(stream, pending, self.stop_event)
             except CertificateTrustRequired as exc:
                 if self.on_trust and not self.stop_event.is_set():
                     self.on_trust(exc.fingerprint)
-                self.stop_event.wait(10)
+                result = RemoteRetryLoop.TRUST
             except Exception:
                 if not self.stop_event.is_set() and not self.server.stop_event.is_set():
                     LOG.exception("Error de emisión mediante puente")
@@ -365,14 +365,19 @@ class BridgeAudioSender:
                 self.sock = None
                 if tunnel is not None:
                     tunnel.close()
-            if self.stop_event.wait(delay):
-                break
-            delay = min(delay * 2, 30)
+            return result
+
+        self.stop_event.run(attempt)
 
     def stop(self):
         self.stop_event.set()
-        if self.sock is not None:
-            self.sock.close()
+        sock = self.sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            sock.close()
 
 
 class AutomaticAudioReceiver:
