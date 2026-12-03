@@ -1287,7 +1287,6 @@ class BroadcastMasterBus:
                 nonlocal pending
                 if status.output_underflow:
                     stats['driver'] += 1
-                outdata.fill(0)
                 pos = 0
                 while pos < frames:
                     if not len(pending):
@@ -1295,6 +1294,7 @@ class BroadcastMasterBus:
                             pending = q.get_nowait()
                         except queue.Empty:
                             stats['underflow'] += 1
+                            outdata[pos:].fill(0)
                             break
                     n = min(frames-pos, len(pending))
                     outdata[pos:pos+n] = pending[:n]
