@@ -56,6 +56,9 @@ def resample_stereo(src, frames):
         return None
     if src.ndim != 2 or src.shape[1] != 2 or not len(src) or frames <= 0 or src.dtype != np.float32 or not src.flags.c_contiguous or not src.flags.aligned:
         return None
+    # Equal-rate blocks need no interpolation, but retain independent output storage.
+    if frames == len(src):
+        return src.copy()
     dst = np.empty((frames, 2), dtype=np.float32)
     ptr = _FLOAT_PTR
     fn = _lib.srb_resample_stereo
