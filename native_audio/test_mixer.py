@@ -1812,6 +1812,23 @@ class NativeMixerTests(unittest.TestCase):
             result.fill(0)
             self.assertTrue(np.any(source))
 
+    def test_pcm_empty_and_incomplete_packets(self):
+        from unittest.mock import patch
+        for library in (native_mixer._lib, None):
+            with patch.object(native_mixer, "_lib", library):
+                decoded = native_mixer.decode_pcm16le(b"")
+                self.assertEqual(decoded.shape, (0,))
+                self.assertEqual(decoded.dtype, np.float32)
+                with self.assertRaises(ValueError):
+                    native_mixer.decode_pcm16le(b"\x00")
+                for channels in (1, 2):
+                    decoded = native_mixer.decode_remote_pcm16le(b"", channels)
+                    self.assertEqual(decoded.shape, (0, 2))
+                    self.assertEqual(decoded.dtype, np.float32)
+                    self.assertEqual(native_mixer.encode_remote_pcm16le(decoded, channels), b"")
+                    with self.assertRaises(ValueError):
+                        native_mixer.decode_remote_pcm16le(bytes(2 * channels - 1), channels)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
