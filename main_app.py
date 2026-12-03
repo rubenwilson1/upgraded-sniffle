@@ -1570,10 +1570,12 @@ class BroadcastMasterBus:
             if self.remote_audio.server_enabled:
                 try:
                     server_sources = {}
+                    scalar_duck = np.isscalar(duck_gain)
+                    unity_duck = scalar_duck and duck_gain == 1.0
                     for sid, block in wet.items():
-                        if sid in duck_sources:
+                        if sid in duck_sources and not unity_duck:
                             server_sources[sid] = (scale_audio(block, duck_gain)
-                                if np.isscalar(duck_gain) else scale_envelope(block, duck_gain))
+                                if scalar_duck else scale_envelope(block, duck_gain))
                         else:
                             server_sources[sid] = block
                     server_sources.update(remote_blocks)
