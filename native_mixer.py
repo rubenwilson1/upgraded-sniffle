@@ -511,3 +511,14 @@ def relay_fade_inplace(audio, remaining, total):
     else:
         gain = np.clip((remaining - np.arange(1, len(audio) + 1)) / total, 0, 1).astype(np.float32)
         audio *= gain[:, None]
+
+
+def tone_loudest_channel(a):
+    fn = getattr(_lib, "srb_tone_loudest_channel", None)
+    if (fn is not None and a.ndim == 2 and a.size and a.dtype == np.float64
+            and a.flags.c_contiguous and a.flags.aligned):
+        ptr = ctypes.POINTER(ctypes.c_double)
+        fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_size_t]
+        fn.restype = ctypes.c_size_t
+        return int(fn(a.ctypes.data_as(ptr), len(a), a.shape[1]))
+    return int(np.argmax(np.mean(a*a, axis=0)))
