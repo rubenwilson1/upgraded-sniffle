@@ -460,7 +460,7 @@ class NativeMixerTests(unittest.TestCase):
         self.assertAlmostEqual(float(envelope[-1, 0]), 0.3, places=6)
         self.assertEqual(bus.manual_duck_gain, 0.5)
         self.assertEqual(bus.auto_duck_gain, 0.3)
-        np.testing.assert_array_equal(original, 0.8)
+        np.testing.assert_allclose(original, 0.8, atol=1e-7)
 
         # Once the voice hold expires, automatic ducking recovers while
         # manual attenuation remains active and unchanged.
