@@ -2893,3 +2893,13 @@ extern "C" SRB_EXPORT void srb_sanitize_clip_f64(double* data, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i)
         data[i] = std::isnan(data[i]) ? 0.0 : std::clamp(data[i], -1.0, 1.0);
 }
+
+extern "C" SRB_EXPORT void srb_gate_envelope_f64(float* dst, const double* src, std::size_t frames, std::size_t channels, double start, double end) {
+    if (!frames) return;
+    const double step = (end - start) / static_cast<double>(std::max<std::size_t>(1, frames - 1));
+    for (std::size_t i = 0; i < frames; ++i) {
+        const float gain = static_cast<float>(frames > 1 && i == frames - 1 ? end : start + i * step);
+        for (std::size_t c = 0; c < channels; ++c)
+            dst[i * channels + c] = static_cast<float>(src[i * channels + c] * gain);
+    }
+}
