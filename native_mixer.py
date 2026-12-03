@@ -718,6 +718,20 @@ def tone_energy(a, mean=False):
 def tone_prepare(x, window):
     if not x.size and x.shape == window.shape:
         return x * window, 0.0
+    if (x.ndim == 1 and x.shape == window.shape
+            and all(a.dtype == np.float32 and a.flags.c_contiguous and a.flags.aligned
+                    for a in (x, window))):
+        fn32 = getattr(_lib, "srb_tone_prepare_f32", None)
+        if fn32 is not None:
+            out = np.empty_like(x)
+            ptr = _FLOAT_PTR
+            if not getattr(fn32, "_srb_signature_ready", False):
+                fn32.argtypes = [ptr, ptr, ptr, ctypes.c_size_t]
+                fn32.restype = ctypes.c_double
+                fn32._srb_signature_ready = True
+            energy = fn32(x.ctypes.data_as(ptr), window.ctypes.data_as(ptr),
+                          out.ctypes.data_as(ptr), x.size)
+            return out, np.float32(energy)
     fn = getattr(_lib, "srb_tone_prepare", None)
     if (fn is not None and x.ndim == 1 and x.size and x.shape == window.shape
             and all(a.dtype == np.float64 and a.flags.c_contiguous and a.flags.aligned
