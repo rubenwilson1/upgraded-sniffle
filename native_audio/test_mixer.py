@@ -590,6 +590,25 @@ class NativeMixerTests(unittest.TestCase):
         self.assertEqual(resized.shape, (8, 2))
         np.testing.assert_array_equal(resized, a[:8])
 
+    def test_native_queue_trim_partial_head_and_last_block(self):
+        q = native_mixer.NativeAudioQueue()
+        first = np.arange(20, dtype=np.float32).reshape(10, 2)
+        second = np.full((8, 2), 42, dtype=np.float32)
+        third = np.full((12, 2), 99, dtype=np.float32)
+        q.trim(0)
+        q.append(first)
+        q.append(second)
+        q.append(third)
+        np.testing.assert_array_equal(q.read(3), first[:3])
+        q.trim(20)
+        self.assertEqual(q.frames, 20)
+        self.assertEqual(len(q), 2)
+        q.trim(0)
+        self.assertEqual(q.frames, 12)
+        self.assertEqual(len(q), 1)
+        np.testing.assert_array_equal(q.read(12), third)
+        self.assertEqual(q.frames, 0)
+
     def test_native_queue_variable_blocks_and_overflow(self):
         from collections import deque
         rng = np.random.default_rng(2026)
@@ -599,8 +618,8 @@ class NativeMixerTests(unittest.TestCase):
             block = rng.standard_normal((int(rng.integers(1, 1024)), 2)).astype(np.float32)
             queue.append(block)
             reference.append(block.copy())
-            while queue.frames > 4096 and len(queue) > 1:
-                queue.drop()
+            queue.trim(4096)
+            while sum(map(len, reference)) > 4096 and len(reference) > 1:
                 reference.popleft()
             if i % 3 != 0:
                 count = int(rng.integers(1, 1500))
@@ -1020,7 +1039,8 @@ class NativeMixerTests(unittest.TestCase):
                    ("submit_audio", "_pop_remote_frames", "clear_source")]
         ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
-                  native_resample_stereo=native_mixer.resample_stereo)
+                  native_resample_stereo=native_mixer.resample_stereo,
+                  duck_envelope=native_mixer.duck_envelope)
         exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {n.name:ns[n.name] for n in methods})
         outputs = []
@@ -1076,7 +1096,8 @@ class NativeMixerTests(unittest.TestCase):
         ns = dict(np=np, os=os, queue=queue, threading=threading, logging=logging,
                   NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
-                  native_resample_stereo=native_mixer.resample_stereo)
+                  native_resample_stereo=native_mixer.resample_stereo,
+                  duck_envelope=native_mixer.duck_envelope)
         exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {n.name: ns[n.name] for n in methods})
         for enabled in ("0", "1"):
@@ -1134,7 +1155,8 @@ class NativeMixerTests(unittest.TestCase):
                    ("submit_audio", "_pop_remote_frames", "clear_source")]
         ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
-                  native_resample_stereo=native_mixer.resample_stereo)
+                  native_resample_stereo=native_mixer.resample_stereo,
+                  duck_envelope=native_mixer.duck_envelope)
         exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {n.name: ns[n.name] for n in methods})
         for enabled in ("0", "1"):
