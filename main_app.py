@@ -1537,7 +1537,8 @@ class BroadcastMasterBus:
                             continue
                         routed = routed * gain
                     if destination in remote_outputs:
-                        remote_outputs[destination] += routed
+                        if not native_mix_add(remote_outputs[destination], routed, 1.0):
+                            remote_outputs[destination] += routed
                     else:
                         remote_outputs[destination] = routed
             event_deck = getattr(self, "scheduled_event_deck", None)
@@ -1545,7 +1546,11 @@ class BroadcastMasterBus:
             for index, destination, block in monitor_candidates:
                 if not event_active and destination in routed_by_receiver.get(index, {}):
                     continue
-                monitor_remote_outputs[destination] = monitor_remote_outputs.get(destination, 0) + block
+                if destination in monitor_remote_outputs:
+                    if not native_mix_add(monitor_remote_outputs[destination], block, 1.0):
+                        monitor_remote_outputs[destination] += block
+                else:
+                    monitor_remote_outputs[destination] = block.copy()
             duck_gain = self._ducking_envelope(dry)
             duck_sources = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "deck_3_Auxiliar", "relay")
             # Monitoring is independent of programme switching.
