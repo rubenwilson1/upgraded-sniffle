@@ -1859,7 +1859,7 @@ class RealtimeHardwarePassThrough:
                         self._in_queue.append(indata.copy())
                 self._worker_event.set()
 
-            mono_scratch = np.empty((512, 2), dtype=np.float32) if ch_out == 1 else None
+            mono_scratch = np.empty((8192, 2), dtype=np.float32) if ch_out == 1 else None
 
             def out_callback(outdata, frames, time_info, status):
                 nonlocal mono_scratch
