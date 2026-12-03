@@ -423,3 +423,18 @@ def reverb_allpass_into(out, audio, buffer, pos, feedback):
     fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), len(audio),
        buffer.ctypes.data_as(ptr), len(buffer), pos, feedback)
     return True
+
+
+def reverb_comb_into(out, audio, buffer, pos, feedback, damp, state):
+    fn = getattr(_lib, "srb_reverb_comb", None)
+    if (fn is None or audio.ndim != 1 or out.shape != audio.shape or buffer.ndim != 1
+            or not 0 <= pos < len(buffer)
+            or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (out, audio, buffer))
+            or not out.flags.writeable or not buffer.flags.writeable):
+        return None
+    ptr = ctypes.POINTER(ctypes.c_float)
+    sz = ctypes.c_size_t
+    fn.argtypes = [ptr, ptr, sz, ptr, sz, sz, ctypes.c_float, ctypes.c_double, ctypes.c_double]
+    fn.restype = ctypes.c_double
+    return fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), len(audio),
+              buffer.ctypes.data_as(ptr), len(buffer), pos, feedback, damp, state)
