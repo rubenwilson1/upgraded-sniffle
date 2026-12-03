@@ -335,3 +335,9 @@ extern "C" SRB_EXPORT void srb_reverb_mix(float* dst, const float* src, const fl
         dst[2*i+1] = src[2*i+1]*dry+wr*wet;
     }
 }
+
+extern "C" SRB_EXPORT double srb_gate_rms(const float* src, std::size_t n) {
+    float sum = 0.0f;
+    for (std::size_t i=0; i<n; ++i) sum += src[i]*src[i];
+    return n ? std::sqrt(static_cast<double>(sum)/n+1e-12) : 0.0;
+}
