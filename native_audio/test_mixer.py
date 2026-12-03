@@ -416,6 +416,22 @@ class NativeMixerTests(unittest.TestCase):
                     expected = native_mixer.tone_loudest_channel(block)
                 self.assertEqual(native_mixer.tone_loudest_channel(block), expected)
 
+    def test_tone_window_preparation(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(native_mixer._lib, "srb_tone_prepare"))
+        self.assertTrue(hasattr(native_mixer._lib, "srb_tone_energy"))
+        rng = np.random.default_rng(42)
+        for size in (1, 1764, 5292, 44100):
+            window = np.hanning(size)
+            for x in (rng.normal(size=size)+0.25, np.zeros(size), np.ones(size)):
+                with patch.object(native_mixer, "_lib", None):
+                    expected, energy = native_mixer.tone_prepare(x, window)
+                actual, power = native_mixer.tone_prepare(x, window)
+                np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+                np.testing.assert_allclose(power, energy, rtol=1e-12, atol=1e-12)
+                np.testing.assert_allclose(native_mixer.tone_energy(actual),
+                                           np.dot(actual, actual), rtol=1e-12, atol=1e-12)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
