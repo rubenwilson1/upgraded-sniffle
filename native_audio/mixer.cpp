@@ -2884,3 +2884,12 @@ extern "C" SRB_EXPORT double srb_gate_rms_f64(const double* src, std::size_t n) 
     for (std::size_t i = 0; i < n; ++i) sum += src[i] * src[i];
     return std::sqrt(sum / n + 1e-12);
 }
+
+extern "C" SRB_EXPORT void srb_gain_clip_f64(double* data, std::size_t n, double gain) {
+    for (std::size_t i = 0; i < n; ++i)
+        data[i] = std::clamp(gain == 1.0 ? data[i] : data[i] * gain, -1.0, 1.0);
+}
+extern "C" SRB_EXPORT void srb_sanitize_clip_f64(double* data, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i)
+        data[i] = std::isnan(data[i]) ? 0.0 : std::clamp(data[i], -1.0, 1.0);
+}
