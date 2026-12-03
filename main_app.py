@@ -1339,22 +1339,24 @@ class BroadcastMasterBus:
             for _ in range(reserve_blocks):
                 q.put_nowait(np.zeros((self.block_size, 2), dtype=np.float32))
             pending = np.empty((0, 2), dtype=np.float32)
+            pending_pos = 0
             def callback(outdata, frames, time_info, status):
-                nonlocal pending
+                nonlocal pending, pending_pos
                 if status.output_underflow:
                     stats['driver'] += 1
                 pos = 0
                 while pos < frames:
-                    if not len(pending):
+                    if pending_pos >= len(pending):
                         try:
                             pending = q.get_nowait()
+                            pending_pos = 0
                         except queue.Empty:
                             stats['underflow'] += 1
                             outdata[pos:].fill(0)
                             break
-                    n = min(frames-pos, len(pending))
-                    outdata[pos:pos+n] = pending[:n]
-                    pending = pending[n:]
+                    n = min(frames-pos, len(pending)-pending_pos)
+                    outdata[pos:pos+n] = pending[pending_pos:pending_pos+n]
+                    pending_pos += n
                     pos += n
             stream = None
             try:
