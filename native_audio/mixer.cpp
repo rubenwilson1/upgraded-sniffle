@@ -2903,3 +2903,8 @@ extern "C" SRB_EXPORT void srb_gate_envelope_f64(float* dst, const double* src, 
             dst[i * channels + c] = static_cast<float>(src[i * channels + c] * gain);
     }
 }
+
+extern "C" SRB_EXPORT void srb_programme_gain_f64(double* dst, const double* duck, std::size_t n, double pad, double previous, double toks) {
+    for (std::size_t i = 0; i < n; ++i)
+        dst[i] = ((pad * duck[i]) * previous) * toks;
+}
