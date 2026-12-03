@@ -3919,3 +3919,80 @@ def rot_pick(count, position, random_order, rnd, saved):
         return "none"
     except Exception:
         return None
+
+
+
+# ---------------------------------------------------------------------------
+# Perfil ligero opcional de CPU (SRB_PROFILE=1): escribe una linea cada 10 s en
+# error.log con el tiempo por etapa. Con la variable desactivada no cuesta nada.
+# ---------------------------------------------------------------------------
+if os.environ.get("SRB_PROFILE", "") == "1":
+    import logging as _prof_logging
+    _prof_lock = threading.Lock()
+    _prof_stats = {}
+    _prof_window = [time.perf_counter()]
+
+    def _prof_add(stage, seconds):
+        now = time.perf_counter()
+        with _prof_lock:
+            st = _prof_stats.get(stage)
+            if st is None:
+                st = _prof_stats[stage] = [0, 0.0]
+            st[0] += 1
+            st[1] += seconds
+            if now - _prof_window[0] >= 10.0:
+                window = now - _prof_window[0]
+                parts = ["%s: %d llamadas, %.1f ms/s" % (name, data[0], data[1] * 1000.0 / window)
+                         for name, data in sorted(_prof_stats.items())]
+                _prof_logging.getLogger("srb.profile").warning(
+                    "Perfil CPU (%ds): %s", int(window), "; ".join(parts))
+                _prof_stats.clear()
+                _prof_window[0] = now
+
+    _clock_next_orig = BroadcastClock.next
+    def _clock_next_profiled(self):
+        t0 = time.perf_counter()
+        if getattr(self, "_prof_last", None):
+            _prof_add("ciclo_mezcla_total", t0 - self._prof_last)
+        ok = _clock_next_orig(self)
+        now = time.perf_counter()
+        _prof_add("espera_reloj_mezcla", now - t0)
+        self._prof_last = now
+        return ok
+    BroadcastClock.next = _clock_next_profiled
+
+    _deck_advance_orig = DeckTimeline.advance
+    def _deck_advance_profiled(self, frames, overlap, can_signal):
+        t0 = time.perf_counter()
+        if getattr(self, "_prof_last", None):
+            _prof_add("ciclo_deck_total", t0 - self._prof_last)
+        result = _deck_advance_orig(self, frames, overlap, can_signal)
+        now = time.perf_counter()
+        _prof_add("espera_deck", now - t0)
+        self._prof_last = now
+        return result
+    DeckTimeline.advance = _deck_advance_profiled
+
+    _resample_orig = StreamResampler.process
+    def _resample_profiled(self, x):
+        t0 = time.perf_counter()
+        out = _resample_orig(self, x)
+        _prof_add("remuestreo", time.perf_counter() - t0)
+        return out
+    StreamResampler.process = _resample_profiled
+
+    _mix_programme_orig = mix_programme
+    def _mix_programme_profiled(dst, inputs):
+        t0 = time.perf_counter()
+        out = _mix_programme_orig(dst, inputs)
+        _prof_add("mezcla_nativa", time.perf_counter() - t0)
+        return out
+    mix_programme = _mix_programme_profiled
+
+    _routes_orig = programme_routes
+    def _routes_profiled(blocks, routes, exclusive_hourly, preview, remote, event_source):
+        t0 = time.perf_counter()
+        out = _routes_orig(blocks, routes, exclusive_hourly, preview, remote, event_source)
+        _prof_add("rutas_programa", time.perf_counter() - t0)
+        return out
+    programme_routes = _routes_profiled
