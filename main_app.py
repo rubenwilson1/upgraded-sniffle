@@ -1848,14 +1848,12 @@ class RealtimeHardwarePassThrough:
                     return
 
                 needed = frames
-                outdata.fill(0)
                 if ch_out == 2:
                     out_buf = outdata
                 else:
                     if mono_scratch is None or len(mono_scratch) < needed:
                         mono_scratch = np.empty((needed, 2), dtype=np.float32)
                     out_buf = mono_scratch[:needed]
-                    out_buf.fill(0)
                 filled = 0
                 with self._buf_lock:
                     while self._out_queue and filled < needed:
@@ -1867,6 +1865,9 @@ class RealtimeHardwarePassThrough:
                             self._out_queue.popleft()
                         else:
                             self._out_queue[0] = head[take:]
+
+                if filled < needed:
+                    out_buf[filled:].fill(0)
 
                 if ch_out == 1:
                     if not stereo_to_mono_into(outdata, out_buf):
