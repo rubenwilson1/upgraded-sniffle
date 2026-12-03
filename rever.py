@@ -273,8 +273,12 @@ class StereoReverbEffect:
         acc_l *= comb_norm
         acc_r *= comb_norm
 
-        out_l = self.out_ap_l2.process_block(self.out_ap_l1.process_block(acc_l))
-        out_r = self.out_ap_r2.process_block(self.out_ap_r1.process_block(acc_r))
+        # Input diffusion has finished; its workspaces can now be reused.
+        tmp = self._diff_work[0][:m]
+        self.out_ap_l1.process_block(acc_l, tmp)
+        out_l = self.out_ap_l2.process_block(tmp, acc_l)
+        self.out_ap_r1.process_block(acc_r, tmp)
+        out_r = self.out_ap_r2.process_block(tmp, acc_r)
 
 
         # Mezcla equilibrada para que la voz directa no pierda fuerza y la cola sea bien audible
