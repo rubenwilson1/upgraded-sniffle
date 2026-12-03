@@ -1141,13 +1141,8 @@ class BroadcastMasterBus:
             return
         def convert(x):
             x = ensure_stereo_float32(x)
-            if not len(x) or source_sr == self.sample_rate or source_sr <= 0 or self.sample_rate <= 0:
-                return x
-            frames = max(1, int(round(len(x) * float(self.sample_rate) / float(source_sr))))
-            if frames == len(x):
-                return x
-            native = native_resample_stereo(x, frames)
-            return native if native is not None else resample_stereo(x, source_sr, self.sample_rate)
+            # The player helper already uses the native interpolation kernel.
+            return resample_stereo(x, source_sr, self.sample_rate)
         converted = {}
         def convert_once(value):
             key = id(value)
