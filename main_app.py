@@ -1240,7 +1240,8 @@ class BroadcastMasterBus:
             out[:n] = envelope * last
             return out
         if isinstance(buf, NativeAudioQueue):
-            raw = buf.read(count)
+            # Only reuse scratch storage when resampling creates an independent output.
+            raw = buf.read_reusable(count) if count != self.block_size else buf.read(count)
         else:
             raw = np.empty((count, 2), dtype=np.float32)
             pos = 0
