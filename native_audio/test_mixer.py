@@ -667,6 +667,59 @@ class NativeMixerTests(unittest.TestCase):
             {"master1": 101, "master2": 0, "monitor": 0},
         )
 
+    def test_portaudio_callback_preserves_partial_blocks_across_frame_sizes(self):
+        import ast, queue
+        from pathlib import Path
+        from types import SimpleNamespace
+        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
+        output = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_output")
+        callback = next(
+            n for n in ast.walk(output)
+            if isinstance(n, ast.FunctionDef) and n.name == "callback"
+        )
+        factory = ast.FunctionDef(
+            name="make_callback",
+            args=ast.arguments(posonlyargs=[], args=[
+                ast.arg(arg="q"), ast.arg(arg="stats")
+            ], kwonlyargs=[], kw_defaults=[], defaults=[]),
+            body=[
+                ast.Assign(targets=[ast.Name(id="pending", ctx=ast.Store())],
+                           value=ast.Call(func=ast.Attribute(value=ast.Name(id="np", ctx=ast.Load()), attr="empty", ctx=ast.Load()),
+                                          args=[ast.Tuple(elts=[ast.Constant(0), ast.Constant(2)], ctx=ast.Load())],
+                                          keywords=[ast.keyword(arg="dtype", value=ast.Attribute(value=ast.Name(id="np", ctx=ast.Load()), attr="float32", ctx=ast.Load()))])),
+                ast.Assign(targets=[ast.Name(id="pending_pos", ctx=ast.Store())], value=ast.Constant(0)),
+                callback,
+                ast.Return(value=ast.Name(id="callback", ctx=ast.Load())),
+            ],
+            decorator_list=[],
+        )
+        ns = {"np": np, "queue": queue}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[factory], type_ignores=[])),
+                     "main_app.py", "exec"), ns)
+        q = queue.Queue()
+        first = np.arange(14, dtype=np.float32).reshape(7, 2)
+        second = np.arange(14, 26, dtype=np.float32).reshape(6, 2)
+        q.put(first)
+        q.put(second)
+        stats = {"driver": 0, "underflow": 0}
+        callback = ns["make_callback"](q, stats)
+        status = SimpleNamespace(output_underflow=False)
+
+        out1 = np.empty((3, 2), dtype=np.float32)
+        callback(out1, 3, None, status)
+        np.testing.assert_array_equal(out1, first[:3])
+
+        out2 = np.empty((6, 2), dtype=np.float32)
+        callback(out2, 6, None, status)
+        np.testing.assert_array_equal(out2, np.concatenate((first[3:], second[:2])))
+
+        out3 = np.full((6, 2), -1, dtype=np.float32)
+        callback(out3, 6, None, status)
+        np.testing.assert_array_equal(out3[:4], second[2:])
+        np.testing.assert_array_equal(out3[4:], 0)
+        self.assertEqual(stats["underflow"], 1)
+
     def test_physical_output_queues_preserve_fifo_without_saturation(self):
         import ast, queue
         from pathlib import Path
