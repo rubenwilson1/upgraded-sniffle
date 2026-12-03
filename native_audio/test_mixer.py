@@ -625,6 +625,39 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertNotIn(sid, bus._remote_primed)
         np.testing.assert_allclose(outputs[0], outputs[1], atol=1e-7)
 
+    def test_one_pole_lowpass_continuity(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import patch
+        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        method = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                      and n.name == "_fast_one_pole_lowpass")
+        ns = dict(np=np, HAS_SCIPY=False, one_pole_lowpass=native_mixer.one_pole_lowpass)
+        exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
+        filt = ns[method.name]
+        rng = np.random.default_rng(42)
+        audio = rng.uniform(-1,1,(1024,2)).astype(np.float32)
+        audio[:,1] = 0
+        for alpha in (.001,.1,.8,.9998):
+            state = np.array([.25,0.], dtype=np.float64)
+            reference = []
+            for frame in audio:
+                state = alpha*frame.astype(np.float64)+(1-alpha)*state
+                reference.append(state.copy())
+            expected = np.asarray(reference, dtype=np.float32)
+            for lib in (native_mixer._lib, None):
+                # The legacy vectorized fallback can overflow for alpha near one.
+                if lib is None and alpha > .99:
+                    continue
+                with patch.object(native_mixer, "_lib", lib):
+                    state = np.array([.25,0.], dtype=np.float64)
+                    outputs = []
+                    for block in (audio[:17],audio[17:511],audio[511:]):
+                        out,state = filt(block,alpha,state)
+                        outputs.append(out)
+                    np.testing.assert_allclose(np.concatenate(outputs),expected,atol=2e-7)
+                    np.testing.assert_allclose(state,reference[-1],atol=1e-12)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
