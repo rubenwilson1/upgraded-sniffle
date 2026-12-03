@@ -17,7 +17,7 @@ if os.environ.get("SRB_NATIVE_AUDIO", "1") != "0":
             lib.srb_audio_abi.restype = ctypes.c_int
             if lib.srb_audio_abi() != 1:
                 continue
-            ptr = ctypes.POINTER(ctypes.c_float)
+            ptr = _FLOAT_PTR
             lib.srb_mix_add.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_float]
             lib.srb_mix_add.restype = None
             lib.srb_mix_envelope.argtypes = [ptr, ptr, ptr, ctypes.c_size_t]
@@ -51,7 +51,7 @@ def resample_stereo(src, frames):
     if src.ndim != 2 or src.shape[1] != 2 or not len(src) or frames <= 0 or src.dtype != np.float32 or not src.flags.c_contiguous or not src.flags.aligned:
         return None
     dst = np.empty((frames, 2), dtype=np.float32)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn = _lib.srb_resample_stereo
     fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t]
     fn.restype = None
@@ -66,7 +66,7 @@ class NativeAudioQueue:
         self.lib = _lib
         p = ctypes.c_void_p
         z = ctypes.c_size_t
-        f = ctypes.POINTER(ctypes.c_float)
+        f = _FLOAT_PTR
         for name, args, result in (
             ("create", [], p), ("destroy", [p], None),
             ("append", [p, f, z], ctypes.c_int),
@@ -107,7 +107,7 @@ class NativeAudioQueue:
         chunk = np.require(chunk, dtype=np.float32, requirements=["C", "A"])
         if chunk.ndim != 2 or chunk.shape[1] != 2:
             raise ValueError("Expected stereo audio")
-        if not self.lib.srb_queue_append(self.handle, chunk.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), len(chunk)):
+        if not self.lib.srb_queue_append(self.handle, chunk.ctypes.data_as(_FLOAT_PTR), len(chunk)):
             raise MemoryError("Native audio queue append")
 
     def drop(self):
@@ -135,7 +135,7 @@ class NativeAudioQueue:
             return 0
         done = self.lib.srb_queue_read(
             self.handle,
-            out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            out.ctypes.data_as(_FLOAT_PTR),
             frames,
         )
         if done < frames:
@@ -153,7 +153,7 @@ def transition_envelope(frames, elapsed, duration, rate, entering):
     if _lib is None or not hasattr(_lib, "srb_transition"):
         return None
     out = np.empty((frames, 1), dtype=np.float32)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn = _lib.srb_transition
     fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int]
     fn.restype = None
@@ -164,7 +164,7 @@ def duck_envelope(frames, a, b, c, d):
     if _lib is None or not hasattr(_lib, "srb_duck_envelope"):
         return None
     out = np.empty((frames, 1), dtype=np.float32)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn = _lib.srb_duck_envelope
     fn.argtypes = [ptr, ctypes.c_size_t] + [ctypes.c_double]*4
     fn.restype = None
@@ -176,7 +176,7 @@ def voice_rms(block):
             and block.ndim == 2 and block.shape[1] == 2 and len(block)
             and block.dtype == np.float32 and block.flags.c_contiguous
             and block.flags.aligned):
-        ptr = ctypes.POINTER(ctypes.c_float)
+        ptr = _FLOAT_PTR
         fn = _lib.srb_voice_rms
         fn.argtypes = [ptr, ctypes.c_size_t]
         fn.restype = ctypes.c_float
@@ -213,7 +213,7 @@ def pcm16le(data):
         return None
     data = np.require(data, dtype=np.float32, requirements=["C", "A"])
     out = np.empty(data.size * 2, dtype=np.uint8)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     byteptr = ctypes.POINTER(ctypes.c_ubyte)
     fn.argtypes = [byteptr, ptr, ctypes.c_size_t]
     fn.restype = None
@@ -225,7 +225,7 @@ def peak_level(block):
     if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous
             or not block.flags.aligned or not block.size):
         return float(np.max(np.abs(block)))
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ctypes.c_size_t]
     fn.restype = ctypes.c_float
     return float(fn(block.ctypes.data_as(ptr), block.size))
@@ -236,7 +236,7 @@ def clip_audio(block):
             or not block.flags.aligned):
         return np.clip(block, -1, 1)
     out = np.empty_like(block)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ptr, ctypes.c_size_t]
     fn.restype = None
     fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), block.size)
@@ -251,7 +251,7 @@ def modulated_delay(joined, history, sr, phase, rate, depth, delay, width, mix):
     if joined.ndim != 2 or joined.shape[1] != 2:
         return None
     out = np.empty((len(joined)-history, 2), dtype=np.float32)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t] + [ctypes.c_double]*7
     fn.restype = None
     fn(out.ctypes.data_as(ptr), joined.ctypes.data_as(ptr), history, len(out),
@@ -268,7 +268,7 @@ def decode_pcm16le(data):
     if fn is None:
         return np.frombuffer(data, dtype="<i2").astype(np.float32) / np.float32(32768)
     out = np.empty(src.size // 2, dtype=np.float32)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     byteptr = ctypes.POINTER(ctypes.c_ubyte)
     fn.argtypes = [ptr, byteptr, ctypes.c_size_t]
     fn.restype = None
@@ -289,7 +289,7 @@ def encode_remote_pcm16le(block, channels):
         pcm = np.clip(np.nan_to_num(pcm), -1, 1)
         return np.rint(pcm * 32767).astype("<i2").tobytes()
     out = np.empty(len(block)*channels*2, dtype=np.uint8)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     byteptr = ctypes.POINTER(ctypes.c_ubyte)
     fn.argtypes = [byteptr, ptr, ctypes.c_size_t, ctypes.c_int]
     fn.restype = None
@@ -309,7 +309,7 @@ def decode_remote_pcm16le(data, channels):
         pcm = decode_pcm16le(data).reshape(-1, channels)
         return np.repeat(pcm, 2, axis=1) if channels == 1 else pcm
     out = np.empty((src.size//(2*channels), 2), dtype=np.float32)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     byteptr = ctypes.POINTER(ctypes.c_ubyte)
     fn.argtypes = [ptr, byteptr, ctypes.c_size_t, ctypes.c_int]
     fn.restype = None
@@ -326,7 +326,7 @@ def gain_clip_inplace(block, gain):
             np.multiply(block, gain, out=block)
         np.clip(block, -1, 1, out=block)
         return block
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_float]
     fn.restype = None
     data = block.ctypes.data_as(ptr)
@@ -342,7 +342,7 @@ def remote_gain_ramp(block, start, step):
         gains = np.clip(start + step * np.arange(1, len(block)+1), 0, 1).astype(np.float32)
         return block * gains[:, None], float(gains[-1]) if len(gains) else start
     out = np.empty_like(block)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double, ctypes.c_double]
     fn.restype = ctypes.c_float
     last = fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), len(block), block.shape[1], start, step)
@@ -354,7 +354,7 @@ def max_channel_power(block):
     if (fn is None or block.ndim != 2 or not block.size or block.dtype != np.float32
             or not block.flags.c_contiguous or not block.flags.aligned):
         return float(np.max(np.mean(block.astype(np.float64)**2, axis=0)))
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_size_t]
     fn.restype = ctypes.c_double
     return float(fn(block.ctypes.data_as(ptr), block.shape[0], block.shape[1]))
@@ -369,7 +369,7 @@ def audible_window(block, window, threshold, reverse=False):
         peaks = np.max(np.abs(block), axis=1)
         hits = np.flatnonzero(np.maximum.reduceat(peaks, np.arange(0, len(peaks), window)) >= threshold)
         return int(hits[-1] if reverse else hits[0]) if len(hits) else None
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_float, ctypes.c_int]
     fn.restype = ctypes.c_int64
     hit = fn(block.ctypes.data_as(ptr), len(block), block.shape[1], window, threshold, int(reverse))
@@ -383,7 +383,7 @@ def resample_track_into(out, audio, scale):
             or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (audio, out))
             or not out.flags.writeable):
         return False
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double]
     fn.restype = None
     fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), len(audio), audio.shape[1], len(out), scale)
@@ -402,7 +402,7 @@ def resample_track_window(cache, pos, count, scale, offset, total):
     if lo < offset or hi >= offset+len(cache):
         return None
     out = np.empty((count, cache.shape[1]), dtype=np.float32)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
                    ctypes.c_double, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t]
     fn.restype = None
@@ -417,7 +417,7 @@ def scale_audio(block, gain):
             or not block.flags.aligned):
         return block * gain
     out = np.empty_like(block)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_float]
     fn.restype = None
     fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), block.size, gain)
@@ -430,7 +430,7 @@ def gate_envelope(block, start, end):
             or not block.flags.c_contiguous or not block.flags.aligned):
         return np.ascontiguousarray(block * np.linspace(start, end, len(block), dtype=np.float32)[:, None], dtype=np.float32)
     out = np.empty_like(block)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double, ctypes.c_double]
     fn.restype = None
     fn(out.ctypes.data_as(ptr), block.ctypes.data_as(ptr), len(block), block.shape[1], start, end)
@@ -445,7 +445,7 @@ def stereo_delay_into(out, audio, left, right, pos, dl, dr, feedback, mix):
             or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (out, audio, left, right))
             or not all(a.flags.writeable for a in (out, left, right))):
         return False
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     sz = ctypes.c_size_t
     fn.argtypes = [ptr, ptr, sz, sz, ptr, ptr, sz, sz, sz, sz, ctypes.c_float, ctypes.c_float, ctypes.c_float]
     fn.restype = None
@@ -462,7 +462,7 @@ def reverb_allpass_into(out, audio, buffer, pos, feedback):
             or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (out, audio, buffer))
             or not out.flags.writeable or not buffer.flags.writeable):
         return False
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     sz = ctypes.c_size_t
     fn.argtypes = [ptr, ptr, sz, ptr, sz, sz, ctypes.c_float]
     fn.restype = None
@@ -478,7 +478,7 @@ def reverb_comb_into(out, audio, buffer, pos, feedback, damp, state):
             or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (out, audio, buffer))
             or not out.flags.writeable or not buffer.flags.writeable):
         return None
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     sz = ctypes.c_size_t
     fn.argtypes = [ptr, ptr, sz, ptr, sz, sz, ctypes.c_float, ctypes.c_double, ctypes.c_double]
     fn.restype = ctypes.c_double
@@ -492,7 +492,7 @@ def reverb_comb_accumulate(out, audio, buffer, pos, feedback, damp, state):
             or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (out, audio, buffer))
             or not out.flags.writeable or not buffer.flags.writeable):
         return None
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     sz = ctypes.c_size_t
     fn.argtypes = [ptr, ptr, sz, ptr, sz, sz, ctypes.c_float, ctypes.c_double, ctypes.c_double]
     fn.restype = ctypes.c_double
@@ -508,7 +508,7 @@ def reverb_predelay(audio, buffer, pos, delay):
             or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (audio, buffer))):
         return None
     out = np.empty(len(audio), dtype=np.float32)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     sz = ctypes.c_size_t
     fn.argtypes = [ptr, ptr, sz, ptr, sz, sz, sz]
     fn.restype = None
@@ -523,7 +523,7 @@ def reverb_mix(audio, left, right, w1, w2, dry, wet):
             or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (audio, left, right))):
         return None
     out = np.empty_like(audio)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ptr, ptr, ptr, ctypes.c_size_t] + [ctypes.c_float]*4
     fn.restype = None
     fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), left.ctypes.data_as(ptr), right.ctypes.data_as(ptr), len(audio), w1, w2, dry, wet)
@@ -536,7 +536,7 @@ def gate_rms(block):
         return 0.0
     if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous or not block.flags.aligned):
         return float(np.sqrt(np.einsum('ij,ij->', block, block) / block.size + 1e-12))
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr, ctypes.c_size_t]
     fn.restype = ctypes.c_double
     return fn(block.ctypes.data_as(ptr), block.size)
@@ -562,7 +562,7 @@ def relay_fade_inplace(audio, remaining, total):
     if (fn is not None and total > 0 and audio.ndim == 2 and audio.shape[1] == 2
             and audio.dtype == np.float32 and audio.flags.c_contiguous
             and audio.flags.aligned and audio.flags.writeable):
-        ptr = ctypes.POINTER(ctypes.c_float)
+        ptr = _FLOAT_PTR
         fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_double, ctypes.c_double]
         fn.restype = None
         fn(audio.ctypes.data_as(ptr), len(audio), remaining, total)
@@ -658,7 +658,7 @@ def player_fade_inplace(audio, pos, total, fade_in, fade_out, curve):
     if (fn is not None and audio.ndim == 2 and audio.shape[1] == 2
             and audio.dtype == np.float32 and audio.flags.c_contiguous
             and audio.flags.aligned and audio.flags.writeable):
-        ptr = ctypes.POINTER(ctypes.c_float)
+        ptr = _FLOAT_PTR
         fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_double, ctypes.c_double,
                        ctypes.c_double, ctypes.c_double, ctypes.c_int]
         fn.restype = None
@@ -694,7 +694,7 @@ def virtual_tone(pos, count, tone, pause, freqs, rate, volume, ramp):
     if frequencies.ndim != 2 or frequencies.shape[1] not in (1, 2):
         return None
     out = np.empty((count, 2), dtype=np.float32)
-    fp = ctypes.POINTER(ctypes.c_float)
+    fp = _FLOAT_PTR
     dp = ctypes.POINTER(ctypes.c_double)
     z = ctypes.c_size_t
     fn.argtypes = [fp, z, z, z, z, dp, z, z, ctypes.c_double, ctypes.c_double, z]
@@ -717,7 +717,7 @@ def one_pole_lowpass(data, alpha, state):
     if state.shape != (data.shape[1],):
         return None
     out = np.empty_like(data)
-    fp = ctypes.POINTER(ctypes.c_float)
+    fp = _FLOAT_PTR
     dp = ctypes.POINTER(ctypes.c_double)
     fn.argtypes = [fp, fp, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double, dp]
     fn.restype = None
@@ -738,7 +738,7 @@ def modulated_delay_ring(data, ring, cursor, sr, phase, rate, depth, delay, widt
     if sr <= 0 or not np.isfinite([sr, phase, rate, depth, delay, width, mix]).all():
         return None
     out = np.empty_like(data)
-    fp = ctypes.POINTER(ctypes.c_float)
+    fp = _FLOAT_PTR
     sp = ctypes.POINTER(ctypes.c_size_t)
     fn.argtypes = [fp, fp, fp, ctypes.c_size_t, ctypes.c_size_t, sp] + [ctypes.c_double]*7
     fn.restype = None
@@ -758,7 +758,7 @@ def input_stereo_gain(data, gain):
     if channels == 2 and gain == 1.0:
         return data
     out = np.empty((len(data),2), dtype=np.float32)
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr,ptr,ctypes.c_size_t,ctypes.c_size_t,ctypes.c_float]
     fn.restype = None
     fn(out.ctypes.data_as(ptr),data.ctypes.data_as(ptr),len(data),channels,gain)
@@ -772,7 +772,7 @@ def stereo_to_mono_into(out, data):
             or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (out,data))
             or not out.flags.writeable or np.may_share_memory(out,data)):
         return False
-    ptr = ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     fn.argtypes = [ptr,ptr,ctypes.c_size_t]
     fn.restype = None
     fn(out.ctypes.data_as(ptr),data.ctypes.data_as(ptr),len(data))
@@ -787,7 +787,7 @@ class NativeCaptureQueue:
         self.lib = _lib
         self.channels = channels
         p, z = ctypes.c_void_p, ctypes.c_size_t
-        f = ctypes.POINTER(ctypes.c_float)
+        f = _FLOAT_PTR
         for name, args, result in (
             ("create", [z,z], p), ("destroy", [p], None),
             ("clear", [p], None), ("chunks", [p], z), ("head", [p], z),
@@ -815,7 +815,7 @@ class NativeCaptureQueue:
         data = np.require(data,dtype=np.float32,requirements=["C","A"])
         if data.ndim != 2 or data.shape[1] != self.channels:
             raise ValueError("Invalid capture channels")
-        if not self.lib.srb_capture_append(self.handle,data.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),len(data)):
+        if not self.lib.srb_capture_append(self.handle,data.ctypes.data_as(_FLOAT_PTR),len(data)):
             raise MemoryError("Native capture append")
 
     def read_into(self, out):
@@ -824,7 +824,7 @@ class NativeCaptureQueue:
             raise ValueError("Invalid capture destination")
         if not len(out):
             return 0
-        return self.lib.srb_capture_read(self.handle,out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),len(out))
+        return self.lib.srb_capture_read(self.handle,out.ctypes.data_as(_FLOAT_PTR),len(out))
 
     def popleft(self):
         if not len(self):
@@ -844,7 +844,7 @@ def loudest_channel(src):
     if (fn is not None and src.ndim == 2 and src.shape[1] == 2
             and src.dtype == np.float32 and src.flags.c_contiguous
             and src.flags.aligned and len(src)):
-        ptr = ctypes.POINTER(ctypes.c_float)
+        ptr = _FLOAT_PTR
         fn.argtypes = [ptr, ctypes.c_size_t]
         fn.restype = ctypes.c_int
         return fn(src.ctypes.data_as(ptr), len(src))
@@ -1062,7 +1062,7 @@ def generate_dtmf_native(n,duration,f1,f2,fade):
     out=np.empty(n,dtype=np.float32)
     fn.argtypes=[ctypes.POINTER(ctypes.c_float),ctypes.c_size_t]+[ctypes.c_double]*3+[ctypes.c_size_t]
     fn.restype=None
-    fn(out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),n,duration,f1,f2,fade)
+    fn(out.ctypes.data_as(_FLOAT_PTR),n,duration,f1,f2,fade)
     return out
 
 
@@ -1073,7 +1073,7 @@ def generate_mf_native(n,rate,f1,f2):
     out=np.empty(n,dtype=np.float32)
     fn.argtypes=[ctypes.POINTER(ctypes.c_float),ctypes.c_size_t]+[ctypes.c_double]*3
     fn.restype=None
-    fn(out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),n,rate,f1,f2)
+    fn(out.ctypes.data_as(_FLOAT_PTR),n,rate,f1,f2)
     return out
 
 
