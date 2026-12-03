@@ -2918,3 +2918,13 @@ extern "C" SRB_EXPORT float srb_remote_gain_ramp_f64(double* dst, const double* 
     }
     return gain;
 }
+
+extern "C" SRB_EXPORT int srb_relay_silence_f64(const double* audio, std::size_t frames, std::size_t channels, double threshold, double limit, int silent, std::size_t* quiet) {
+    const double power = srb_channel_power_f64(audio, frames, channels);
+    if (!silent) {
+        *quiet = power < threshold ? *quiet + frames : 0;
+        return *quiet >= limit;
+    }
+    if (power >= threshold) { *quiet = 0; return 0; }
+    return 1;
+}
