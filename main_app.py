@@ -8846,7 +8846,7 @@ class RadioAutomationMainWindow(QMainWindow):
             def feed(pcm, source_sr):
                 nonlocal pending, converter
                 raw = np.asarray(pcm)
-                x = raw.astype(np.float32)
+                x = raw.astype(np.float32, copy=False)
                 if np.issubdtype(raw.dtype, np.integer):
                     x /= max(abs(np.iinfo(raw.dtype).min), np.iinfo(raw.dtype).max)
                 if not len(x):
