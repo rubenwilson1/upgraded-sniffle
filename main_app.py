@@ -1823,7 +1823,7 @@ class RealtimeHardwarePassThrough:
             self._out_sr = out_sr
 
             capture_queue, monitor_queue = deque(maxlen=8), deque(maxlen=8)
-            if os.environ.get("SRB_NATIVE_CAPTURE_QUEUE", "0" if sys.platform == "darwin" else "1") == "1":
+            if os.environ.get("SRB_NATIVE_CAPTURE_QUEUE", "1") == "1":
                 try:
                     capture_queue = NativeCaptureQueue(ch_in, 8)
                     monitor_queue = NativeCaptureQueue(2, 8)
