@@ -472,6 +472,9 @@ try:
 except OSError:
     pass
 
+# Interruptor de emergencia: SRB_MMCSS=0 desactiva la prioridad multimedia de los hilos de audio.
+_SRB_MMCSS_ALLOWED = os.environ.get("SRB_MMCSS", "1") != "0"
+
 def _thread_error(args):
     logging.getLogger("threads").error("Excepción en hilo %s: %s", args.thread.name if args.thread else "?", args.exc_type.__name__)
     threading.__excepthook__(args)
@@ -1574,7 +1577,7 @@ class BroadcastMasterBus:
         return np.minimum(np.linspace(manual_start, self.manual_duck_gain, self.block_size, dtype=np.float32), np.linspace(auto_start, self.auto_duck_gain, self.block_size, dtype=np.float32))[:, None]
 
     def _mix_loop(self):
-        mmcss = _enter_audio_mmcss() if audio_config.audio_mmcss_enabled else None
+        mmcss = _enter_audio_mmcss() if _SRB_MMCSS_ALLOWED and audio_config.audio_mmcss_enabled else None
         try:
             self._mix_loop_impl()
         finally:
@@ -1916,7 +1919,7 @@ class RealtimeHardwarePassThrough:
 
     def _process_worker(self):
         # Mismo perfil multimedia (MMCSS) que el hilo del mezclador, para el hilo de captura.
-        mmcss = _enter_audio_mmcss() if audio_config.audio_mmcss_enabled else None
+        mmcss = _enter_audio_mmcss() if _SRB_MMCSS_ALLOWED and audio_config.audio_mmcss_enabled else None
         try:
             self._process_worker_impl()
         finally:
@@ -11112,7 +11115,9 @@ def _raise_audio_process_priority():
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.GetCurrentProcess.restype = ctypes.c_void_p
         kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x00008000)  # ABOVE_NORMAL_PRIORITY_CLASS
+        levels = {"normal": 0x00000020, "above_normal": 0x00008000, "high": 0x00000080}
+        level = levels.get(os.environ.get("SRB_PROCESS_PRIORITY", "above_normal").strip().lower(), 0x00008000)
+        kernel.SetPriorityClass(kernel.GetCurrentProcess(), level)
     except Exception as exc:
         print("Audio: process priority unavailable", exc)
 
@@ -11150,3 +11155,4 @@ if __name__ == "__main__":
     integrated_server.start_acme_renewal(window)
     _tune_garbage_collector()
     sys.exit(app.exec())
+
