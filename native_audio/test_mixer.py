@@ -3,6 +3,34 @@ import numpy as np
 import native_mixer
 
 class NativeMixerTests(unittest.TestCase):
+    def test_remote_audio_chunk_buffers_are_independent_under_load(self):
+        from audio_buffer import AudioChunkBuffer
+        names = ("remote:1", "remote:2", "remote:3")
+        buffers = {name: AudioChunkBuffer() for name in names}
+        expected = {name: [] for name in names}
+
+        for index in range(5000):
+            for source_index, name in enumerate(names):
+                chunk = np.full((96 + source_index, 2), index + source_index / 10,
+                                dtype=np.float32)
+                buffers[name].append(chunk)
+                expected[name].append(chunk)
+                self.assertEqual(
+                    buffers[name].frames,
+                    sum(len(item) for item in expected[name]),
+                )
+
+        # Drain sources independently and verify order and frame accounting.
+        for name in names:
+            buffer = buffers[name]
+            for chunk in expected[name]:
+                actual = buffer.popleft()
+                self.assertIs(actual, chunk)
+            self.assertEqual(buffer.frames, 0)
+            self.assertFalse(buffer)
+
+        self.assertTrue(all(not buffers[name] for name in names))
+
     def test_native_loaded(self):
         self.assertIsNotNone(native_mixer._lib)
 
