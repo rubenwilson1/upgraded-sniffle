@@ -1737,6 +1737,23 @@ class NativeMixerTests(unittest.TestCase):
                         np.testing.assert_allclose(native_mixer.programme_gain(pad,duck,previous,toks),expected,rtol=1e-6,atol=1e-7)
                         self.assertEqual(native_mixer.programme_gain(pad,.5,previous,toks),pad*.5*previous*toks)
 
+    def test_remote_fade_exports_are_distinct(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(native_mixer._lib, "srb_remote_gain_ramp"))
+        self.assertTrue(hasattr(native_mixer._lib, "srb_remote_fade"))
+        source = np.ones((64, 2), dtype=np.float32)
+        actual, state = native_mixer.remote_gain_ramp(source, 0.0, 0.01)
+        with patch.object(native_mixer, "_lib", None):
+            expected, expected_state = native_mixer.remote_gain_ramp(source, 0.0, 0.01)
+        np.testing.assert_allclose(actual, expected, atol=1e-7)
+        self.assertAlmostEqual(state, expected_state, places=6)
+        legacy, legacy_state = native_mixer.remote_fade(source, 0.0, 0.01)
+        np.testing.assert_array_equal(legacy, actual)
+        self.assertEqual(legacy_state, state)
+        entering = source.copy()
+        native_mixer.remote_fade(entering, len(entering))
+        np.testing.assert_allclose(entering[:, 0], np.linspace(0, 1, len(entering)), atol=1e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
