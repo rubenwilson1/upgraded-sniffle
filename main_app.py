@@ -8768,9 +8768,9 @@ class RadioAutomationMainWindow(QMainWindow):
         sr, n = 16000, 640
         remote_source = isinstance(line, str) and line.startswith("remote:")
         freqs = [697,770,852,941,1209,1336,1477,1633,700,900,1100,1300,1500,1700]
-        bank = np.exp(-2j*np.pi*np.array(freqs)[:,None]*np.arange(n)/sr)
-        window = np.hanning(n)
-        states = {k: [None,0,None,"",0.] for k in ("DTMF","MF")}
+        bank = None if remote_source else np.exp(-2j*np.pi*np.array(freqs)[:,None]*np.arange(n)/sr)
+        window = None if remote_source else np.hanning(n)
+        states = {} if remote_source else {k: [None,0,None,"",0.] for k in ("DTMF","MF")}
         rules = sorted(cfg["rules"], key=lambda r: -len(r["code"]))
         low_detectors = []
         for rule in rules:
