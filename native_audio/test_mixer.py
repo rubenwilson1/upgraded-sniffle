@@ -793,6 +793,22 @@ class NativeMixerTests(unittest.TestCase):
         self.assertIsNone(native_mixer.input_stereo_gain(data[::2],2))
         self.assertIsNone(native_mixer.input_stereo_gain(data.astype(np.float64),2))
 
+    def test_stereo_to_mono_output(self):
+        rng = np.random.default_rng(42)
+        for n in (0,1,17,480,4096):
+            data = rng.uniform(-2,2,(n,2)).astype(np.float32)
+            original = data.copy()
+            expected = (data[:,0]+data[:,1])*np.float32(.5)
+            for shape in ((n,), (n,1)):
+                out = np.empty(shape,dtype=np.float32)
+                self.assertTrue(native_mixer.stereo_to_mono_into(out,data))
+                np.testing.assert_array_equal(out.reshape(-1),expected)
+                np.testing.assert_array_equal(data,original)
+        data = np.ones((32,2),dtype=np.float32)
+        self.assertFalse(native_mixer.stereo_to_mono_into(data[:,0],data))
+        self.assertFalse(native_mixer.stereo_to_mono_into(np.empty(16,np.float32),data))
+        self.assertFalse(native_mixer.stereo_to_mono_into(np.empty(32,np.float64),data))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
