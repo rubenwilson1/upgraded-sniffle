@@ -25,9 +25,10 @@ class AllPassFilter:
         self.buffer.fill(0.0)
         self.pos = 0
 
-    def process_block(self, x):
+    def process_block(self, x, out=None):
         n = len(x)
-        out = np.empty(n, dtype=np.float32)
+        if out is None:
+            out = np.empty(n, dtype=np.float32)
         fb = np.float32(self.feedback)
         delay = self.delay
         buf = self.buffer
@@ -177,6 +178,7 @@ class StereoReverbEffect:
         self._filters_ready = False
         self._acc_l = np.empty(0, dtype=np.float32)
         self._acc_r = np.empty(0, dtype=np.float32)
+        self._diff_work = [np.empty(0, dtype=np.float32) for _ in range(2)]
 
     def _build_filters(self, sr):
         self.sample_rate = max(8000, int(sr))
@@ -250,8 +252,10 @@ class StereoReverbEffect:
 
         self.predelay_pos = (pw + m) % max_p
 
-        for ap in self.input_diffusers:
-            diff_in = ap.process_block(diff_in)
+        if len(self._diff_work[0]) < m:
+            self._diff_work = [np.empty(m, dtype=np.float32) for _ in range(2)]
+        for i, ap in enumerate(self.input_diffusers):
+            diff_in = ap.process_block(diff_in, self._diff_work[i % 2][:m])
 
         if len(self._acc_l) < m:
             self._acc_l = np.empty(m, dtype=np.float32)
