@@ -481,6 +481,9 @@ def resample_track_window(cache, pos, count, scale, offset, total):
 
 
 def scale_audio(block, gain):
+    if (isinstance(gain, np.ndarray) and block.ndim == 2
+            and block.shape[1] == 2 and gain.shape == (len(block), 1)):
+        return scale_envelope(block, gain)
     fn = getattr(_lib, "srb_scale_float", None)
     if (fn is None or not np.isscalar(gain) or block.dtype != np.float32 or not block.flags.c_contiguous
             or not block.flags.aligned):
