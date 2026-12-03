@@ -384,6 +384,27 @@ class NativeMixerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             q.read_into(np.empty((4, 2), dtype=np.float32)[:, ::-1])
 
+    def test_native_queue_reusable_read_buffer_is_queue_local(self):
+        first = native_mixer.NativeAudioQueue()
+        second = native_mixer.NativeAudioQueue()
+        a = np.full((16, 2), 0.25, dtype=np.float32)
+        b = np.full((16, 2), 0.75, dtype=np.float32)
+        first.append(a)
+        second.append(b)
+
+        first_view = first.read_reusable(16)
+        self.assertIs(first_view, first.read_reusable(16))
+        np.testing.assert_array_equal(first_view, a)
+
+        second_view = second.read_reusable(16)
+        self.assertIsNot(first_view, second_view)
+        np.testing.assert_array_equal(second_view, b)
+
+        first.append(a)
+        resized = first.read_reusable(8)
+        self.assertEqual(resized.shape, (8, 2))
+        np.testing.assert_array_equal(resized, a[:8])
+
     def test_native_queue_variable_blocks_and_overflow(self):
         from collections import deque
         rng = np.random.default_rng(2026)
