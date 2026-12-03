@@ -834,3 +834,17 @@ extern "C" SRB_EXPORT std::size_t srb_tone_loudest_channel_f32(const float* src,
     }
     return best;
 }
+
+extern "C" SRB_EXPORT double srb_tone_prepare_f32(const float* src, const float* window, float* dst, std::size_t n) {
+    if (!n) return 0.0;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < n; ++i) sum += src[i];
+    const float mean = static_cast<float>(sum / n);
+    double energy = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const float centered = src[i] - mean;
+        dst[i] = centered * window[i];
+        energy += centered * centered;
+    }
+    return energy / n;
+}
