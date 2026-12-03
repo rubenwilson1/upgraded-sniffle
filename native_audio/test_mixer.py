@@ -1446,6 +1446,18 @@ class NativeMixerTests(unittest.TestCase):
             self.assertEqual(native_mixer.loudest_channel(block),expected)
             self.assertEqual(native_mixer.loudest_channel(block[::2]),expected)
 
+    def test_dtmf_key_index_native_parity(self):
+        from unittest.mock import patch
+        rng = np.random.default_rng(42)
+        for i in range(500):
+            p = rng.random(8)
+            if i % 2:
+                p[i%4] += 10
+                p[4+(i//4)%4] += 10
+            with patch.object(native_mixer, "_lib", None):
+                expected = native_mixer.dtmf_key_index(p, .1, .01, 20.)
+            self.assertEqual(native_mixer.dtmf_key_index(p, .1, .01, 20.), expected)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

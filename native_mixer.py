@@ -831,3 +831,17 @@ def loudest_channel(src):
         fn.restype = ctypes.c_int
         return fn(src.ctypes.data_as(ptr), len(src))
     return int(np.argmax(np.mean(src * src, axis=0)))
+
+
+def dtmf_key_index(p, energy, threshold, total):
+    fn = getattr(_lib, "srb_dtmf_key", None)
+    if fn is not None and p.shape == (8,) and p.dtype == np.float64 and p.flags.c_contiguous and p.flags.aligned and np.isfinite(p).all():
+        ptr = ctypes.POINTER(ctypes.c_double)
+        fn.argtypes = [ptr, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+        fn.restype = ctypes.c_int
+        return fn(p.ctypes.data_as(ptr), energy, threshold, total)
+    lo, hi = np.argmax(p[:4]), np.argmax(p[4:])+4
+    a, b = p[lo], p[hi]
+    if energy >= threshold and min(a,b)>0 and .16 < a/b < 6.3 and a > 4*np.max(np.delete(p[:4],lo)) and b > 4*np.max(np.delete(p[4:],hi-4)) and a+b > .18*total:
+        return int(lo*4+hi-4)
+    return -1

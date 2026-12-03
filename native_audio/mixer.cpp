@@ -617,3 +617,15 @@ extern "C" SRB_EXPORT int srb_loudest_stereo_channel(const float* src, std::size
     }
     return right > left ? 1 : 0;
 }
+
+
+extern "C" SRB_EXPORT int srb_dtmf_key(const double* p, double energy, double threshold, double total) {
+    int lo = 0, hi = 4;
+    for (int i = 1; i < 4; ++i) if (p[i] > p[lo]) lo = i;
+    for (int i = 5; i < 8; ++i) if (p[i] > p[hi]) hi = i;
+    const double a = p[lo], b = p[hi];
+    if (!(energy >= threshold && a > 0 && b > 0 && a/b > .16 && a/b < 6.3 && a+b > .18*total)) return -1;
+    for (int i = 0; i < 4; ++i) if (i != lo && !(a > 4*p[i])) return -1;
+    for (int i = 4; i < 8; ++i) if (i != hi && !(b > 4*p[i])) return -1;
+    return lo*4 + hi-4;
+}
