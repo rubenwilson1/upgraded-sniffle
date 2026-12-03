@@ -2961,3 +2961,18 @@ extern "C" SRB_EXPORT void srb_resample_track_f64(double* dst, const double* src
         }
     }
 }
+
+extern "C" SRB_EXPORT void srb_resample_track_window_f64(double* dst, const double* src, std::size_t frames, std::size_t channels, std::size_t count, double scale, std::size_t pos, std::size_t offset, std::size_t total) {
+    if (!frames || !total) return;
+    for (std::size_t i = 0; i < count; ++i) {
+        const double p = std::min((static_cast<double>(pos) + i) * scale, static_cast<double>(total - 1));
+        const std::size_t left = static_cast<std::size_t>(p);
+        const std::size_t right = std::min(left + 1, total - 1);
+        if (left < offset || right - offset >= frames) return;
+        const double fraction = p - left;
+        for (std::size_t c = 0; c < channels; ++c) {
+            const double a = src[(left-offset)*channels+c], b = src[(right-offset)*channels+c];
+            dst[i*channels+c] = a + (b-a)*fraction;
+        }
+    }
+}
