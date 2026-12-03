@@ -717,6 +717,36 @@ class NativeMixerTests(unittest.TestCase):
                 np.testing.assert_allclose(a.buffer,b.buffer,atol=2e-6)
                 self.assertAlmostEqual(a.filter_state,b.filter_state,places=6)
 
+    def test_complete_stereo_delay_continuity(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import patch
+        tree = ast.parse(Path("delay.py").read_text(encoding="utf-8"))
+        cls = next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="StereoDelayEffect")
+        ns = dict(np=np, stereo_delay_into=native_mixer.stereo_delay_into)
+        exec(compile(ast.Module(body=[cls],type_ignores=[]),"delay.py","exec"),ns)
+        lib = native_mixer._lib
+        for sr in (44100,48000):
+            ref, actual = [ns[cls.name](sr) for _ in range(2)]
+            for effect in (ref,actual):
+                effect.enabled = True
+                effect.delay_left_ms, effect.delay_right_ms = 10,17
+            rng = np.random.default_rng(42)
+            for i,n in enumerate([17,480,2048,8192]+[4096]*20):
+                block = rng.uniform(-.5,.5,(n,2)).astype(np.float32) if i<4 else np.zeros((n,2),np.float32)
+                with patch.object(native_mixer,"_lib",None):
+                    expected = ref.process(block)
+                with patch.object(native_mixer,"_lib",None if i==5 else lib):
+                    out = actual.process(block)
+                np.testing.assert_allclose(out,expected,atol=2e-7,rtol=1e-6)
+                self.assertEqual(actual.pos,ref.pos)
+            np.testing.assert_allclose(actual.buf_l,ref.buf_l,atol=2e-7)
+            np.testing.assert_allclose(actual.buf_r,ref.buf_r,atol=2e-7)
+            actual.reset()
+            self.assertEqual(actual.pos,0)
+            self.assertFalse(np.any(actual.buf_l))
+            self.assertFalse(np.any(actual.buf_r))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
