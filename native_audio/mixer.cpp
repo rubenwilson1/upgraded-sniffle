@@ -234,7 +234,7 @@ extern "C" SRB_EXPORT void srb_gain_clip_float(float* dst, const float* src, std
         dst[i] = std::clamp(src[i] * gain, -1.0f, 1.0f);
 }
 
-extern "C" SRB_EXPORT float srb_remote_fade(float* dst, const float* src, std::size_t frames, std::size_t channels, double start, double step) {
+extern "C" SRB_EXPORT float srb_remote_gain_ramp(float* dst, const float* src, std::size_t frames, std::size_t channels, double start, double step) {
     float gain = static_cast<float>(start);
     for (std::size_t i = 0; i < frames; ++i) {
         gain = static_cast<float>(std::clamp(start + step * static_cast<double>(i+1), 0.0, 1.0));
