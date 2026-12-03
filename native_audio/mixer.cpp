@@ -503,3 +503,44 @@ extern "C" SRB_EXPORT void srb_stereo_to_mono(float* dst, const float* src, std:
     for (std::size_t i=0; i<frames; ++i)
         dst[i]=(src[2*i]+src[2*i+1])*0.5f;
 }
+
+struct CaptureQueue {
+    std::size_t channels, capacity, offset=0;
+    std::deque<std::vector<float>> blocks;
+    CaptureQueue(std::size_t c, std::size_t n): channels(c), capacity(n) {}
+};
+extern "C" {
+SRB_EXPORT void* srb_capture_create(std::size_t channels, std::size_t capacity) {
+    if ((channels!=1 && channels!=2) || !capacity) return nullptr;
+    try { return new CaptureQueue(channels,capacity); } catch (...) { return nullptr; }
+}
+SRB_EXPORT void srb_capture_destroy(void* p) { delete static_cast<CaptureQueue*>(p); }
+SRB_EXPORT void srb_capture_clear(void* p) {
+    auto& q=*static_cast<CaptureQueue*>(p); q.blocks.clear(); q.offset=0;
+}
+SRB_EXPORT std::size_t srb_capture_chunks(void* p) { return static_cast<CaptureQueue*>(p)->blocks.size(); }
+SRB_EXPORT std::size_t srb_capture_head(void* p) {
+    auto& q=*static_cast<CaptureQueue*>(p);
+    return q.blocks.empty()?0:q.blocks.front().size()/q.channels-q.offset;
+}
+SRB_EXPORT int srb_capture_append(void* p,const float* src,std::size_t frames) {
+    auto& q=*static_cast<CaptureQueue*>(p);
+    if (!frames) return 1;
+    try { q.blocks.emplace_back(src,src+frames*q.channels); }
+    catch (...) { return 0; }
+    if (q.blocks.size()>q.capacity) { q.blocks.pop_front(); q.offset=0; }
+    return 1;
+}
+SRB_EXPORT std::size_t srb_capture_read(void* p,float* dst,std::size_t frames) {
+    auto& q=*static_cast<CaptureQueue*>(p);
+    std::size_t done=0;
+    while (done<frames && !q.blocks.empty()) {
+        auto& head=q.blocks.front();
+        auto n=std::min(frames-done,head.size()/q.channels-q.offset);
+        std::memcpy(dst+done*q.channels,head.data()+q.offset*q.channels,n*q.channels*sizeof(float));
+        done+=n; q.offset+=n;
+        if (q.offset==head.size()/q.channels) { q.blocks.pop_front(); q.offset=0; }
+    }
+    return done;
+}
+}
