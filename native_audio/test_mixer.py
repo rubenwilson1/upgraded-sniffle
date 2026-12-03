@@ -1466,6 +1466,18 @@ class NativeMixerTests(unittest.TestCase):
                 expected = native_mixer.mf_pair_valid(p,total,floor)
             self.assertEqual(native_mixer.mf_pair_valid(p,total,floor),expected)
 
+    def test_low_mf_key_index_native_parity(self):
+        from unittest.mock import patch
+        rng = np.random.default_rng(42)
+        for n in range(1,17):
+            for _ in range(32):
+                p = rng.random(n)*100
+                for energy, total in ((.1,100.),(.001,100.),(.1,0.)):
+                    with patch.object(native_mixer, "_lib", None):
+                        expected = native_mixer.low_mf_key_index(p,energy,.01,total)
+                    self.assertEqual(native_mixer.low_mf_key_index(p,energy,.01,total),expected)
+        self.assertEqual(native_mixer.low_mf_key_index(np.array([20.,20.]),.1,.01,100.),0)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer, mf_pair_valid
+from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer, mf_pair_valid, low_mf_key_index
 
 def generate_mf(f1, f2, duration=1.0, sample_rate=44100):
     if not 10 <= f1 < sample_rate/2 or not 10 <= f2 < sample_rate/2 or f1 == f2:
@@ -76,9 +76,8 @@ class LowMFSequenceDetector:
             w, energy = tone_prepare(x, self.window)
             total = tone_energy(w)*self.n
             p = self._tone_power.power(w)
-            key = None
-            if total>0 and energy>=self.threshold and max(p)>.18*total:
-                key = self.freqs[int(np.argmax(p))]
+            index = low_mf_key_index(p, energy, self.threshold, total)
+            key = self.freqs[index] if index >= 0 else None
             if key != self.previous:
                 self.held = 0.
                 self.latched = False

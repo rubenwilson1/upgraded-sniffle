@@ -854,3 +854,14 @@ def mf_pair_valid(p, total, floor):
         fn.restype = ctypes.c_int
         return bool(fn(float(p[0]), float(p[1]), total, floor))
     return total > floor and min(p) > .08*total and sum(p) > .25*total
+
+
+def low_mf_key_index(p, energy, threshold, total):
+    fn = getattr(_lib, "srb_low_mf_key", None)
+    if fn is not None and p.ndim == 1 and p.dtype == np.float64 and p.flags.c_contiguous and p.flags.aligned and len(p) and np.isfinite(p).all():
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.c_size_t] + [ctypes.c_double]*3
+        fn.restype = ctypes.c_int
+        return fn(p.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), len(p), energy, threshold, total)
+    if total > 0 and energy >= threshold and len(p) and max(p) > .18*total:
+        return int(np.argmax(p))
+    return -1

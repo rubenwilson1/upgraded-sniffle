@@ -634,3 +634,11 @@ extern "C" SRB_EXPORT int srb_dtmf_key(const double* p, double energy, double th
 extern "C" SRB_EXPORT int srb_mf_pair_valid(double a, double b, double total, double floor) {
     return total > floor && a > .08*total && b > .08*total && a+b > .25*total;
 }
+
+
+extern "C" SRB_EXPORT int srb_low_mf_key(const double* p, std::size_t n, double energy, double threshold, double total) {
+    if (!n || !(total > 0 && energy >= threshold)) return -1;
+    std::size_t best = 0;
+    for (std::size_t i = 1; i < n; ++i) if (p[i] > p[best]) best = i;
+    return p[best] > .18*total ? static_cast<int>(best) : -1;
+}
