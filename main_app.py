@@ -609,6 +609,7 @@ class StereoChorusEffect:
         self.width = 100.0
         self._phase = 0.0
         self._history = None
+        self._joined = None
 
     def process(self, audio):
         if not self.enabled or not len(audio):
@@ -618,12 +619,16 @@ class StereoChorusEffect:
         size = int(sr * 0.065) + 4
         if self._history is None or len(self._history) != size:
             self._history = np.zeros((size, 2), dtype=np.float32)
-        joined = np.concatenate((self._history, data), axis=0)
         n = len(data)
+        if self._joined is None or self._joined.shape != (size+n, 2):
+            self._joined = np.empty((size+n, 2), dtype=np.float32)
+        joined = self._joined
+        joined[:size] = self._history
+        joined[size:] = data
         native = modulated_delay(joined, size, sr, self._phase, self.rate, self.depth, self.delay, self.width, self.mix / 100.0)
         if native is not None:
             self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
-            self._history = joined[-size:].copy()
+            self._history[:] = joined[-size:]
             return native
         phase = self._phase + np.arange(n) * (2 * np.pi * self.rate / sr)
         positions = size + np.arange(n)
@@ -636,7 +641,7 @@ class StereoChorusEffect:
             frac = read - low
             wet[:, channel] = joined[low, channel] * (1-frac) + joined[low+1, channel] * frac
         self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
-        self._history = joined[-size:].copy()
+        self._history[:] = joined[-size:]
         mix = self.mix / 100.0
         return np.ascontiguousarray(data * (1-mix) + wet * mix, dtype=np.float32)
 
@@ -652,6 +657,7 @@ class StereoFlangerEffect:
         self.width = 100.0
         self._phase = 0.0
         self._history = None
+        self._joined = None
 
     def process(self, audio):
         if not self.enabled or not len(audio):
@@ -661,12 +667,16 @@ class StereoFlangerEffect:
         size = int(sr * 0.025) + 4
         if self._history is None or len(self._history) != size:
             self._history = np.zeros((size, 2), dtype=np.float32)
-        joined = np.concatenate((self._history, data), axis=0)
         n = len(data)
+        if self._joined is None or self._joined.shape != (size+n, 2):
+            self._joined = np.empty((size+n, 2), dtype=np.float32)
+        joined = self._joined
+        joined[:size] = self._history
+        joined[size:] = data
         native = modulated_delay(joined, size, sr, self._phase, self.rate, self.depth, self.delay, self.width, self.mix / 100.0)
         if native is not None:
             self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
-            self._history = joined[-size:].copy()
+            self._history[:] = joined[-size:]
             return native
         phase = self._phase + np.arange(n) * (2 * np.pi * self.rate / sr)
         positions = size + np.arange(n)
@@ -679,7 +689,7 @@ class StereoFlangerEffect:
             frac = read - low
             wet[:, channel] = joined[low, channel] * (1-frac) + joined[low+1, channel] * frac
         self._phase = (self._phase + n * 2 * np.pi * self.rate / sr) % (2 * np.pi)
-        self._history = joined[-size:].copy()
+        self._history[:] = joined[-size:]
         mix = self.mix / 100.0
         return np.ascontiguousarray(data * (1-mix) + wet * mix, dtype=np.float32)
 
