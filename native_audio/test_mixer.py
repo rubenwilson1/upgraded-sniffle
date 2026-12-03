@@ -1638,6 +1638,14 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertEqual(len(a),len(b))
                 np.testing.assert_array_equal(a.data[a.start:a.end],b.data[b.start:b.end])
 
+    def test_tone_buffer_append_layouts(self):
+        for dtype in (np.float32,np.float64):
+            buf=native_mixer.ToneSampleBuffer(2,dtype=dtype)
+            x=np.arange(20,dtype=dtype)
+            for block in (x,x[::2],x.astype(np.int16),x[:0]):
+                buf.append(block)
+            np.testing.assert_array_equal(buf.window(len(buf),len(buf)),np.concatenate((x,x[::2],x)))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

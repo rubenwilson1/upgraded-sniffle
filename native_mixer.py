@@ -632,7 +632,15 @@ class ToneSampleBuffer:
                 else:
                     self.data[:used] = self.data[self.start:self.end]
             self.start, self.end = 0, used
-        self.data[self.end:self.end+n] = samples
+        fn = getattr(_lib, "srb_tone_buffer_append", None)
+        if (fn is not None and isinstance(samples,np.ndarray) and samples.ndim==1
+                and samples.dtype==self.data.dtype and samples.flags.c_contiguous
+                and samples.dtype in (np.dtype(np.float32),np.dtype(np.float64))):
+            fn.argtypes=[ctypes.c_void_p,ctypes.c_void_p,ctypes.c_size_t,ctypes.c_size_t]
+            fn.restype=None
+            fn(self.data.ctypes.data+self.end*self.data.itemsize,samples.ctypes.data,n,self.data.itemsize)
+        else:
+            self.data[self.end:self.end+n] = samples
         self.end += n
 
     def window(self, n, hop):

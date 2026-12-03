@@ -758,3 +758,8 @@ extern "C" SRB_EXPORT void srb_tone_buffer_compact(void* data, std::size_t start
     auto* bytes=static_cast<unsigned char*>(data);
     std::memmove(bytes,bytes+start*itemsize,used*itemsize);
 }
+
+
+extern "C" SRB_EXPORT void srb_tone_buffer_append(void* dst, const void* src, std::size_t count, std::size_t itemsize) {
+    if(count) std::memmove(dst,src,count*itemsize);
+}
