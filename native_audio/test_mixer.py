@@ -409,8 +409,9 @@ class NativeMixerTests(unittest.TestCase):
             bus._duck_ramp = ramp
             input_block = np.full((480, 2), 0.25, dtype=np.float32)
             dry = {source_id: input_block}
-            with patch("main_app.audio_config", cfg, create=True), patch("main_app.time.monotonic", return_value=10.0, create=True):
-                envelope = bus._ducking_envelope(dry)
+            ns["audio_config"] = cfg
+            ns["time"] = SimpleNamespace(monotonic=lambda: 10.0)
+            envelope = bus._ducking_envelope(dry)
 
             self.assertEqual(ramp_targets, [1.0, 0.3])
             self.assertAlmostEqual(float(envelope[-1, 0]), 0.3, places=6)
