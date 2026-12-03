@@ -334,8 +334,8 @@ def gain_clip_inplace(block, gain):
     return block
 
 
-def remote_fade(block, start, step):
-    fn = getattr(_lib, "srb_remote_fade", None)
+def remote_gain_ramp(block, start, step):
+    fn = getattr(_lib, "srb_remote_gain_ramp", None)
     if (fn is None or block.ndim != 2 or not len(block) or block.dtype != np.float32
             or not block.flags.c_contiguous or not block.flags.aligned
             or not np.isfinite(start) or not np.isfinite(step)):
@@ -1036,6 +1036,9 @@ class DTMFRuleMatcher:
 
 
 def remote_fade(out,n,last=None):
+    # Preserve the older gain-ramp calling convention as well.
+    if last is not None and np.isscalar(last):
+        return remote_gain_ramp(out,n,last)
     fn = getattr(_lib,"srb_remote_fade",None)
     if (fn is not None and out.ndim==2 and out.shape[1]==2 and 0<=n<=len(out)
             and out.dtype==np.float32 and out.flags.c_contiguous and out.flags.aligned and out.flags.writeable
