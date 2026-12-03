@@ -1,4 +1,5 @@
 import numpy as np
+from native_mixer import reverb_allpass_into
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QSpinBox,
@@ -31,6 +32,9 @@ class AllPassFilter:
         delay = self.delay
         buf = self.buffer
         pos = self.pos
+        if reverb_allpass_into(out, x, buf, pos, fb):
+            self.pos = (pos + n) % delay
+            return out
         idx = 0
 
         while idx < n:
