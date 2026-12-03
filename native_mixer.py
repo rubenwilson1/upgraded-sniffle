@@ -670,6 +670,14 @@ def relay_fade_inplace(audio, remaining, total):
 def tone_loudest_channel(a):
     if not a.size:
         return 0
+    if a.ndim == 2 and a.dtype == np.float32 and a.flags.c_contiguous and a.flags.aligned:
+        fn32 = getattr(_lib, "srb_tone_loudest_channel_f32", None)
+        if fn32 is not None:
+            if not getattr(fn32, "_srb_signature_ready", False):
+                fn32.argtypes = [_FLOAT_PTR, ctypes.c_size_t, ctypes.c_size_t]
+                fn32.restype = ctypes.c_size_t
+                fn32._srb_signature_ready = True
+            return int(fn32(a.ctypes.data_as(_FLOAT_PTR), len(a), a.shape[1]))
     fn = getattr(_lib, "srb_tone_loudest_channel", None)
     if (fn is not None and a.ndim == 2 and a.size and a.dtype == np.float64
             and a.flags.c_contiguous and a.flags.aligned):
