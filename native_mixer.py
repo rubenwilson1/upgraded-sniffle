@@ -1068,3 +1068,21 @@ def generate_mf_native(n,rate,f1,f2):
     fn.restype=None
     fn(out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),n,rate,f1,f2)
     return out
+
+
+def opus_headroom(block):
+    fn=getattr(_lib,"srb_opus_headroom",None)
+    if fn is not None:
+        src=np.require(block,dtype=np.float32,requirements=["C","A"])
+        out=np.empty_like(src)
+        ptr=ctypes.POINTER(ctypes.c_float)
+        fn.argtypes=[ptr,ptr,ctypes.c_size_t]
+        fn.restype=None
+        fn(out.ctypes.data_as(ptr),src.ctypes.data_as(ptr),src.size)
+        return out
+    block=np.nan_to_num(block,nan=0.0,posinf=0.0,neginf=0.0)
+    block=block*np.float32(.794328)
+    peak=np.max(np.abs(block)) if block.size else 0.0
+    if peak>.95:
+        block=block*np.float32(.95/peak)
+    return np.ascontiguousarray(block,dtype=np.float32)

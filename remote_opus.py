@@ -1,6 +1,7 @@
 """Opus packet codec for remote audio; network transport is separate."""
 import numpy as np
 from fractions import Fraction
+from native_mixer import opus_headroom
 
 RATE = 48000
 FRAME = 960
@@ -28,12 +29,7 @@ class RemoteOpusEncoder:
         if block.shape != (FRAME, self.channels):
             raise ValueError("Se requiere un bloque Opus de 20 ms a 48 kHz")
         # Reserve headroom for codec reconstruction peaks; avoid hard clipping.
-        block = np.nan_to_num(block, nan=0.0, posinf=0.0, neginf=0.0)
-        block = block * np.float32(0.794328)
-        peak = np.max(np.abs(block))
-        if peak > 0.95:
-            block = block * np.float32(0.95 / peak)
-        block = np.ascontiguousarray(block, dtype=np.float32)
+        block = opus_headroom(block)
         frame = self.av.AudioFrame.from_ndarray(
             block.reshape(1, -1), format="flt", layout=self.layout)
         frame.sample_rate = RATE

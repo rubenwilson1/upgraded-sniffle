@@ -763,3 +763,17 @@ extern "C" SRB_EXPORT void srb_tone_buffer_compact(void* data, std::size_t start
 extern "C" SRB_EXPORT void srb_tone_buffer_append(void* dst, const void* src, std::size_t count, std::size_t itemsize) {
     if(count) std::memmove(dst,src,count*itemsize);
 }
+
+
+extern "C" SRB_EXPORT void srb_opus_headroom(float* dst, const float* src, std::size_t n) {
+    float peak=0.0f;
+    for(std::size_t i=0;i<n;++i) {
+        const float v=std::isfinite(src[i])?src[i]*0.794328f:0.0f;
+        dst[i]=v;
+        peak=std::max(peak,std::abs(v));
+    }
+    if(double(peak)>0.95) {
+        const float gain=static_cast<float>(0.95/double(peak));
+        for(std::size_t i=0;i<n;++i) dst[i]*=gain;
+    }
+}

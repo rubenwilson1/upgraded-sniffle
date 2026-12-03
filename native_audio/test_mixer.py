@@ -1646,6 +1646,21 @@ class NativeMixerTests(unittest.TestCase):
                 buf.append(block)
             np.testing.assert_array_equal(buf.window(len(buf),len(buf)),np.concatenate((x,x[::2],x)))
 
+    def test_opus_headroom_parity(self):
+        from unittest.mock import patch
+        rng=np.random.default_rng(42)
+        for channels in (1,2):
+            for amplitude in (0.,.1,1.,2.,100.):
+                x=(rng.uniform(-1,1,(960,channels))*amplitude).astype(np.float32)
+                x[:3,0]=[np.nan,np.inf,-np.inf]
+                original=x.copy()
+                with patch.object(native_mixer,"_lib",None):
+                    expected=native_mixer.opus_headroom(x)
+                actual=native_mixer.opus_headroom(x)
+                np.testing.assert_allclose(actual,expected,atol=1e-7)
+                np.testing.assert_array_equal(x,original)
+                self.assertLessEqual(float(np.max(np.abs(actual))),.9500001)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
