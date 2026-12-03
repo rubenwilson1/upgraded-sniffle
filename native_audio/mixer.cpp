@@ -352,3 +352,11 @@ extern "C" SRB_EXPORT double srb_duck_ramp(double current, double target, double
     const double step = frames*1000.0*std::max(1e-6,1.0-std::min(floor,std::min(current,target)))/(rate*duration);
     return target < current ? std::max(target,current-step) : std::min(target,current+step);
 }
+
+extern "C" SRB_EXPORT void srb_relay_fade(float* audio, std::size_t frames, double remaining, double total) {
+    for (std::size_t i=0; i<frames; ++i) {
+        const float gain = static_cast<float>(std::clamp((remaining-double(i+1))/total,0.0,1.0));
+        audio[2*i] *= gain;
+        audio[2*i+1] *= gain;
+    }
+}
