@@ -8,7 +8,7 @@ import queue
 import logging
 from player import find_ffmpeg
 import numpy as np
-from native_mixer import max_channel_power
+from native_mixer import max_channel_power, relay_fade_inplace
 import sounddevice as sd
 
 class PersistentURLStreamManager:
@@ -206,8 +206,7 @@ class PersistentURLStreamManager:
                         fading = self._fade_requested.is_set()
                         if fading:
                             remaining = self._fade_frames
-                            gain = np.clip((remaining - np.arange(1, len(audio) + 1)) / self._fade_total, 0, 1).astype(np.float32)
-                            audio *= gain[:, None]
+                            relay_fade_inplace(audio, remaining, self._fade_total)
                             self._fade_frames = max(0, remaining - len(audio))
                         if not self.local_break.is_set():
                             if device == -2 and hasattr(self.bus, "source_buffer_frames"):
