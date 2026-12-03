@@ -762,6 +762,8 @@ class NativeCaptureQueue:
         if (out.ndim != 2 or out.shape[1] != self.channels or out.dtype != np.float32
                 or not out.flags.c_contiguous or not out.flags.aligned or not out.flags.writeable):
             raise ValueError("Invalid capture destination")
+        if not len(out):
+            return 0
         return self.lib.srb_capture_read(self.handle,out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),len(out))
 
     def popleft(self):
