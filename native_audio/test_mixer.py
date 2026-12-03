@@ -1829,6 +1829,27 @@ class NativeMixerTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         native_mixer.decode_remote_pcm16le(bytes(2 * channels - 1), channels)
 
+    def test_tone_buffer_aliasing_and_bounds(self):
+        from unittest.mock import patch
+        for library in (native_mixer._lib, None):
+            with patch.object(native_mixer, "_lib", library):
+                for dtype in (np.float32, np.float64):
+                    buf = native_mixer.ToneSampleBuffer(8, dtype)
+                    buf.append(np.arange(8, dtype=dtype))
+                    view = buf.window(4, 4)
+                    buf.append(view)
+                    np.testing.assert_array_equal(buf.window(8, 0), [4, 5, 6, 7, 0, 1, 2, 3])
+                    for n, hop in ((9, 0), (1, 9), (-1, 0), (1, -1)):
+                        with self.assertRaises(ValueError):
+                            buf.window(n, hop)
+                    self.assertEqual(len(buf), 8)
+                    buf.append(np.empty(0, dtype=dtype))
+                    self.assertEqual(len(buf), 8)
+                    buf.append(np.arange(10, dtype=dtype))
+                    self.assertEqual(len(buf), 18)
+                    np.testing.assert_array_equal(buf.window(18, 18), [4, 5, 6, 7, 0, 1, 2, 3] + list(range(10)))
+                    self.assertEqual(len(buf), 0)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
