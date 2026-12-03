@@ -1180,6 +1180,17 @@ class DTMFSequence:
         self.pos = 0
 
     def step(self, key, flags):
+        native = getattr(_lib, "srb_dtmf_sequence_step", None)
+        if native is not None:
+            if not getattr(native, "_srb_signature_ready", False):
+                sp = ctypes.POINTER(ctypes.c_size_t)
+                native.argtypes = [ctypes.POINTER(ctypes.c_int), sp, ctypes.c_size_t, sp, ctypes.c_int, ctypes.c_int]
+                native.restype = ctypes.c_int
+                native._srb_signature_ready = True
+            pos = ctypes.c_size_t(self.pos)
+            result = native(self.target, self.prefix, len(self.target), ctypes.byref(pos), key, flags)
+            self.pos = pos.value
+            return bool(result)
         if flags & 1:
             self.pos = 0
         n = len(self.target)
