@@ -87,6 +87,13 @@ SRB_EXPORT void srb_queue_drop(void* p) {
     q.frames -= q.chunks.front().size()/2 - q.offset;
     q.recycle_front();
 }
+
+SRB_EXPORT void srb_queue_trim(void* p, std::size_t limit) {
+    auto& q = *static_cast<AudioQueue*>(p);
+    while (q.frames > limit && q.chunks.size() > 1)
+        srb_queue_drop(p);
+}
+
 SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
     auto& q = *static_cast<AudioQueue*>(p);
     std::size_t done = 0;

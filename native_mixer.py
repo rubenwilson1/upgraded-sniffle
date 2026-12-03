@@ -108,6 +108,16 @@ class NativeAudioQueue:
     def drop(self):
         self.lib.srb_queue_drop(self.handle)
 
+    def trim(self, limit):
+        fn = getattr(self.lib, "srb_queue_trim", None)
+        if fn is None:
+            while self.frames > limit and len(self) > 1:
+                self.drop()
+            return
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        fn.restype = None
+        fn(self.handle, max(0, limit))
+
     def read_into(self, out):
         """Read queued frames into a caller-owned contiguous float32 stereo array."""
         out = np.asarray(out)

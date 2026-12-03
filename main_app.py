@@ -1178,10 +1178,10 @@ class BroadcastMasterBus:
                     logging.getLogger(__name__).warning('Desbordamiento de buffer remoto %s', source_id)
                     self._remote_primed.discard(source_id)
                     self._remote_last_sample.pop(source_id, None)
-                while buf.frames > limit and len(buf) > 1:
-                    if isinstance(buf, NativeAudioQueue):
-                        buf.drop()
-                    else:
+                if isinstance(buf, NativeAudioQueue):
+                    buf.trim(limit)
+                else:
+                    while buf.frames > limit and len(buf) > 1:
                         buf.popleft()
 
     def submit_remote_audio(self, index, audio_chunk, source_sr=48000, detect=True):
