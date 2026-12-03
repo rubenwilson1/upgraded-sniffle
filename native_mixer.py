@@ -271,6 +271,14 @@ def pcm16le(data):
 def peak_level(block):
     if not block.size:
         return 0.0
+    if block.dtype == np.float64 and block.flags.c_contiguous and block.flags.aligned:
+        fn64 = getattr(_lib, "srb_peak_f64", None)
+        if fn64 is not None:
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [_DOUBLE_PTR, ctypes.c_size_t]
+                fn64.restype = ctypes.c_double
+                fn64._srb_signature_ready = True
+            return float(fn64(block.ctypes.data_as(_DOUBLE_PTR), block.size))
     fn = getattr(_lib, "srb_peak", None)
     if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous
             or not block.flags.aligned or not block.size):
@@ -283,6 +291,17 @@ def peak_level(block):
     return float(fn(block.ctypes.data_as(ptr), block.size))
 
 def clip_audio(block):
+    if block.dtype == np.float64 and block.flags.c_contiguous and block.flags.aligned:
+        fn64 = getattr(_lib, "srb_clip_f64", None)
+        if fn64 is not None:
+            out = np.empty_like(block)
+            if block.size:
+                if not getattr(fn64, "_srb_signature_ready", False):
+                    fn64.argtypes = [_DOUBLE_PTR, _DOUBLE_PTR, ctypes.c_size_t]
+                    fn64.restype = None
+                    fn64._srb_signature_ready = True
+                fn64(out.ctypes.data_as(_DOUBLE_PTR), block.ctypes.data_as(_DOUBLE_PTR), block.size)
+            return out
     fn = getattr(_lib, "srb_clip_float", None)
     if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous
             or not block.flags.aligned):
