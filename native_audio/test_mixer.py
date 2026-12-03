@@ -474,6 +474,25 @@ class NativeMixerTests(unittest.TestCase):
             self.assertTrue(any(expected))
             self.assertEqual(run(), expected)
 
+    def test_player_fade_curves(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(native_mixer._lib, "srb_player_fade"))
+        rng = np.random.default_rng(42)
+        for curve in ("linear", "power", "log", "fast", "smooth"):
+            for pos, total, fi, fo in (
+                (0, 2048, 1024, 1024),
+                (512, 2048, 1800, 1800),
+                (1536, 2048, 0, 1024),
+                (0, 2048, 0, 0),
+                (20000000, 20001024, 0, 2048),
+            ):
+                actual = rng.uniform(-1, 1, (512, 2)).astype(np.float32)
+                expected = actual.copy()
+                with patch.object(native_mixer, "_lib", None):
+                    native_mixer.player_fade_inplace(expected, pos, total, fi, fo, curve)
+                native_mixer.player_fade_inplace(actual, pos, total, fi, fo, curve)
+                np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
