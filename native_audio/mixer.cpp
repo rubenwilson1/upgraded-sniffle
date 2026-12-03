@@ -2997,3 +2997,17 @@ extern "C" SRB_EXPORT void srb_interleave_planar_f64(float* dst, const double* s
         for (int c = 0; c < channels; ++c)
             dst[i * channels + c] = static_cast<float>(src[c * frames + i]);
 }
+
+extern "C" SRB_EXPORT void srb_opus_headroom_f64(float* dst, const double* src, std::size_t n) {
+    float peak = 0.0f;
+    for (std::size_t i = 0; i < n; ++i) {
+        const float sample = static_cast<float>(src[i]);
+        const float v = std::isfinite(sample) ? sample * 0.794328f : 0.0f;
+        dst[i] = v;
+        peak = std::max(peak, std::abs(v));
+    }
+    if (double(peak) > 0.95) {
+        const float gain = static_cast<float>(0.95 / double(peak));
+        for (std::size_t i = 0; i < n; ++i) dst[i] *= gain;
+    }
+}
