@@ -1451,7 +1451,7 @@ class BroadcastMasterBus:
                 index = int(sid.split(":")[1])-1
                 routed_by_receiver[index] = self.remote_audio.route_received(index, block, automatic_destinations)
                 for destination, routed in routed_by_receiver[index].items():
-                    routed = routed * remote_toks_gain
+                    routed = scale_audio(routed, remote_toks_gain)
                     envelope = transitions.get(index)
                     if envelope is not None:
                         start, duration, entering = envelope
