@@ -1864,6 +1864,18 @@ class NativeMixerTests(unittest.TestCase):
         self.assertEqual(result.shape, (0, 1))
         self.assertEqual(result.dtype, np.float32)
 
+    def test_programme_gain_layouts_and_empty(self):
+        from unittest.mock import patch
+        base = np.linspace(0., 1., 32, dtype=np.float32).reshape(-1, 1)
+        for duck in (base, base[::2], base.astype(np.float64), base[:0], .5):
+            expected = .8 * duck * .7 * .6
+            actual = native_mixer.programme_gain(.8, duck, .7, .6)
+            np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-7)
+            with patch.object(native_mixer, "_lib", None):
+                fallback = native_mixer.programme_gain(.8, duck, .7, .6)
+            np.testing.assert_allclose(actual, fallback, rtol=1e-6, atol=1e-7)
+            self.assertEqual(np.shape(actual), np.shape(expected))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
