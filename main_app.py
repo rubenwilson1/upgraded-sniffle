@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1822,10 +1822,17 @@ class RealtimeHardwarePassThrough:
             self._in_sr = in_sr
             self._out_sr = out_sr
 
+            capture_queue, monitor_queue = deque(maxlen=8), deque(maxlen=8)
+            if os.environ.get("SRB_NATIVE_CAPTURE_QUEUE", "0") == "1":
+                try:
+                    capture_queue = NativeCaptureQueue(ch_in, 8)
+                    monitor_queue = NativeCaptureQueue(2, 8)
+                except (RuntimeError, AttributeError, MemoryError):
+                    capture_queue, monitor_queue = deque(maxlen=8), deque(maxlen=8)
             with self._in_buf_lock:
-                self._in_queue.clear()
+                self._in_queue = capture_queue
             with self._buf_lock:
-                self._out_queue.clear()
+                self._out_queue = monitor_queue
 
             self._worker_stop.clear()
             self._worker_event.clear()
@@ -1836,7 +1843,10 @@ class RealtimeHardwarePassThrough:
                 if not self.is_active:
                     return
                 with self._in_buf_lock:
-                    self._in_queue.append(indata.copy())
+                    if isinstance(self._in_queue, NativeCaptureQueue):
+                        self._in_queue.append(indata)
+                    else:
+                        self._in_queue.append(indata.copy())
                 self._worker_event.set()
 
             mono_scratch = np.empty((512, 2), dtype=np.float32) if ch_out == 1 else None
@@ -1856,15 +1866,18 @@ class RealtimeHardwarePassThrough:
                     out_buf = mono_scratch[:needed]
                 filled = 0
                 with self._buf_lock:
-                    while self._out_queue and filled < needed:
-                        head = self._out_queue[0]
-                        take = min(needed - filled, len(head))
-                        out_buf[filled:filled + take] = head[:take]
-                        filled += take
-                        if take == len(head):
-                            self._out_queue.popleft()
-                        else:
-                            self._out_queue[0] = head[take:]
+                    if isinstance(self._out_queue, NativeCaptureQueue):
+                        filled = self._out_queue.read_into(out_buf)
+                    else:
+                        while self._out_queue and filled < needed:
+                            head = self._out_queue[0]
+                            take = min(needed - filled, len(head))
+                            out_buf[filled:filled + take] = head[:take]
+                            filled += take
+                            if take == len(head):
+                                self._out_queue.popleft()
+                            else:
+                                self._out_queue[0] = head[take:]
 
                 if filled < needed:
                     out_buf[filled:].fill(0)
