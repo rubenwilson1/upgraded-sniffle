@@ -1254,6 +1254,19 @@ class DTMFRuleMatcher:
         self.length = 0
 
     def step(self, key, flags):
+        native = getattr(_lib, "srb_dtmf_rule_step", None)
+        if native is not None:
+            if not getattr(native, "_srb_signature_ready", False):
+                ip = ctypes.POINTER(ctypes.c_int)
+                sp = ctypes.POINTER(ctypes.c_size_t)
+                native.argtypes = [ip, sp, ip, sp, ctypes.c_size_t, ctypes.c_int, ctypes.c_int]
+                native.restype = ctypes.c_int
+                native._srb_signature_ready = True
+            length = ctypes.c_size_t(self.length)
+            result = native(self.history, ctypes.byref(length), self.values,
+                            self.offsets, len(self.codes), key, flags)
+            self.length = length.value
+            return result
         if flags & 1:
             self.length = 0
         if not flags & 2:
