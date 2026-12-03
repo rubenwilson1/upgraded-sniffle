@@ -947,8 +947,9 @@ class NativeMixerTests(unittest.TestCase):
                 first_blocks = {}
                 for sid in sources:
                     buf = bus._sources[sid]
-                    self.assertIsNotNone(bus._pop_remote_frames(sid, buf))
-                    first_blocks[sid] = bus._dry[sid].copy()
+                    block = bus._pop_remote_frames(sid, buf)
+                    self.assertIsNotNone(block)
+                    first_blocks[sid] = block.copy()
                 for sid, amplitude in sources.items():
                     block = first_blocks[sid]
                     self.assertEqual(block.shape, (480, 2))
