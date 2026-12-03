@@ -438,3 +438,33 @@ def reverb_comb_into(out, audio, buffer, pos, feedback, damp, state):
     fn.restype = ctypes.c_double
     return fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), len(audio),
               buffer.ctypes.data_as(ptr), len(buffer), pos, feedback, damp, state)
+
+
+def reverb_predelay(audio, buffer, pos, delay):
+    fn = getattr(_lib, "srb_reverb_predelay", None)
+    if (fn is None or audio.ndim != 2 or audio.shape[1] != 2 or buffer.ndim != 1
+            or not 0 <= pos < len(buffer) or not 0 <= delay < len(buffer)
+            or len(audio)+delay > len(buffer) or not buffer.flags.writeable
+            or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (audio, buffer))):
+        return None
+    out = np.empty(len(audio), dtype=np.float32)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    sz = ctypes.c_size_t
+    fn.argtypes = [ptr, ptr, sz, ptr, sz, sz, sz]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), len(audio), buffer.ctypes.data_as(ptr), len(buffer), pos, delay)
+    return out
+
+
+def reverb_mix(audio, left, right, w1, w2, dry, wet):
+    fn = getattr(_lib, "srb_reverb_mix", None)
+    if (fn is None or audio.ndim != 2 or audio.shape[1] != 2
+            or left.shape != (len(audio),) or right.shape != left.shape
+            or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (audio, left, right))):
+        return None
+    out = np.empty_like(audio)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr, ptr, ptr, ptr, ctypes.c_size_t] + [ctypes.c_float]*4
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), left.ctypes.data_as(ptr), right.ctypes.data_as(ptr), len(audio), w1, w2, dry, wet)
+    return out
