@@ -403,6 +403,19 @@ class NativeMixerTests(unittest.TestCase):
             np.testing.assert_array_equal(block, expected)
             remaining = max(0, remaining-size)
 
+    def test_tone_channel_selection(self):
+        from unittest.mock import patch
+        self.assertTrue(hasattr(native_mixer._lib, "srb_tone_loudest_channel"))
+        rng = np.random.default_rng(42)
+        for size in (1, 128, 441, 1024):
+            a = rng.normal(size=(size, 2))
+            for block in (a, a * [1, 4], a * [4, 1],
+                          np.zeros_like(a), np.repeat(a[:, :1], 2, axis=1),
+                          a[:, ::-1]):
+                with patch.object(native_mixer, "_lib", None):
+                    expected = native_mixer.tone_loudest_channel(block)
+                self.assertEqual(native_mixer.tone_loudest_channel(block), expected)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
