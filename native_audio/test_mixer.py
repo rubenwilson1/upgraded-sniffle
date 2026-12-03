@@ -720,6 +720,16 @@ class NativeMixerTests(unittest.TestCase):
         np.testing.assert_array_equal(out3[4:], 0)
         self.assertEqual(stats["underflow"], 1)
 
+        # A driver-reported underflow is tracked independently from an empty queue.
+        recovery = np.full((2, 2), 0.5, dtype=np.float32)
+        q.put(recovery)
+        status.output_underflow = True
+        out4 = np.empty((2, 2), dtype=np.float32)
+        callback(out4, 2, None, status)
+        np.testing.assert_array_equal(out4, recovery)
+        self.assertEqual(stats["driver"], 1)
+        self.assertEqual(stats["underflow"], 1)
+
     def test_physical_output_queues_preserve_fifo_without_saturation(self):
         import ast, queue
         from pathlib import Path
