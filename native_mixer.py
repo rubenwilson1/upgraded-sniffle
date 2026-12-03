@@ -959,3 +959,22 @@ def local_dtmf_key(p, energy, threshold, total):
         if min(p[lo],p[hi])>.05*total and p[lo]>3*max(np.delete(p[:4],lo)) and p[hi]>3*max(np.delete(p[4:8],hi-4)):
             return lo*4+hi-4
     return -1
+
+
+def local_dtmf_step(state,key,now,gap,required):
+    fn = getattr(_lib,"srb_local_dtmf_step",None)
+    if fn is not None:
+        fn.argtypes = [ctypes.c_int]+[ctypes.c_double]*3+[ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int
+        return fn(key,now,gap,required,state)
+    flags = int(now-state[3]>gap)
+    if key==state[0]:
+        state[1]+=1
+    else:
+        state[0],state[1]=key,1
+    if state[1]>=(required if key>=0 else 1) and key!=state[2]:
+        state[2]=key
+        if key>=0:
+            state[3]=now
+            flags|=2
+    return flags

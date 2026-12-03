@@ -690,3 +690,15 @@ extern "C" SRB_EXPORT int srb_local_dtmf_key(const double* p, double energy, dou
     for (int i=4;i<8;++i) if(i!=hi && !(p[hi]>3*p[i])) return -1;
     return lo*4+hi-4;
 }
+
+
+extern "C" SRB_EXPORT int srb_local_dtmf_step(int key, double now, double gap, double required, double* state) {
+    int flags = now-state[3]>gap ? 1 : 0;
+    if (key==state[0]) state[1]+=1;
+    else { state[0]=key; state[1]=1; }
+    if (state[1]>=(key>=0?required:1) && key!=state[2]) {
+        state[2]=key;
+        if (key>=0) { state[3]=now; flags|=2; }
+    }
+    return flags;
+}

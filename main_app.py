@@ -1,3 +1,4 @@
+import ctypes
 import sys
 import struct
 import os
@@ -25,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -8771,7 +8772,8 @@ class RadioAutomationMainWindow(QMainWindow):
         bank = None if remote_source else np.exp(-2j*np.pi*np.array(freqs)[:,None]*np.arange(n)/sr)
         tone_power = None if remote_source else TonePowerBank(bank)
         window = None if remote_source else np.hanning(n)
-        states = {} if remote_source else {k: [None,0,None,"",0.] for k in ("DTMF","MF")}
+        local_state = (ctypes.c_double*4)(-1,0,-1,0)
+        local_sequence = ""
         rules = sorted(cfg["rules"], key=lambda r: -len(r["code"]))
         low_detectors = []
         for rule in rules:
@@ -8784,6 +8786,7 @@ class RadioAutomationMainWindow(QMainWindow):
         sample_clock = [0.0]
         dtmf_rules = [(rule, DTMFDetector(rule["code"], sr, duration_ms=cfg["duration"], gap_ms=cfg["gap"], threshold=cfg["threshold"])) for rule in rules if rule["kind"] == "DTMF"]
         def callback(indata, frames, timing, status):
+            nonlocal local_sequence
             if frames != n:
                 return
             x = indata[:,0].astype(float)*cfg["gain"]/100
@@ -8805,32 +8808,21 @@ class RadioAutomationMainWindow(QMainWindow):
             p = tone_power.power(w)
             total = tone_energy(w)*n
             index = local_dtmf_key(p, energy, 10**(cfg["threshold"]/10), total)
-            keys = {"DTMF": DTMFDetector.keys[index//4][index%4] if index >= 0 else None}
             sample_clock[0] += n / sr
-            now = sample_clock[0]
-            for kind,key in keys.items():
-                if kind == "MF":
-                    continue
-                st=states[kind]
-                if now-st[4]>cfg["gap"]/1000:
-                    st[3]=""
-                if key==st[0]:
-                    st[1]+=1
-                else:
-                    st[0],st[1]=key,1
-                if st[1]>=((cfg["duration"]+39)//40 if key else 1) and key!=st[2]:
-                    st[2]=key
-                    if key:
-                        st[4]=now
-                        st[3]=(st[3]+key)[-32:]
-                        for rule in rules:
-                            if rule["kind"]==kind and st[3].endswith(rule["code"]):
-                                try:
-                                    self._tone_messages.put_nowait(rule)
-                                except queue.Full:
-                                    pass
-                                st[3]=""
-                                break
+            flags = local_dtmf_step(local_state,index,sample_clock[0],cfg["gap"]/1000,(cfg["duration"]+39)//40)
+            if flags & 1:
+                local_sequence = ""
+            if flags & 2:
+                key = DTMFDetector.keys[index//4][index%4]
+                local_sequence = (local_sequence+key)[-32:]
+                for rule in rules:
+                    if rule["kind"]=="DTMF" and local_sequence.endswith(rule["code"]):
+                        try:
+                            self._tone_messages.put_nowait(rule)
+                        except queue.Full:
+                            pass
+                        local_sequence = ""
+                        break
         if isinstance(line, str) and line.startswith("remote:"):
             index = int(line.split(":")[1])
             from remote_controller import StreamingResampler

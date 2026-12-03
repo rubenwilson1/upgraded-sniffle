@@ -1538,6 +1538,19 @@ class NativeMixerTests(unittest.TestCase):
                 expected = native_mixer.local_dtmf_key(p,.1,.01,20.)
             self.assertEqual(native_mixer.local_dtmf_key(p,.1,.01,20.),expected)
 
+    def test_local_dtmf_step_parity(self):
+        import ctypes
+        from unittest.mock import patch
+        rng = np.random.default_rng(42)
+        for required in (0,1,3):
+            a = (ctypes.c_double*4)(-1,0,-1,0)
+            b = (ctypes.c_double*4)(-1,0,-1,0)
+            for i,key in enumerate(rng.integers(-1,4,2000)):
+                with patch.object(native_mixer,"_lib",None):
+                    expected = native_mixer.local_dtmf_step(a,int(key),i*.04,.2,required)
+                self.assertEqual(native_mixer.local_dtmf_step(b,int(key),i*.04,.2,required),expected)
+                self.assertEqual(list(a),list(b))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
