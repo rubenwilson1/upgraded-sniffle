@@ -1141,7 +1141,11 @@ class BroadcastMasterBus:
             return
         def convert(x):
             x = ensure_stereo_float32(x)
-            return resample_stereo(x, source_sr, self.sample_rate) if source_sr != self.sample_rate else x
+            if source_sr == self.sample_rate:
+                return x
+            frames = max(1, int(round(len(x) * float(self.sample_rate) / float(source_sr))))
+            native = native_resample_stereo(x, frames)
+            return native if native is not None else resample_stereo(x, source_sr, self.sample_rate)
         converted = {}
         def convert_once(value):
             key = id(value)
