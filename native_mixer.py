@@ -1506,6 +1506,16 @@ def decode_remote_pcm16le(data, channels):
 
 def gain_clip_inplace(block, gain):
     """Apply output gain and clipping without allocating a temporary block."""
+    if (block.dtype == np.float64 and block.flags.c_contiguous and block.flags.aligned
+            and block.flags.writeable and isinstance(gain, (float, np.float64))):
+        fn64 = getattr(_lib, "srb_gain_clip_f64", None)
+        if fn64 is not None:
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [_DOUBLE_PTR, ctypes.c_size_t, ctypes.c_double]
+                fn64.restype = None
+                fn64._srb_signature_ready = True
+            fn64(block.ctypes.data_as(_DOUBLE_PTR), block.size, gain)
+            return block
     fn = getattr(_lib, "srb_gain_clip_float", None)
     if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous
             or not block.flags.aligned or not block.flags.writeable):
@@ -3437,6 +3447,15 @@ def scale_envelope(block,gain):
 def sanitize_clip_inplace(block):
     if not block.size:
         return block
+    if block.dtype == np.float64 and block.flags.c_contiguous and block.flags.aligned and block.flags.writeable:
+        fn64 = getattr(_lib, "srb_sanitize_clip_f64", None)
+        if fn64 is not None:
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [_DOUBLE_PTR, ctypes.c_size_t]
+                fn64.restype = None
+                fn64._srb_signature_ready = True
+            fn64(block.ctypes.data_as(_DOUBLE_PTR), block.size)
+            return block
     fn=getattr(_lib,"srb_sanitize_clip",None)
     if fn is None or block.dtype!=np.float32 or not block.flags.c_contiguous or not block.flags.aligned or not block.flags.writeable:
         np.nan_to_num(block,copy=False,nan=0.0,posinf=1.0,neginf=-1.0)
