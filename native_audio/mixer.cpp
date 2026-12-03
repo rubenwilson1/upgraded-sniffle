@@ -498,3 +498,8 @@ extern "C" SRB_EXPORT void srb_input_stereo_gain(float* dst, const float* src,
         dst[2*i+1]=src[i*channels+(channels>1 ? 1 : 0)]*gain;
     }
 }
+
+extern "C" SRB_EXPORT void srb_stereo_to_mono(float* dst, const float* src, std::size_t frames) {
+    for (std::size_t i=0; i<frames; ++i)
+        dst[i]=(src[2*i]+src[2*i+1])*0.5f;
+}
