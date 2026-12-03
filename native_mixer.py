@@ -583,9 +583,6 @@ class ToneSampleBuffer:
 
 def player_fade_inplace(audio, pos, total, fade_in, fade_out, curve):
     fn = getattr(_lib, "srb_player_fade", None)
-    # Preserve legacy NumPy float32 index semantics for long tracks.
-    if total > 2**24 or pos + len(audio) > 2**24:
-        fn = None
     if (fn is not None and audio.ndim == 2 and audio.shape[1] == 2
             and audio.dtype == np.float32 and audio.flags.c_contiguous
             and audio.flags.aligned and audio.flags.writeable):
@@ -596,13 +593,14 @@ def player_fade_inplace(audio, pos, total, fade_in, fade_out, curve):
         fn(audio.ctypes.data_as(ptr), len(audio), pos, total, fade_in, fade_out,
            {"power": 1, "log": 2, "fast": 3, "smooth": 4}.get(curve, 0))
         return
-    indices = np.arange(pos, pos + len(audio), dtype=np.float32)
-    envelope = np.ones(len(audio), dtype=np.float32)
+    indices = np.arange(pos, pos + len(audio), dtype=np.float64)
+    envelope = np.ones(len(audio), dtype=np.float64)
     if fade_in > 0:
         envelope = np.minimum(envelope, indices / fade_in)
     if fade_out > 0:
         envelope = np.minimum(envelope, (total - 1 - indices) / fade_out)
     np.clip(envelope, 0, 1, out=envelope)
+    envelope = envelope.astype(np.float32)
     if curve == "power":
         np.sin(envelope * (np.pi / 2), out=envelope)
     elif curve == "log":
