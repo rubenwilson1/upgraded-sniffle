@@ -488,6 +488,30 @@ def encoder_handshake(sock, request, shoutcast=False):
     return status
 
 
+def encoder_handshake_raw(sock, request, shoutcast=False):
+    """Like encoder_handshake, but also returns the raw server response bytes."""
+    fn = getattr(_lib, "srb_encoder_handshake_ex", None)
+    if sys.platform != "win32" or fn is None:
+        return None
+    timeout = sock.gettimeout()
+    if timeout is None or timeout <= 0:
+        return None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [ctypes.c_size_t, ctypes.c_uint, ctypes.c_char_p, ctypes.c_size_t,
+                       ctypes.c_int, ctypes.POINTER(ctypes.c_ulong),
+                       ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+        fn.restype = ctypes.c_int
+        fn._srb_signature_ready = True
+    error = ctypes.c_ulong()
+    buffer = ctypes.create_string_buffer(4096)
+    raw_size = ctypes.c_size_t()
+    status = fn(sock.fileno(), min(0xffffffff, round(timeout * 1000)), request, len(request),
+                shoutcast, ctypes.byref(error), buffer, len(buffer), ctypes.byref(raw_size))
+    if error.value:
+        raise ctypes.WinError(error.value)
+    return status, buffer.raw[:raw_size.value]
+
+
 _EncodedObserver = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t)
 
 
