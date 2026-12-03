@@ -217,13 +217,13 @@ class RemoteAudioController:
             self.stop_receiver(index)
             decoder = None if bitrate in PCM_FORMATS else RemoteOpusDecoder()
             source_rate, channels = PCM_FORMATS.get(bitrate, (RATE, 2))
+            valid_packet_sizes = (source_rate // 50 * channels * 2, (source_rate + 49) // 50 * channels * 2)
             converter = StreamingResampler(source_rate, self.bus.sample_rate)
             def receive(packet):
                 if receiver.stop_event.is_set():
                     return
                 if decoder is None:
-                    valid_frames = (source_rate // 50, (source_rate + 49) // 50)
-                    if len(packet) not in tuple(n * channels * 2 for n in valid_frames):
+                    if len(packet) not in valid_packet_sizes:
                         raise ValueError('Bloque PCM inválido')
                     blocks = [decode_remote_pcm16le(packet, channels)]
                 else:
