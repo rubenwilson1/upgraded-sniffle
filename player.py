@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, scale_audio
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, scale_audio, player_fade_inplace
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -791,23 +791,8 @@ class AudioPlayerDeck:
                     fade_in, fade_out, overlap = self.fade_parameters
                     effective_overlap = min(max(0.0, overlap), total_frames / samplerate / 2)
                     if (fade_in > 0 and pos < fade_in * samplerate) or (fade_out > 0 and pos + len(chunk) >= total_frames - fade_out * samplerate):
-                        indices = np.arange(pos, pos + len(chunk), dtype=np.float32)
-                        envelope = np.ones(len(chunk), dtype=np.float32)
-                        if fade_in > 0:
-                            envelope = np.minimum(envelope, indices / (fade_in * samplerate))
-                        if fade_out > 0:
-                            envelope = np.minimum(envelope, (total_frames - 1 - indices) / (fade_out * samplerate))
-                        np.clip(envelope, 0, 1, out=envelope)
-                        curve = getattr(self, 'fade_curve', 'linear')
-                        if curve == 'power':
-                            np.sin(envelope * (np.pi / 2), out=envelope)
-                        elif curve == 'log':
-                            np.log10(1 + 9 * envelope, out=envelope)
-                        elif curve == 'fast':
-                            np.square(envelope, out=envelope)
-                        elif curve == 'smooth':
-                            envelope = envelope * envelope * (3 - 2 * envelope)
-                        chunk *= envelope[:, None]
+                        player_fade_inplace(chunk, pos, total_frames, fade_in * samplerate,
+                                             fade_out * samplerate, getattr(self, 'fade_curve', 'linear'))
                     flat = chunk.copy() if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False) else chunk
                     if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False):
                         try:
