@@ -1555,7 +1555,17 @@ class BroadcastMasterBus:
             # Monitoring is independent of programme switching.
             if self.remote_audio.server_enabled:
                 try:
-                    send = self.remote_audio.mix_for_server({**{sid: block * duck_gain if sid in duck_sources else block for sid, block in wet.items()}, **remote_blocks}, self.block_size)
+                    server_sources = {}
+                    for sid, block in wet.items():
+                        if sid in duck_sources:
+                            scaled = np.zeros_like(block)
+                            if not native_mix_add(scaled, block, duck_gain):
+                                scaled = block * duck_gain
+                            server_sources[sid] = scaled
+                        else:
+                            server_sources[sid] = block
+                    server_sources.update(remote_blocks)
+                    send = self.remote_audio.mix_for_server(server_sources, self.block_size)
                     if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
                         send = clip_audio(self.vst_remote_server.process(send))
                     try:
