@@ -504,10 +504,19 @@ extern "C" SRB_EXPORT void srb_stereo_to_mono(float* dst, const float* src, std:
         dst[i]=(src[2*i]+src[2*i+1])*0.5f;
 }
 
+// Preallocated capture slots keep normal audio callbacks allocation-free.
+// A single callback block is bounded to 8192 frames (about 186 ms at 44.1 kHz).
+struct CaptureSlot {
+    std::vector<float> data;
+    std::size_t frames=0;
+};
 struct CaptureQueue {
-    std::size_t channels, capacity, offset=0;
-    std::deque<std::vector<float>> blocks;
-    CaptureQueue(std::size_t c, std::size_t n): channels(c), capacity(n) {}
+    static constexpr std::size_t max_block_frames=8192;
+    std::size_t channels, capacity, head=0, count=0, offset=0;
+    std::vector<CaptureSlot> slots;
+    CaptureQueue(std::size_t c, std::size_t n): channels(c), capacity(n), slots(n) {
+        for (auto& slot: slots) slot.data.resize(max_block_frames*c);
+    }
 };
 extern "C" {
 SRB_EXPORT void* srb_capture_create(std::size_t channels, std::size_t capacity) {
@@ -516,30 +525,45 @@ SRB_EXPORT void* srb_capture_create(std::size_t channels, std::size_t capacity) 
 }
 SRB_EXPORT void srb_capture_destroy(void* p) { delete static_cast<CaptureQueue*>(p); }
 SRB_EXPORT void srb_capture_clear(void* p) {
-    auto& q=*static_cast<CaptureQueue*>(p); q.blocks.clear(); q.offset=0;
+    auto& q=*static_cast<CaptureQueue*>(p);
+    q.head=0; q.count=0; q.offset=0;
+    for (auto& slot:q.slots) slot.frames=0;
 }
-SRB_EXPORT std::size_t srb_capture_chunks(void* p) { return static_cast<CaptureQueue*>(p)->blocks.size(); }
+SRB_EXPORT std::size_t srb_capture_chunks(void* p) { return static_cast<CaptureQueue*>(p)->count; }
 SRB_EXPORT std::size_t srb_capture_head(void* p) {
     auto& q=*static_cast<CaptureQueue*>(p);
-    return q.blocks.empty()?0:q.blocks.front().size()/q.channels-q.offset;
+    return q.count?q.slots[q.head].frames-q.offset:0;
 }
 SRB_EXPORT int srb_capture_append(void* p,const float* src,std::size_t frames) {
     auto& q=*static_cast<CaptureQueue*>(p);
     if (!frames) return 1;
-    try { q.blocks.emplace_back(src,src+frames*q.channels); }
-    catch (...) { return 0; }
-    if (q.blocks.size()>q.capacity) { q.blocks.pop_front(); q.offset=0; }
+    if (frames>CaptureQueue::max_block_frames) return 0;
+    if (q.count==q.capacity) {
+        q.head=(q.head+1)%q.capacity;
+        --q.count;
+        q.offset=0;
+    }
+    const auto tail=(q.head+q.count)%q.capacity;
+    auto& slot=q.slots[tail];
+    std::memcpy(slot.data.data(),src,frames*q.channels*sizeof(float));
+    slot.frames=frames;
+    ++q.count;
     return 1;
 }
 SRB_EXPORT std::size_t srb_capture_read(void* p,float* dst,std::size_t frames) {
     auto& q=*static_cast<CaptureQueue*>(p);
     std::size_t done=0;
-    while (done<frames && !q.blocks.empty()) {
-        auto& head=q.blocks.front();
-        auto n=std::min(frames-done,head.size()/q.channels-q.offset);
-        std::memcpy(dst+done*q.channels,head.data()+q.offset*q.channels,n*q.channels*sizeof(float));
+    while (done<frames && q.count) {
+        auto& slot=q.slots[q.head];
+        const auto n=std::min(frames-done,slot.frames-q.offset);
+        std::memcpy(dst+done*q.channels,slot.data.data()+q.offset*q.channels,n*q.channels*sizeof(float));
         done+=n; q.offset+=n;
-        if (q.offset==head.size()/q.channels) { q.blocks.pop_front(); q.offset=0; }
+        if (q.offset==slot.frames) {
+            slot.frames=0;
+            q.head=(q.head+1)%q.capacity;
+            --q.count;
+            q.offset=0;
+        }
     }
     return done;
 }
