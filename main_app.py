@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1330,12 +1330,7 @@ class BroadcastMasterBus:
 
     @staticmethod
     def _duck_ramp(current, target, down_ms, up_ms, frames, rate, floor=0.0):
-        duration = down_ms if target < current else up_ms
-        if duration <= 0 or current == target:
-            return target, target
-        step = frames * 1000.0 * max(1e-6, 1.0 - min(floor, current, target)) / (rate * duration)
-        end = max(target, current - step) if target < current else min(target, current + step)
-        return current, end
+        return duck_ramp(current, target, down_ms, up_ms, frames, rate, floor)
 
     def _ducking_envelope(self, dry):
         cfg = audio_config
