@@ -619,6 +619,30 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertNotIn(sid, bus._dry)
                 self.assertNotIn(sid, bus._variants["delay"])
 
+    def test_physical_output_queue_drops_are_isolated_per_output(self):
+        import ast, queue
+        from pathlib import Path
+        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
+        method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_queue_physical_output")
+        ns = {"queue": queue}
+        exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
+        Bus = type("TestBus", (), {"_queue_physical_output": ns["_queue_physical_output"]})
+        bus = Bus()
+        bus._physical_queues = {"master1": queue.Queue(maxsize=1), "master2": queue.Queue(maxsize=1)}
+        bus._physical_queue_drops = {"master1": 0, "master2": 0}
+
+        first_old = np.full((4, 2), 0.1, dtype=np.float32)
+        first_new = np.full((4, 2), 0.2, dtype=np.float32)
+        second = np.full((4, 2), 0.7, dtype=np.float32)
+        bus._queue_physical_output("master1", first_old)
+        bus._queue_physical_output("master1", first_new)
+        bus._queue_physical_output("master2", second)
+
+        self.assertIs(bus._physical_queues["master1"].get_nowait(), first_new)
+        self.assertIs(bus._physical_queues["master2"].get_nowait(), second)
+        self.assertEqual(bus._physical_queue_drops, {"master1": 1, "master2": 0})
+
     def test_master_bus_remote_priming_and_recovery(self):
         import ast, os, threading, logging
         from pathlib import Path
