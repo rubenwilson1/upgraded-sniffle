@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 
 _FLOAT_PTR = ctypes.POINTER(ctypes.c_float)
+_DOUBLE_PTR = ctypes.POINTER(ctypes.c_double)
 
 _lib = None
 if os.environ.get("SRB_NATIVE_AUDIO", "1") != "0":
@@ -75,8 +76,10 @@ class NativeAudioQueue:
             ("frames", [p], z), ("chunks", [p], z),
             ("drop", [p], None), ("read", [p, f, z], z)):
             fn = getattr(self.lib, "srb_queue_" + name)
-            fn.argtypes = args
-            fn.restype = result
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes = args
+                fn.restype = result
+                fn._srb_signature_ready = True
         self.handle = self.lib.srb_queue_create()
         if not self.handle:
             raise MemoryError("Native audio queue")
@@ -200,7 +203,7 @@ class TonePowerBank:
         self.imag = np.ascontiguousarray(bank.imag, dtype=np.float64)
         self.fn = getattr(_lib, "srb_tone_power", None)
         if self.fn is not None:
-            ptr = ctypes.POINTER(ctypes.c_double)
+            ptr = _DOUBLE_PTR
             self.fn.argtypes = [ptr, ptr, ptr, ptr, ctypes.c_size_t, ctypes.c_size_t]
             self.fn.restype = None
 
@@ -211,7 +214,7 @@ class TonePowerBank:
         if samples.shape != (self.real.shape[1],):
             return abs(self.bank @ samples)**2
         out = np.empty(self.real.shape[0], dtype=np.float64)
-        ptr = ctypes.POINTER(ctypes.c_double)
+        ptr = _DOUBLE_PTR
         self.fn(out.ctypes.data_as(ptr), samples.ctypes.data_as(ptr),
                 self.real.ctypes.data_as(ptr), self.imag.ctypes.data_as(ptr),
                 len(samples), len(out))
@@ -606,7 +609,7 @@ def duck_ramp(current, target, down_ms, up_ms, frames, rate, floor=0.0):
         return current, max(target,current-step) if target < current else min(target,current+step)
     start = ctypes.c_double()
     if not getattr(fn, "_srb_signature_ready", False):
-        fn.argtypes = [ctypes.c_double]*7 + [ctypes.POINTER(ctypes.c_double)]
+        fn.argtypes = [ctypes.c_double]*7 + [_DOUBLE_PTR]
         fn.restype = ctypes.c_double
         fn._srb_signature_ready = True
     end = fn(current,target,down_ms,up_ms,frames,rate,floor,ctypes.byref(start))
@@ -633,7 +636,7 @@ def tone_loudest_channel(a):
     fn = getattr(_lib, "srb_tone_loudest_channel", None)
     if (fn is not None and a.ndim == 2 and a.size and a.dtype == np.float64
             and a.flags.c_contiguous and a.flags.aligned):
-        ptr = ctypes.POINTER(ctypes.c_double)
+        ptr = _DOUBLE_PTR
         if not getattr(fn, "_srb_signature_ready", False):
             fn.argtypes = [ptr, ctypes.c_size_t, ctypes.c_size_t]
             fn.restype = ctypes.c_size_t
@@ -646,7 +649,7 @@ def tone_energy(a, mean=False):
     fn = getattr(_lib, "srb_tone_energy", None)
     if (fn is not None and a.ndim == 1 and a.size and a.dtype == np.float64
             and a.flags.c_contiguous and a.flags.aligned):
-        ptr = ctypes.POINTER(ctypes.c_double)
+        ptr = _DOUBLE_PTR
         if not getattr(fn, "_srb_signature_ready", False):
             fn.argtypes = [ptr, ctypes.c_size_t]
             fn.restype = ctypes.c_double
@@ -662,7 +665,7 @@ def tone_prepare(x, window):
             and all(a.dtype == np.float64 and a.flags.c_contiguous and a.flags.aligned
                     for a in (x, window))):
         out = np.empty_like(x)
-        ptr = ctypes.POINTER(ctypes.c_double)
+        ptr = _DOUBLE_PTR
         if not getattr(fn, "_srb_signature_ready", False):
             fn.argtypes = [ptr, ptr, ptr, ctypes.c_size_t]
             fn.restype = ctypes.c_double
@@ -765,7 +768,7 @@ def virtual_tone(pos, count, tone, pause, freqs, rate, volume, ramp):
         return None
     out = np.empty((count, 2), dtype=np.float32)
     fp = _FLOAT_PTR
-    dp = ctypes.POINTER(ctypes.c_double)
+    dp = _DOUBLE_PTR
     z = ctypes.c_size_t
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [fp, z, z, z, z, dp, z, z, ctypes.c_double, ctypes.c_double, z]
@@ -790,7 +793,7 @@ def one_pole_lowpass(data, alpha, state):
         return None
     out = np.empty_like(data)
     fp = _FLOAT_PTR
-    dp = ctypes.POINTER(ctypes.c_double)
+    dp = _DOUBLE_PTR
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [fp, fp, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double, dp]
         fn.restype = None
@@ -873,7 +876,9 @@ class NativeCaptureQueue:
             ("clear", [p], None), ("chunks", [p], z), ("head", [p], z),
             ("append", [p,f,z], ctypes.c_int), ("read", [p,f,z], z)):
             fn = getattr(self.lib, "srb_capture_"+name)
-            fn.argtypes, fn.restype = args, result
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, result
+                fn._srb_signature_ready = True
         self.handle = self.lib.srb_capture_create(channels,capacity)
         if not self.handle:
             raise MemoryError("Native capture queue")
@@ -936,7 +941,7 @@ def loudest_channel(src):
 def dtmf_key_index(p, energy, threshold, total):
     fn = getattr(_lib, "srb_dtmf_key", None)
     if fn is not None and p.shape == (8,) and p.dtype == np.float64 and p.flags.c_contiguous and p.flags.aligned and np.isfinite(p).all():
-        ptr = ctypes.POINTER(ctypes.c_double)
+        ptr = _DOUBLE_PTR
         if not getattr(fn, "_srb_signature_ready", False):
             fn.argtypes = [ptr, ctypes.c_double, ctypes.c_double, ctypes.c_double]
             fn.restype = ctypes.c_int
@@ -964,10 +969,10 @@ def low_mf_key_index(p, energy, threshold, total):
     fn = getattr(_lib, "srb_low_mf_key", None)
     if fn is not None and p.ndim == 1 and p.dtype == np.float64 and p.flags.c_contiguous and p.flags.aligned and len(p) and np.isfinite(p).all():
         if not getattr(fn, "_srb_signature_ready", False):
-            fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.c_size_t] + [ctypes.c_double]*3
+            fn.argtypes = [_DOUBLE_PTR, ctypes.c_size_t] + [ctypes.c_double]*3
             fn.restype = ctypes.c_int
             fn._srb_signature_ready = True
-        return fn(p.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), len(p), energy, threshold, total)
+        return fn(p.ctypes.data_as(_DOUBLE_PTR), len(p), energy, threshold, total)
     if total > 0 and energy >= threshold and len(p) and max(p) > .18*total:
         return int(np.argmax(p))
     return -1
@@ -998,7 +1003,7 @@ def dtmf_debounce(state, key, required, max_gap):
 def low_mf_step(state, key, freqs, dt, gap, duration, minimum):
     fn = getattr(_lib, "srb_low_mf_step", None)
     if fn is not None:
-        ptr = ctypes.POINTER(ctypes.c_double)
+        ptr = _DOUBLE_PTR
         if not getattr(fn, "_srb_signature_ready", False):
             fn.argtypes = [ctypes.c_double, ptr, ctypes.c_size_t] + [ctypes.c_double]*4 + [ptr]
             fn.restype = ctypes.c_int
@@ -1062,7 +1067,7 @@ class DTMFSequence:
 def local_dtmf_key(p, energy, threshold, total):
     fn = getattr(_lib, "srb_local_dtmf_key", None)
     if fn is not None and p.shape == (8,) and p.dtype == np.float64 and p.flags.c_contiguous and p.flags.aligned and np.isfinite(p).all():
-        ptr = ctypes.POINTER(ctypes.c_double)
+        ptr = _DOUBLE_PTR
         if not getattr(fn, "_srb_signature_ready", False):
             fn.argtypes = [ptr]+[ctypes.c_double]*3
             fn.restype = ctypes.c_int
@@ -1079,7 +1084,7 @@ def local_dtmf_step(state,key,now,gap,required):
     fn = getattr(_lib,"srb_local_dtmf_step",None)
     if fn is not None:
         if not getattr(fn, "_srb_signature_ready", False):
-            fn.argtypes = [ctypes.c_int]+[ctypes.c_double]*3+[ctypes.POINTER(ctypes.c_double)]
+            fn.argtypes = [ctypes.c_int]+[ctypes.c_double]*3+[_DOUBLE_PTR]
             fn.restype = ctypes.c_int
             fn._srb_signature_ready = True
         return fn(key,now,gap,required,state)
@@ -1143,7 +1148,7 @@ def remote_fade(out,n,last=None):
     if (fn is not None and out.ndim==2 and out.shape[1]==2 and 0<=n<=len(out)
             and out.dtype==np.float32 and out.flags.c_contiguous and out.flags.aligned and out.flags.writeable
             and (last is None or (last.shape==(2,) and last.dtype==np.float32 and last.flags.c_contiguous and last.flags.aligned))):
-        ptr=ctypes.POINTER(ctypes.c_float)
+        ptr = _FLOAT_PTR
         if not getattr(fn, "_srb_signature_ready", False):
             fn.argtypes = [ptr,ptr,ctypes.c_size_t,ctypes.c_int]
             fn.restype = None
@@ -1188,7 +1193,7 @@ def opus_headroom(block):
     if fn is not None:
         src=np.require(block,dtype=np.float32,requirements=["C","A"])
         out=np.empty_like(src)
-        ptr=ctypes.POINTER(ctypes.c_float)
+        ptr = _FLOAT_PTR
         if not getattr(fn, "_srb_signature_ready", False):
             fn.argtypes = [ptr,ptr,ctypes.c_size_t]
             fn.restype = None
@@ -1212,7 +1217,7 @@ def interleave_planar(data):
         return np.ascontiguousarray(src.T,dtype=np.float32)
     channels,frames=src.shape
     out=np.empty((frames,channels),dtype=np.float32)
-    ptr=ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [ptr,ptr,ctypes.c_size_t,ctypes.c_int]
         fn.restype = None
@@ -1227,7 +1232,7 @@ def scale_envelope(block,gain):
             or not all(a.dtype==np.float32 and a.flags.c_contiguous and a.flags.aligned for a in (block,gain))):
         return block*gain
     out=np.empty_like(block)
-    ptr=ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [ptr,ptr,ptr,ctypes.c_size_t]
         fn.restype = None
@@ -1241,7 +1246,7 @@ def sanitize_clip_inplace(block):
     if fn is None or block.dtype!=np.float32 or not block.flags.c_contiguous or not block.flags.aligned or not block.flags.writeable:
         np.nan_to_num(block,copy=False,nan=0.0,posinf=1.0,neginf=-1.0)
         return gain_clip_inplace(block,1.0)
-    ptr=ctypes.POINTER(ctypes.c_float)
+    ptr = _FLOAT_PTR
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [ptr,ctypes.c_size_t]
         fn.restype = None
