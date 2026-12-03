@@ -1531,7 +1531,6 @@ class BroadcastMasterBus:
                 return mix
             encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True) for kind in ('mic', 'line') for i in range(1, 4)}
             mix = mix_sources(wet, encoder_routes)
-            unprocessed_mix = mix.copy()
             if self.vst_enabled:
                 mix = self.vst_chain.process(mix)
             mix = clip_audio(mix)
@@ -1539,7 +1538,8 @@ class BroadcastMasterBus:
             for name in audio_config.output_routes:
                 if audio_config.output_device(name) == -2:
                     if name in monitor_remote_outputs:
-                        output = np.clip(monitor_remote_outputs[name] * (audio_config.output_volumes[name] / 100.0), -1, 1)
+                        output = monitor_remote_outputs[name].copy()
+                        gain_clip_inplace(output, audio_config.output_volumes[name] / 100.0)
                         self._queue_physical_output(name, output)
                         continue
                     if name in self._outputs:
@@ -1587,7 +1587,7 @@ class BroadcastMasterBus:
                     dry_mix = None
                     if any(not enc.processed for enc in connected):
                         dry_mix = mix_sources(dry, encoder_routes)
-                        np.clip(dry_mix, -1, 1, out=dry_mix)
+                        gain_clip_inplace(dry_mix, 1.0)
                     if self.vst_encoders or remote_outputs or monitor_remote_outputs:
                         for enc in connected:
                             base = mix_sources(wet if enc.processed else dry, encoder_routes, destination=f"encoder:{enc.id}")
