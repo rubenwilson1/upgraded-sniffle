@@ -522,3 +522,15 @@ def tone_loudest_channel(a):
         fn.restype = ctypes.c_size_t
         return int(fn(a.ctypes.data_as(ptr), len(a), a.shape[1]))
     return int(np.argmax(np.mean(a*a, axis=0)))
+
+
+def tone_energy(a, mean=False):
+    fn = getattr(_lib, "srb_tone_energy", None)
+    if (fn is not None and a.ndim == 1 and a.size and a.dtype == np.float64
+            and a.flags.c_contiguous and a.flags.aligned):
+        ptr = ctypes.POINTER(ctypes.c_double)
+        fn.argtypes = [ptr, ctypes.c_size_t]
+        fn.restype = ctypes.c_double
+        result = fn(a.ctypes.data_as(ptr), len(a))
+        return result / len(a) if mean else result
+    return np.mean(a*a) if mean else np.dot(a,a)
