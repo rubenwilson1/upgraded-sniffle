@@ -515,6 +515,18 @@ def resample_track_window(cache, pos, count, scale, offset, total):
 
 
 def scale_audio(block, gain):
+    if (block.dtype == np.float64 and block.flags.c_contiguous
+            and block.flags.aligned and isinstance(gain, (float, np.float64))):
+        fn64 = getattr(_lib, "srb_scale_f64", None)
+        if fn64 is not None:
+            out = np.empty_like(block)
+            if block.size:
+                if not getattr(fn64, "_srb_signature_ready", False):
+                    fn64.argtypes = [_DOUBLE_PTR, _DOUBLE_PTR, ctypes.c_size_t, ctypes.c_double]
+                    fn64.restype = None
+                    fn64._srb_signature_ready = True
+                fn64(out.ctypes.data_as(_DOUBLE_PTR), block.ctypes.data_as(_DOUBLE_PTR), block.size, gain)
+            return out
     if (isinstance(gain, np.ndarray) and block.ndim == 2
             and block.shape[1] == 2 and gain.shape == (len(block), 1)):
         return scale_envelope(block, gain)
