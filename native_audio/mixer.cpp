@@ -848,3 +848,14 @@ extern "C" SRB_EXPORT double srb_tone_prepare_f32(const float* src, const float*
     }
     return energy / n;
 }
+
+extern "C" SRB_EXPORT void srb_tone_power_f32(double* dst, const float* samples, const double* real, const double* imag, std::size_t frames, std::size_t bins) {
+    for (std::size_t k = 0; k < bins; ++k) {
+        double re = 0.0, im = 0.0;
+        for (std::size_t i = 0; i < frames; ++i) {
+            re += samples[i] * real[k * frames + i];
+            im += samples[i] * imag[k * frames + i];
+        }
+        dst[k] = re * re + im * im;
+    }
+}
