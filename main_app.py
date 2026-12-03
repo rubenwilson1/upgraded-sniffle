@@ -1744,7 +1744,11 @@ class RealtimeHardwarePassThrough:
                 if gain != 1.0:
                     flat = scale_audio(flat, gain)
                 dsp_active = bool(self.dsp_processor and self.use_dsp and self.dsp_processor.enabled)
-                audio = flat.copy() if dsp_active else flat
+                # Built-in effects return new audio or the unchanged input; keep dry audio separate from any future in-place DSP.
+                audio = flat.copy() if dsp_active and any(
+                    effect.enabled for effect in (self.dsp_processor.noise_gate,
+                        self.dsp_processor.stereo_chorus, self.dsp_processor.stereo_flanger,
+                        self.dsp_processor.stereo_delay, self.dsp_processor.stereo_reverb)) else flat
 
                 variants = {"none": audio, "delay": audio, "reverb": audio}
                 if dsp_active:
