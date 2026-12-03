@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -565,6 +565,10 @@ def _fast_one_pole_lowpass(data: np.ndarray, alpha: float, state: np.ndarray):
         return data.copy(), data[-1].astype(np.float64)
     if alpha <= 0.0:
         return np.broadcast_to(state.astype(np.float32), (n_samples, n_channels)).copy(), state
+
+    native = one_pole_lowpass(data, alpha, state)
+    if native is not None:
+        return native
 
     beta = 1.0 - alpha
 
