@@ -199,13 +199,14 @@ def voice_rms(block):
 class TonePowerBank:
     def __init__(self, bank):
         self.bank = bank
-        self.real = np.ascontiguousarray(bank.real, dtype=np.float64)
-        self.imag = np.ascontiguousarray(bank.imag, dtype=np.float64)
+        self.real = np.require(bank.real, dtype=np.float64, requirements=["C", "A"])
+        self.imag = np.require(bank.imag, dtype=np.float64, requirements=["C", "A"])
         self.fn = getattr(_lib, "srb_tone_power", None)
-        if self.fn is not None:
+        if self.fn is not None and not getattr(self.fn, "_srb_signature_ready", False):
             ptr = _DOUBLE_PTR
             self.fn.argtypes = [ptr, ptr, ptr, ptr, ctypes.c_size_t, ctypes.c_size_t]
             self.fn.restype = None
+            self.fn._srb_signature_ready = True
 
     def power(self, samples):
         if self.fn is None:
@@ -236,6 +237,8 @@ def pcm16le(data):
     return out.tobytes()
 
 def peak_level(block):
+    if not block.size:
+        return 0.0
     fn = getattr(_lib, "srb_peak", None)
     if (fn is None or block.dtype != np.float32 or not block.flags.c_contiguous
             or not block.flags.aligned or not block.size):
@@ -761,7 +764,7 @@ def virtual_tone(pos, count, tone, pause, freqs, rate, volume, ramp):
     fn = getattr(_lib, "srb_virtual_tone", None)
     if fn is None or min(pos, count, tone, pause, ramp) < 0 or rate <= 0:
         return None
-    frequencies = np.ascontiguousarray(freqs, dtype=np.float64)
+    frequencies = np.require(freqs, dtype=np.float64, requirements=["C", "A"])
     if not frequencies.size:
         return np.zeros((count, 2), dtype=np.float32)
     if frequencies.ndim != 2 or frequencies.shape[1] not in (1, 2):
