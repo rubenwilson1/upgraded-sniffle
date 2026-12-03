@@ -1659,8 +1659,7 @@ class BroadcastMasterBus:
                 try:
                     # Enforce input exclusions before any output processing, including DSP variants.
                     routes = audio_config.output_routes[name]
-                    blocks = {sid: block for sid, block in blocks.items()
-                              if not sid.startswith(("mic_", "line_")) or routes.get(sid, False)}
+                    # mix_sources enforces explicit hardware input permissions.
                     output = mix_sources(blocks, routes, name.startswith("monitor"), name)
                     event_deck = getattr(self, "scheduled_event_deck", None)
                     event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
