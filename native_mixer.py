@@ -659,6 +659,8 @@ def relay_fade_inplace(audio, remaining, total):
 
 
 def tone_loudest_channel(a):
+    if not a.size:
+        return 0
     fn = getattr(_lib, "srb_tone_loudest_channel", None)
     if (fn is not None and a.ndim == 2 and a.size and a.dtype == np.float64
             and a.flags.c_contiguous and a.flags.aligned):
@@ -962,6 +964,8 @@ class NativeCaptureQueue:
 
 
 def loudest_channel(src):
+    if not src.size:
+        return 0
     fn = getattr(_lib, "srb_loudest_stereo_channel", None)
     if (fn is not None and src.ndim == 2 and src.shape[1] == 2
             and src.dtype == np.float32 and src.flags.c_contiguous
@@ -1226,6 +1230,8 @@ def generate_mf_native(n,rate,f1,f2):
 
 
 def opus_headroom(block):
+    if not np.size(block):
+        return np.array(block, dtype=np.float32, order='C', copy=True)
     fn=getattr(_lib,"srb_opus_headroom",None)
     if fn is not None:
         src=np.require(block,dtype=np.float32,requirements=["C","A"])
@@ -1254,6 +1260,8 @@ def interleave_planar(data):
         return np.ascontiguousarray(src.T,dtype=np.float32)
     channels,frames=src.shape
     out=np.empty((frames,channels),dtype=np.float32)
+    if not frames:
+        return out
     ptr = _FLOAT_PTR
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [ptr,ptr,ctypes.c_size_t,ctypes.c_int]
@@ -1265,7 +1273,7 @@ def interleave_planar(data):
 
 def scale_envelope(block,gain):
     fn=getattr(_lib,"srb_scale_envelope",None)
-    if (fn is None or block.ndim!=2 or block.shape[1]!=2 or gain.shape!=(len(block),1)
+    if (fn is None or not isinstance(gain, np.ndarray) or not block.size or block.ndim!=2 or block.shape[1]!=2 or gain.shape!=(len(block),1)
             or not all(a.dtype==np.float32 and a.flags.c_contiguous and a.flags.aligned for a in (block,gain))):
         return block*gain
     out=np.empty_like(block)
@@ -1279,6 +1287,8 @@ def scale_envelope(block,gain):
 
 
 def sanitize_clip_inplace(block):
+    if not block.size:
+        return block
     fn=getattr(_lib,"srb_sanitize_clip",None)
     if fn is None or block.dtype!=np.float32 or not block.flags.c_contiguous or not block.flags.aligned or not block.flags.writeable:
         np.nan_to_num(block,copy=False,nan=0.0,posinf=1.0,neginf=-1.0)
