@@ -652,3 +652,25 @@ def one_pole_lowpass(data, alpha, state):
     fn(out.ctypes.data_as(fp), data.ctypes.data_as(fp), len(data),
        data.shape[1], alpha, state.ctypes.data_as(dp))
     return out, state
+
+
+def modulated_delay_ring(data, ring, cursor, sr, phase, rate, depth, delay, width, mix):
+    fn = getattr(_lib, "srb_modulated_delay_ring", None)
+    if fn is None:
+        return None
+    for a in (data, ring):
+        if a.ndim != 2 or a.shape[1] != 2 or a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned:
+            return None
+    if len(ring) < 3 or not ring.flags.writeable or not 0 <= cursor < len(ring):
+        return None
+    if sr <= 0 or not np.isfinite([sr, phase, rate, depth, delay, width, mix]).all():
+        return None
+    out = np.empty_like(data)
+    fp = ctypes.POINTER(ctypes.c_float)
+    sp = ctypes.POINTER(ctypes.c_size_t)
+    fn.argtypes = [fp, fp, fp, ctypes.c_size_t, ctypes.c_size_t, sp] + [ctypes.c_double]*7
+    fn.restype = None
+    index = ctypes.c_size_t(cursor)
+    fn(out.ctypes.data_as(fp), data.ctypes.data_as(fp), ring.ctypes.data_as(fp),
+       len(ring), len(data), ctypes.byref(index), sr, phase, rate, depth, delay, width, mix)
+    return out, index.value
