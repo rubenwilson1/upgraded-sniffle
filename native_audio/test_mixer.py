@@ -961,11 +961,16 @@ class NativeMixerTests(unittest.TestCase):
                     self.assertEqual(bus._physical_queue_drops[output], 0)
                     self.assertEqual(bus._output_stats[output]["queue_drops"], 0)
 
-                # Clearing one receiver must not disturb another output's queued block.
+                # Refill each output, then clear one receiver. Output queues
+                # belong to their physical destinations and must remain untouched.
+                markers = {}
+                for output in output_names:
+                    markers[output] = np.full((480, 2), -0.25, dtype=np.float32)
+                    bus._queue_physical_output(output, markers[output])
                 bus.clear_source("remote:2")
-                self.assertEqual(bus._physical_queues["master1"].qsize(), 1)
-                self.assertEqual(bus._physical_queues["monitor"].qsize(), 1)
-                self.assertEqual(bus._physical_queues["master2"].qsize(), 0)
+                for output in output_names:
+                    self.assertIs(bus._physical_queues[output].get_nowait(), markers[output])
+                    self.assertEqual(bus._physical_queue_drops[output], 0)
 
     def test_multiple_remote_receivers_mix_buffers_independently(self):
         import ast, os, threading, logging
