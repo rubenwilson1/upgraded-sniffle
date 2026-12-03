@@ -99,8 +99,10 @@ class NativeAudioQueue:
         self.lib.srb_queue_drop(self.handle)
 
     def read(self, frames):
-        out = np.zeros((frames, 2), dtype=np.float32)
-        self.lib.srb_queue_read(self.handle, out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), frames)
+        out = np.empty((frames, 2), dtype=np.float32)
+        done = self.lib.srb_queue_read(self.handle, out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), frames)
+        if done < frames:
+            out[done:].fill(0)
         return out
 
 def transition_envelope(frames, elapsed, duration, rate, entering):
