@@ -1314,6 +1314,19 @@ def pcm16le(data):
 
 def encode_broadcast_pcm16le(data, divisor):
     """Prepare interleaved stereo PCM using the encoder's truncating quantizer."""
+    if (data.dtype == np.float64 and data.ndim in (1, 2) and data.size
+            and data.flags.c_contiguous and data.flags.aligned):
+        fn64 = getattr(_lib, "srb_encoder_pcm16le_f64", None)
+        if fn64 is not None:
+            channels = 1 if data.ndim == 1 else data.shape[1]
+            out = np.empty(len(data) * 4, dtype=np.uint8)
+            byteptr = ctypes.POINTER(ctypes.c_ubyte)
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [byteptr, _DOUBLE_PTR, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_float]
+                fn64.restype = None
+                fn64._srb_signature_ready = True
+            fn64(out.ctypes.data_as(byteptr), data.ctypes.data_as(_DOUBLE_PTR), len(data), channels, divisor)
+            return out.tobytes()
     fn = getattr(_lib, "srb_encoder_pcm16le", None)
     if fn is None or data.ndim not in (1, 2) or not data.size:
         return None
