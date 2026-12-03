@@ -719,6 +719,61 @@ SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
 }
 }
 
+struct RecordingQueue {
+    AudioQueue audio;
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::size_t dropped = 0;
+    bool closed = false;
+};
+
+extern "C" {
+SRB_EXPORT void* srb_recording_queue_create() {
+    try { return new RecordingQueue; } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_recording_queue_destroy(void* p) { delete static_cast<RecordingQueue*>(p); }
+
+SRB_EXPORT void srb_recording_queue_close(void* p) {
+    auto& q = *static_cast<RecordingQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    q.closed = true;
+    q.ready.notify_one();
+}
+
+SRB_EXPORT void srb_recording_queue_push(void* p, const float* src, std::size_t frames,
+                                        std::size_t limit) {
+    auto& q = *static_cast<RecordingQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    if (q.closed || !frames) return;
+    if (q.audio.frames > limit || frames > limit - q.audio.frames ||
+        !srb_queue_append(&q.audio, src, frames)) {
+        const auto remaining = static_cast<std::size_t>(-1) - q.dropped;
+        q.dropped += std::min(frames, remaining);
+        return;
+    }
+    q.ready.notify_one();
+}
+
+SRB_EXPORT std::size_t srb_recording_queue_read(void* p, float* dst, std::size_t frames,
+                                              std::size_t* dropped) {
+    auto& q = *static_cast<RecordingQueue*>(p);
+    std::unique_lock<std::mutex> lock(q.mutex);
+    q.ready.wait(lock, [&q] { return q.closed || q.audio.frames != 0; });
+    *dropped = q.dropped;
+    q.dropped = 0;
+    return srb_queue_read(&q.audio, dst, frames);
+}
+
+SRB_EXPORT std::size_t srb_recording_queue_take_drops(void* p) {
+    auto& q = *static_cast<RecordingQueue*>(p);
+    const std::lock_guard<std::mutex> lock(q.mutex);
+    const auto dropped = q.dropped;
+    q.dropped = 0;
+    return dropped;
+}
+}
+
 struct PlaybackQueue {
     AudioQueue audio;
     std::mutex mutex;
@@ -1039,6 +1094,68 @@ SRB_EXPORT int srb_remote_resampler_convert(void* p, float* dst, int capacity,
     auto* out = reinterpret_cast<unsigned char*>(dst);
     const auto* in = reinterpret_cast<const unsigned char*>(src);
     return resampler.convert(resampler.context, &out, capacity, &in, frames);
+}
+}
+
+using SoundFileWrite = std::int64_t (*)(void*, const float*, std::int64_t);
+
+struct RecordingWriter {
+    static constexpr std::size_t batch_size = 8192;
+    void* file;
+    SoundFileWrite write;
+    std::array<float, batch_size * 2> buffer;
+    std::size_t buffered = 0;
+    std::size_t accepted = 0;
+    bool failed = false;
+
+    bool flush() {
+        if (failed) return false;
+        if (!buffered) return true;
+        const auto count = static_cast<std::int64_t>(buffered);
+        failed = write(file, buffer.data(), count) != count;
+        buffered = 0;
+        return !failed;
+    }
+};
+
+extern "C" {
+SRB_EXPORT void* srb_recording_create(void* file, SoundFileWrite write) {
+    if (!file || !write) return nullptr;
+    try { return new RecordingWriter{file, write, {}}; } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_recording_destroy(void* p) { delete static_cast<RecordingWriter*>(p); }
+
+SRB_EXPORT int srb_recording_flush(void* p) { return static_cast<RecordingWriter*>(p)->flush(); }
+
+SRB_EXPORT std::int64_t srb_recording_write(void* p, const float* stereo, std::size_t frames,
+    std::size_t limit) {
+    auto& writer = *static_cast<RecordingWriter*>(p);
+    if (writer.failed) return -1;
+    if (limit) {
+        if (writer.accepted >= limit) return 0;
+        frames = std::min(frames, limit - writer.accepted);
+    }
+    if (frames > static_cast<std::size_t>(INT64_MAX) ||
+        frames > static_cast<std::size_t>(-1) - writer.accepted) return -1;
+    std::size_t consumed = 0;
+    while (consumed < frames) {
+        const auto count = std::min(frames - consumed, writer.batch_size - writer.buffered);
+        const auto* src = stereo + consumed * 2;
+        if (writer.buffered == 0 && count == writer.batch_size) {
+            if (writer.write(writer.file, src, count) != static_cast<std::int64_t>(count)) {
+                writer.failed = true;
+                return -1;
+            }
+        } else {
+            std::memcpy(writer.buffer.data() + writer.buffered * 2, src, count * 2 * sizeof(float));
+            writer.buffered += count;
+            if (writer.buffered == writer.batch_size && !writer.flush()) return -1;
+        }
+        consumed += count;
+        writer.accepted += count;
+    }
+    return static_cast<std::int64_t>(consumed);
 }
 }
 

@@ -6,7 +6,7 @@ import threading
 from collections import deque
 import numpy as np
 import soundfile as sf
-from native_mixer import NativeAudioQueue, input_stereo_gain
+from native_mixer import NativeAudioQueue, NativeRecordingQueue, NativeRecordingWriter, input_stereo_gain
 
 class LocalRecorder:
     def __init__(self, sample_rate=44100):
@@ -19,6 +19,7 @@ class LocalRecorder:
         self.split_interval_minutes = 60
         self.current_file = None
         self._soundfile = None
+        self._native_writer = None
         self._lock = threading.Lock()
         self._frames_written = 0
         self._batch = np.empty((8192, 2), dtype=np.float32)
@@ -31,7 +32,9 @@ class LocalRecorder:
         self._dropped_frames = 0
 
     def _flush_batch(self):
-        if self._soundfile is not None and self._batch_frames:
+        if self._native_writer is not None:
+            self._native_writer.flush()
+        elif self._soundfile is not None and self._batch_frames:
             self._soundfile.write(self._batch[:self._batch_frames])
             self._batch_frames = 0
 
@@ -40,10 +43,12 @@ class LocalRecorder:
             self.stop_recording()
             result = self._open_recording(rec_format, rec_bitrate)
             if result[0]:
-                try:
-                    self._pending = NativeAudioQueue()
-                except (RuntimeError, MemoryError, AttributeError):
-                    self._pending = deque()
+                self._pending = NativeRecordingQueue.open()
+                if self._pending is None:
+                    try:
+                        self._pending = NativeAudioQueue()
+                    except (RuntimeError, MemoryError, AttributeError):
+                        self._pending = deque()
                 self._pending_frames = 0
                 self._dropped_frames = 0
                 self._worker = threading.Thread(target=self._writer_loop, daemon=True, name='LocalRecorderWriter')
@@ -96,6 +101,7 @@ class LocalRecorder:
                     subtype='PCM_16'
                 )
 
+            self._native_writer = NativeRecordingWriter.open(sf, self._soundfile)
             self._frames_written = 0
             self._batch_frames = 0
             info = f"{self.format} (bitrate automático)" if self.format == "MP3" else "WAV (PCM 16-bit)"
@@ -124,8 +130,12 @@ class LocalRecorder:
             with self._ready:
                 if not self.is_recording:
                     return
+                limit = max(1, int(self.sample_rate * 5))
+                if isinstance(self._pending, NativeRecordingQueue):
+                    self._pending.push(stereo, limit)
+                    return
                 frames = len(stereo)
-                if self._pending_frames + frames > max(1, int(self.sample_rate * 5)):
+                if self._pending_frames + frames > limit:
                     self._dropped_frames += frames
                     return
                 try:
@@ -151,32 +161,54 @@ class LocalRecorder:
                     self._soundfile.close()
                 finally:
                     self._soundfile = None
+                    self._native_writer = None
+
+    def _rotate_file(self):
+        self._close_file()
+        result = self._open_recording(self.format, self.bitrate)
+        if not result[0]:
+            raise OSError(result[1])
+
+    def _read_pending(self, pending):
+        if isinstance(pending, NativeRecordingQueue):
+            return pending.read()
+        with self._ready:
+            self._ready.wait_for(lambda: self._pending_frames or not self.is_recording)
+            if not self._pending_frames:
+                return None, 0
+            if isinstance(pending, NativeAudioQueue):
+                data = pending.read_reusable(min(self._pending_frames, len(self._batch)))
+            else:
+                data = pending.popleft()
+            self._pending_frames -= len(data)
+            dropped = self._dropped_frames
+            self._dropped_frames = 0
+            return data, dropped
 
     def _writer_loop(self):
         logger = logging.getLogger(__name__)
+        pending = self._pending
         try:
             while True:
-                with self._ready:
-                    self._ready.wait_for(lambda: self._pending_frames or not self.is_recording)
-                    if not self._pending_frames:
-                        break
-                    if isinstance(self._pending, NativeAudioQueue):
-                        data = self._pending.read_reusable(min(self._pending_frames, len(self._batch)))
-                    else:
-                        data = self._pending.popleft()
-                    self._pending_frames -= len(data)
-                    dropped = self._dropped_frames
-                    self._dropped_frames = 0
+                data, dropped = self._read_pending(pending)
                 if dropped:
                     logger.warning("Búfer de grabación local desbordado: %s muestras perdidas", dropped)
+                if data is None or not len(data):
+                    break
                 pos = 0
                 while pos < len(data):
                     limit = max(1, int(self.split_interval_minutes * 60 * self.sample_rate)) if self.split_enabled else None
+                    if self._native_writer is not None:
+                        written = self._native_writer.write(data, pos, limit)
+                        if written:
+                            self._frames_written += written
+                            pos += written
+                            continue
+                        self._rotate_file()
+                        continue
                     if limit is not None and self._frames_written >= limit:
-                        self._close_file()
-                        result = self._open_recording(self.format, self.bitrate)
-                        if not result[0]:
-                            raise OSError(result[1])
+                        self._rotate_file()
+                        continue
                     n = min(len(data) - pos, len(self._batch) - self._batch_frames)
                     if limit is not None:
                         n = min(n, limit - self._frames_written)
@@ -198,6 +230,9 @@ class LocalRecorder:
                 self.is_recording = False
                 dropped = self._dropped_frames
                 self._dropped_frames = 0
+            if isinstance(pending, NativeRecordingQueue):
+                pending.close()
+                dropped += pending.take_drops()
             if dropped:
                 logger.warning("Búfer de grabación local desbordado: %s muestras perdidas", dropped)
             try:
@@ -210,7 +245,10 @@ class LocalRecorder:
             with self._ready:
                 self.is_recording = False
                 worker = self._worker
-                self._ready.notify()
+                if isinstance(self._pending, NativeRecordingQueue):
+                    self._pending.close()
+                else:
+                    self._ready.notify()
             if worker is not None:
                 worker.join()
                 self._worker = None

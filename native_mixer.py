@@ -1377,6 +1377,118 @@ class NativeRemoteResampler:
         return out[:frames]
 
 
+class NativeRecordingQueue:
+    """Bound the recording backlog and let the writer drain it after close."""
+
+    @classmethod
+    def open(cls):
+        if _lib is None or sys.platform != "win32":
+            return None
+        try:
+            return cls(_lib)
+        except (AttributeError, MemoryError):
+            return None
+
+    def __init__(self, lib):
+        self.lib = lib
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        for name, args, restype in (
+            ("create", [], p), ("destroy", [p], None), ("close", [p], None),
+            ("push", [p, _FLOAT_PTR, z, z], None),
+            ("read", [p, _FLOAT_PTR, z, ctypes.POINTER(z)], z),
+            ("take_drops", [p], z),
+        ):
+            fn = getattr(lib, "srb_recording_queue_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.buffer = np.empty((8192, 2), dtype=np.float32)
+        self.handle = lib.srb_recording_queue_create()
+        if not self.handle:
+            raise MemoryError("Native recording queue")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_recording_queue_destroy(handle)
+
+    def push(self, stereo, limit):
+        block = np.require(stereo, dtype=np.float32, requirements=["C", "A"])
+        if block.ndim != 2 or block.shape[1] != 2:
+            raise ValueError("Invalid recording PCM block")
+        self.lib.srb_recording_queue_push(
+            self.handle, block.ctypes.data_as(_FLOAT_PTR), len(block), limit,
+        )
+
+    def read(self):
+        dropped = ctypes.c_size_t()
+        frames = self.lib.srb_recording_queue_read(
+            self.handle, self.buffer.ctypes.data_as(_FLOAT_PTR), len(self.buffer), ctypes.byref(dropped),
+        )
+        return self.buffer[:frames], dropped.value
+
+    def close(self):
+        self.lib.srb_recording_queue_close(self.handle)
+
+    def take_drops(self):
+        return self.lib.srb_recording_queue_take_drops(self.handle)
+
+
+class NativeRecordingWriter:
+    """Write bounded batches to an open stereo SoundFile and track split boundaries."""
+
+    @classmethod
+    def open(cls, sf, source):
+        if _lib is None or sys.platform != "win32":
+            return None
+        try:
+            file = int(sf._ffi.cast("uintptr_t", source._file))
+            write = int(sf._ffi.cast("uintptr_t", sf._snd.sf_writef_float))
+            return cls(_lib, source, file, write)
+        except (AttributeError, TypeError, ValueError, MemoryError):
+            return None
+
+    def __init__(self, lib, source, file, write):
+        self.lib = lib
+        self.source = source
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        for name, args, restype in (
+            ("create", [p, p], p), ("destroy", [p], None),
+            ("write", [p, _FLOAT_PTR, z, z], ctypes.c_int64),
+            ("flush", [p], ctypes.c_int),
+        ):
+            fn = getattr(lib, "srb_recording_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.handle = lib.srb_recording_create(file, write)
+        if not self.handle:
+            raise MemoryError("Native recording buffer")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_recording_destroy(handle)
+
+    def write(self, stereo, offset, limit):
+        block = np.require(stereo, dtype=np.float32, requirements=["C", "A"])
+        if block.ndim != 2 or block.shape[1] != 2 or not 0 <= offset <= len(block):
+            raise ValueError("Invalid recording PCM block")
+        if self.source.closed:
+            raise OSError("Archivo de grabación cerrado")
+        block = block[offset:]
+        consumed = self.lib.srb_recording_write(
+            self.handle, block.ctypes.data_as(_FLOAT_PTR), len(block), limit or 0,
+        )
+        if consumed < 0:
+            raise OSError("Escritura incompleta del archivo de grabación")
+        return consumed
+
+    def flush(self):
+        if self.source.closed or not self.lib.srb_recording_flush(self.handle):
+            raise OSError("Escritura incompleta del archivo de grabación")
+
+
 _TrackCancelled = ctypes.CFUNCTYPE(ctypes.c_int)
 
 

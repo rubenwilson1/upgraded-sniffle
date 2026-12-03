@@ -865,6 +865,76 @@ class NativeMixerTests(unittest.TestCase):
                 expected = encode(block)
             self.assertEqual(encode(block), expected)
 
+    def test_native_recording_queue_bounds_backlog_and_drains_on_close(self):
+        import threading
+
+        pending = native_mixer.NativeRecordingQueue(native_mixer._lib)
+        stereo = np.arange(20, dtype=np.float32).reshape(-1, 2)
+        pending.push(stereo[:6], 10)
+        pending.push(stereo[:5], 10)
+        pending.push(stereo[6:], 10)
+        pending.close()
+        pending.push(stereo, 100)
+        block, dropped = pending.read()
+        np.testing.assert_array_equal(block, stereo)
+        self.assertEqual(dropped, 5)
+        block, dropped = pending.read()
+        self.assertEqual((len(block), dropped), (0, 0))
+
+        empty = native_mixer.NativeRecordingQueue(native_mixer._lib)
+        received = []
+        entered = threading.Event()
+
+        def drain():
+            entered.set()
+            block, dropped = empty.read()
+            received.append((len(block), dropped))
+
+        worker = threading.Thread(target=drain, daemon=True)
+        worker.start()
+        self.assertTrue(entered.wait(1))
+        empty.close()
+        worker.join(1)
+        self.assertEqual(received, [(0, 0)])
+
+    def test_native_recording_writer_preserves_batch_and_split_boundaries(self):
+        import ctypes
+        from types import SimpleNamespace
+
+        write_type = ctypes.CFUNCTYPE(ctypes.c_int64, ctypes.c_void_p,
+                                      ctypes.POINTER(ctypes.c_float), ctypes.c_int64)
+        source = np.arange(18030 * 2, dtype=np.float32).reshape(-1, 2)
+        writes = []
+        failing = False
+
+        @write_type
+        def write(_, samples, frames):
+            if failing:
+                return frames - 1
+            writes.append(np.ctypeslib.as_array(samples, shape=(frames * 2,)).copy().reshape(-1, 2))
+            return frames
+
+        handle = ctypes.cast(write, ctypes.c_void_p).value
+        file = SimpleNamespace(closed=False)
+        writer = native_mixer.NativeRecordingWriter(native_mixer._lib, file, 1, handle)
+        self.assertEqual(writer.write(source[:100], 0, 9000), 100)
+        self.assertEqual(writer.write(source, 100, 9000), 8900)
+        self.assertEqual(writer.write(source, 9000, 9000), 0)
+        writer.flush()
+        writer.flush()
+        self.assertEqual([len(block) for block in writes], [8192, 808])
+        np.testing.assert_array_equal(np.concatenate(writes), source[:9000])
+        next_file = native_mixer.NativeRecordingWriter(native_mixer._lib, file, 1, handle)
+        self.assertEqual(next_file.write(source, 9000, None), 9030)
+        next_file.flush()
+        np.testing.assert_array_equal(np.concatenate(writes), source)
+        failing = True
+        broken = native_mixer.NativeRecordingWriter(native_mixer._lib, file, 1, handle)
+        with self.assertRaises(OSError):
+            broken.write(source, 0, None)
+        with self.assertRaises(OSError):
+            broken.flush()
+
     def test_native_track_reader_remaps_resamples_and_scans_across_cache_boundaries(self):
         import ctypes
         from types import SimpleNamespace
