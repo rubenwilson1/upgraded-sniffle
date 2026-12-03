@@ -375,3 +375,9 @@ extern "C" SRB_EXPORT std::size_t srb_tone_loudest_channel(const double* src, st
     }
     return best;
 }
+
+extern "C" SRB_EXPORT double srb_tone_energy(const double* src, std::size_t n) {
+    double sum = 0.0;
+    for (std::size_t i=0; i<n; ++i) sum += src[i]*src[i];
+    return sum;
+}
