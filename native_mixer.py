@@ -739,6 +739,8 @@ class NativeCaptureQueue:
         self.handle = self.lib.srb_capture_create(channels,capacity)
         if not self.handle:
             raise MemoryError("Native capture queue")
+        # Reuse worker-side storage: popleft must not allocate an ndarray per block.
+        self._scratch = np.empty((8192,self.channels),dtype=np.float32)
 
     def __del__(self):
         if getattr(self,"handle",None):
@@ -769,6 +771,11 @@ class NativeCaptureQueue:
     def popleft(self):
         if not len(self):
             raise IndexError("Empty capture queue")
-        out = np.empty((self.lib.srb_capture_head(self.handle),self.channels),dtype=np.float32)
-        self.read_into(out)
+        frames = self.lib.srb_capture_head(self.handle)
+        if frames > len(self._scratch):
+            raise MemoryError("Native capture block exceeds reusable worker buffer")
+        out = self._scratch[:frames]
+        done = self.read_into(out)
+        if done != frames:
+            raise RuntimeError("Incomplete native capture block")
         return out
