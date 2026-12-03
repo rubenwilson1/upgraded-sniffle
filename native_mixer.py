@@ -631,3 +631,24 @@ def virtual_tone(pos, count, tone, pause, freqs, rate, volume, ramp):
        frequencies.ctypes.data_as(dp), len(frequencies), frequencies.shape[1],
        rate, volume, ramp)
     return out
+
+
+def one_pole_lowpass(data, alpha, state):
+    fn = getattr(_lib, "srb_one_pole_lowpass", None)
+    if fn is None or data.ndim != 2 or not len(data) or not data.shape[1]:
+        return None
+    if data.dtype != np.float32 or not data.flags.c_contiguous or not data.flags.aligned:
+        return None
+    if not 0 < alpha < .9999:
+        return None
+    state = np.array(state, dtype=np.float64, order="C", copy=True)
+    if state.shape != (data.shape[1],):
+        return None
+    out = np.empty_like(data)
+    fp = ctypes.POINTER(ctypes.c_float)
+    dp = ctypes.POINTER(ctypes.c_double)
+    fn.argtypes = [fp, fp, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_double, dp]
+    fn.restype = None
+    fn(out.ctypes.data_as(fp), data.ctypes.data_as(fp), len(data),
+       data.shape[1], alpha, state.ctypes.data_as(dp))
+    return out, state
