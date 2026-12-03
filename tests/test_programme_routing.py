@@ -10,6 +10,11 @@ def method(name):
     node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
     ns = {'logging': Mock(), 'Qt': SimpleNamespace(UserRole=32)}
     exec(compile(ast.Module(body=[node], type_ignores=[]), "<programme>", "exec"), ns)
+    if name == '_duck_ramp':
+        native_tree = ast.parse((Path(__file__).resolve().parents[1] / 'native_mixer.py').read_text(encoding='utf-8-sig'))
+        ramp_node = next(n for n in native_tree.body if isinstance(n, ast.FunctionDef) and n.name == 'duck_ramp')
+        ns['_lib'] = None
+        exec(compile(ast.Module(body=[ramp_node], type_ignores=[]), '<native fallback>', 'exec'), ns)
     return ns[name]
 
 class ProgrammeTests(unittest.TestCase):
