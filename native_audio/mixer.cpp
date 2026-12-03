@@ -88,6 +88,52 @@ extern "C" SRB_EXPORT void srb_resample_stereo(float* dst, const float* src, std
 #include <condition_variable>
 #include <vector>
 #include <cstring>
+struct ReconnectLoop {
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool stopped = false;
+    bool wake = false;
+};
+
+using ReconnectScan = int (*)(void);
+
+extern "C" {
+SRB_EXPORT void* srb_reconnect_create() {
+    try { return new ReconnectLoop; } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_reconnect_destroy(void* p) { delete static_cast<ReconnectLoop*>(p); }
+
+SRB_EXPORT void srb_reconnect_signal(void* p, int stop) {
+    auto& loop = *static_cast<ReconnectLoop*>(p);
+    const std::lock_guard<std::mutex> lock(loop.mutex);
+    loop.stopped = loop.stopped || stop;
+    loop.wake = true;
+    loop.changed.notify_one();
+}
+
+SRB_EXPORT int srb_reconnect_stopped(void* p) {
+    auto& loop = *static_cast<ReconnectLoop*>(p);
+    const std::lock_guard<std::mutex> lock(loop.mutex);
+    return loop.stopped;
+}
+
+SRB_EXPORT void srb_reconnect_run(void* p, unsigned retry_ms, ReconnectScan scan) {
+    auto& loop = *static_cast<ReconnectLoop*>(p);
+    std::unique_lock<std::mutex> lock(loop.mutex);
+    while (!loop.stopped) {
+        loop.wake = false;
+        lock.unlock();
+        const int keep_running = scan();
+        lock.lock();
+        if (!keep_running) return;
+        loop.changed.wait_for(lock, std::chrono::milliseconds(retry_ms), [&loop] {
+            return loop.stopped || loop.wake;
+        });
+    }
+}
+}
+
 struct EncoderQueue {
     std::vector<std::vector<unsigned char>> blocks;
     std::vector<unsigned char> current;

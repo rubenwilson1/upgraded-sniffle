@@ -14,7 +14,7 @@ import time
 import urllib.request
 import urllib.parse
 import numpy as np
-from native_mixer import NativeEncoderQueue, send_encoded_stream, stop_ffmpeg, encoder_handshake, encode_broadcast_pcm16le, pcm16le, peak_level, scale_audio
+from native_mixer import EncoderReconnectLoop, NativeEncoderQueue, send_encoded_stream, stop_ffmpeg, encoder_handshake, encode_broadcast_pcm16le, pcm16le, peak_level, scale_audio
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -384,11 +384,14 @@ class Encoder:
                 finally:
                     self._op_lock.release()
 
-    def connect(self):
+    def connect(self, *, automatic=False):
         with self._op_lock:
+            if automatic and self._manual_disconnect:
+                return False, "Autoconexión cancelada"
             self.disconnect(manual=False)
             self.last_error = ""
-            self._manual_disconnect = False
+            if not automatic:
+                self._manual_disconnect = False
             try:
                 # Si usa Servidor Integrado, nos aseguramos de levantarlo primero con su configuración
                 if self.server_type == "Servidor Integrado":
@@ -586,6 +589,8 @@ class Encoder:
                     self._op_lock.release()
 
     def disconnect(self, manual: bool = True):
+        if manual:
+            self._manual_disconnect = True
         with self._op_lock:
             if manual:
                 self._manual_disconnect = True
@@ -650,9 +655,8 @@ class EncoderManager:
         self.last_music_title = ""
         self._metadata_queue = queue.Queue(maxsize=1)
         threading.Thread(target=self._metadata_loop, daemon=True).start()
-        self._auto_stop_event = threading.Event()
-        self._auto_thread = None
-        self._auto_wakeup = threading.Event()
+        self._auto_lock = threading.Lock()
+        self._auto_run = None
 
         self._save_lock = threading.RLock()
         if not self.load():
@@ -670,46 +674,54 @@ class EncoderManager:
             self.save()
 
     def start_auto_connect(self):
-        if self._auto_thread is not None and self._auto_thread.is_alive():
-            return
-        self._auto_stop_event.clear()
-        self._auto_thread = threading.Thread(target=self._auto_connect_loop, daemon=True)
-        self._auto_thread.start()
+        with self._auto_lock:
+            if self._auto_run is not None and self._auto_run[1].is_alive():
+                return
+            loop = EncoderReconnectLoop()
+            worker = threading.Thread(target=loop.run, args=(lambda: self._scan_auto_connect(loop),),
+                                      daemon=True, name="EncoderReconnect")
+            self._auto_run = (loop, worker)
+            worker.start()
+
+    def wake_auto_connect(self):
+        with self._auto_lock:
+            if self._auto_run is not None:
+                self._auto_run[0].signal()
 
     def stop_auto_connect(self):
-        self._auto_stop_event.set()
-        self._auto_wakeup.set()
-        if self._auto_thread is not None and self._auto_thread.is_alive():
-            self._auto_thread.join(timeout=1.5)
-        self._auto_thread = None
+        with self._auto_lock:
+            running, self._auto_run = self._auto_run, None
+            if running is None:
+                return
+            loop, worker = running
+            loop.signal(stop=True)
+        if worker is not threading.current_thread():
+            worker.join(timeout=1.5)
 
-    def _auto_connect_loop(self):
-        # Primera pasada inmediata tras iniciar la app; luego reintenta cada 10s si alguno cayó
-        while not self._auto_stop_event.is_set():
-            self._auto_wakeup.clear()
-            for enc in list(self.encoders):
-                if self._auto_stop_event.is_set():
-                    break
-                try:
-                    if not enc._op_lock.acquire(blocking=False):
-                        continue
-                    try:
-                        if enc in self.encoders and enc.auto_connect and not enc.is_connected and not enc._manual_disconnect:
-                            ok, message = enc.connect()
-                            if not ok:
-                                logging.getLogger(__name__).warning("Autoconexión de %s: %s", enc.name, message)
-                    finally:
-                        enc._op_lock.release()
-                except Exception as e:
-                    logging.getLogger(__name__).exception("Error de autoconexión del encoder %s", enc.name)
-                    enc.last_error = str(e)
-            self._auto_wakeup.wait(10.0)
+    def _scan_auto_connect(self, loop):
+        for enc in list(self.encoders):
+            if loop.stopped():
+                return
+            if not enc._op_lock.acquire(blocking=False):
+                continue
+            try:
+                if loop.stopped():
+                    return
+                if enc in self.encoders and enc.auto_connect and not enc.is_connected and not enc._manual_disconnect:
+                    ok, message = enc.connect(automatic=True)
+                    if not ok and not enc._manual_disconnect:
+                        logging.getLogger(__name__).warning("Autoconexión de %s: %s", enc.name, message)
+            except Exception as e:
+                logging.getLogger(__name__).exception("Error de autoconexión del encoder %s", enc.name)
+                enc.last_error = str(e)
+            finally:
+                enc._op_lock.release()
 
     def add_encoder(self, enc: Encoder):
         self.encoders.append(enc)
         self.save()
         self.start_auto_connect()
-        self._auto_wakeup.set()
+        self.wake_auto_connect()
 
     def remove_encoder(self, index: int):
         if 0 <= index < len(self.encoders):
@@ -1171,4 +1183,4 @@ class EncoderEditDialog(QDialog):
         finally:
             enc._manual_disconnect = not enc.auto_connect
             encoder_manager.start_auto_connect()
-            encoder_manager._auto_wakeup.set()
+            encoder_manager.wake_auto_connect()

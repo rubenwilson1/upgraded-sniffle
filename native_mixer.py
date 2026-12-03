@@ -3,6 +3,7 @@ import ctypes
 import os
 import sys
 import subprocess
+import threading
 import queue
 from pathlib import Path
 import numpy as np
@@ -237,6 +238,86 @@ class NativeAudioQueue:
         out = np.empty((frames, 2), dtype=np.float32)
         self.read_into(out)
         return out
+
+_ReconnectScan = ctypes.CFUNCTYPE(ctypes.c_int)
+
+
+class EncoderReconnectLoop:
+    """One generation of periodic and event-triggered encoder reconnection."""
+
+    def __init__(self):
+        self.lib = None
+        self.handle = None
+        lib = _lib if sys.platform == "win32" else None
+        if lib is not None:
+            p = ctypes.c_void_p
+            try:
+                for name, args, result in (
+                    ("create", [], p), ("destroy", [p], None),
+                    ("signal", [p, ctypes.c_int], None), ("stopped", [p], ctypes.c_int),
+                    ("run", [p, ctypes.c_uint, _ReconnectScan], None),
+                ):
+                    fn = getattr(lib, "srb_reconnect_" + name)
+                    if not getattr(fn, "_srb_signature_ready", False):
+                        fn.argtypes, fn.restype = args, result
+                        fn._srb_signature_ready = True
+                self.handle = lib.srb_reconnect_create()
+            except AttributeError:
+                pass
+            if self.handle:
+                self.lib = lib
+                return
+        self._changed = threading.Condition()
+        self._stopped = False
+        self._wake = False
+
+    def __del__(self):
+        if self.handle:
+            self.lib.srb_reconnect_destroy(self.handle)
+
+    def signal(self, stop=False):
+        if self.handle:
+            self.lib.srb_reconnect_signal(self.handle, stop)
+        else:
+            with self._changed:
+                self._stopped |= stop
+                self._wake = True
+                self._changed.notify()
+
+    def stopped(self):
+        if self.handle:
+            return bool(self.lib.srb_reconnect_stopped(self.handle))
+        with self._changed:
+            return self._stopped
+
+    def run(self, scan, retry_ms=10000):
+        if self.handle:
+            error = None
+
+            @_ReconnectScan
+            def step():
+                nonlocal error
+                try:
+                    scan()
+                    return 1
+                except BaseException as exc:
+                    error = exc
+                    return 0
+
+            self.lib.srb_reconnect_run(self.handle, retry_ms, step)
+            if error is not None:
+                raise error
+            return
+        with self._changed:
+            while not self._stopped:
+                self._wake = False
+                self._changed.release()
+                try:
+                    scan()
+                finally:
+                    self._changed.acquire()
+                self._changed.wait_for(lambda: self._stopped or self._wake, retry_ms / 1000)
+
 
 def stop_ffmpeg(process, timeout=2, *, try_terminate=False):
     """Stop the owned child before callers close either of its pipes."""

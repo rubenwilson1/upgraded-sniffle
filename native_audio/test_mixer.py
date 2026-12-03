@@ -1135,6 +1135,48 @@ class NativeMixerTests(unittest.TestCase):
             self.assertEqual(transferred, expected)
             pending.close()
 
+    def test_reconnect_loop_preserves_an_inflight_wakeup_and_stops_per_generation(self):
+        import threading
+        from unittest.mock import patch
+
+        for platform in ("win32", "linux"):
+            with patch.object(native_mixer.sys, "platform", platform):
+                loop = native_mixer.EncoderReconnectLoop()
+                replacement = native_mixer.EncoderReconnectLoop()
+            self.assertEqual(bool(loop.handle), platform == "win32")
+            entered = threading.Event()
+            resume = threading.Event()
+            second = threading.Event()
+            calls = []
+
+            def scan():
+                calls.append(len(calls))
+                if len(calls) == 1:
+                    entered.set()
+                    resume.wait(2)
+                else:
+                    second.set()
+                    loop.signal(stop=True)
+
+            worker = threading.Thread(target=loop.run, args=(scan, 20000), daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                loop.signal()
+                resume.set()
+                self.assertTrue(second.wait(2))
+                worker.join(2)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(calls, [0, 1])
+                self.assertTrue(loop.stopped())
+                self.assertFalse(replacement.stopped())
+                loop.signal()
+                loop.run(lambda: self.fail("A stopped generation must not scan"), 0)
+            finally:
+                resume.set()
+                loop.signal(stop=True)
+                worker.join(2)
+
     def test_native_encoder_status_handles_fragmented_icecast_and_shoutcast(self):
         import ctypes
 
