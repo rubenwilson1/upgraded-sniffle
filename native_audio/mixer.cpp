@@ -642,3 +642,16 @@ extern "C" SRB_EXPORT int srb_low_mf_key(const double* p, std::size_t n, double 
     for (std::size_t i = 1; i < n; ++i) if (p[i] > p[best]) best = i;
     return p[best] > .18*total ? static_cast<int>(best) : -1;
 }
+
+
+extern "C" SRB_EXPORT int srb_dtmf_debounce(int key, int required, int max_gap, int* state) {
+    if (key == state[0]) { if (state[1] < required) ++state[1]; }
+    else { state[0] = key; state[1] = 1; }
+    if (state[3] <= max_gap) ++state[3];
+    int result = state[3] > max_gap ? 1 : 0;
+    if (state[1] >= (key >= 0 ? required : 1) && key != state[2]) {
+        state[2] = key;
+        if (key >= 0) { state[3] = 0; result |= 2; }
+    }
+    return result;
+}

@@ -865,3 +865,23 @@ def low_mf_key_index(p, energy, threshold, total):
     if total > 0 and energy >= threshold and len(p) and max(p) > .18*total:
         return int(np.argmax(p))
     return -1
+
+
+def dtmf_debounce(state, key, required, max_gap):
+    fn = getattr(_lib, "srb_dtmf_debounce", None)
+    if fn is not None and 1 <= required < 2147483647 and 1 <= max_gap < 2147483647:
+        fn.argtypes = [ctypes.c_int]*3 + [ctypes.POINTER(ctypes.c_int)]
+        fn.restype = ctypes.c_int
+        return fn(key, required, max_gap, state)
+    if key == state[0]:
+        state[1] = min(required, state[1]+1)
+    else:
+        state[0], state[1] = key, 1
+    state[3] = min(max_gap+1, state[3]+1)
+    result = int(state[3] > max_gap)
+    if state[1] >= (required if key >= 0 else 1) and key != state[2]:
+        state[2] = key
+        if key >= 0:
+            state[3] = 0
+            result |= 2
+    return result
