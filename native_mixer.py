@@ -3510,6 +3510,18 @@ def interleave_planar(data):
     src=np.asarray(data)
     if src.ndim!=2 or src.shape[0] not in (1,2):
         raise ValueError("Expected mono or stereo planar audio")
+    if src.dtype == np.float64 and src.flags.c_contiguous and src.flags.aligned:
+        fn64 = getattr(_lib, "srb_interleave_planar_f64", None)
+        if fn64 is not None:
+            channels, frames = src.shape
+            out = np.empty((frames, channels), dtype=np.float32)
+            if frames:
+                if not getattr(fn64, "_srb_signature_ready", False):
+                    fn64.argtypes = [_FLOAT_PTR, _DOUBLE_PTR, ctypes.c_size_t, ctypes.c_int]
+                    fn64.restype = None
+                    fn64._srb_signature_ready = True
+                fn64(out.ctypes.data_as(_FLOAT_PTR), src.ctypes.data_as(_DOUBLE_PTR), frames, channels)
+            return out
     fn=getattr(_lib,"srb_interleave_planar",None)
     if fn is None or src.dtype!=np.float32 or not src.flags.c_contiguous or not src.flags.aligned:
         return np.ascontiguousarray(src.T,dtype=np.float32)
