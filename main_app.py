@@ -1623,9 +1623,9 @@ class BroadcastMasterBus:
                             gain = self.pisador_duck if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías") else 1.0
                             if sid in duck_sources:
                                 gain = gain * duck_gain
-                            if sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay"):
+                            if previous_gain != 1.0 and sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "relay"):
                                 gain *= previous_gain
-                            if sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay":
+                            if toks_gain != 1.0 and (sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay"):
                                 gain *= toks_gain
                             source_gains[sid] = gain
                         gain = source_gains[sid]
