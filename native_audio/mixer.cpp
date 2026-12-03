@@ -360,3 +360,18 @@ extern "C" SRB_EXPORT void srb_relay_fade(float* audio, std::size_t frames, doub
         audio[2*i+1] *= gain;
     }
 }
+
+extern "C" SRB_EXPORT std::size_t srb_tone_loudest_channel(const double* src, std::size_t frames, std::size_t channels) {
+    std::size_t best = 0;
+    double best_power = -1.0;
+    for (std::size_t c=0; c<channels; ++c) {
+        double power = 0.0;
+        for (std::size_t i=0; i<frames; ++i) {
+            const double x = src[i*channels+c];
+            power += x*x;
+        }
+        if (std::isnan(power)) return c;
+        if (power > best_power) { best_power = power; best = c; }
+    }
+    return best;
+}
