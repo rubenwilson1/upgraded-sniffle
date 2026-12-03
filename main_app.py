@@ -1629,9 +1629,9 @@ class BroadcastMasterBus:
                                 gain *= toks_gain
                             source_gains[sid] = gain
                         gain = source_gains[sid]
-                        scalar_gain = np.isscalar(gain)
                         if native_mix_add(mix, block, gain):
                             continue
+                        scalar_gain = np.isscalar(gain)
                         if scalar_gain and gain == 1.0:
                             mix += block
                         elif not scalar_gain or gain != 0.0:
