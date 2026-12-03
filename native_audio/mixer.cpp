@@ -86,6 +86,7 @@ extern "C" SRB_EXPORT void srb_resample_stereo(float* dst, const float* src, std
 #include <deque>
 #include <array>
 #include <memory>
+#include <string>
 #include <mutex>
 #include <chrono>
 #include <condition_variable>
@@ -260,6 +261,128 @@ SRB_EXPORT int srb_remote_hub_take(void* subscription, unsigned char* dst, unsig
 }
 }
 
+struct AudienceQueue {
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::vector<std::shared_ptr<const RemotePacket>> ring;
+    std::shared_ptr<const RemotePacket> borrowed;
+    std::size_t head = 0, count = 0;
+    bool closed = false, disconnect_on_overflow;
+
+    AudienceQueue(std::size_t capacity, bool disconnect)
+        : ring(capacity), disconnect_on_overflow(disconnect) {}
+
+    void close() {
+        closed = true;
+        for (auto& packet : ring) packet.reset();
+        count = 0;
+        ready.notify_one();
+    }
+
+    void push(const std::shared_ptr<const RemotePacket>& packet) {
+        if (closed) return;
+        const auto capacity = ring.size();
+        if (count == capacity && disconnect_on_overflow) {
+            close();
+            return;
+        }
+        ring[(head + count) % capacity] = packet;
+        if (count == capacity) head = (head + 1) % capacity;
+        else ++count;
+        ready.notify_one();
+    }
+};
+
+struct AudienceHub {
+    std::mutex mutex;
+    std::deque<std::shared_ptr<const RemotePacket>> burst;
+    std::size_t burst_limit;
+    std::vector<AudienceQueue*> listeners;
+
+    explicit AudienceHub(std::size_t capacity) : burst_limit(capacity) {}
+};
+
+extern "C" {
+SRB_EXPORT void* srb_audience_create(std::size_t history) {
+    try { return new AudienceHub(history); } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_audience_destroy(void* p) { delete static_cast<AudienceHub*>(p); }
+
+SRB_EXPORT void* srb_audience_subscribe(void* p, std::size_t capacity, int disconnect) {
+    if (!capacity) return nullptr;
+    auto& hub = *static_cast<AudienceHub*>(p);
+    try {
+        auto queue = std::make_unique<AudienceQueue>(capacity, disconnect != 0);
+        const std::lock_guard<std::mutex> lock(hub.mutex);
+        for (const auto& packet : hub.burst) {
+            if (queue->count == capacity) break;
+            queue->push(packet);
+        }
+        hub.listeners.push_back(queue.get());
+        return queue.release();
+    } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_audience_unsubscribe(void* p, void* listener) {
+    auto& hub = *static_cast<AudienceHub*>(p);
+    auto* queue = static_cast<AudienceQueue*>(listener);
+    const std::lock_guard<std::mutex> hub_lock(hub.mutex);
+    const auto position = std::find(hub.listeners.begin(), hub.listeners.end(), queue);
+    if (position != hub.listeners.end()) hub.listeners.erase(position);
+    const std::lock_guard<std::mutex> listener_lock(queue->mutex);
+    queue->close();
+}
+
+SRB_EXPORT void srb_audience_listener_destroy(void* listener) {
+    delete static_cast<AudienceQueue*>(listener);
+}
+
+SRB_EXPORT int srb_audience_listener_closed(void* listener) {
+    auto& queue = *static_cast<AudienceQueue*>(listener);
+    const std::lock_guard<std::mutex> lock(queue.mutex);
+    return queue.closed;
+}
+
+SRB_EXPORT int srb_audience_publish(void* p, const char* data, std::size_t size) {
+    if (!size) return 1;
+    auto& hub = *static_cast<AudienceHub*>(p);
+    const std::lock_guard<std::mutex> hub_lock(hub.mutex);
+    if (!hub.burst_limit && hub.listeners.empty()) return 1;
+    std::shared_ptr<const RemotePacket> packet;
+    try {
+        auto copy = std::make_shared<RemotePacket>(size);
+        std::memcpy(copy->data(), data, size);
+        packet = std::move(copy);
+        if (hub.burst_limit) {
+            hub.burst.push_back(packet);
+            if (hub.burst.size() > hub.burst_limit) hub.burst.pop_front();
+        }
+    } catch (...) { return 0; }
+    for (auto* queue : hub.listeners) {
+        const std::lock_guard<std::mutex> listener_lock(queue->mutex);
+        queue->push(packet);
+    }
+    return 1;
+}
+
+SRB_EXPORT int srb_audience_take(void* listener, const unsigned char** data, std::size_t* size,
+                                 unsigned timeout_ms) {
+    auto& queue = *static_cast<AudienceQueue*>(listener);
+    std::unique_lock<std::mutex> lock(queue.mutex);
+    if (!queue.ready.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&queue] {
+        return queue.closed || queue.count > 0;
+    })) return 0;
+    if (queue.closed) return -1;
+    queue.borrowed = std::move(queue.ring[queue.head]);
+    queue.head = (queue.head + 1) % queue.ring.size();
+    --queue.count;
+    *data = queue.borrowed->data();
+    *size = queue.borrowed->size();
+    return 1;
+}
+}
+
 struct EncoderQueue {
     std::vector<std::vector<unsigned char>> blocks;
     std::vector<unsigned char> current;
@@ -328,6 +451,77 @@ SRB_EXPORT int srb_encoder_queue_take(
     *bytes = q.current.size();
     return 1;
 }
+}
+
+using IcySend = int (*)(const unsigned char*, std::size_t);
+using IcyTitle = int (*)(const char**, std::size_t*);
+
+struct IcyStream {
+    std::size_t interval, remaining;
+    bool has_title = false;
+    std::string last_title;
+    explicit IcyStream(std::size_t interval) : interval(interval), remaining(interval) {}
+};
+
+extern "C" {
+SRB_EXPORT void* srb_icy_create(std::size_t interval) {
+    if (!interval) return nullptr;
+    try { return new IcyStream(interval); } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_icy_destroy(void* p) { delete static_cast<IcyStream*>(p); }
+
+SRB_EXPORT int srb_icy_send(void* p, const char* audio, std::size_t size, IcySend send, IcyTitle title) {
+    auto& stream = *static_cast<IcyStream*>(p);
+    try {
+        while (size) {
+            const auto part = std::min(size, stream.remaining);
+            if (!send(reinterpret_cast<const unsigned char*>(audio), part)) return 0;
+            audio += part;
+            size -= part;
+            stream.remaining -= part;
+            if (stream.remaining) continue;
+
+            const char* source = nullptr;
+            std::size_t title_size = 0;
+            if (!title(&source, &title_size)) return 0;
+            const std::string current(source, title_size);
+            unsigned char framed[4081] = {};
+            std::size_t count = 0;
+            if (!stream.has_title || current != stream.last_title) {
+                std::string label = "StreamTitle='";
+                for (unsigned char ch : current) {
+                    if (label.size() >= 4080) break;
+                    if (ch == '\'') label += "\xe2\x80\x99";
+                    else if (ch) label += static_cast<char>(ch);
+                }
+                label += "';";
+                count = std::min<std::size_t>(4080, label.size());
+                framed[0] = static_cast<unsigned char>((count + 15) / 16);
+                std::memcpy(framed + 1, label.data(), count);
+                stream.last_title = current;
+                stream.has_title = true;
+            }
+            if (!send(framed, 1 + framed[0] * 16)) return 0;
+            stream.remaining = stream.interval;
+        }
+    } catch (...) { return -1; }
+    return 1;
+}
+}
+
+using AudienceRead = int (*)(unsigned char*, std::size_t);
+using AudiencePublish = int (*)(const unsigned char*, std::size_t);
+
+extern "C" SRB_EXPORT int srb_audience_source_pump(AudienceRead receive, AudiencePublish publish) {
+    unsigned char buffer[4096];
+    for (;;) {
+        const int received = receive(buffer, sizeof(buffer));
+        if (received == -2) continue;  // A quiet socket may resume streaming.
+        if (received <= 0) return received;
+        if (static_cast<std::size_t>(received) > sizeof(buffer)) return -1;
+        if (!publish(buffer, static_cast<std::size_t>(received))) return 0;
+    }
 }
 
 using EncoderWrite = std::size_t (*)(void*, const unsigned char*, std::size_t);

@@ -13,6 +13,8 @@ import queue
 import threading
 from collections import deque
 
+from native_mixer import NativeAudienceHub, NativeIcyStream, pump_audience_source
+
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication, QDialog, QVBoxLayout, QHBoxLayout,
@@ -94,8 +96,10 @@ class MountPointState:
         self.started_at = None
         self.lock = threading.Lock()
         self.listeners = []
+        self._python_listeners = []
         self.remote_listeners = set()
         self.distribution_sink = None
+        self.audience_hub = NativeAudienceHub.open(40)
         self.burst_buffer = deque(maxlen=40)
 
     def check_listener_credentials(self, user, pwd) -> bool:
@@ -122,48 +126,61 @@ class MountPointState:
             self.remote_listeners.discard(listener_id)
 
     def add_listener(self, max_queue=80):
-        q = queue.Queue(maxsize=max_queue)
         with self.lock:
             if len(self.listeners) + len(self.remote_listeners) >= self.max_listeners:
                 return None
-            for chunk in self.burst_buffer:
-                try:
-                    q.put_nowait(chunk)
-                except queue.Full:
-                    break
-            self.listeners.append(q)
-        return q
+            if self.audience_hub is not None and max_queue > 0:
+                pending = self.audience_hub.subscribe(max_queue)
+            else:
+                pending = queue.Queue(maxsize=max_queue)
+                for chunk in self.burst_buffer:
+                    try:
+                        pending.put_nowait(chunk)
+                    except queue.Full:
+                        break
+                self._python_listeners.append(pending)
+            self.listeners.append(pending)
+        return pending
 
     def remove_listener(self, q):
         with self.lock:
             if q in self.listeners:
                 self.listeners.remove(q)
+                if isinstance(q, queue.Queue):
+                    self._python_listeners.remove(q)
+                else:
+                    q.close()
 
-    def broadcast(self, chunk: bytes):
+    def broadcast(self, chunk: bytes, source=None):
         if not chunk:
-            return
+            return False
         with self.lock:
+            if source is not None and self.source_socket is not source:
+                return False
             self.bytes_received += len(chunk)
             self.burst_buffer.append(chunk)
+            if self.audience_hub is not None:
+                self.audience_hub.publish(chunk)
             dead = []
-            for q in self.listeners:
+            for pending in self._python_listeners:
                 try:
-                    if q.full():
+                    if pending.full():
                         try:
-                            q.get_nowait()
+                            pending.get_nowait()
                         except queue.Empty:
                             pass
-                    q.put_nowait(chunk)
+                    pending.put_nowait(chunk)
                 except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-                    dead.append(q)
-            for q in dead:
-                if q in self.listeners:
-                    self.listeners.remove(q)
+                    logging.getLogger(__name__).exception("Error en el búfer de un oyente")
+                    dead.append(pending)
+            for pending in dead:
+                self._python_listeners.remove(pending)
+                self.listeners.remove(pending)
 
         sink = self.distribution_sink
         if sink is not None:
             sink(self, chunk)
+        return True
 
     def listener_count(self) -> int:
         with self.lock:
@@ -457,16 +474,23 @@ class ServerPortInstance:
                 pass
         conn.settimeout(10.0)
         try:
-            if initial_data:
-                mount_state.broadcast(initial_data)
-            while self._running:
+            def active():
+                return self._running and mount_state.source_socket is conn
+
+            def publish(data):
+                return mount_state.broadcast(data, source=conn)
+
+            if initial_data and not publish(initial_data):
+                return
+            if pump_audience_source(conn, active, publish):
+                return
+            while active():
                 try:
                     data = conn.recv(4096)
                 except socket.timeout:
                     continue
-                if not data:
+                if not data or not publish(data):
                     break
-                mount_state.broadcast(data)
         except Exception:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             pass
@@ -523,27 +547,31 @@ class ServerPortInstance:
             conn.close()
             return
         metaint = 8192 if headers.get("icy-metadata") == "1" else 0
-        conn.sendall((
-            "HTTP/1.0 200 OK\r\n"
-            f"Content-Type: {mount_state.content_type}\r\n"
-            "Cache-Control: no-cache, no-store\r\n"
-            "Pragma: no-cache\r\n"
-            "Connection: close\r\n"
-            f"icy-name: {mount_state.name}\r\n"
-            f"icy-genre: {mount_state.genre}\r\n"
-            f"icy-br: {mount_state.bitrate}\r\n"
-            + (f"icy-metaint: {metaint}\r\n" if metaint else "") +
-            "Access-Control-Allow-Origin: *\r\n\r\n"
-        ).encode("utf-8", errors="ignore"))
-
-        if method == "HEAD":
-            conn.close()
-            return
-
-        remaining = metaint
-        last_title = None
-        conn.settimeout(10.0)
         try:
+            conn.sendall((
+                "HTTP/1.0 200 OK\r\n"
+                f"Content-Type: {mount_state.content_type}\r\n"
+                "Cache-Control: no-cache, no-store\r\n"
+                "Pragma: no-cache\r\n"
+                "Connection: close\r\n"
+                f"icy-name: {mount_state.name}\r\n"
+                f"icy-genre: {mount_state.genre}\r\n"
+                f"icy-br: {mount_state.bitrate}\r\n"
+                + (f"icy-metaint: {metaint}\r\n" if metaint else "") +
+                "Access-Control-Allow-Origin: *\r\n\r\n"
+            ).encode("utf-8", errors="ignore"))
+
+            if method == "HEAD":
+                return
+
+            remaining = metaint
+            last_title = None
+            icy = NativeIcyStream.open(metaint)
+            conn.settimeout(10.0)
+
+            def get_title():
+                return mount_state.title
+
             while self._running:
                 try:
                     chunk = q.get(timeout=1.0)
@@ -551,6 +579,9 @@ class ServerPortInstance:
                     continue
                 if not metaint:
                     conn.sendall(chunk)
+                    continue
+                if icy is not None:
+                    icy.send(chunk, conn.sendall, get_title)
                     continue
                 while chunk:
                     part, chunk = chunk[:remaining], chunk[remaining:]

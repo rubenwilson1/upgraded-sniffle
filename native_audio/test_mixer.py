@@ -368,6 +368,74 @@ class NativeMixerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "frame size"):
             frames.receive()
 
+    def test_native_audience_hub_preserves_burst_and_both_overflow_policies(self):
+        import queue
+
+        hub = native_mixer.NativeAudienceHub(native_mixer._lib, 2)
+        for packet in (b"old", b"first", b"second"):
+            hub.publish(packet)
+        live = hub.subscribe(2)
+        lagging = hub.subscribe(2, disconnect_on_overflow=True)
+        other = native_mixer.NativeAudienceHub(native_mixer._lib, 0).subscribe(2)
+        self.assertEqual(live.get(timeout=0), b"first")
+        hub.publish(b"third")
+        self.assertTrue(lagging.is_closed())
+        with self.assertRaises(queue.Empty):
+            lagging.get(timeout=0)
+        hub.publish(b"last")
+        self.assertEqual(live.get(timeout=0), b"third")
+        self.assertEqual(live.get(timeout=0), b"last")
+        with self.assertRaises(queue.Empty):
+            other.get(timeout=0)
+        warm = hub.subscribe(1)
+        self.assertEqual(warm.get(timeout=0), b"third")
+
+    def test_native_icy_stream_respects_audio_boundaries_and_title_changes(self):
+        writer = native_mixer.NativeIcyStream(native_mixer._lib, 4)
+        titles = ["Día's\x00", "Día's\x00", "é" * 2500]
+        changes = iter(titles)
+        sent = []
+
+        def send(block):
+            sent.append(bytes(block))
+
+        writer.send(b"ab", send, lambda: self.fail("no boundary"))
+        writer.send(b"cdefghijklxy", send, lambda: next(changes))
+
+        def metadata(title):
+            label = ("StreamTitle='" + title.replace("'", "’").replace("\x00", "") + "';").encode("utf-8")[:4080]
+            count = (len(label) + 15) // 16
+            return bytes([count]) + label.ljust(count * 16, b"\x00")
+
+        self.assertEqual(b"".join(sent),
+                         b"abcd" + metadata(titles[0]) + b"efgh\x00ijkl" + metadata(titles[2]) + b"xy")
+
+    def test_native_audience_source_retries_idle_socket_and_stops_before_stale_publish(self):
+        from unittest.mock import patch
+
+        packets = iter([TimeoutError(), b"first", b"second", b"stale"])
+        current = True
+        sent = []
+
+        class Socket:
+            def recv_into(self, dst):
+                nonlocal current
+                packet = next(packets)
+                if isinstance(packet, Exception):
+                    raise packet
+                dst[:len(packet)] = packet
+                if packet == b"stale":
+                    current = False
+                return len(packet)
+
+        def publish(data):
+            sent.append(data)
+            return True
+
+        with patch.object(native_mixer.sys, "platform", "win32"):
+            self.assertTrue(native_mixer.pump_audience_source(Socket(), lambda: current, publish))
+        self.assertEqual(sent, [b"first", b"second"])
+
     def test_native_queue(self):
         q = native_mixer.NativeAudioQueue()
         a = np.arange(12, dtype=np.float32).reshape(6, 2)

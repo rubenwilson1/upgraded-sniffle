@@ -717,6 +717,194 @@ class _NativeRemoteSubscription:
         return True
 
 
+class NativeAudienceHub:
+    """Share raw encoded audio and maintain independent listener queues."""
+
+    @classmethod
+    def open(cls, history):
+        if _lib is None or sys.platform != "win32":
+            return None
+        try:
+            return cls(_lib, history)
+        except (AttributeError, MemoryError):
+            return None
+
+    def __init__(self, lib, history):
+        self.lib = lib
+        p, z, i = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int
+        for name, args, restype in (
+            ("create", [z], p), ("destroy", [p], None),
+            ("subscribe", [p, z, i], p), ("unsubscribe", [p, p], None),
+            ("listener_destroy", [p], None), ("listener_closed", [p], i),
+            ("publish", [p, ctypes.c_char_p, z], i),
+            ("take", [p, ctypes.POINTER(p), ctypes.POINTER(z), ctypes.c_uint], i),
+        ):
+            fn = getattr(lib, "srb_audience_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.handle = lib.srb_audience_create(history)
+        if not self.handle:
+            raise MemoryError("Native audience hub")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_audience_destroy(handle)
+
+    def subscribe(self, capacity, disconnect_on_overflow=False):
+        return _NativeAudienceQueue(self, capacity, disconnect_on_overflow)
+
+    def publish(self, data):
+        if not self.lib.srb_audience_publish(self.handle, data, len(data)):
+            raise MemoryError("Native audience packet")
+
+
+class _NativeAudienceQueue:
+    def __init__(self, hub, capacity, disconnect):
+        self.hub = hub
+        self.handle = hub.lib.srb_audience_subscribe(hub.handle, capacity, disconnect)
+        if not self.handle:
+            raise MemoryError("Native audience listener")
+
+    def __del__(self):
+        if getattr(self, "handle", None):
+            self.close()
+            self.hub.lib.srb_audience_listener_destroy(self.handle)
+
+    def close(self):
+        self.hub.lib.srb_audience_unsubscribe(self.hub.handle, self.handle)
+
+    def is_closed(self):
+        return bool(self.hub.lib.srb_audience_listener_closed(self.handle))
+
+    def get(self, timeout=1):
+        address, size = ctypes.c_void_p(), ctypes.c_size_t()
+        result = self.hub.lib.srb_audience_take(
+            self.handle, ctypes.byref(address), ctypes.byref(size),
+            max(0, min(0xffffffff, round(timeout * 1000))),
+        )
+        if result <= 0:
+            raise queue.Empty
+        return ctypes.string_at(address, size.value)
+
+
+_AudienceRead = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t)
+_AudiencePublish = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t)
+
+
+def pump_audience_source(connection, active, publish):
+    """Pump an authenticated source through its existing socket."""
+
+    fn = getattr(_lib, "srb_audience_source_pump", None)
+    if sys.platform != "win32" or fn is None or not hasattr(connection, "recv_into"):
+        return False
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [_AudienceRead, _AudiencePublish]
+        fn.restype = ctypes.c_int
+        fn._srb_signature_ready = True
+    failure = None
+
+    @_AudienceRead
+    def receive(address, size):
+        nonlocal failure
+        try:
+            if not active():
+                return 0
+            view = memoryview((ctypes.c_ubyte * size).from_address(address)).cast("B")
+            return connection.recv_into(view)
+        except TimeoutError:
+            return -2
+        except BaseException as exc:
+            failure = exc
+            return -1
+
+    @_AudiencePublish
+    def dispatch(address, size):
+        nonlocal failure
+        try:
+            return active() and publish(ctypes.string_at(address, size))
+        except BaseException as exc:
+            failure = exc
+            return 0
+
+    result = fn(receive, dispatch)
+    if failure is not None:
+        raise failure
+    if result < 0:
+        raise OSError("Lectura inválida de la fuente de audio")
+    return True
+
+
+_IcySend = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t)
+_IcyTitle = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_void_p),
+                             ctypes.POINTER(ctypes.c_size_t))
+
+
+class NativeIcyStream:
+    @classmethod
+    def open(cls, interval):
+        if not interval or _lib is None or sys.platform != "win32":
+            return None
+        try:
+            return cls(_lib, interval)
+        except (AttributeError, MemoryError):
+            return None
+
+    def __init__(self, lib, interval):
+        self.lib = lib
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        for name, args, restype in (
+            ("create", [z], p), ("destroy", [p], None),
+            ("send", [p, ctypes.c_char_p, z, _IcySend, _IcyTitle], ctypes.c_int),
+        ):
+            fn = getattr(lib, "srb_icy_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.handle = lib.srb_icy_create(interval)
+        if not self.handle:
+            raise MemoryError("Native ICY stream")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_icy_destroy(handle)
+
+    def send(self, chunk, sendall, get_title):
+        current_title = None
+        failure = None
+
+        @_IcySend
+        def send(address, size):
+            nonlocal failure
+            try:
+                view = memoryview((ctypes.c_ubyte * size).from_address(address)).cast("B")
+                sendall(view)
+                return 1
+            except BaseException as exc:
+                failure = exc
+                return 0
+
+        @_IcyTitle
+        def title(address, size):
+            nonlocal current_title, failure
+            try:
+                current_title = get_title().encode("utf-8")
+                address[0] = ctypes.cast(ctypes.c_char_p(current_title), ctypes.c_void_p)
+                size[0] = len(current_title)
+                return 1
+            except BaseException as exc:
+                failure = exc
+                return 0
+
+        result = self.lib.srb_icy_send(self.handle, chunk, len(chunk), send, title)
+        if failure is not None:
+            raise failure
+        if result != 1:
+            raise OSError("No se pudo enviar audio con metadatos ICY")
+
+
 class NativeEncoderQueue:
     """Single-consumer PCM queue that drops the oldest pending block on overflow."""
 

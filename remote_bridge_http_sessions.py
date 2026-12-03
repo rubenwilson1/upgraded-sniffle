@@ -3,6 +3,7 @@ import queue
 import threading
 import uuid
 import time
+import sys
 from collections import deque
 
 
@@ -12,9 +13,20 @@ class Audience:
         self.id = uuid.uuid4().hex
         self.audio = queue.Queue(maxsize=80)
         self.closed = threading.Event()
+        self._native = False
+
+    def attach(self, hub):
+        if hub is not None:
+            self.audio = hub.subscribe(80, disconnect_on_overflow=True)
+            self._native = True
+
+    def is_closed(self):
+        return self.closed.is_set() or (self._native and self.audio.is_closed())
 
     def close(self):
         self.closed.set()
+        if self._native:
+            self.audio.close()
 
     def push(self, chunk):
         if not self.closed.is_set():
@@ -35,7 +47,20 @@ class OriginSession:
         self.titles = {}
         self.traffic = {}
         self.rate_buckets = {}
+        self._audio_hubs = {}
         self.started = time.monotonic()
+
+    def _audio_hub(self, mount):
+        if mount not in self._audio_hubs:
+            hub = None
+            if sys.platform == "win32":
+                try:
+                    from native_mixer import NativeAudienceHub
+                    hub = NativeAudienceHub.open(0)
+                except ImportError:
+                    pass
+            self._audio_hubs[mount] = hub
+        return self._audio_hubs[mount]
 
     def authorize(self, mount, headers, secure, timeout=10, head=False):
         listener = Audience(mount)
@@ -53,6 +78,7 @@ class OriginSession:
                 with self.lock:
                     if self.closed.is_set():
                         raise ConnectionError("Origin disconnected")
+                    listener.attach(self._audio_hub(mount))
                     self.audience[listener.id] = listener
                     self.titles.setdefault(mount, result.get('title', ''))
                 return result, listener
@@ -86,6 +112,10 @@ class OriginSession:
         with self.lock:
             self.traffic.setdefault(mount, [0, 0])[0] += len(chunk)
             self._record_rate(mount, 0, len(chunk))
+            hub = self._audio_hubs.get(mount)
+            if hub is not None:
+                hub.publish(chunk)
+                return
             listeners = [a for a in self.audience.values() if a.mount == mount]
         for listener in listeners:
             listener.push(chunk)
@@ -111,7 +141,7 @@ class OriginSession:
         with self.lock:
             mounts = {mount: 0 for mount in self.traffic}
             for listener in self.audience.values():
-                if not listener.closed.is_set():
+                if not listener.is_closed():
                     mounts[listener.mount] = mounts.get(listener.mount, 0) + 1
             return {"username": self.username, "listeners": sum(mounts.values()),
                     "uptime_seconds": time.monotonic() - self.started,
@@ -136,6 +166,7 @@ class OriginSession:
             for listener in self.audience.values():
                 listener.close()
             self.audience.clear()
+            self._audio_hubs.clear()
             for reply in self.pending.values():
                 try:
                     reply.put_nowait({"status": 503})

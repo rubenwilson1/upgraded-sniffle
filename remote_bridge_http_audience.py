@@ -2,6 +2,7 @@
 import queue
 import select
 import ssl
+import sys
 from urllib.parse import urlsplit
 from remote_bridge_http_tls import normalize_host
 from remote_bridge_http_protocol import read_request, route_mount
@@ -78,10 +79,23 @@ def serve_audience(connection, secure, registry, assigned_user=None, domains=Non
             session.record_sent(mount, len(data))
         remaining = metaint
         last_title = None
-        while not listener.closed.is_set():
+        icy = None
+        if metaint and sys.platform == "win32":
+            try:
+                from native_mixer import NativeIcyStream
+                icy = NativeIcyStream.open(metaint)
+            except ImportError:
+                pass
+
+        def get_title():
+            return session.title(mount)
+
+        while not listener.is_closed():
             try:
                 chunk = listener.audio.get(timeout=1)
             except queue.Empty:
+                if listener.is_closed():
+                    break
                 readable, _, _ = select.select([connection], [], [], 0)
                 if readable:
                     try:
@@ -97,6 +111,9 @@ def serve_audience(connection, secure, registry, assigned_user=None, domains=Non
                 continue
             if not metaint:
                 send_payload(chunk)
+                continue
+            if icy is not None:
+                icy.send(chunk, send_payload, get_title)
                 continue
             while chunk:
                 part, chunk = chunk[:remaining], chunk[remaining:]
