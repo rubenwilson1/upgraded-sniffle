@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import TonePowerBank
+from native_mixer import TonePowerBank, tone_loudest_channel
 
 def generate_mf(f1, f2, duration=1.0, sample_rate=44100):
     if not 10 <= f1 < sample_rate/2 or not 10 <= f2 < sample_rate/2 or f1 == f2:
@@ -23,7 +23,7 @@ class MFDetector:
     def process_chunk(self, chunk):
         a = np.asarray(chunk,dtype=float)
         if a.ndim == 2:
-            a = a[:, int(np.argmax(np.mean(a*a, axis=0)))]
+            a = a[:, tone_loudest_channel(a)]
         self.buffer = np.concatenate((self.buffer,a))
         matched = False
         while len(self.buffer) >= self.n:
@@ -68,7 +68,7 @@ class LowMFSequenceDetector:
     def process_chunk(self, chunk):
         a = np.asarray(chunk,dtype=float)
         if a.ndim == 2:
-            a = a[:, int(np.argmax(np.mean(a*a, axis=0)))]
+            a = a[:, tone_loudest_channel(a)]
         self.buffer = np.concatenate((self.buffer,a))
         matched = False
         dt = self.hop/self.sr
