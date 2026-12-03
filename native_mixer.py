@@ -919,7 +919,8 @@ class NativeCaptureQueue:
             raise IndexError("Empty capture queue")
         frames = self.lib.srb_capture_head(self.handle)
         if frames > len(self._scratch):
-            raise MemoryError("Native capture block exceeds reusable worker buffer")
+            # Grow only when a larger capture block arrives, then reuse storage.
+            self._scratch = np.empty((max(frames, len(self._scratch) * 2), self.channels), dtype=np.float32)
         out = self._scratch[:frames]
         done = self.read_into(out)
         if done != frames:
