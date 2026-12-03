@@ -649,16 +649,22 @@ class NativeMixerTests(unittest.TestCase):
         bus._queue_physical_output("master2", second)
         bus._queue_physical_output("monitor", monitor)
 
-        self.assertIs(bus._physical_queues["master1"].get_nowait(), first_new)
+        # Sustained saturation on one output must not affect the other queues.
+        latest = first_new
+        for index in range(100):
+            latest = np.full((4, 2), index / 100.0, dtype=np.float32)
+            bus._queue_physical_output("master1", latest)
+
+        self.assertIs(bus._physical_queues["master1"].get_nowait(), latest)
         self.assertIs(bus._physical_queues["master2"].get_nowait(), second)
         self.assertIs(bus._physical_queues["monitor"].get_nowait(), monitor)
         self.assertEqual(
             bus._physical_queue_drops,
-            {"master1": 1, "master2": 0, "monitor": 0},
+            {"master1": 101, "master2": 0, "monitor": 0},
         )
         self.assertEqual(
             {name: stats["queue_drops"] for name, stats in bus._output_stats.items()},
-            {"master1": 1, "master2": 0, "monitor": 0},
+            {"master1": 101, "master2": 0, "monitor": 0},
         )
 
     def test_master_bus_remote_priming_and_recovery(self):
