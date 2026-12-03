@@ -434,3 +434,15 @@ extern "C" SRB_EXPORT void srb_virtual_tone(float* out, std::size_t count, std::
         out[2*i]=out[2*i+1]=static_cast<float>(value);
     }
 }
+
+extern "C" SRB_EXPORT void srb_one_pole_lowpass(float* out, const float* in,
+    std::size_t frames, std::size_t channels, double alpha, double* state) {
+    const double beta = 1.0-alpha;
+    for (std::size_t i=0; i<frames; ++i) {
+        for (std::size_t ch=0; ch<channels; ++ch) {
+            const auto index=i*channels+ch;
+            state[ch]=alpha*double(in[index])+beta*state[ch];
+            out[index]=static_cast<float>(state[ch]);
+        }
+    }
+}
