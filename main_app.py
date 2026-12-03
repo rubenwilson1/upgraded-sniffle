@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1740,9 +1740,11 @@ class RealtimeHardwarePassThrough:
                 vol = self.live_volume / 100.0
                 db = getattr(audio_config, f"{self.kind}{self.index}_preamp_db", 0)
                 gain = vol * (10.0 ** (db / 20.0))
-                flat = ensure_stereo_float32(raw_block)
-                if gain != 1.0:
-                    flat = scale_audio(flat, gain)
+                flat = input_stereo_gain(raw_block, gain)
+                if flat is None:
+                    flat = ensure_stereo_float32(raw_block)
+                    if gain != 1.0:
+                        flat = scale_audio(flat, gain)
                 dsp_active = bool(self.dsp_processor and self.use_dsp and self.dsp_processor.enabled)
                 # Built-in effects return new audio or the unchanged input; keep dry audio separate from any future in-place DSP.
                 audio = flat.copy() if dsp_active and any(
