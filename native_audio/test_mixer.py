@@ -934,6 +934,26 @@ class NativeMixerTests(unittest.TestCase):
         self.assertEqual(stats["driver"], 1)
         self.assertEqual(stats["underflow"], 1)
 
+    def test_native_playback_retains_partial_head_on_overflow(self):
+        import queue
+
+        playback = native_mixer.NativePlaybackQueue(capacity=1)
+        first = np.arange(10, dtype=np.float32).reshape(5, 2)
+        second = np.arange(10, 14, dtype=np.float32).reshape(2, 2)
+        playback.put_nowait(first)
+        with self.assertRaises(queue.Full):
+            playback.put_nowait(second)
+        prefix = np.empty((2, 2), dtype=np.float32)
+        self.assertEqual(playback.render(prefix), 2)
+        np.testing.assert_array_equal(prefix, first[:2])
+        playback.put_nowait(second)
+        with self.assertRaises(queue.Full):
+            playback.put_nowait(first)
+        out = np.empty((7, 2), dtype=np.float32)
+        self.assertEqual(playback.render(out), 5)
+        np.testing.assert_array_equal(out[:5], np.concatenate((first[2:], second)))
+        np.testing.assert_array_equal(out[5:], 0)
+
     def test_physical_output_queues_preserve_fifo_without_saturation(self):
         import ast, queue
         from pathlib import Path
@@ -1333,7 +1353,8 @@ class NativeMixerTests(unittest.TestCase):
         nodes = [n for n in tree.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))
                  and n.name in ("NoiseGateEffect","_ensure_stereo_float32")]
         ns = dict(np=np, gate_rms=native_mixer.gate_rms,
-                  gate_envelope=native_mixer.gate_envelope, scale_audio=native_mixer.scale_audio)
+                  gate_envelope=native_mixer.gate_envelope, scale_audio=native_mixer.scale_audio,
+                  process_noise_gate=native_mixer.process_noise_gate)
         exec(compile(ast.Module(body=nodes,type_ignores=[]),"gate.py","exec"),ns)
         lib = native_mixer._lib
         for sr in (44100,48000):

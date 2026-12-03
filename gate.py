@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import gate_envelope, scale_audio, gate_rms
+from native_mixer import gate_envelope, scale_audio, gate_rms, process_noise_gate
 
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QCheckBox,
@@ -50,6 +50,14 @@ class NoiseGateEffect:
         data = _ensure_stereo_float32(audio_data)
         if data.size == 0:
             return data
+
+        native = process_noise_gate(
+            data, self.sample_rate, self.threshold_db, self.attack_ms, self.hold_ms,
+            self.release_ms, self.reduction_db, self._gate_gain, self._hold_samples,
+        )
+        if native is not None:
+            out, self._gate_gain, self._hold_samples = native
+            return out
 
         rms = gate_rms(data)
         rms_db = 20.0 * np.log10(rms + 1e-12)

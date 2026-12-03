@@ -107,6 +107,21 @@ SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
     }
     return done;
 }
+// An already-started block belongs to the callback, outside the pending limit.
+SRB_EXPORT int srb_playback_push(void* p, const float* src, std::size_t frames,
+                                 std::size_t capacity) {
+    auto& q = *static_cast<AudioQueue*>(p);
+    const auto pending = q.chunks.size() - (q.offset != 0 ? 1 : 0);
+    if (pending >= capacity) return 0;
+    return srb_queue_append(p, src, frames);
+}
+
+SRB_EXPORT std::size_t srb_playback_render(void* p, float* dst, std::size_t frames) {
+    const auto copied = srb_queue_read(p, dst, frames);
+    if (copied < frames) std::memset(dst + copied * 2, 0, (frames - copied) * 2 * sizeof(float));
+    return copied;
+}
+
 }
 
 #include <algorithm>
@@ -381,6 +396,39 @@ extern "C" SRB_EXPORT double srb_gate_rms(const float* src, std::size_t n) {
     return n ? std::sqrt(static_cast<double>(sum)/n+1e-12) : 0.0;
 }
 
+extern "C" SRB_EXPORT int srb_noise_gate(
+    float* dst, const float* src, std::size_t frames, double sample_rate,
+    double threshold_db, double attack_ms, double hold_ms, double release_ms,
+    double reduction_db, double* gain, double* hold_samples) {
+    const double rms_db = 20.0 * std::log10(srb_gate_rms(src, frames * 2) + 1e-12);
+    const double rate = std::max(1.0, sample_rate);
+    double target = 1.0;
+    if (rms_db >= threshold_db) {
+        *hold_samples = std::trunc(std::max(0.0, hold_ms) / 1000.0 * rate);
+    } else if (*hold_samples > 0) {
+        *hold_samples = std::max(0.0, *hold_samples - frames);
+    } else {
+        target = reduction_db <= -79.5 ? 0.0 : std::pow(10.0, reduction_db / 20.0);
+    }
+
+    const double start = *gain;
+    const double tau = (target > start ? attack_ms : release_ms) / 1000.0;
+    const double alpha = 1.0 - std::exp(-(frames / rate) / std::max(tau, 0.001));
+    *gain += (target - start) * alpha;
+
+    if (start == *gain) {
+        if (*gain == 1.0) return 0;
+        if (*gain == 0.0) {
+            std::memset(dst, 0, frames * 2 * sizeof(float));
+        } else {
+            srb_scale_float(dst, src, frames * 2, static_cast<float>(*gain));
+        }
+    } else {
+        srb_gate_envelope(dst, src, frames, 2, start, *gain);
+    }
+    return 1;
+}
+
 extern "C" SRB_EXPORT double srb_duck_ramp(double current, double target, double down, double up, double frames, double rate, double floor, double* start) {
     const double duration = target < current ? down : up;
     if (duration <= 0 || current == target) {
@@ -544,17 +592,17 @@ extern "C" SRB_EXPORT void srb_stereo_to_mono(float* dst, const float* src, std:
 }
 
 // Preallocated capture slots keep normal audio callbacks allocation-free.
-// A single callback block is bounded to 8192 frames (about 186 ms at 44.1 kHz).
+// Grow a slot only when the driver supplies an unusually large block.
 struct CaptureSlot {
     std::vector<float> data;
     std::size_t frames=0;
 };
 struct CaptureQueue {
-    static constexpr std::size_t max_block_frames=8192;
+    static constexpr std::size_t initial_block_frames=8192;
     std::size_t channels, capacity, head=0, count=0, offset=0;
     std::vector<CaptureSlot> slots;
     CaptureQueue(std::size_t c, std::size_t n): channels(c), capacity(n), slots(n) {
-        for (auto& slot: slots) slot.data.resize(max_block_frames*c);
+        for (auto& slot: slots) slot.data.resize(initial_block_frames*c);
     }
 };
 extern "C" {
@@ -576,15 +624,21 @@ SRB_EXPORT std::size_t srb_capture_head(void* p) {
 SRB_EXPORT int srb_capture_append(void* p,const float* src,std::size_t frames) {
     auto& q=*static_cast<CaptureQueue*>(p);
     if (!frames) return 1;
-    if (frames>CaptureQueue::max_block_frames) return 0;
-    if (q.count==q.capacity) {
-        q.head=(q.head+1)%q.capacity;
-        --q.count;
-        q.offset=0;
+    if (!src || frames > static_cast<std::size_t>(-1) / (q.channels * sizeof(float))) return 0;
+    const auto tail = (q.head + q.count) % q.capacity;
+    auto& slot = q.slots[tail];
+    const auto samples = frames * q.channels;
+    try {
+        if (samples > slot.data.size()) slot.data.resize(samples);
+    } catch (...) {
+        return 0;
     }
-    const auto tail=(q.head+q.count)%q.capacity;
-    auto& slot=q.slots[tail];
-    std::memcpy(slot.data.data(),src,frames*q.channels*sizeof(float));
+    if (q.count == q.capacity) {
+        q.head = (q.head + 1) % q.capacity;
+        --q.count;
+        q.offset = 0;
+    }
+    std::memcpy(slot.data.data(), src, samples * sizeof(float));
     slot.frames=frames;
     ++q.count;
     return 1;

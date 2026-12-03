@@ -3,9 +3,10 @@ import sys
 import os
 import datetime
 import threading
-import queue
+from collections import deque
 import numpy as np
 import soundfile as sf
+from native_mixer import NativeAudioQueue, input_stereo_gain
 
 class LocalRecorder:
     def __init__(self, sample_rate=44100):
@@ -22,7 +23,8 @@ class LocalRecorder:
         self._frames_written = 0
         self._batch = np.empty((8192, 2), dtype=np.float32)
         self._batch_frames = 0
-        self._pending = queue.Queue()
+        self._ready = threading.Condition(self._lock)
+        self._pending = deque()
         self._pending_frames = 0
         self._worker = None
         self._control = threading.RLock()
@@ -38,7 +40,10 @@ class LocalRecorder:
             self.stop_recording()
             result = self._open_recording(rec_format, rec_bitrate)
             if result[0]:
-                self._pending = queue.Queue()
+                try:
+                    self._pending = NativeAudioQueue()
+                except (RuntimeError, MemoryError, AttributeError):
+                    self._pending = deque()
                 self._pending_frames = 0
                 self._dropped_frames = 0
                 self._worker = threading.Thread(target=self._writer_loop, daemon=True, name='LocalRecorderWriter')
@@ -105,23 +110,34 @@ class LocalRecorder:
             return
         try:
             data = np.asarray(audio_chunk, dtype=np.float32)
-            if data.ndim == 1:
-                data = np.column_stack((data, data))
-            elif data.ndim == 2 and data.shape[1] == 1:
-                data = np.repeat(data, 2, axis=1)
-            elif data.ndim == 2 and data.shape[1] > 2:
-                data = data[:, :2]
-            if data.ndim != 2 or data.shape[1] != 2 or not len(data):
+            if data.ndim not in (1, 2) or not data.size:
                 return
-            data = np.array(data, dtype=np.float32, order="C", copy=True)
-            with self._lock:
+            data = np.require(data, requirements=["C", "A"])
+            stereo = input_stereo_gain(data, 1.0)
+            if stereo is None:
+                if data.ndim == 1:
+                    stereo = np.column_stack((data, data))
+                elif data.shape[1] == 1:
+                    stereo = np.repeat(data, 2, axis=1)
+                else:
+                    stereo = data[:, :2]
+            with self._ready:
                 if not self.is_recording:
                     return
-                if self._pending_frames + len(data) > max(1, int(self.sample_rate * 5)):
-                    self._dropped_frames += len(data)
+                frames = len(stereo)
+                if self._pending_frames + frames > max(1, int(self.sample_rate * 5)):
+                    self._dropped_frames += frames
                     return
-                self._pending_frames += len(data)
-                self._pending.put_nowait(data)
+                try:
+                    if isinstance(self._pending, NativeAudioQueue):
+                        self._pending.append(stereo)
+                    else:
+                        self._pending.append(stereo.copy(order="C"))
+                except MemoryError:
+                    self._dropped_frames += frames
+                    return
+                self._pending_frames += frames
+                self._ready.notify()
         except Exception:
             logging.getLogger(__name__).exception("Error preparando audio para grabación")
 
@@ -140,10 +156,14 @@ class LocalRecorder:
         logger = logging.getLogger(__name__)
         try:
             while True:
-                data = self._pending.get()
-                if data is None:
-                    break
-                with self._lock:
+                with self._ready:
+                    self._ready.wait_for(lambda: self._pending_frames or not self.is_recording)
+                    if not self._pending_frames:
+                        break
+                    if isinstance(self._pending, NativeAudioQueue):
+                        data = self._pending.read_reusable(min(self._pending_frames, len(self._batch)))
+                    else:
+                        data = self._pending.popleft()
                     self._pending_frames -= len(data)
                     dropped = self._dropped_frames
                     self._dropped_frames = 0
@@ -187,11 +207,10 @@ class LocalRecorder:
 
     def stop_recording(self):
         with self._control:
-            with self._lock:
+            with self._ready:
                 self.is_recording = False
                 worker = self._worker
-                if worker is not None:
-                    self._pending.put_nowait(None)
+                self._ready.notify()
             if worker is not None:
                 worker.join()
                 self._worker = None

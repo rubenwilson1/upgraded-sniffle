@@ -2,6 +2,8 @@
 import ctypes
 import os
 import sys
+import threading
+import queue
 from pathlib import Path
 import numpy as np
 
@@ -164,6 +166,42 @@ class NativeAudioQueue:
         out = np.empty((frames, 2), dtype=np.float32)
         self.read_into(out)
         return out
+
+class NativePlaybackQueue:
+    """Bounded PortAudio FIFO with a partially consumed head kept in C++."""
+
+    def __init__(self, capacity):
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        self._push = getattr(_lib, "srb_playback_push", None)
+        self._render = getattr(_lib, "srb_playback_render", None)
+        if self._push is None or self._render is None:
+            raise RuntimeError("Native playback unavailable")
+        self._push.argtypes = [p, _FLOAT_PTR, z, z]
+        self._push.restype = ctypes.c_int
+        self._render.argtypes = [p, _FLOAT_PTR, z]
+        self._render.restype = z
+        self._queue = NativeAudioQueue()
+        self._lock = threading.Lock()
+        self._capacity = capacity
+
+    def put_nowait(self, block):
+        block = np.require(block, dtype=np.float32, requirements=["C", "A"])
+        if block.ndim != 2 or block.shape[1] != 2:
+            raise ValueError("Expected stereo playback audio")
+        if not len(block):
+            return
+        with self._lock:
+            if not self._push(self._queue.handle, block.ctypes.data_as(_FLOAT_PTR),
+                              len(block), self._capacity):
+                raise queue.Full
+
+    def render(self, out):
+        if (out.ndim != 2 or out.shape[1] != 2 or out.dtype != np.float32
+                or not out.flags.c_contiguous or not out.flags.aligned or not out.flags.writeable):
+            raise ValueError("Expected a writable contiguous float32 stereo output buffer")
+        with self._lock:
+            return self._render(self._queue.handle, out.ctypes.data_as(_FLOAT_PTR), len(out))
+
 
 def transition_envelope(frames, elapsed, duration, rate, entering):
     if _lib is None or not hasattr(_lib, "srb_transition"):
@@ -678,6 +716,26 @@ def gate_rms(block):
         fn.restype = ctypes.c_double
         fn._srb_signature_ready = True
     return fn(block.ctypes.data_as(ptr), block.size)
+
+
+def process_noise_gate(data, sample_rate, threshold_db, attack_ms, hold_ms,
+                       release_ms, reduction_db, gain, hold_samples):
+    fn = getattr(_lib, "srb_noise_gate", None)
+    if (fn is None or data.ndim != 2 or data.shape[1] != 2 or not len(data)
+            or data.dtype != np.float32 or not data.flags.c_contiguous or not data.flags.aligned):
+        return None
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = ([_FLOAT_PTR, _FLOAT_PTR, ctypes.c_size_t] + [ctypes.c_double] * 6
+                       + [_DOUBLE_PTR, _DOUBLE_PTR])
+        fn.restype = ctypes.c_int
+        fn._srb_signature_ready = True
+    out = np.empty_like(data)
+    current_gain = ctypes.c_double(gain)
+    remaining = ctypes.c_double(hold_samples)
+    changed = fn(out.ctypes.data_as(_FLOAT_PTR), data.ctypes.data_as(_FLOAT_PTR), len(data),
+                 sample_rate, threshold_db, attack_ms, hold_ms, release_ms, reduction_db,
+                 ctypes.byref(current_gain), ctypes.byref(remaining))
+    return (out if changed else data), current_gain.value, int(remaining.value)
 
 
 def duck_ramp(current, target, down_ms, up_ms, frames, rate, floor=0.0):

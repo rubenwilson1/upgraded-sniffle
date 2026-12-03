@@ -26,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1354,7 +1354,11 @@ class BroadcastMasterBus:
                 return
             reserve_ms = max(50, buffer_ms)
             reserve_blocks = max(2, int(np.ceil(reserve_ms * self.sample_rate / (1000 * self.block_size))))
-            q = queue.Queue(maxsize=reserve_blocks * 2 + 4)
+            capacity = reserve_blocks * 2 + 4
+            try:
+                q = NativePlaybackQueue(capacity)
+            except (RuntimeError, MemoryError, AttributeError):
+                q = queue.Queue(maxsize=capacity)
             stats = self._output_stats.setdefault(
                 name, {'underflow': 0, 'overflow': 0, 'driver': 0, 'queue_drops': 0}
             )
@@ -1381,13 +1385,19 @@ class BroadcastMasterBus:
                     outdata[pos:pos+n] = pending[pending_pos:pending_pos+n]
                     pending_pos += n
                     pos += n
+            def native_callback(outdata, frames, time_info, status):
+                if status.output_underflow:
+                    stats['driver'] += 1
+                if q.render(outdata) < frames:
+                    stats['underflow'] += 1
+
             stream = None
             try:
                 selected = None if device < 0 else device
                 info = sd.query_devices(selected, "output")
                 host = sd.query_hostapis(info["hostapi"])["name"]
                 extra = sd.WasapiSettings(exclusive=False, auto_convert=True) if sys.platform == "win32" and "WASAPI" in host.upper() else None
-                stream = sd.OutputStream(device=selected, samplerate=self.sample_rate, channels=2, blocksize=0 if extra is not None else self.block_size, dtype="float32", latency=max(0.02, float(info["default_low_output_latency"])) if extra is not None else "low", callback=callback, extra_settings=extra)
+                stream = sd.OutputStream(device=selected, samplerate=self.sample_rate, channels=2, blocksize=0 if extra is not None else self.block_size, dtype="float32", latency=max(0.02, float(info["default_low_output_latency"])) if extra is not None else "low", callback=native_callback if isinstance(q, NativePlaybackQueue) else callback, extra_settings=extra)
                 stream.start()
                 existing = (device, stream, q)
                 self._outputs[name] = existing
