@@ -714,3 +714,15 @@ extern "C" SRB_EXPORT int srb_dtmf_rule_match(const int* history, std::size_t n,
     }
     return -1;
 }
+
+
+extern "C" SRB_EXPORT void srb_remote_fade(float* dst, const float* last, std::size_t n, int entering) {
+    for (std::size_t i=0;i<n;++i) {
+        const double t=n>1?double(i)/double(n-1):0.0;
+        const float gain=static_cast<float>(entering?t:1.0-t);
+        for (std::size_t ch=0;ch<2;++ch) {
+            const std::size_t j=2*i+ch;
+            dst[j]=(entering?dst[j]:last[ch])*gain;
+        }
+    }
+}

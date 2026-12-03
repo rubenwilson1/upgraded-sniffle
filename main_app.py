@@ -26,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1235,10 +1235,7 @@ class BroadcastMasterBus:
                 return None
             out = np.zeros((self.block_size, 2), dtype=np.float32)
             n = min(self.block_size, max(1, self.sample_rate // 200))
-            envelope = duck_envelope(n, 1.0, 0.0, 1.0, 0.0)
-            if envelope is None:
-                envelope = np.linspace(1, 0, n, dtype=np.float32)[:, None]
-            out[:n] = envelope * last
+            remote_fade(out, n, last)
             return out
         if isinstance(buf, NativeAudioQueue):
             # Only reuse scratch storage when resampling creates an independent output.
@@ -1264,10 +1261,7 @@ class BroadcastMasterBus:
             out = raw
         if sid not in self._remote_last_sample:
             n = min(len(out), max(1, self.sample_rate // 200))
-            envelope = duck_envelope(n, 0.0, 1.0, 0.0, 1.0)
-            if envelope is None:
-                envelope = np.linspace(0, 1, n, dtype=np.float32)[:, None]
-            out[:n] *= envelope
+            remote_fade(out, n)
         last = self._remote_last_sample.get(sid)
         if last is None:
             self._remote_last_sample[sid] = out[-1].copy()

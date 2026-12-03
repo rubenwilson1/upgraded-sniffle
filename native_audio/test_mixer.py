@@ -381,7 +381,7 @@ class NativeMixerTests(unittest.TestCase):
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_ducking_envelope")
         ns = {"np": np, "time": time, "voice_rms": lambda block: 1.0,
-              "duck_envelope": lambda *args: None}
+              "duck_envelope": lambda *args: None, "remote_fade": native_mixer.remote_fade}
         exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {"_ducking_envelope": ns["_ducking_envelope"]})
 
@@ -429,7 +429,7 @@ class NativeMixerTests(unittest.TestCase):
             "np": np,
             "time": SimpleNamespace(monotonic=lambda: clock.now),
             "voice_rms": lambda block: float(np.max(np.abs(block))),
-            "duck_envelope": lambda *args: None,
+            "duck_envelope": lambda *args: None, "remote_fade": native_mixer.remote_fade,
         }
         exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {"_ducking_envelope": ns["_ducking_envelope"]})
@@ -483,7 +483,7 @@ class NativeMixerTests(unittest.TestCase):
             "np": np,
             "time": SimpleNamespace(monotonic=lambda: 50.0),
             "voice_rms": lambda block: float(np.sqrt(np.mean(np.square(block)))),
-            "duck_envelope": lambda *args: None,
+            "duck_envelope": lambda *args: None, "remote_fade": native_mixer.remote_fade,
         }
         exec(compile(ast.Module(body=[method], type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {"_ducking_envelope": ns["_ducking_envelope"]})
@@ -1046,7 +1046,7 @@ class NativeMixerTests(unittest.TestCase):
         ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
                   native_resample_stereo=native_mixer.resample_stereo,
-                  duck_envelope=native_mixer.duck_envelope)
+                  duck_envelope=native_mixer.duck_envelope, remote_fade=native_mixer.remote_fade)
         exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {n.name:ns[n.name] for n in methods})
         outputs = []
@@ -1103,7 +1103,7 @@ class NativeMixerTests(unittest.TestCase):
                   NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
                   native_resample_stereo=native_mixer.resample_stereo,
-                  duck_envelope=native_mixer.duck_envelope)
+                  duck_envelope=native_mixer.duck_envelope, remote_fade=native_mixer.remote_fade)
         exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {n.name: ns[n.name] for n in methods})
         for enabled in ("0", "1"):
@@ -1162,7 +1162,7 @@ class NativeMixerTests(unittest.TestCase):
         ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
                   native_resample_stereo=native_mixer.resample_stereo,
-                  duck_envelope=native_mixer.duck_envelope)
+                  duck_envelope=native_mixer.duck_envelope, remote_fade=native_mixer.remote_fade)
         exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {n.name: ns[n.name] for n in methods})
         for enabled in ("0", "1"):
@@ -1571,6 +1571,18 @@ class NativeMixerTests(unittest.TestCase):
                 with patch.object(native_mixer,"_lib",None):
                     self.assertEqual(a.step(int(key),int(flags)),expected)
                 self.assertEqual(b.step(int(key),int(flags)),expected)
+
+    def test_remote_fade_native_parity(self):
+        from unittest.mock import patch
+        rng = np.random.default_rng(42)
+        for n in (0,1,2,240,256):
+            for last in (None,np.array([.5,-.3],dtype=np.float32)):
+                a = rng.random((256,2)).astype(np.float32)
+                b = a.copy()
+                with patch.object(native_mixer,"_lib",None):
+                    native_mixer.remote_fade(a,n,last)
+                native_mixer.remote_fade(b,n,last)
+                np.testing.assert_allclose(a,b,atol=1e-7)
 
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)

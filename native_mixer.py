@@ -1015,3 +1015,20 @@ class DTMFRuleMatcher:
         if result >= 0:
             self.length = 0
         return result
+
+
+def remote_fade(out,n,last=None):
+    fn = getattr(_lib,"srb_remote_fade",None)
+    if (fn is not None and out.ndim==2 and out.shape[1]==2 and 0<=n<=len(out)
+            and out.dtype==np.float32 and out.flags.c_contiguous and out.flags.aligned and out.flags.writeable
+            and (last is None or (last.shape==(2,) and last.dtype==np.float32 and last.flags.c_contiguous and last.flags.aligned))):
+        ptr=ctypes.POINTER(ctypes.c_float)
+        fn.argtypes=[ptr,ptr,ctypes.c_size_t,ctypes.c_int]
+        fn.restype=None
+        fn(out.ctypes.data_as(ptr),None if last is None else last.ctypes.data_as(ptr),n,int(last is None))
+        return
+    envelope=np.linspace(0 if last is None else 1,1 if last is None else 0,n,dtype=np.float32)[:,None]
+    if last is None:
+        out[:n]*=envelope
+    else:
+        out[:n]=envelope*last
