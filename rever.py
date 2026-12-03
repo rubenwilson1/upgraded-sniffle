@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import reverb_allpass_into, reverb_comb_into
+from native_mixer import reverb_allpass_into, reverb_comb_into, reverb_predelay, reverb_mix
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QSpinBox,
@@ -215,23 +215,27 @@ class StereoReverbEffect:
 
     def _process_chunk(self, stereo_chunk, fb, damp, comb_norm, p_samples, w1, w2, mix):
         m = len(stereo_chunk)
-        mono_in = (stereo_chunk[:, 0] + stereo_chunk[:, 1]) * np.float32(0.5)
-
         max_p = self.max_predelay
         pw = self.predelay_pos
-        if pw + m <= max_p:
-            self.predelay_buf[pw:pw + m] = mono_in
-        else:
-            first = max_p - pw
-            self.predelay_buf[pw:] = mono_in[:first]
-            self.predelay_buf[:m - first] = mono_in[first:]
+        diff_in = reverb_predelay(stereo_chunk, self.predelay_buf, pw, p_samples)
+        if diff_in is None:
+            mono_in = (stereo_chunk[:, 0] + stereo_chunk[:, 1]) * np.float32(0.5)
 
-        pr = (pw - p_samples) % max_p
-        if pr + m <= max_p:
-            diff_in = self.predelay_buf[pr:pr + m].copy()
-        else:
-            first_r = max_p - pr
-            diff_in = np.concatenate((self.predelay_buf[pr:], self.predelay_buf[:m - first_r]))
+            max_p = self.max_predelay
+            pw = self.predelay_pos
+            if pw + m <= max_p:
+                self.predelay_buf[pw:pw + m] = mono_in
+            else:
+                first = max_p - pw
+                self.predelay_buf[pw:] = mono_in[:first]
+                self.predelay_buf[:m - first] = mono_in[first:]
+
+            pr = (pw - p_samples) % max_p
+            if pr + m <= max_p:
+                diff_in = self.predelay_buf[pr:pr + m].copy()
+            else:
+                first_r = max_p - pr
+                diff_in = np.concatenate((self.predelay_buf[pr:], self.predelay_buf[:m - first_r]))
 
         self.predelay_pos = (pw + m) % max_p
 
@@ -259,6 +263,9 @@ class StereoReverbEffect:
         dry_gain = np.float32(1.0 - (mix * 0.35))
         wet_gain = np.float32(mix * 1.45)
 
+        native = reverb_mix(stereo_chunk, out_l, out_r, w1, w2, dry_gain, wet_gain)
+        if native is not None:
+            return native
         out = np.empty((m, 2), dtype=np.float32)
         out[:, 0] = (stereo_chunk[:, 0] * dry_gain) + (wet_l * wet_gain)
         out[:, 1] = (stereo_chunk[:, 1] * dry_gain) + (wet_r * wet_gain)
