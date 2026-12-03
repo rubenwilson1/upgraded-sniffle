@@ -520,6 +520,20 @@ class NativeMixerTests(unittest.TestCase):
                     np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-7)
                     np.testing.assert_array_equal(actual[:,0], actual[:,1])
 
+    def test_long_player_fade_absolute_positions(self):
+        from unittest.mock import patch
+        total = 44100 * 3600
+        pos = total - 1024
+        expected = ((total - 1 - np.arange(pos, pos+1024, dtype=np.float64))/1024).astype(np.float32)
+        for lib in (native_mixer._lib, None):
+            with patch.object(native_mixer, "_lib", lib):
+                audio = np.ones((1024, 2), dtype=np.float32)
+                native_mixer.player_fade_inplace(audio, pos, total, 0, 1024, "linear")
+                np.testing.assert_array_equal(audio[:,0], expected)
+                np.testing.assert_array_equal(audio[:,1], expected)
+                self.assertEqual(audio[-1,0], 0)
+                self.assertTrue(np.all(np.diff(audio[:,0]) < 0))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
