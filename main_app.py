@@ -26,7 +26,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -8013,7 +8013,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     wav.setnchannels(1)
                     wav.setsampwidth(2)
                     wav.setframerate(gen.sample_rate)
-                    wav.writeframes((np.clip(np.concatenate(parts), -1, 1)*32767).astype("<i2").tobytes())
+                    samples = np.concatenate(parts)
+                    encoded = pcm16le(samples)
+                    wav.writeframes(encoded if encoded is not None else (np.clip(samples, -1, 1)*32767).astype("<i2").tobytes())
             elif not (action.startswith("Reproducir Archivo") or action == "Reproducir rotación (.rot)"):
                 raise ValueError("Acción no compatible con superposición")
             if param.lower().endswith(".m3u"):
@@ -8381,7 +8383,9 @@ class RadioAutomationMainWindow(QMainWindow):
                         wav.setnchannels(1)
                         wav.setsampwidth(2)
                         wav.setframerate(gen.sample_rate)
-                        wav.writeframes((np.clip(np.concatenate(parts), -1, 1)*32767).astype("<i2").tobytes())
+                        samples = np.concatenate(parts)
+                        encoded = pcm16le(samples)
+                        wav.writeframes(encoded if encoded is not None else (np.clip(samples, -1, 1)*32767).astype("<i2").tobytes())
                     self._silence_timer.stop()
                     self._intro_timer.stop()
                     self.audio_engine.stop_principal()
