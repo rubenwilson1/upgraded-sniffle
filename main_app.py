@@ -1141,7 +1141,8 @@ class BroadcastMasterBus:
             return
         def convert(x):
             x = ensure_stereo_float32(x)
-            # The player helper already uses the native interpolation kernel.
+            if not len(x) or source_sr == self.sample_rate or source_sr <= 0 or self.sample_rate <= 0:
+                return x
             return resample_stereo(x, source_sr, self.sample_rate)
         converted = {}
         def convert_once(value):
