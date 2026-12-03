@@ -83,6 +83,8 @@ extern "C" SRB_EXPORT void srb_resample_stereo(float* dst, const float* src, std
 }
 
 #include <deque>
+#include <array>
+#include <memory>
 #include <mutex>
 #include <chrono>
 #include <condition_variable>
@@ -131,6 +133,106 @@ SRB_EXPORT void srb_reconnect_run(void* p, unsigned retry_ms, ReconnectScan scan
             return loop.stopped || loop.wake;
         });
     }
+}
+}
+
+constexpr std::size_t remote_packet_limit = 4000;
+using RemotePacket = std::vector<unsigned char>;
+
+struct RemoteSubscriber {
+    int bitrate;
+    std::array<std::shared_ptr<const RemotePacket>, 8> pending;
+    std::size_t head = 0, count = 0;
+    bool closed = false;
+    std::mutex mutex;
+    std::condition_variable ready;
+
+    explicit RemoteSubscriber(int bitrate) : bitrate(bitrate) {}
+
+    void close() {
+        const std::lock_guard<std::mutex> lock(mutex);
+        closed = true;
+        pending.fill(nullptr);
+        count = 0;
+        ready.notify_one();
+    }
+};
+
+struct RemotePacketHub {
+    std::mutex mutex;
+    std::vector<RemoteSubscriber*> subscribers;
+};
+
+extern "C" {
+SRB_EXPORT void* srb_remote_hub_create() {
+    try { return new RemotePacketHub; } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_remote_hub_destroy(void* p) { delete static_cast<RemotePacketHub*>(p); }
+
+SRB_EXPORT void* srb_remote_hub_subscribe(void* p, int bitrate) {
+    auto& hub = *static_cast<RemotePacketHub*>(p);
+    try {
+        auto sub = std::make_unique<RemoteSubscriber>(bitrate);
+        const std::lock_guard<std::mutex> lock(hub.mutex);
+        hub.subscribers.push_back(sub.get());
+        return sub.release();
+    } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_remote_hub_unsubscribe(void* p, void* subscription) {
+    auto& hub = *static_cast<RemotePacketHub*>(p);
+    auto* sub = static_cast<RemoteSubscriber*>(subscription);
+    const std::lock_guard<std::mutex> lock(hub.mutex);
+    const auto position = std::find(hub.subscribers.begin(), hub.subscribers.end(), sub);
+    if (position != hub.subscribers.end()) hub.subscribers.erase(position);
+    sub->close();
+}
+
+SRB_EXPORT void srb_remote_hub_subscriber_destroy(void* subscription) {
+    delete static_cast<RemoteSubscriber*>(subscription);
+}
+
+SRB_EXPORT int srb_remote_hub_publish(void* p, int bitrate, const char* data, std::size_t size) {
+    if (!size || size > remote_packet_limit || !data) return -1;
+    auto& hub = *static_cast<RemotePacketHub*>(p);
+    const std::lock_guard<std::mutex> lock(hub.mutex);
+    std::shared_ptr<const RemotePacket> packet;
+    for (auto* sub : hub.subscribers) {
+        if (sub->bitrate != bitrate) continue;
+        if (!packet) {
+            try {
+                auto frame = std::make_shared<RemotePacket>(size + 2);
+                (*frame)[0] = static_cast<unsigned char>(size >> 8);
+                (*frame)[1] = static_cast<unsigned char>(size & 255);
+                std::memcpy(frame->data() + 2, data, size);
+                packet = std::move(frame);
+            } catch (...) { return 0; }
+        }
+        const std::lock_guard<std::mutex> subscriber_lock(sub->mutex);
+        const auto capacity = sub->pending.size();
+        sub->pending[(sub->head + sub->count) % capacity] = packet;
+        if (sub->count == capacity) sub->head = (sub->head + 1) % capacity;
+        else ++sub->count;
+        sub->ready.notify_one();
+    }
+    return 1;
+}
+
+// Returns total wire bytes, zero on timeout, or -1 on unsubscribe.
+SRB_EXPORT int srb_remote_hub_take(void* subscription, unsigned char* dst, unsigned timeout_ms) {
+    auto& sub = *static_cast<RemoteSubscriber*>(subscription);
+    std::unique_lock<std::mutex> lock(sub.mutex);
+    if (!sub.ready.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&sub] {
+        return sub.closed || sub.count != 0;
+    })) return 0;
+    if (sub.closed) return -1;
+    auto packet = std::move(sub.pending[sub.head]);
+    sub.head = (sub.head + 1) % sub.pending.size();
+    --sub.count;
+    lock.unlock();
+    std::memcpy(dst, packet->data(), packet->size());
+    return static_cast<int>(packet->size());
 }
 }
 
@@ -252,6 +354,23 @@ extern "C" SRB_EXPORT unsigned long srb_encoder_queue_feed(void* queue, void* ha
 #endif
 
 using StreamRead = std::size_t (*)(void*, unsigned char*, std::size_t);
+extern "C" SRB_EXPORT int srb_remote_read_packet(void* source, StreamRead receive, unsigned char* dst) {
+    const auto read_exact = [&](unsigned char* target, std::size_t remaining) {
+        while (remaining) {
+            const auto received = receive(source, target, remaining);
+            if (!received || received > remaining) return false;
+            target += received;
+            remaining -= received;
+        }
+        return true;
+    };
+    unsigned char header[2];
+    if (!read_exact(header, sizeof(header))) return 0;
+    const auto size = (static_cast<unsigned>(header[0]) << 8) | header[1];
+    if (!size || size > remote_packet_limit) return -1;
+    return read_exact(dst, size) ? static_cast<int>(size) : 0;
+}
+
 using StreamObserve = int (*)(const unsigned char*, std::size_t);
 
 extern "C" SRB_EXPORT int srb_encoded_pump(void* reader, StreamRead read, void* sender,

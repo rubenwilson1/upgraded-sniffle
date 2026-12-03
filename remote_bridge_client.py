@@ -139,6 +139,9 @@ class InnerTLS:
     def recv(self, size):
         return self._run(lambda: self.tls.read(size))
 
+    def recv_into(self, buffer):
+        return self._run(lambda: self.tls.read(len(buffer), buffer))
+
     def sendall(self, data):
         view = memoryview(data)
         while view:

@@ -130,6 +130,67 @@ class NativeMixerTests(unittest.TestCase):
             self.assertIsNone(native_mixer.NativeRemoteOpusDecoder.open(av, 1))
 
 
+    def test_remote_packet_hub_routes_rates_and_drops_oldest_per_subscriber(self):
+        import threading
+        from types import SimpleNamespace
+
+        hub = native_mixer.NativeRemotePacketHub(native_mixer._lib)
+        slow, fast, other = hub.subscribe(64000), hub.subscribe(64000), hub.subscribe(128000)
+        slow_wire, fast_wire, other_wire = [], [], []
+        sink = lambda wire: SimpleNamespace(sendall=lambda block: wire.append(bytes(block)))
+        for index in range(12):
+            hub.publish(64000, bytes([index, 0]))
+            self.assertTrue(fast.send_next(sink(fast_wire), 0))
+        hub.publish(128000, b"other")
+        self.assertTrue(other.send_next(sink(other_wire), 0))
+        for _ in range(9):
+            self.assertTrue(slow.send_next(sink(slow_wire), 0))
+        self.assertEqual(fast_wire, [bytes([0, 2, i, 0]) for i in range(12)])
+        self.assertEqual(slow_wire, fast_wire[-8:])
+        self.assertEqual(other_wire, [b"\x00\x05other"])
+
+        waiting = threading.Event()
+        result = []
+
+        def consume():
+            waiting.set()
+            result.append(slow.send_next(sink(slow_wire), 4000))
+
+        worker = threading.Thread(target=consume, daemon=True)
+        worker.start()
+        self.assertTrue(waiting.wait(1))
+        slow.close()
+        worker.join(1)
+        self.assertEqual(result, [False])
+        hub.publish(64000, b"remaining")
+        self.assertTrue(fast.send_next(sink(fast_wire), 0))
+        self.assertEqual(fast_wire[-1], b"\x00\x09remaining")
+
+    def test_native_remote_packet_reader_handles_fragmentation_and_limits(self):
+        fn = native_mixer._lib.srb_remote_read_packet
+        data = bytearray(b"\x00\x04abc\x00\x00\x01x\x0f\xa1")
+
+        def receive(view):
+            if not data:
+                return 0
+            view[0] = data.pop(0)
+            return 1
+
+        reader = native_mixer.NativeRemotePacketReader(fn, receive)
+        self.assertEqual(reader.read(), b"abc\x00")
+        self.assertEqual(reader.read(), b"x")
+        with self.assertRaises(ValueError):
+            reader.read()
+        with self.assertRaises(EOFError):
+            reader.read()
+        data.extend(b"\x00\x02z")
+        with self.assertRaises(EOFError):
+            reader.read()
+        def timeout(view):
+            raise TimeoutError("TLS read timed out")
+        with self.assertRaisesRegex(TimeoutError, "TLS read"):
+            native_mixer.NativeRemotePacketReader(fn, timeout).read()
+
     def test_native_queue(self):
         q = native_mixer.NativeAudioQueue()
         a = np.arange(12, dtype=np.float32).reshape(6, 2)

@@ -423,6 +423,124 @@ def send_encoded_stream(pipe, sock, observe):
             _winapi.CloseHandle(handle)
 
 
+_RemoteReceive = ctypes.CFUNCTYPE(ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t)
+
+
+class NativeRemotePacketReader:
+    """Read bounded frames through an already authenticated TLS stream."""
+
+    @classmethod
+    def open(cls, connection):
+        fn = getattr(_lib, "srb_remote_read_packet", None)
+        if sys.platform != "win32" or fn is None or not hasattr(connection, "recv_into"):
+            return None
+        return cls(fn, connection.recv_into)
+
+    def __init__(self, fn, receive):
+        if not getattr(fn, "_srb_signature_ready", False):
+            fn.argtypes = [ctypes.c_void_p, _RemoteReceive, ctypes.c_void_p]
+            fn.restype = ctypes.c_int
+            fn._srb_signature_ready = True
+        self._read = fn
+        self._payload = ctypes.create_string_buffer(4000)
+        errors = self._errors = []
+
+        @_RemoteReceive
+        def read_into(_, address, size):
+            try:
+                view = memoryview((ctypes.c_ubyte * size).from_address(address)).cast("B")
+                count = receive(view)
+                if not 0 <= count <= size:
+                    raise ValueError("Lectura de audio remoto inválida")
+                return count
+            except BaseException as exc:
+                errors.append(exc)
+                return 0
+
+        self._receive = read_into
+
+    def read(self):
+        size = self._read(None, self._receive, self._payload)
+        if self._errors:
+            raise self._errors.pop()
+        if size < 0:
+            raise ValueError("Tamaño de paquete inválido")
+        if not size:
+            raise EOFError("Conexión cerrada")
+        return ctypes.string_at(self._payload, size)
+
+
+class NativeRemotePacketHub:
+    """Wire-frame audio once and fan it out to bounded subscriber queues."""
+
+    @classmethod
+    def open(cls):
+        if _lib is None or sys.platform != "win32":
+            return None
+        try:
+            return cls(_lib)
+        except (AttributeError, MemoryError):
+            return None
+
+    def __init__(self, lib):
+        self.lib = lib
+        p, z, i = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int
+        for name, args, restype in (
+            ("create", [], p), ("destroy", [p], None),
+            ("subscribe", [p, i], p), ("unsubscribe", [p, p], None),
+            ("subscriber_destroy", [p], None),
+            ("publish", [p, i, ctypes.c_char_p, z], i),
+            ("take", [p, p, ctypes.c_uint], i),
+        ):
+            fn = getattr(lib, "srb_remote_hub_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.handle = lib.srb_remote_hub_create()
+        if not self.handle:
+            raise MemoryError("Native remote packet hub")
+
+    def __del__(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.lib.srb_remote_hub_destroy(handle)
+
+    def subscribe(self, bitrate):
+        return _NativeRemoteSubscription(self, bitrate)
+
+    def publish(self, bitrate, packet):
+        result = self.lib.srb_remote_hub_publish(self.handle, bitrate, packet, len(packet))
+        if result < 0:
+            raise ValueError("Tamaño de paquete inválido")
+        if result == 0:
+            raise MemoryError("Cola de paquetes remotos")
+
+
+class _NativeRemoteSubscription:
+    def __init__(self, hub, bitrate):
+        self.hub = hub
+        self.buffer = ctypes.create_string_buffer(4002)
+        self.handle = hub.lib.srb_remote_hub_subscribe(hub.handle, bitrate)
+        if not self.handle:
+            raise MemoryError("Native remote subscription")
+
+    def __del__(self):
+        if getattr(self, "handle", None):
+            self.close()
+            self.hub.lib.srb_remote_hub_subscriber_destroy(self.handle)
+
+    def close(self):
+        self.hub.lib.srb_remote_hub_unsubscribe(self.hub.handle, self.handle)
+
+    def send_next(self, connection, timeout_ms):
+        size = self.hub.lib.srb_remote_hub_take(self.handle, self.buffer, timeout_ms)
+        if size < 0:
+            return False
+        if size:
+            connection.sendall(memoryview(self.buffer).cast("B")[:size])
+        return True
+
+
 class NativeEncoderQueue:
     """Single-consumer PCM queue that drops the oldest pending block on overflow."""
 

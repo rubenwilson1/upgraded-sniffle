@@ -7,6 +7,7 @@ import ssl
 import struct
 import threading
 import queue
+from native_mixer import NativeRemotePacketHub, NativeRemotePacketReader
 
 LOG = logging.getLogger(__name__)
 MAX_PACKET = 4000
@@ -46,6 +47,11 @@ def read_packet(sock):
         raise ValueError("Tamaño de paquete inválido")
     return read_exact(sock, size)
 
+def _packet_reader(connection):
+    native = NativeRemotePacketReader.open(connection)
+    return native.read if native is not None else lambda: read_packet(connection)
+
+
 def write_packet(sock, packet):
     if not 0 < len(packet) <= MAX_PACKET:
         raise ValueError("Tamaño de paquete inválido")
@@ -58,6 +64,7 @@ class DirectAudioServer:
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
         self.clients = {}
+        self.packet_hub = NativeRemotePacketHub.open()
         self.bitrate = bitrate
         self.listener = None
 
@@ -76,6 +83,33 @@ class DirectAudioServer:
                     raise
                 threading.Thread(target=self._client, args=(sock,), daemon=True).start()
 
+    def _register_client(self, connection, rate, name):
+        with self.lock:
+            pending = self.packet_hub.subscribe(rate) if self.packet_hub is not None else queue.Queue(maxsize=8)
+            self.clients[connection] = (rate, pending, name)
+            return pending
+
+    def _unregister_client(self, connection):
+        with self.lock:
+            client = self.clients.pop(connection, None)
+            if client is not None and self.packet_hub is not None:
+                client[1].close()
+
+    def _send_pending(self, connection, pending, stopped):
+        while not stopped.is_set() and not self.stop_event.is_set():
+            if self.packet_hub is not None:
+                if not pending.send_next(connection, 1000):
+                    break
+            else:
+                with self.lock:
+                    if connection not in self.clients:
+                        break
+                try:
+                    packet = pending.get(timeout=1)
+                except queue.Empty:
+                    continue
+                write_packet(connection, packet)
+
     def _client(self, raw):
         sock = None
         try:
@@ -84,25 +118,14 @@ class DirectAudioServer:
                 raw.settimeout(5)
                 with self.context.wrap_socket(raw, server_side=True) as sock:
                     rate, name = authenticate(sock, self.users, self.bitrate)
-                    pending = queue.Queue(maxsize=8)
-                    with self.lock:
-                        self.clients[sock] = (rate, pending, name)
+                    pending = self._register_client(sock, rate, name)
                     write_packet(sock, b"OK")
-                    while not self.stop_event.is_set():
-                        with self.lock:
-                            if sock not in self.clients:
-                                break
-                        try:
-                            packet = pending.get(timeout=1)
-                        except queue.Empty:
-                            continue
-                        write_packet(sock, packet)
+                    self._send_pending(sock, pending, self.stop_event)
         except (OSError, EOFError, ValueError, KeyError, TypeError):
             if not self.stop_event.is_set():
                 LOG.exception("Conexión de audio remoto cerrada")
         finally:
-            with self.lock:
-                self.clients.pop(sock, None)
+            self._unregister_client(sock)
 
     def disconnect_user(self, name, maximum=None):
         from remote_pcm import wire_bitrate
@@ -110,7 +133,9 @@ class DirectAudioServer:
             sockets = [sock for sock, (rate, _, user) in self.clients.items()
                        if user == name and (maximum is None or wire_bitrate(rate) > wire_bitrate(maximum))]
             for sock in sockets:
-                self.clients.pop(sock, None)
+                _, pending, _ = self.clients.pop(sock)
+                if self.packet_hub is not None:
+                    pending.close()
         for sock in sockets:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -124,6 +149,9 @@ class DirectAudioServer:
     def publish(self, packet, bitrate):
         if not 0 < len(packet) <= MAX_PACKET:
             raise ValueError("Paquete Opus inválido")
+        if self.packet_hub is not None:
+            self.packet_hub.publish(bitrate, packet)
+            return
         with self.lock:
             for rate, pending, _ in self.clients.values():
                 if rate != bitrate:
@@ -142,7 +170,9 @@ class DirectAudioServer:
         if self.listener:
             self.listener.close()
         with self.lock:
-            for sock in self.clients:
+            for sock, (_, pending, _) in self.clients.items():
+                if self.packet_hub is not None:
+                    pending.close()
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
                 except (OSError, AttributeError):
@@ -191,8 +221,9 @@ class DirectAudioReceiver:
                         sock.settimeout(None)
                         delay = 1
                         self.on_state('conectada')
+                        receive = _packet_reader(sock)
                         while not self.stop_event.is_set():
-                            self.on_packet(read_packet(sock))
+                            self.on_packet(receive())
             except Exception as exc:
                 if not self.stop_event.is_set():
                     LOG.exception("Error de recepción remota; reintentando")
@@ -267,8 +298,9 @@ class BridgeAudioReceiver:
                 stream.settimeout(None)
                 delay = 1
                 self.on_state("conectada mediante puente")
+                receive = _packet_reader(stream)
                 while not self.stop_event.is_set():
-                    self.on_packet(read_packet(stream))
+                    self.on_packet(receive())
             except CertificateTrustRequired as exc:
                 if not self.stop_event.is_set():
                     self.on_state("certificado pendiente:" + exc.layer + ":" + exc.fingerprint)
@@ -317,20 +349,10 @@ class BridgeAudioSender:
                     break
                 stream = InnerTLS(tunnel, self.server.context, server_side=True)
                 rate, name = authenticate(stream, self.server.users, self.server.bitrate)
-                pending = queue.Queue(maxsize=8)
-                with self.server.lock:
-                    self.server.clients[stream] = (rate, pending, name)
+                pending = self.server._register_client(stream, rate, name)
                 write_packet(stream, b"OK")
                 delay = 1
-                while not self.stop_event.is_set() and not self.server.stop_event.is_set():
-                    with self.server.lock:
-                        if stream not in self.server.clients:
-                            break
-                    try:
-                        packet = pending.get(timeout=1)
-                    except queue.Empty:
-                        continue
-                    write_packet(stream, packet)
+                self.server._send_pending(stream, pending, self.stop_event)
             except CertificateTrustRequired as exc:
                 if self.on_trust and not self.stop_event.is_set():
                     self.on_trust(exc.fingerprint)
@@ -339,8 +361,7 @@ class BridgeAudioSender:
                 if not self.stop_event.is_set() and not self.server.stop_event.is_set():
                     LOG.exception("Error de emisión mediante puente")
             finally:
-                with self.server.lock:
-                    self.server.clients.pop(stream, None)
+                self.server._unregister_client(stream)
                 self.sock = None
                 if tunnel is not None:
                     tunnel.close()
