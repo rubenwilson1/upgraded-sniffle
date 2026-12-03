@@ -1682,13 +1682,17 @@ class BroadcastMasterBus:
                             chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
                             if chain is not None:
                                 if remote is not None:
-                                    base += remote
+                                    if not native_mix_add(base, remote, 1.0):
+                                        base += remote
                                 base = clip_audio(chain.process(base))
                             else:
                                 if enc.processed and self.vst_enabled:
                                     base = self.vst_chain.process(base)
                                 if remote is not None:
-                                    base = base + remote
+                                    # VST may return a shared buffer; preserve its ownership.
+                                    base = base.copy()
+                                    if not native_mix_add(base, remote, 1.0):
+                                        base += remote
                             enc.send_audio(clip_audio(base))
                     else:
                         encoder_manager.send_audio(mix, dry=dry_mix)
