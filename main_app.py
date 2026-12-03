@@ -25,7 +25,7 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -8767,7 +8767,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         sr, n = 16000, 640
         remote_source = isinstance(line, str) and line.startswith("remote:")
-        freqs = [697,770,852,941,1209,1336,1477,1633,700,900,1100,1300,1500,1700]
+        freqs = [697,770,852,941,1209,1336,1477,1633]
         bank = None if remote_source else np.exp(-2j*np.pi*np.array(freqs)[:,None]*np.arange(n)/sr)
         tone_power = None if remote_source else TonePowerBank(bank)
         window = None if remote_source else np.hanning(n)
@@ -8804,15 +8804,8 @@ class RadioAutomationMainWindow(QMainWindow):
             w, energy = tone_prepare(x, window)
             p = tone_power.power(w)
             total = tone_energy(w)*n
-            keys = {"DTMF":None,"MF":None}
-            if total>0 and energy>=10**(cfg["threshold"]/10):
-                lo,hi = int(np.argmax(p[:4])),int(np.argmax(p[4:8]))+4
-                if min(p[lo],p[hi])>.05*total and p[lo]>3*max(np.delete(p[:4],lo)) and p[hi]>3*max(np.delete(p[4:8],hi-4)):
-                    keys["DTMF"]=DTMFDetector.keys[lo][hi-4]
-                ix=sorted(np.argsort(p[8:])[-2:])
-                pair=tuple(freqs[8+i] for i in ix)
-                if min(p[8+ix[0]],p[8+ix[1]])>.08*total and min(p[8+ix[0]],p[8+ix[1]])>6*max(np.delete(p[8:],ix)):
-                    keys["MF"]=next((k for k,v in DTMFGeneratorDialog.MF.items() if v==pair),None)
+            index = local_dtmf_key(p, energy, 10**(cfg["threshold"]/10), total)
+            keys = {"DTMF": DTMFDetector.keys[index//4][index%4] if index >= 0 else None}
             sample_clock[0] += n / sr
             now = sample_clock[0]
             for kind,key in keys.items():

@@ -678,3 +678,15 @@ extern "C" SRB_EXPORT std::size_t srb_dtmf_prefix_step(const int* target, const 
     if (target[pos] == key) ++pos;
     return pos;
 }
+
+
+extern "C" SRB_EXPORT int srb_local_dtmf_key(const double* p, double energy, double threshold, double total) {
+    if (!(total > 0 && energy >= threshold)) return -1;
+    int lo=0, hi=4;
+    for (int i=1;i<4;++i) if(p[i]>p[lo]) lo=i;
+    for (int i=5;i<8;++i) if(p[i]>p[hi]) hi=i;
+    if (!(p[lo]>.05*total && p[hi]>.05*total)) return -1;
+    for (int i=0;i<4;++i) if(i!=lo && !(p[lo]>3*p[i])) return -1;
+    for (int i=4;i<8;++i) if(i!=hi && !(p[hi]>3*p[i])) return -1;
+    return lo*4+hi-4;
+}

@@ -945,3 +945,17 @@ class DTMFSequence:
             self.pos = 0
             return True
         return False
+
+
+def local_dtmf_key(p, energy, threshold, total):
+    fn = getattr(_lib, "srb_local_dtmf_key", None)
+    if fn is not None and p.shape == (8,) and p.dtype == np.float64 and p.flags.c_contiguous and p.flags.aligned and np.isfinite(p).all():
+        ptr = ctypes.POINTER(ctypes.c_double)
+        fn.argtypes = [ptr]+[ctypes.c_double]*3
+        fn.restype = ctypes.c_int
+        return fn(p.ctypes.data_as(ptr),energy,threshold,total)
+    if total>0 and energy>=threshold:
+        lo,hi = int(np.argmax(p[:4])),int(np.argmax(p[4:8]))+4
+        if min(p[lo],p[hi])>.05*total and p[lo]>3*max(np.delete(p[:4],lo)) and p[hi]>3*max(np.delete(p[4:8],hi-4)):
+            return lo*4+hi-4
+    return -1
