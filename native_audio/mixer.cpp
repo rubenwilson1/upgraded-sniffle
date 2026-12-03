@@ -413,3 +413,23 @@ extern "C" SRB_EXPORT void srb_player_fade(float* audio, std::size_t frames, dou
         audio[2*i+1] *= g;
     }
 }
+
+extern "C" SRB_EXPORT void srb_virtual_tone(float* out, std::size_t count, std::size_t pos,
+    std::size_t tone, std::size_t pause, const double* freqs, std::size_t segments,
+    std::size_t channels_per_tone, double rate, double volume, std::size_t ramp) {
+    for (std::size_t i=0; i<count; ++i) {
+        double value = 0.0;
+        if (segments && tone+pause) {
+            const auto segment = (pos+i)/(tone+pause);
+            const auto offset = (pos+i)%(tone+pause);
+            if (segment<segments && offset<tone) {
+                for (std::size_t j=0; j<channels_per_tone; ++j)
+                    value += std::sin(6.2831853071795864769*freqs[segment*channels_per_tone+j]*(double(offset)/rate));
+                value /= double(channels_per_tone);
+                if (ramp) value *= std::min(1.0, double(std::min(offset,tone-1-offset))/double(ramp));
+                value *= volume/100.0;
+            }
+        }
+        out[2*i]=out[2*i+1]=static_cast<float>(value);
+    }
+}
