@@ -1114,7 +1114,10 @@ class BroadcastMasterBus:
         self._variants = {key: {} for key in ("none", "delay", "reverb")}
         self._outputs = {}
         self._output_retry = {}
-        self._output_stats = {}
+        self._output_stats = {
+            name: {'underflow': 0, 'overflow': 0, 'driver': 0, 'queue_drops': 0}
+            for name in audio_config.output_routes
+        }
         self._audio_diagnostics = deque(maxlen=128)
         self._output_buffer_settings = {}
         self.vst_chain = VSTChain()
@@ -1286,6 +1289,7 @@ class BroadcastMasterBus:
             try:
                 q.get_nowait()
                 self._physical_queue_drops[name] = self._physical_queue_drops.get(name, 0) + 1
+                self._output_stats.setdefault(name, {'underflow': 0, 'overflow': 0, 'driver': 0, 'queue_drops': 0})['queue_drops'] += 1
             except queue.Empty:
                 pass
             try:
@@ -1337,8 +1341,9 @@ class BroadcastMasterBus:
             reserve_ms = max(50, buffer_ms)
             reserve_blocks = max(2, int(np.ceil(reserve_ms * self.sample_rate / (1000 * self.block_size))))
             q = queue.Queue(maxsize=reserve_blocks * 2 + 4)
-            stats = {'underflow': 0, 'overflow': 0, 'driver': 0}
-            self._output_stats[name] = stats
+            stats = self._output_stats.setdefault(
+                name, {'underflow': 0, 'overflow': 0, 'driver': 0, 'queue_drops': 0}
+            )
             self._output_buffer_settings[name] = buffer_ms
             for _ in range(reserve_blocks):
                 q.put_nowait(np.zeros((self.block_size, 2), dtype=np.float32))
@@ -1442,7 +1447,6 @@ class BroadcastMasterBus:
             if time.perf_counter() >= next_report:
                 for name, stats in list(self._output_stats.items()):
                     snapshot = dict(stats)
-                    snapshot['queue_drops'] = self._physical_queue_drops.get(name, 0)
                     previous = reported.get(name, {})
                     if snapshot != previous and any(snapshot.values()):
                         self._audio_diagnostics.append((name, snapshot))
