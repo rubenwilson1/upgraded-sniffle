@@ -1635,9 +1635,11 @@ class BroadcastMasterBus:
                     event_deck = getattr(self, "scheduled_event_deck", None)
                     event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
                     if name in remote_outputs and not event_active:
-                        output += remote_outputs[name]
+                        if not native_mix_add(output, remote_outputs[name], 1.0):
+                            output += remote_outputs[name]
                     if name in monitor_remote_outputs:
-                        output += monitor_remote_outputs[name]
+                        if not native_mix_add(output, monitor_remote_outputs[name], 1.0):
+                            output += monitor_remote_outputs[name]
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = clip_audio(self.vst_outputs[name].process(output))
                     gain = 0.0 if mic_open and audio_config.mute_on_mic.get(name, False) else audio_config.output_volumes[name] / 100.0
@@ -1650,9 +1652,11 @@ class BroadcastMasterBus:
                 try:
                     record_mix = mix_sources(wet, destination="recording")
                     if "recording" in remote_outputs and not event_active:
-                        record_mix += remote_outputs["recording"]
+                        if not native_mix_add(record_mix, remote_outputs["recording"], 1.0):
+                            record_mix += remote_outputs["recording"]
                     if "recording" in monitor_remote_outputs:
-                        record_mix += monitor_remote_outputs["recording"]
+                        if not native_mix_add(record_mix, monitor_remote_outputs["recording"], 1.0):
+                            record_mix += monitor_remote_outputs["recording"]
                     if self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
                         record_mix = self.vst_recording.process(record_mix)
                     self.recorder.write_audio(clip_audio(record_mix))
