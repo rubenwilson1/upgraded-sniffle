@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import reverb_allpass_into, reverb_comb_into, reverb_comb_accumulate, reverb_predelay, reverb_mix
+from native_mixer import reverb_allpass_into, reverb_comb_into, reverb_comb_accumulate, reverb_predelay, reverb_mix, process_reverb
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QSpinBox,
@@ -228,6 +228,19 @@ class StereoReverbEffect:
 
     def _process_chunk(self, stereo_chunk, fb, damp, comb_norm, p_samples, w1, w2, mix):
         m = len(stereo_chunk)
+        if len(self._diff_work[0]) < m:
+            self._diff_work = [np.empty(m, dtype=np.float32) for _ in range(2)]
+        if len(self._acc_l) < m:
+            self._acc_l = np.empty(m, dtype=np.float32)
+            self._acc_r = np.empty(m, dtype=np.float32)
+        # Mezcla equilibrada para conservar la voz directa y hacer audible la cola.
+        dry_gain = np.float32(1.0 - (mix * 0.35))
+        wet_gain = np.float32(mix * 1.45)
+        native = process_reverb(stereo_chunk, self, p_samples, fb, damp, comb_norm,
+                                w1, w2, dry_gain, wet_gain)
+        if native is not None:
+            return native
+
         max_p = self.max_predelay
         pw = self.predelay_pos
         diff_in = reverb_predelay(stereo_chunk, self.predelay_buf, pw, p_samples)
@@ -252,14 +265,9 @@ class StereoReverbEffect:
 
         self.predelay_pos = (pw + m) % max_p
 
-        if len(self._diff_work[0]) < m:
-            self._diff_work = [np.empty(m, dtype=np.float32) for _ in range(2)]
         for i, ap in enumerate(self.input_diffusers):
             diff_in = ap.process_block(diff_in, self._diff_work[i % 2][:m])
 
-        if len(self._acc_l) < m:
-            self._acc_l = np.empty(m, dtype=np.float32)
-            self._acc_r = np.empty(m, dtype=np.float32)
         acc_l = self._acc_l[:m]
         acc_l.fill(0)
         for comb in self.combs_l:
@@ -279,11 +287,6 @@ class StereoReverbEffect:
         out_l = self.out_ap_l2.process_block(tmp, acc_l)
         self.out_ap_r1.process_block(acc_r, tmp)
         out_r = self.out_ap_r2.process_block(tmp, acc_r)
-
-
-        # Mezcla equilibrada para que la voz directa no pierda fuerza y la cola sea bien audible
-        dry_gain = np.float32(1.0 - (mix * 0.35))
-        wet_gain = np.float32(mix * 1.45)
 
         native = reverb_mix(stereo_chunk, out_l, out_r, w1, w2, dry_gain, wet_gain)
         if native is not None:

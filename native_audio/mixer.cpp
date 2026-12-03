@@ -630,6 +630,53 @@ extern "C" SRB_EXPORT double srb_reverb_comb_accumulate(float* acc, const float*
     return state;
 }
 
+struct ReverbFilterState {
+    float* buffer;
+    std::size_t delay;
+    std::size_t position;
+    double history;
+    float feedback;
+
+    void advance(std::size_t frames) { position = (position + frames) % delay; }
+
+    void allpass(float* dst, const float* src, std::size_t frames) {
+        srb_reverb_allpass(dst, src, frames, buffer, delay, position, feedback);
+        advance(frames);
+    }
+
+    void accumulate(float* dst, const float* src, std::size_t frames, float fb, double damp) {
+        history = srb_reverb_comb_accumulate(dst, src, frames, buffer, delay, position,
+                                            fb, damp, history);
+        advance(frames);
+    }
+};
+
+extern "C" SRB_EXPORT void srb_reverb_process(
+    float* dst, const float* src, std::size_t frames,
+    float* predelay, std::size_t capacity, std::size_t position, std::size_t delay,
+    ReverbFilterState* input_diffusers, ReverbFilterState* combs, ReverbFilterState* output_diffusers,
+    float* diff0, float* diff1, float* left, float* right,
+    float feedback, double damping, float normalization, float w1, float w2, float dry, float wet) {
+    srb_reverb_predelay(left, src, frames, predelay, capacity, position, delay);
+    input_diffusers[0].allpass(diff0, left, frames);
+    input_diffusers[1].allpass(diff1, diff0, frames);
+    input_diffusers[2].allpass(diff0, diff1, frames);
+    input_diffusers[3].allpass(diff1, diff0, frames);
+
+    float* accumulators[] = {left, right};
+    for (std::size_t channel = 0; channel < 2; ++channel) {
+        float* acc = accumulators[channel];
+        std::fill_n(acc, frames, 0.0f);
+        for (std::size_t i = 0; i < 8; ++i) {
+            combs[channel * 8 + i].accumulate(acc, diff1, frames, feedback, damping);
+        }
+        srb_scale_float(acc, acc, frames, normalization);
+        output_diffusers[channel * 2].allpass(diff0, acc, frames);
+        output_diffusers[channel * 2 + 1].allpass(acc, diff0, frames);
+    }
+    srb_reverb_mix(dst, src, left, right, frames, w1, w2, dry, wet);
+}
+
 extern "C" SRB_EXPORT void srb_input_stereo_gain(float* dst, const float* src,
     std::size_t frames, std::size_t channels, float gain) {
     for (std::size_t i=0; i<frames; ++i) {

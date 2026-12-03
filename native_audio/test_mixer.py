@@ -1352,7 +1352,7 @@ class NativeMixerTests(unittest.TestCase):
                    and n.name in ("AllPassFilter", "CombFilter", "StereoReverbEffect")]
         ns = dict(np=np, _HAS_SCIPY=False)
         for name in ("reverb_allpass_into", "reverb_comb_into", "reverb_comb_accumulate",
-                     "reverb_predelay", "reverb_mix"):
+                     "reverb_predelay", "reverb_mix", "process_reverb"):
             ns[name] = getattr(native_mixer,name)
         exec(compile(ast.Module(body=classes,type_ignores=[]),"rever.py","exec"),ns)
         lib = native_mixer._lib

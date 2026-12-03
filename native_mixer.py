@@ -703,6 +703,59 @@ def reverb_comb_accumulate(out, audio, buffer, pos, feedback, damp, state):
               buffer.ctypes.data_as(ptr), len(buffer), pos, feedback, damp, state)
 
 
+class _ReverbFilterState(ctypes.Structure):
+    _fields_ = [
+        ("buffer", _FLOAT_PTR),
+        ("delay", ctypes.c_size_t),
+        ("position", ctypes.c_size_t),
+        ("history", ctypes.c_double),
+        ("feedback", ctypes.c_float),
+    ]
+
+
+def process_reverb(audio, effect, delay, feedback, damping, normalization, w1, w2, dry, wet):
+    fn = getattr(_lib, "srb_reverb_process", None)
+    if (fn is None or audio.ndim != 2 or audio.shape[1] != 2 or audio.dtype != np.float32
+            or not audio.flags.c_contiguous or not audio.flags.aligned):
+        return None
+
+    def filter_states(filters):
+        return (_ReverbFilterState * len(filters))(*(
+            _ReverbFilterState(f.buffer.ctypes.data_as(_FLOAT_PTR), f.delay, f.pos,
+                               getattr(f, "filter_state", 0.0), getattr(f, "feedback", 0.0))
+            for f in filters
+        ))
+
+    combs = effect.combs_l + effect.combs_r
+    output = (effect.out_ap_l1, effect.out_ap_l2, effect.out_ap_r1, effect.out_ap_r2)
+    input_states = filter_states(effect.input_diffusers)
+    comb_states = filter_states(combs)
+    output_states = filter_states(output)
+    ptr, z = _FLOAT_PTR, ctypes.c_size_t
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = ([ptr, ptr, z, ptr, z, z, z]
+                       + [ctypes.POINTER(_ReverbFilterState)] * 3 + [ptr] * 4
+                       + [ctypes.c_float, ctypes.c_double] + [ctypes.c_float] * 5)
+        fn.restype = None
+        fn._srb_signature_ready = True
+    out = np.empty_like(audio)
+    frames = len(audio)
+    fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), frames,
+       effect.predelay_buf.ctypes.data_as(ptr), effect.max_predelay, effect.predelay_pos, delay,
+       input_states, comb_states, output_states,
+       effect._diff_work[0].ctypes.data_as(ptr), effect._diff_work[1].ctypes.data_as(ptr),
+       effect._acc_l.ctypes.data_as(ptr), effect._acc_r.ctypes.data_as(ptr),
+       feedback, damping, normalization, w1, w2, dry, wet)
+    effect.predelay_pos = (effect.predelay_pos + frames) % effect.max_predelay
+    for filters, states in ((effect.input_diffusers, input_states), (output, output_states)):
+        for f, state in zip(filters, states):
+            f.pos = state.position
+    for f, state in zip(combs, comb_states):
+        f.pos = state.position
+        f.filter_state = state.history
+    return out
+
+
 def reverb_predelay(audio, buffer, pos, delay):
     fn = getattr(_lib, "srb_reverb_predelay", None)
     if (fn is None or audio.ndim != 2 or audio.shape[1] != 2 or buffer.ndim != 1
