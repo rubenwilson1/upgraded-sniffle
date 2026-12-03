@@ -1115,3 +1115,15 @@ def scale_envelope(block,gain):
     fn.restype=None
     fn(out.ctypes.data_as(ptr),block.ctypes.data_as(ptr),gain.ctypes.data_as(ptr),len(block))
     return out
+
+
+def sanitize_clip_inplace(block):
+    fn=getattr(_lib,"srb_sanitize_clip",None)
+    if fn is None or block.dtype!=np.float32 or not block.flags.c_contiguous or not block.flags.aligned or not block.flags.writeable:
+        np.nan_to_num(block,copy=False,nan=0.0,posinf=1.0,neginf=-1.0)
+        return gain_clip_inplace(block,1.0)
+    ptr=ctypes.POINTER(ctypes.c_float)
+    fn.argtypes=[ptr,ctypes.c_size_t]
+    fn.restype=None
+    fn(block.ctypes.data_as(ptr),block.size)
+    return block

@@ -1715,6 +1715,17 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertEqual(a._silence_frames[0],b._silence_frames[0])
                 self.assertAlmostEqual(a._fade_gain[0],b._fade_gain[0],places=7)
 
+    def test_sanitize_clip_inplace(self):
+        from unittest.mock import patch
+        x=np.array([np.nan,np.inf,-np.inf,-2.,2.,-0.,0.,.5,-.5],dtype=np.float32)
+        for source in (x,x[::2],x.astype(np.float64)):
+            a,b=source.copy(),source.copy()
+            with patch.object(native_mixer,"_lib",None):
+                native_mixer.sanitize_clip_inplace(a)
+            self.assertIs(native_mixer.sanitize_clip_inplace(b),b)
+            np.testing.assert_array_equal(a,b)
+            np.testing.assert_array_equal(np.signbit(a),np.signbit(b))
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

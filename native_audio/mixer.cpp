@@ -792,3 +792,11 @@ extern "C" SRB_EXPORT void srb_scale_envelope(float* dst,const float* src,const 
         dst[2*i]=src[2*i]*gain[i]; dst[2*i+1]=src[2*i+1]*gain[i];
     }
 }
+
+
+extern "C" SRB_EXPORT void srb_sanitize_clip(float* data,std::size_t n) {
+    for(std::size_t i=0;i<n;++i) {
+        const float v=data[i];
+        data[i]=std::isnan(v)?0.0f:std::clamp(v,-1.0f,1.0f);
+    }
+}
