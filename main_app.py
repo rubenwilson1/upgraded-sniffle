@@ -1844,7 +1844,17 @@ class RealtimeHardwarePassThrough:
                     return
                 with self._in_buf_lock:
                     if isinstance(self._in_queue, NativeCaptureQueue):
-                        self._in_queue.append(indata)
+                        try:
+                            self._in_queue.append(indata)
+                        except (MemoryError, ValueError):
+                            # Keep the PortAudio callback alive if a native slot
+                            # cannot accept an exceptional block size or layout.
+                            fallback = deque(maxlen=8)
+                            fallback.append(indata.copy())
+                            self._in_queue = fallback
+                            logging.getLogger(__name__).warning(
+                                "Cola nativa de captura no pudo aceptar el bloque; se activa la cola Python para esta sesión"
+                            )
                     else:
                         self._in_queue.append(indata.copy())
                 self._worker_event.set()
