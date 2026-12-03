@@ -131,3 +131,96 @@ def serve_native(args, snapshot_interval=60.0):
                 LOG.info("Puente nativo: %s", bridge.snapshot())
         except KeyboardInterrupt:
             LOG.info("Deteniendo puente nativo")
+
+
+_STREAM_TITLE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
+                                 ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t))
+_STREAM_SEND = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p,
+                                ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t)
+_STREAM_POLL = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+
+
+def stream_available():
+    """True solo si la DLL trae el streamer nativo de audiencia."""
+    lib = _lib()
+    return lib is not None and hasattr(lib, "srb_stream_serve_fd")
+
+
+def stream_serve(connection, native_queue_handle, metaint, get_title,
+                 secure, record_sent):
+    """Sirve audio del hub nativo a un oyente hasta que cuelga o se cierra.
+
+    connection: socket plano (secure=False, todo nativo) o TLS (secure=True:
+    los envíos y el sondeo cruzan por callbacks y Python sigue cifrando).
+    native_queue_handle: suscripción nativa del hub (srb_audience_subscribe).
+    get_title(): título actual del mount (str). record_sent(n): contabilidad.
+    Devuelve el código de fin (0 cliente colgó, 1 hub cerrado, 2 error de
+    envío, 3 parado). La liberación del oyente sigue siendo del llamador.
+    """
+    lib = _lib()
+    if lib is None:
+        raise RuntimeError("Streamer nativo no disponible")
+    u64 = ctypes.c_uint64
+    keepalive = []
+
+    def _title(user, out, capacity, out_size):
+        try:
+            data = (get_title() or "").encode("utf-8")[:capacity]
+            ctypes.memmove(out, data, len(data))
+            out_size[0] = len(data)
+            return 1
+        except Exception:
+            LOG.exception("No se pudo obtener el título para ICY")
+            return 0
+
+    title_cb = _STREAM_TITLE(_title)
+    keepalive.append(title_cb)
+    counter = u64(0)
+    lib.srb_stream_serve_fd.argtypes = [
+        ctypes.c_size_t, ctypes.c_void_p, ctypes.c_int, _STREAM_TITLE,
+        ctypes.c_void_p, ctypes.POINTER(u64), ctypes.POINTER(ctypes.c_int)]
+    lib.srb_stream_serve_fd.restype = ctypes.c_int
+    lib.srb_stream_serve_cb.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, _STREAM_SEND, _STREAM_POLL,
+        _STREAM_TITLE, ctypes.c_void_p, ctypes.POINTER(u64),
+        ctypes.POINTER(ctypes.c_int)]
+    lib.srb_stream_serve_cb.restype = ctypes.c_int
+
+    if not secure:
+        code = lib.srb_stream_serve_fd(
+            connection.fileno(), native_queue_handle, int(metaint), title_cb,
+            None, ctypes.byref(counter), None)
+        if counter.value:
+            record_sent(counter.value)
+        return code
+
+    import select as _select
+    import ssl as _ssl
+
+    def _send(user, data, size):
+        try:
+            connection.sendall(bytes(data[:size]))
+            record_sent(size)
+            return 1
+        except OSError:
+            return 0
+
+    def _poll(user):
+        try:
+            readable, _, _ = _select.select([connection], [], [], 0)
+            if not readable:
+                return 0
+            connection.settimeout(0.1)
+            try:
+                return 1  # un oyente en streaming no envía más datos: hay datos o cierre
+            finally:
+                connection.settimeout(10)
+        except (OSError, _ssl.SSLError):
+            return 1
+
+    send_cb = _STREAM_SEND(_send)
+    poll_cb = _STREAM_POLL(_poll)
+    keepalive.extend((send_cb, poll_cb))
+    return lib.srb_stream_serve_cb(
+        native_queue_handle, int(metaint), send_cb, poll_cb, title_cb, None,
+        ctypes.byref(counter), None)
