@@ -534,6 +534,42 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertEqual(audio[-1,0], 0)
                 self.assertTrue(np.all(np.diff(audio[:,0]) < 0))
 
+    def test_master_bus_independent_queues(self):
+        import ast, os, threading, logging
+        from pathlib import Path
+        from unittest.mock import patch
+        from audio_buffer import AudioChunkBuffer
+        tree = ast.parse(Path("main_app.py").read_text(encoding="utf-8"))
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
+        methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
+                   ("submit_audio", "_pop_frames", "clear_source")]
+        ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
+                  AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x)
+        exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
+        Bus = type("TestBus", (), {n.name:ns[n.name] for n in methods})
+        for enabled in ("0", "1"):
+            with patch.dict(os.environ, {"SRB_NATIVE_LOCAL_QUEUE":enabled}):
+                bus = Bus()
+                bus.sample_rate, bus.block_size = 44100, 128
+                bus._lock = threading.Lock()
+                bus._sources, bus._dry = {}, {}
+                bus._variants = {"none":{}, "delay":{}, "reverb":{}}
+                bus._remote_primed, bus._remote_last_sample = set(), {}
+                sid = "mic_1"
+                expected = np.arange(600, dtype=np.float32).reshape(300,2)/1000
+                for chunk in (expected[:77], expected[77:211], expected[211:]):
+                    bus.submit_audio(sid, chunk, dry=chunk*0.5, variants={"delay":chunk*0.25})
+                for store, gain in ((bus._sources,1), (bus._dry,.5), (bus._variants["delay"],.25)):
+                    buf = store[sid]
+                    self.assertIsInstance(buf, native_mixer.NativeAudioQueue if enabled=="1" else AudioChunkBuffer)
+                    actual = np.concatenate([bus._pop_frames(buf) for _ in range(3)])
+                    np.testing.assert_array_equal(actual[:300], expected*gain)
+                    np.testing.assert_array_equal(actual[300:], 0)
+                bus.clear_source(sid)
+                self.assertNotIn(sid, bus._sources)
+                self.assertNotIn(sid, bus._dry)
+                self.assertNotIn(sid, bus._variants["delay"])
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
