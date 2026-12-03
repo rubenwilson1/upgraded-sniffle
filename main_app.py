@@ -1572,10 +1572,8 @@ class BroadcastMasterBus:
                     server_sources = {}
                     for sid, block in wet.items():
                         if sid in duck_sources:
-                            scaled = np.zeros_like(block)
-                            if not native_mix_add(scaled, block, duck_gain):
-                                scaled = block * duck_gain
-                            server_sources[sid] = scaled
+                            server_sources[sid] = (scale_audio(block, duck_gain)
+                                if np.isscalar(duck_gain) else scale_envelope(block, duck_gain))
                         else:
                             server_sources[sid] = block
                     server_sources.update(remote_blocks)
