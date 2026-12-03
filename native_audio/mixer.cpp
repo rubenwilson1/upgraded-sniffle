@@ -695,13 +695,23 @@ extern "C" SRB_EXPORT int srb_encoded_pump(void* reader, StreamRead read, void* 
     }
 }
 
-extern "C" SRB_EXPORT int srb_encoder_response(void* reader, StreamRead read, int shoutcast) {
+static int srb_encoder_response_impl(void* reader, StreamRead read, int shoutcast,
+    unsigned char* raw, std::size_t raw_capacity, std::size_t* raw_size) {
+    if (raw_size) *raw_size = 0;
     unsigned char response[8192];
     std::size_t size = 0;
     while (size < sizeof(response)) {
         const auto capacity = std::min<std::size_t>(1024, sizeof(response) - size);
         const auto received = read(reader, response + size, capacity);
         if (!received || received > capacity) break;
+        if (raw && raw_size) {
+            const auto used = std::min(*raw_size, raw_capacity);
+            const auto take = std::min(raw_capacity - used, received);
+            if (take) {
+                std::memcpy(raw + used, response + size, take);
+                *raw_size = used + take;
+            }
+        }
         size += received;
         const auto end = std::find(response, response + size, static_cast<unsigned char>('\n'));
         if (shoutcast) {
@@ -730,6 +740,15 @@ extern "C" SRB_EXPORT int srb_encoder_response(void* reader, StreamRead read, in
         return ch >= '0' && ch <= '9';
     })) return -1;
     return (code[0] - '0') * 100 + (code[1] - '0') * 10 + code[2] - '0';
+}
+
+extern "C" SRB_EXPORT int srb_encoder_response(void* reader, StreamRead read, int shoutcast) {
+    return srb_encoder_response_impl(reader, read, shoutcast, nullptr, 0, nullptr);
+}
+
+extern "C" SRB_EXPORT int srb_encoder_response_ex(void* reader, StreamRead read, int shoutcast,
+    unsigned char* raw, std::size_t raw_capacity, std::size_t* raw_size) {
+    return srb_encoder_response_impl(reader, read, shoutcast, raw, raw_capacity, raw_size);
 }
 
 #if defined(_WIN32)
@@ -837,6 +856,26 @@ extern "C" SRB_EXPORT int srb_encoder_handshake(std::size_t socket, unsigned tim
     }
     transport.error = 0;
     const int code = srb_encoder_response(&transport, receive_encoder_socket, shoutcast);
+    *error = static_cast<DWORD>(transport.error);
+    return code;
+}
+
+extern "C" SRB_EXPORT int srb_encoder_handshake_ex(std::size_t socket, unsigned timeout_ms,
+    const unsigned char* request, std::size_t size, int shoutcast, unsigned long* error,
+    unsigned char* raw, std::size_t raw_capacity, std::size_t* raw_size) {
+    EncoderSocket transport{static_cast<SOCKET>(socket), std::chrono::milliseconds(timeout_ms)};
+    while (size) {
+        const auto sent = send_encoder_socket(&transport, request, size);
+        if (!sent) {
+            *error = static_cast<DWORD>(transport.error);
+            return -1;
+        }
+        request += sent;
+        size -= sent;
+    }
+    transport.error = 0;
+    const int code = srb_encoder_response_impl(&transport, receive_encoder_socket, shoutcast,
+                                               raw, raw_capacity, raw_size);
     *error = static_cast<DWORD>(transport.error);
     return code;
 }
@@ -3169,3 +3208,4 @@ extern "C" SRB_EXPORT int srb_rot_pick(std::int64_t n, std::int64_t position, in
     out[1] = (idx + 1) % n;
     return 1;
 }
+
