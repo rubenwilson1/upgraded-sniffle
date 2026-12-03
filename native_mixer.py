@@ -688,3 +688,20 @@ def modulated_delay_ring(data, ring, cursor, sr, phase, rate, depth, delay, widt
     fn(out.ctypes.data_as(fp), data.ctypes.data_as(fp), ring.ctypes.data_as(fp),
        len(ring), len(data), ctypes.byref(index), sr, phase, rate, depth, delay, width, mix)
     return out, index.value
+
+
+def input_stereo_gain(data, gain):
+    fn = getattr(_lib, "srb_input_stereo_gain", None)
+    if fn is None or data.ndim not in (1,2) or data.dtype != np.float32 or not data.flags.c_contiguous or not data.flags.aligned:
+        return None
+    channels = 1 if data.ndim == 1 else data.shape[1]
+    if channels < 1:
+        return None
+    if channels == 2 and gain == 1.0:
+        return data
+    out = np.empty((len(data),2), dtype=np.float32)
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr,ptr,ctypes.c_size_t,ctypes.c_size_t,ctypes.c_float]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr),data.ctypes.data_as(ptr),len(data),channels,gain)
+    return out
