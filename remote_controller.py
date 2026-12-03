@@ -58,6 +58,14 @@ class RemoteFrameBuffer:
         else:
             self.pending = np.concatenate((self.pending, block))
 
+    def read_reusable(self, frames):
+        """Worker-only read: consume synchronously before the next read."""
+        if frames < 0 or frames > self.frames:
+            raise ValueError("Incomplete remote audio frame")
+        if self.native is not None:
+            return self.native.read_reusable(frames)
+        return self.read(frames)
+
     def read(self, frames):
         if frames < 0 or frames > self.frames:
             raise ValueError("Incomplete remote audio frame")
@@ -117,7 +125,7 @@ class RemoteAudioController:
                         block = converter.convert(block)
                         pending.append(block)
                         while pending.frames >= FRAME:
-                            frame = pending.read(FRAME)
+                            frame = pending.read_reusable(FRAME)
                             active = server.active_bitrates()
                             for unused in set(codecs) - active:
                                 del codecs[unused]
@@ -134,7 +142,7 @@ class RemoteAudioController:
                                         frames, next_phase = divmod(sample_rate + phase, 50)
                                         if buffered.frames < frames:
                                             break
-                                        pcm = buffered.read(frames)
+                                        pcm = buffered.read_reusable(frames)
                                         phase = next_phase
                                         server.publish(encode_remote_pcm16le(pcm, channels), selected)
                                     pcm_states[selected] = (resampler, buffered, phase)
