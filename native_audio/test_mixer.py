@@ -493,6 +493,33 @@ class NativeMixerTests(unittest.TestCase):
                 native_mixer.player_fade_inplace(actual, pos, total, fi, fo, curve)
                 np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-7)
 
+    def test_virtual_tone_continuity(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import patch
+        tree = ast.parse(Path("player.py").read_text(encoding="utf-8"))
+        node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "VirtualAudio")
+        ns = {"np": np, "virtual_tone": native_mixer.virtual_tone}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "player.py", "exec"), ns)
+        self.assertTrue(hasattr(native_mixer._lib, "srb_virtual_tone"))
+        for rate in (44100, 48000):
+            for freqs in ([], [(20,), (35,)], [(697,1209), (770,1336)]):
+                for zero in (True, False):
+                    source = ns["VirtualAudio"](
+                        dict(duration=.137, pause=.023, volume=73, freqs=freqs, zero=zero), rate)
+                    with patch.object(native_mixer, "_lib", None):
+                        expected = source.read(0, source.total)
+                    blocks = []
+                    pos = 0
+                    while pos < source.total:
+                        block = source.read(pos, 479 if pos % 2 == 0 else 1024)
+                        blocks.append(block)
+                        pos += len(block)
+                    actual = np.concatenate(blocks)
+                    self.assertEqual(actual.shape, (source.total, 2))
+                    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-7)
+                    np.testing.assert_array_equal(actual[:,0], actual[:,1])
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
