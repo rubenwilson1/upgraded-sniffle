@@ -726,3 +726,19 @@ extern "C" SRB_EXPORT void srb_remote_fade(float* dst, const float* last, std::s
         }
     }
 }
+
+
+extern "C" SRB_EXPORT void srb_generate_dtmf(float* out, std::size_t n, double duration, double f1, double f2, std::size_t fade) {
+    constexpr double tau=6.283185307179586476925286766559;
+    if (!n) return;
+    const double step=duration/double(n);
+    for (std::size_t i=0;i<n;++i) {
+        double gain=1.0;
+        if (fade && fade<=n && fade<n-fade) {
+            if (i<fade) gain=fade>1?double(i)/double(fade-1):0.0;
+            else if (i>=n-fade) gain=fade>1?1.0-double(i-(n-fade))/double(fade-1):1.0;
+        }
+        const double time=i*step;
+        out[i]=static_cast<float>((.5*std::sin(tau*f1*time)+.5*std::sin(tau*f2*time))*gain);
+    }
+}

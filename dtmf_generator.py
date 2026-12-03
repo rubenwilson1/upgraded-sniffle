@@ -1,6 +1,7 @@
 import logging
 import sys
 import numpy as np
+from native_mixer import generate_dtmf_native
 import sounddevice as sd
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QGridLayout, QPushButton, QCheckBox, QDialogButtonBox, QListWidgetItem
 from PySide6.QtCore import Qt
@@ -30,6 +31,9 @@ class DTMFGenerator:
         f_row = self.row_frequencies[row_idx]
         f_col = self.col_frequencies[col_idx]
         
+        native = generate_dtmf_native(int(self.sample_rate * duration_sec), duration_sec, f_row, f_col, int(.01 * self.sample_rate))
+        if native is not None:
+            return native
         t = np.linspace(0, duration_sec, int(self.sample_rate * duration_sec), endpoint=False)
         tone = 0.5 * np.sin(2 * np.pi * f_row * t) + 0.5 * np.sin(2 * np.pi * f_col * t)
         

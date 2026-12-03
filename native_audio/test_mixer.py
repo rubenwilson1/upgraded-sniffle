@@ -1584,6 +1584,21 @@ class NativeMixerTests(unittest.TestCase):
                 native_mixer.remote_fade(b,n,last)
                 np.testing.assert_allclose(a,b,atol=1e-7)
 
+    def test_generate_dtmf_native(self):
+        for rate in (8000,44100,48000):
+            for duration in (0.,.005,.02,.025,.25,.12345):
+                n=int(rate*duration)
+                fade=int(.01*rate)
+                time=np.linspace(0,duration,n,endpoint=False)
+                for f1 in (697,770,852,941):
+                    for f2 in (1209,1336,1477,1633):
+                        expected=.5*np.sin(2*np.pi*f1*time)+.5*np.sin(2*np.pi*f2*time)
+                        if fade and n>2*fade:
+                            expected[:fade]*=np.linspace(0,1,fade)
+                            expected[-fade:]*=np.linspace(1,0,fade)
+                        actual=native_mixer.generate_dtmf_native(n,duration,f1,f2,fade)
+                        np.testing.assert_allclose(actual,expected.astype(np.float32),atol=1e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]

@@ -1032,3 +1032,14 @@ def remote_fade(out,n,last=None):
         out[:n]*=envelope
     else:
         out[:n]=envelope*last
+
+
+def generate_dtmf_native(n,duration,f1,f2,fade):
+    fn=getattr(_lib,"srb_generate_dtmf",None)
+    if fn is None or n<0 or fade<0:
+        return None
+    out=np.empty(n,dtype=np.float32)
+    fn.argtypes=[ctypes.POINTER(ctypes.c_float),ctypes.c_size_t]+[ctypes.c_double]*3+[ctypes.c_size_t]
+    fn.restype=None
+    fn(out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),n,duration,f1,f2,fade)
+    return out
