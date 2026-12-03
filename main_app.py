@@ -41,6 +41,53 @@ def _shared_audio_settings(device, kind):
     host = sd.query_hostapis(info["hostapi"])["name"]
     return sd.WasapiSettings(exclusive=False, auto_convert=True) if "WASAPI" in host.upper() else None
 
+
+class _BufferedToneInput:
+    """Keep tone processing outside PortAudio's Windows capture callback."""
+
+    def __init__(self, stream, capture, callback):
+        self._stream = stream
+        self._capture = capture
+        self._callback = callback
+        self._stopping = threading.Event()
+        self._worker = threading.Thread(target=self._consume, daemon=True, name="ToneInput")
+
+    def start(self):
+        self._stream.start()
+        self._worker.start()
+
+    def _consume(self):
+        try:
+            while not self._stopping.is_set():
+                self._capture.wait()
+                while not self._stopping.is_set() and self._capture:
+                    block = self._capture.popleft()
+                    self._callback(block, len(block), None, None)
+        except Exception:
+            logging.getLogger(__name__).exception("Error procesando audio del detector de tonos")
+
+    def close(self):
+        self._stopping.set()
+        self._capture.interrupt()
+        try:
+            self._stream.close()
+        finally:
+            if self._worker.is_alive():
+                self._worker.join()
+
+
+def _open_tone_input(callback, **options):
+    if sys.platform == "win32" and os.environ.get("SRB_NATIVE_CAPTURE_QUEUE", "1") == "1":
+        try:
+            capture = NativeCaptureQueue(options["channels"])
+        except (RuntimeError, AttributeError, MemoryError):
+            capture = None
+        if capture is not None:
+            stream = capture.open_portaudio_stream(sd, **options)
+            if stream is not None:
+                return _BufferedToneInput(stream, capture, callback)
+    return sd.InputStream(callback=callback, **options)
+
 try:
     from scipy.signal import lfilter as _scipy_lfilter
     HAS_SCIPY = True
@@ -8881,9 +8928,17 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger(__name__).warning("Detector DTMF/MF activo en receptor %s, %s reglas", index+1, len(rules))
             return
         try:
-            stream=sd.InputStream(device=None if cfg["device"]<0 else cfg["device"],samplerate=sr,blocksize=n,channels=1,dtype="float32",callback=callback,extra_settings=_shared_audio_settings(None if cfg["device"]<0 else cfg["device"], "input"))
+            device = None if cfg["device"] < 0 else cfg["device"]
+            stream = _open_tone_input(
+                callback, device=device, samplerate=sr, blocksize=n, channels=1, dtype="float32",
+                extra_settings=_shared_audio_settings(device, "input"),
+            )
+            try:
+                stream.start()
+            except Exception:
+                stream.close()
+                raise
             self._tone_input.append(stream)
-            stream.start()
         except Exception as exc:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             accessibility.speak_player(f"Error de detector de línea {line}: "+str(exc),interrupt=True)
@@ -8981,8 +9036,16 @@ class RadioAutomationMainWindow(QMainWindow):
                 device = getattr(audio_config, f"line{slot-9}_device_id", -1)
                 def input_callback(indata, frames, timing, status, feed=feed):
                     feed(indata.copy(), 16000)
-                stream = sd.InputStream(device=None if device<0 else device, samplerate=16000, channels=1, dtype="float32", callback=input_callback, extra_settings=_shared_audio_settings(None if device<0 else device, "input"))
-                stream.start()
+                device = None if device < 0 else device
+                stream = _open_tone_input(
+                    input_callback, device=device, samplerate=16000, channels=1, dtype="float32",
+                    extra_settings=_shared_audio_settings(device, "input"),
+                )
+                try:
+                    stream.start()
+                except Exception:
+                    stream.close()
+                    raise
                 if not hasattr(self, "_event_tone_streams"):
                     self._event_tone_streams = {}
                 self._event_tone_streams[slot] = stream
