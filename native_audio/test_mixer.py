@@ -656,6 +656,10 @@ class NativeMixerTests(unittest.TestCase):
             bus._physical_queue_drops,
             {"master1": 1, "master2": 0, "monitor": 0},
         )
+        self.assertEqual(
+            {name: stats["queue_drops"] for name, stats in bus._output_stats.items()},
+            {"master1": 1, "master2": 0, "monitor": 0},
+        )
 
     def test_master_bus_remote_priming_and_recovery(self):
         import ast, os, threading, logging
