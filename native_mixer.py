@@ -168,6 +168,8 @@ class NativeAudioQueue:
 def transition_envelope(frames, elapsed, duration, rate, entering):
     if _lib is None or not hasattr(_lib, "srb_transition"):
         return None
+    if frames == 0:
+        return np.empty((0, 1), dtype=np.float32)
     out = np.empty((frames, 1), dtype=np.float32)
     ptr = _FLOAT_PTR
     fn = _lib.srb_transition
@@ -181,6 +183,8 @@ def transition_envelope(frames, elapsed, duration, rate, entering):
 def duck_envelope(frames, a, b, c, d):
     if _lib is None or not hasattr(_lib, "srb_duck_envelope"):
         return None
+    if frames == 0:
+        return np.empty((0, 1), dtype=np.float32)
     out = np.empty((frames, 1), dtype=np.float32)
     ptr = _FLOAT_PTR
     fn = _lib.srb_duck_envelope
@@ -192,6 +196,8 @@ def duck_envelope(frames, a, b, c, d):
     return out
 
 def voice_rms(block):
+    if not block.size:
+        return 0.0
     if (_lib is not None and hasattr(_lib, "srb_voice_rms")
             and block.ndim == 2 and block.shape[1] == 2 and len(block)
             and block.dtype == np.float32 and block.flags.c_contiguous
