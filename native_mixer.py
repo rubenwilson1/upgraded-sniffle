@@ -705,3 +705,17 @@ def input_stereo_gain(data, gain):
     fn.restype = None
     fn(out.ctypes.data_as(ptr),data.ctypes.data_as(ptr),len(data),channels,gain)
     return out
+
+
+def stereo_to_mono_into(out, data):
+    fn = getattr(_lib, "srb_stereo_to_mono", None)
+    if (fn is None or data.ndim != 2 or data.shape[1] != 2
+            or out.shape not in ((len(data),), (len(data),1))
+            or any(a.dtype != np.float32 or not a.flags.c_contiguous or not a.flags.aligned for a in (out,data))
+            or not out.flags.writeable or np.may_share_memory(out,data)):
+        return False
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn.argtypes = [ptr,ptr,ctypes.c_size_t]
+    fn.restype = None
+    fn(out.ctypes.data_as(ptr),data.ctypes.data_as(ptr),len(data))
+    return True
