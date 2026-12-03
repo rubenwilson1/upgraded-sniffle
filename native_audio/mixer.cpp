@@ -446,3 +446,28 @@ extern "C" SRB_EXPORT void srb_one_pole_lowpass(float* out, const float* in,
         }
     }
 }
+
+extern "C" SRB_EXPORT void srb_modulated_delay_ring(float* dst, const float* src,
+    float* ring, std::size_t history, std::size_t frames, std::size_t* cursor,
+    double sr, double phase, double rate, double depth, double delay, double width, double mix) {
+    constexpr double pi = 3.14159265358979323846;
+    auto w = *cursor;
+    for (std::size_t i=0; i<frames; ++i) {
+        const double p = phase+i*(2*pi*rate/sr);
+        for (std::size_t ch=0; ch<2; ++ch) {
+            const double d=std::clamp((delay+depth*std::sin(p+ch*pi*width/100.0))*sr/1000.0,1.0,double(history-2));
+            const double read=double(history+i)-d;
+            const auto low=static_cast<std::size_t>(std::floor(read));
+            const double frac=read-low;
+            const auto back=history+i-low;
+            const auto a=(w+history-back)%history;
+            const auto b=(a+1)%history;
+            const float wet=static_cast<float>(ring[2*a+ch]*(1-frac)+ring[2*b+ch]*frac);
+            dst[2*i+ch]=src[2*i+ch]*static_cast<float>(1-mix)+wet*static_cast<float>(mix);
+        }
+        ring[2*w]=src[2*i];
+        ring[2*w+1]=src[2*i+1];
+        w=(w+1)%history;
+    }
+    *cursor=w;
+}
