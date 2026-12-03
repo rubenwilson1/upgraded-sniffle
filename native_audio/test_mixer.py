@@ -682,6 +682,41 @@ class NativeMixerTests(unittest.TestCase):
                     np.testing.assert_allclose(np.roll(actual._history,-actual._cursor,axis=0),ref._history,atol=0)
                     self.assertAlmostEqual(actual._phase,ref._phase,places=12)
 
+    def test_complete_reverb_native_accumulation(self):
+        import ast
+        from pathlib import Path
+        from unittest.mock import patch
+        tree = ast.parse(Path("rever.py").read_text(encoding="utf-8"))
+        classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
+                   and n.name in ("AllPassFilter", "CombFilter", "StereoReverbEffect")]
+        ns = dict(np=np, _HAS_SCIPY=False)
+        for name in ("reverb_allpass_into", "reverb_comb_into", "reverb_comb_accumulate",
+                     "reverb_predelay", "reverb_mix"):
+            ns[name] = getattr(native_mixer,name)
+        exec(compile(ast.Module(body=classes,type_ignores=[]),"rever.py","exec"),ns)
+        lib = native_mixer._lib
+        for sr in (44100,48000):
+            ref, actual = [ns["StereoReverbEffect"](sr) for _ in range(2)]
+            ref.enabled = actual.enabled = True
+            tail_peak = 0.0
+            for i,n in enumerate([480,17,2048,4096]+[1024]*20):
+                block = np.zeros((n,2),dtype=np.float32)
+                if i == 0:
+                    block[0] = [.8,.4]
+                with patch.object(native_mixer,"_lib",None):
+                    expected = ref.process(block)
+                with patch.object(native_mixer,"_lib",lib):
+                    out = actual.process(block)
+                np.testing.assert_allclose(out,expected,atol=2e-6,rtol=2e-5)
+                self.assertTrue(np.isfinite(out).all())
+                if i > 3:
+                    tail_peak = max(tail_peak,float(np.max(np.abs(out))))
+            self.assertGreater(tail_peak,0)
+            for a,b in zip(actual.combs_l+actual.combs_r,ref.combs_l+ref.combs_r):
+                self.assertEqual(a.pos,b.pos)
+                np.testing.assert_allclose(a.buffer,b.buffer,atol=2e-6)
+                self.assertAlmostEqual(a.filter_state,b.filter_state,places=6)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
