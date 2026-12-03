@@ -898,3 +898,12 @@ extern "C" SRB_EXPORT int srb_dtmf_rule_step(int* history, std::size_t* length, 
     if (result >= 0) *length = 0;
     return result;
 }
+
+extern "C" SRB_EXPORT int srb_dtmf_sequence_step(const int* target, const std::size_t* prefix, std::size_t n, std::size_t* pos, int key, int flags) {
+    if (flags & 1) *pos = 0;
+    if (!(flags & 2) || !n) return 0;
+    if (*pos >= n) *pos = 0;
+    *pos = srb_dtmf_prefix_step(target, prefix, n, *pos, key);
+    if (*pos == n) { *pos = 0; return 1; }
+    return 0;
+}
