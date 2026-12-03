@@ -446,6 +446,34 @@ class NativeMixerTests(unittest.TestCase):
                     reference = reference[hop:]
                 self.assertEqual(len(buf), len(reference))
 
+    def test_complete_tone_detection(self):
+        from unittest.mock import patch
+        from dtmf_detector import DTMFDetector
+        from mf_detector import MFDetector, LowMFSequenceDetector
+        sr = 44100
+        def tone(freqs, seconds):
+            t = np.arange(int(sr*seconds))/sr
+            return sum(0.25*np.sin(2*np.pi*f*t) for f in freqs)
+        silence = np.zeros(sr//2)
+        cases = [
+            (lambda: DTMFDetector(target_code="12"),
+             np.concatenate((tone((697,1209), .3), silence, tone((697,1336), .3), silence))),
+            (lambda: MFDetector(700, 900),
+             np.concatenate((silence, tone((700,900), .5), silence))),
+            (lambda: LowMFSequenceDetector((20,30), duration=2),
+             np.concatenate((tone((20,), 3), silence, tone((30,), 3), silence))),
+        ]
+        for factory, signal in cases:
+            def run():
+                detector = factory()
+                stereo = np.column_stack((signal*.1, signal)).astype(np.float32)
+                return [detector.process_chunk(stereo[i:i+479])
+                        for i in range(0, len(stereo), 479)]
+            with patch.object(native_mixer, "_lib", None):
+                expected = run()
+            self.assertTrue(any(expected))
+            self.assertEqual(run(), expected)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
