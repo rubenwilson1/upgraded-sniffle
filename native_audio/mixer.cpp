@@ -2991,3 +2991,9 @@ extern "C" SRB_EXPORT void srb_stereo_to_mono_f64(double* dst, const double* src
         dst[i]=(src[2*i]+src[2*i+1])*0.5;
 }
 
+
+extern "C" SRB_EXPORT void srb_interleave_planar_f64(float* dst, const double* src, std::size_t frames, int channels) {
+    for (std::size_t i = 0; i < frames; ++i)
+        for (int c = 0; c < channels; ++c)
+            dst[i * channels + c] = static_cast<float>(src[c * frames + i]);
+}
