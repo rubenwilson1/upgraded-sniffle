@@ -1283,6 +1283,19 @@ class TonePowerBank:
         return out
 
 def pcm16le(data):
+    if isinstance(data, np.ndarray) and data.dtype == np.float64 and data.flags.c_contiguous and data.flags.aligned:
+        fn64 = getattr(_lib, "srb_pcm16le_f64", None)
+        if fn64 is not None:
+            if not data.size:
+                return b""
+            out = np.empty(data.size * 2, dtype=np.uint8)
+            byteptr = ctypes.POINTER(ctypes.c_ubyte)
+            if not getattr(fn64, "_srb_signature_ready", False):
+                fn64.argtypes = [byteptr, _DOUBLE_PTR, ctypes.c_size_t]
+                fn64.restype = None
+                fn64._srb_signature_ready = True
+            fn64(out.ctypes.data_as(byteptr), data.ctypes.data_as(_DOUBLE_PTR), data.size)
+            return out.tobytes()
     fn = getattr(_lib, "srb_pcm16le", None)
     if fn is None:
         return None
