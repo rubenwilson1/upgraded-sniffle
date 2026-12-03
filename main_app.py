@@ -1544,7 +1544,8 @@ class BroadcastMasterBus:
                         progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
                         gain = (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
                 for destination, routed in routed_by_receiver[index].items():
-                    routed = scale_audio(routed, remote_toks_gain)
+                    # Keep destination buffers independent even at unity gain.
+                    routed = routed.copy() if remote_toks_gain == 1.0 else scale_audio(routed, remote_toks_gain)
                     if gain is not None:
                         if destination in remote_outputs and native_mix_add(remote_outputs[destination], routed, gain):
                             continue
