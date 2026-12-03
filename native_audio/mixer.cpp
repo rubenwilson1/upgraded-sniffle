@@ -302,3 +302,20 @@ extern "C" SRB_EXPORT void srb_reverb_allpass(float* dst, const float* src, std:
         if (++pos == delay) pos=0;
     }
 }
+
+extern "C" SRB_EXPORT double srb_reverb_comb(float* dst, const float* src, std::size_t n, float* buffer, std::size_t delay, std::size_t pos, float fb, double damp, double state) {
+    std::size_t done = 0;
+    while (done < n) {
+        const std::size_t chunk = std::min(delay, n-done);
+        for (std::size_t j=0; j<chunk; ++j) {
+            const float old = buffer[pos];
+            state = (1.0-damp)*static_cast<double>(old)+damp*state;
+            dst[done+j] = old;
+            buffer[pos] = src[done+j]+static_cast<float>(state)*fb;
+            if (++pos == delay) pos=0;
+        }
+        if (std::abs(state)<1e-15) state=0.0;
+        done += chunk;
+    }
+    return state;
+}
