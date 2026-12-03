@@ -267,6 +267,83 @@ class NativeMixerTests(unittest.TestCase):
                         expected = native_mixer.audible_window(block, 160, 0.1, reverse)
                     self.assertEqual(actual, expected)
 
+    def test_input_gain_and_gate(self):
+        audio = np.linspace(-2, 2, 514, dtype=np.float32).reshape(-1, 2)
+        for gain in (0., .3, 2., 15.):
+            np.testing.assert_allclose(native_mixer.scale_audio(audio, gain), audio*gain)
+        for n in (1, 2, 257):
+            expected = audio[:n]*np.linspace(.1, .9, n, dtype=np.float32)[:, None]
+            np.testing.assert_allclose(native_mixer.gate_envelope(audio[:n], .1, .9), expected, atol=1e-7)
+
+    def test_delay_and_reverb_state(self):
+        rng = np.random.default_rng(42)
+        audio = rng.uniform(-.5, .5, (513, 2)).astype(np.float32)
+        left = np.zeros(37, np.float32)
+        right = left.copy()
+        ref_l, ref_r = left.copy(), right.copy()
+        pos = 0
+        for start in range(0, len(audio), 23):
+            block = audio[start:start+23]
+            out = np.empty_like(block)
+            self.assertTrue(native_mixer.stereo_delay_into(out, block, left, right, pos, 7, 13, .35, .3))
+            expected = np.empty_like(block)
+            for i, (a,b) in enumerate(block):
+                p = (pos+i)%37
+                l,r = ref_l[(p-7)%37],ref_r[(p-13)%37]
+                ref_l[p],ref_r[p] = a+l*np.float32(.35),b+r*np.float32(.35)
+                expected[i] = a*np.float32(.7)+l*np.float32(.3),b*np.float32(.7)+r*np.float32(.3)
+            np.testing.assert_allclose(out, expected, atol=2e-7)
+            pos = (pos+len(block))%37
+        np.testing.assert_allclose(left, ref_l, atol=2e-7)
+        np.testing.assert_allclose(right, ref_r, atol=2e-7)
+        for comb in (False, True):
+            buf = np.zeros(17, np.float32)
+            ref = buf.copy()
+            pos, state, ref_state = 0, 0., 0.
+            for start in range(0, len(audio), 23):
+                x = audio[start:start+23,0].copy()
+                out, expected = np.empty_like(x), np.empty_like(x)
+                if comb:
+                    state = native_mixer.reverb_comb_into(out,x,buf,pos,.8,.25,state)
+                    self.assertIsNotNone(state)
+                else:
+                    self.assertTrue(native_mixer.reverb_allpass_into(out,x,buf,pos,.55))
+                for i,v in enumerate(x):
+                    p = (pos+i)%17
+                    old = ref[p]
+                    if comb:
+                        ref_state = .75*float(old)+.25*ref_state
+                        expected[i] = old
+                        ref[p] = v+np.float32(ref_state)*np.float32(.8)
+                    else:
+                        ref[p] = v+old*np.float32(.55)
+                        expected[i] = old-ref[p]*np.float32(.55)
+                np.testing.assert_allclose(out, expected, atol=3e-7)
+                np.testing.assert_allclose(buf, ref, atol=3e-7)
+                pos = (pos+len(x))%17
+
+    def test_reverb_predelay_and_mix(self):
+        rng = np.random.default_rng(7)
+        audio = rng.uniform(-1,1,(31,2)).astype(np.float32)
+        for delay in (0, 1, 20, 32):
+            buf = np.zeros(64,np.float32)
+            ref = buf.copy()
+            pos = 53
+            out = native_mixer.reverb_predelay(audio,buf,pos,delay)
+            self.assertIsNotNone(out)
+            expected = []
+            for i,row in enumerate(audio):
+                p = (pos+i)%64
+                ref[p] = (row[0]+row[1])*np.float32(.5)
+                expected.append(ref[(p-delay)%64])
+            np.testing.assert_allclose(out,expected,atol=1e-7)
+            np.testing.assert_array_equal(buf,ref)
+        l,r = audio[:,0].copy(),audio[:,1].copy()
+        out = native_mixer.reverb_mix(audio,l,r,.8,.2,.7,.5)
+        self.assertIsNotNone(out)
+        expected = audio*np.float32(.7)+np.column_stack((l*np.float32(.8)+r*np.float32(.2),r*np.float32(.8)+l*np.float32(.2)))*np.float32(.5)
+        np.testing.assert_allclose(out,expected,atol=2e-7)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
