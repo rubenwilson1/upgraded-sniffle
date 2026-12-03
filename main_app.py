@@ -1234,7 +1234,10 @@ class BroadcastMasterBus:
                 return None
             out = np.zeros((self.block_size, 2), dtype=np.float32)
             n = min(self.block_size, max(1, self.sample_rate // 200))
-            out[:n] = np.linspace(1, 0, n, dtype=np.float32)[:, None] * last
+            envelope = duck_envelope(n, 1.0, 0.0, 1.0, 0.0)
+            if envelope is None:
+                envelope = np.linspace(1, 0, n, dtype=np.float32)[:, None]
+            out[:n] = envelope * last
             return out
         if isinstance(buf, NativeAudioQueue):
             raw = buf.read(count)
@@ -1259,7 +1262,10 @@ class BroadcastMasterBus:
             out = raw
         if sid not in self._remote_last_sample:
             n = min(len(out), max(1, self.sample_rate // 200))
-            out[:n] *= np.linspace(0, 1, n, dtype=np.float32)[:, None]
+            envelope = duck_envelope(n, 0.0, 1.0, 0.0, 1.0)
+            if envelope is None:
+                envelope = np.linspace(0, 1, n, dtype=np.float32)[:, None]
+            out[:n] *= envelope
         self._remote_last_sample[sid] = out[-1].copy()
         return out
 
