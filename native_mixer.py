@@ -480,3 +480,18 @@ def gate_rms(block):
     fn.argtypes = [ptr, ctypes.c_size_t]
     fn.restype = ctypes.c_double
     return fn(block.ctypes.data_as(ptr), block.size)
+
+
+def duck_ramp(current, target, down_ms, up_ms, frames, rate, floor=0.0):
+    fn = getattr(_lib, "srb_duck_ramp", None)
+    if fn is None or rate <= 0:
+        duration = down_ms if target < current else up_ms
+        if duration <= 0 or current == target:
+            return target, target
+        step = frames * 1000.0 * max(1e-6, 1.0-min(floor,current,target))/(rate*duration)
+        return current, max(target,current-step) if target < current else min(target,current+step)
+    start = ctypes.c_double()
+    fn.argtypes = [ctypes.c_double]*7 + [ctypes.POINTER(ctypes.c_double)]
+    fn.restype = ctypes.c_double
+    end = fn(current,target,down_ms,up_ms,frames,rate,floor,ctypes.byref(start))
+    return start.value, end
