@@ -1,7 +1,7 @@
 """Opus packet codec for remote audio; network transport is separate."""
 import numpy as np
 from fractions import Fraction
-from native_mixer import opus_headroom
+from native_mixer import opus_headroom, interleave_planar
 
 RATE = 48000
 FRAME = 960
@@ -58,6 +58,5 @@ class RemoteOpusDecoder:
         blocks = []
         for frame in self.codec.decode(self.av.Packet(packet)):
             for converted in self.resampler.resample(frame):
-                blocks.append(np.ascontiguousarray(converted.to_ndarray().T,
-                                                   dtype=np.float32))
+                blocks.append(interleave_planar(converted.to_ndarray()))
         return blocks

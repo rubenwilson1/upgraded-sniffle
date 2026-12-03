@@ -777,3 +777,11 @@ extern "C" SRB_EXPORT void srb_opus_headroom(float* dst, const float* src, std::
         for(std::size_t i=0;i<n;++i) dst[i]*=gain;
     }
 }
+
+
+extern "C" SRB_EXPORT void srb_interleave_planar(float* dst, const float* src, std::size_t frames, int channels) {
+    if(channels==1) { if(frames) std::memcpy(dst,src,frames*sizeof(float)); return; }
+    for(std::size_t i=0;i<frames;++i) {
+        dst[2*i]=src[i]; dst[2*i+1]=src[frames+i];
+    }
+}

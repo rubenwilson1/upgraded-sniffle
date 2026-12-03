@@ -1086,3 +1086,19 @@ def opus_headroom(block):
     if peak>.95:
         block=block*np.float32(.95/peak)
     return np.ascontiguousarray(block,dtype=np.float32)
+
+
+def interleave_planar(data):
+    src=np.asarray(data)
+    if src.ndim!=2 or src.shape[0] not in (1,2):
+        raise ValueError("Expected mono or stereo planar audio")
+    fn=getattr(_lib,"srb_interleave_planar",None)
+    if fn is None or src.dtype!=np.float32 or not src.flags.c_contiguous or not src.flags.aligned:
+        return np.ascontiguousarray(src.T,dtype=np.float32)
+    channels,frames=src.shape
+    out=np.empty((frames,channels),dtype=np.float32)
+    ptr=ctypes.POINTER(ctypes.c_float)
+    fn.argtypes=[ptr,ptr,ctypes.c_size_t,ctypes.c_int]
+    fn.restype=None
+    fn(out.ctypes.data_as(ptr),src.ctypes.data_as(ptr),frames,channels)
+    return out

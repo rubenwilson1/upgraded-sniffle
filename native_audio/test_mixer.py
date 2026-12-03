@@ -1678,6 +1678,16 @@ class NativeMixerTests(unittest.TestCase):
         np.testing.assert_array_equal(b,x[960:])
         self.assertEqual(fifo.frames,0)
 
+    def test_opus_planar_interleave(self):
+        rng=np.random.default_rng(42)
+        for channels in (1,2):
+            for frames in (0,1,120,960,1920):
+                x=rng.random((channels,frames)).astype(np.float32)
+                for src in (x,x[:,::2],x.astype(np.float64)):
+                    actual=native_mixer.interleave_planar(src)
+                    np.testing.assert_array_equal(actual,np.ascontiguousarray(src.T,dtype=np.float32))
+                    self.assertTrue(actual.flags.c_contiguous)
+
     def test_unsupported_layout(self):
         dst = np.zeros((32, 2), dtype=np.float32)
         src = np.zeros((32, 4), dtype=np.float32)[:, ::2]
