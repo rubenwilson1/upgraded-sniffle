@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare
+from native_mixer import TonePowerBank, tone_loudest_channel, tone_energy, tone_prepare, ToneSampleBuffer
 
 def generate_mf(f1, f2, duration=1.0, sample_rate=44100):
     if not 10 <= f1 < sample_rate/2 or not 10 <= f2 < sample_rate/2 or f1 == f2:
@@ -18,17 +18,16 @@ class MFDetector:
         self._tone_power = TonePowerBank(self.bank)
         self.reset()
     def reset(self):
-        self.buffer = np.empty(0)
+        self.buffer = ToneSampleBuffer(self.n * 2)
         self.latched = False
     def process_chunk(self, chunk):
         a = np.asarray(chunk,dtype=float)
         if a.ndim == 2:
             a = a[:, tone_loudest_channel(a)]
-        self.buffer = np.concatenate((self.buffer,a))
+        self.buffer.append(a)
         matched = False
         while len(self.buffer) >= self.n:
-            x = self.buffer[:self.n]
-            self.buffer = self.buffer[self.hop:]
+            x = self.buffer.window(self.n, self.hop)
             w, _ = tone_prepare(x, self.window)
             p = self._tone_power.power(w)
             total = tone_energy(w)*self.n
@@ -59,7 +58,7 @@ class LowMFSequenceDetector:
         self._tone_power = TonePowerBank(self.bank)
         self.reset()
     def reset(self):
-        self.buffer = np.empty(0)
+        self.buffer = ToneSampleBuffer(self.n * 2)
         self.index = 0
         self.held = 0.
         self.wait = 0.
@@ -69,12 +68,11 @@ class LowMFSequenceDetector:
         a = np.asarray(chunk,dtype=float)
         if a.ndim == 2:
             a = a[:, tone_loudest_channel(a)]
-        self.buffer = np.concatenate((self.buffer,a))
+        self.buffer.append(a)
         matched = False
         dt = self.hop/self.sr
         while len(self.buffer)>=self.n:
-            x = self.buffer[:self.n]
-            self.buffer = self.buffer[self.hop:]
+            x = self.buffer.window(self.n, self.hop)
             w, energy = tone_prepare(x, self.window)
             total = tone_energy(w)*self.n
             p = self._tone_power.power(w)
