@@ -1,5 +1,5 @@
 import numpy as np
-from native_mixer import reverb_allpass_into
+from native_mixer import reverb_allpass_into, reverb_comb_into
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QSpinBox,
@@ -123,6 +123,11 @@ class CombFilter:
         delay = self.delay
         buf = self.buffer
         pos = self.pos
+        state = reverb_comb_into(out, x, buf, pos, fb, damp, self.filter_state)
+        if state is not None:
+            self.filter_state = state
+            self.pos = (pos + n) % delay
+            return out
         idx = 0
 
         while idx < n:
