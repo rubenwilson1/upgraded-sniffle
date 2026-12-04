@@ -75,5 +75,31 @@ class BusParity(unittest.TestCase):
             self.assertLess(err, 2e-5, f"caso {case}")
         print("error maximo", worst)
 
+    def test_against_production_helpers(self):
+        """Compara con las funciones reales de produccion (programme_routes/gain, suma numpy)."""
+        rng = np.random.default_rng(11)
+        ids = ["deck_1_Principal", "deck_2_Sintonías", "deck_3_Auxiliar", "relay", "preview", "mic_1", "line_1"]
+        toks_sources = frozenset(("deck_1_Principal",))
+        for case in range(200):
+            frames = 1024
+            blocks = {s: (rng.standard_normal((frames, 2)) * .4).astype(np.float32) for s in ids if rng.random() < .7} or {"mic_1": np.zeros((frames, 2), np.float32)}
+            routes = {s: bool(rng.random() < .8) for s in blocks}
+            duck = float(rng.uniform(.2, 1)) if case % 2 else rng.uniform(.2, 1, (frames, 1)).astype(np.float32)
+            pad, prev, toks, vol = (float(rng.uniform(.3, 1)) for _ in range(4))
+            hourly, preview, remote = bool(rng.random() < .3), bool(rng.random() < .5), bool(rng.random() < .4)
+            event = "deck_2_Sintonías" if rng.random() < .3 else None
+            mix = np.zeros((frames, 2), dtype=np.float32)
+            for sid in native_mixer.programme_routes(blocks, routes, hourly, preview, remote, event):
+                local = sid in LOCAL_PROGRAMME
+                gain = native_mixer.programme_gain(
+                    pad if local else 1.0, duck if sid in DUCKED else 1.0,
+                    prev if local or sid == "relay" else 1.0,
+                    toks if sid in toks_sources or sid == "relay" else 1.0)
+                mix += blocks[sid] * gain
+            expected = np.clip(mix * np.float32(vol), -1, 1)
+            actual = native_output(blocks, routes, hourly, preview, remote, event, pad, duck, prev, toks, toks_sources, None, vol)
+            self.assertLess(float(np.max(np.abs(expected - actual))), 2e-5, f"caso {case}")
+
+
 if __name__ == "__main__":
     unittest.main()
