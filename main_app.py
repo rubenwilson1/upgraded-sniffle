@@ -6099,14 +6099,19 @@ class RadioAutomationMainWindow(QMainWindow):
                     raise ValueError("Posición o ruta inválida")
             if not isinstance(state.get("queue"), list) or not all(isinstance(x, str) or (isinstance(x, list) and len(x) == 2 and x[0] in (1, 2) and isinstance(x[1], str)) for x in state["queue"]):
                 raise ValueError("Cola inválida")
-            for target, deck in zip((self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list), decks):
-                self._playlist_replace(deck["entries"], deck["path"], target)
-                if target is self.deck_principal_list:
-                    self._playlist_saved = tuple(deck["saved"])
-                    self.list_tracks.setCurrentRow(deck["row"])
-                else:
-                    target._saved_entries = tuple(deck["saved"])
-                target.setCurrentRow(deck["row"])
+            # Al arrancar no se anuncia nada ni se mueve el foco (sobre todo minimizado).
+            self._restoring_session = True
+            try:
+                for target, deck in zip((self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list), decks):
+                    self._playlist_replace(deck["entries"], deck["path"], target)
+                    if target is self.deck_principal_list:
+                        self._playlist_saved = tuple(deck["saved"])
+                        self.list_tracks.setCurrentRow(deck["row"])
+                    else:
+                        target._saved_entries = tuple(deck["saved"])
+                    target.setCurrentRow(deck["row"])
+            finally:
+                self._restoring_session = False
             self._priority_queue = []
             self._sintonias_m3u = bool(state.get("sintonias_m3u"))
             self._auxiliar_m3u = bool(state.get("auxiliar_m3u"))
@@ -7405,7 +7410,8 @@ class RadioAutomationMainWindow(QMainWindow):
         getattr(self, "_secondary_replaced_playing", set()).discard(2)
         self.audio_engine.player_sintonias.stop()
         self._set_deck_status(2, "Detenido")
-        accessibility.speak_player("Detenido - Reproductor Sintonías", interrupt=True)
+        if not getattr(self, "_restoring_session", False):
+            accessibility.speak_player("Detenido - Reproductor Sintonías", interrupt=True)
 
     def _auxiliar_menu(self, pos):
         menu = QMenu(self)
@@ -7471,7 +7477,8 @@ class RadioAutomationMainWindow(QMainWindow):
         getattr(self,"_secondary_playing_rows",{}).pop(3,None)
         self.audio_engine.player_auxiliar.stop()
         self._set_deck_status(3, "Detenido")
-        accessibility.speak_player("Detenido - Reproductor Auxiliar", interrupt=True)
+        if not getattr(self, "_restoring_session", False):
+            accessibility.speak_player("Detenido - Reproductor Auxiliar", interrupt=True)
 
     def _refresh_mouse_scheduler(self):
         if hasattr(self, "_mouse_scheduler_pause"):
@@ -10446,8 +10453,9 @@ class RadioAutomationMainWindow(QMainWindow):
             target.set_tracks([(entry, self._secondary_track_label(entry)) for entry in entries])
             target._saved_entries = tuple(entries)
             target._playlist_path = path
-            target.setFocus()
-            accessibility.speak_player(f"{target.deck_title}, {len(entries)} pistas", interrupt=True)
+            if not getattr(self, "_restoring_session", False):
+                target.setFocus()
+                accessibility.speak_player(f"{target.deck_title}, {len(entries)} pistas", interrupt=True)
             return
         self._playing_row = -1
         if not self.audio_engine.player_principal.is_playing:
@@ -10461,8 +10469,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._playlist_file = path
         self._playlist_saved = tuple(entries)
         self._refresh_playlist_schedule()
-        self.deck_principal_list.setFocus()
-        accessibility.speak_player(f"Lista {os.path.basename(path) if path else 'nueva'}, {len(entries)} pistas", interrupt=True)
+        if not getattr(self, "_restoring_session", False):
+            self.deck_principal_list.setFocus()
+            accessibility.speak_player(f"Lista {os.path.basename(path) if path else 'nueva'}, {len(entries)} pistas", interrupt=True)
 
     def _playlist_new(self):
         target = self._focused_playlist()
