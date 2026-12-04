@@ -121,6 +121,22 @@ class VSTChain:
         with self._lock:
             return any(not b.failed for b in self._bridges)
 
+    def active_bridges(self):
+        with self._lock:
+            return list(self._bridges)
+
+    def apply_parameters(self, saved):
+        """Aplica los valores guardados ({ruta del plugin: {índice: valor}}) a los puentes activos."""
+        for bridge in self.active_bridges():
+            values = saved.get(bridge.plugin)
+            if not values or not getattr(bridge, "params_supported", False):
+                continue
+            for index, value in values.items():
+                try:
+                    bridge.set_parameter(int(index), float(value))
+                except Exception as exc:
+                    logging.getLogger(__name__).warning("VST %s: no se pudo aplicar el parámetro %s: %s", bridge.plugin, index, exc)
+
     def process(self, audio):
         with self._lock:
             bridges = self._bridges

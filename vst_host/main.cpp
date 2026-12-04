@@ -17,6 +17,31 @@ static bool readExact(void* data, size_t size) {
     while(size) { auto n=std::fread(p,1,size,stdin); if(!n) return false; p+=n; size-=n; }
     return true;
 }
+static bool writeExact(const void* data, size_t size) {
+    auto* p = static_cast<const unsigned char*>(data);
+    while(size) { auto n=std::fwrite(p,1,size,stdout); if(!n) return false; p+=n; size-=n; }
+    return std::fflush(stdout)==0;
+}
+static void pushU32(std::vector<unsigned char>& b, uint32_t v) {
+    b.push_back(v&255); b.push_back((v>>8)&255); b.push_back((v>>16)&255); b.push_back((v>>24)&255);
+}
+static void pushF32(std::vector<unsigned char>& b, float f) {
+    uint32_t v; std::memcpy(&v,&f,4); pushU32(b,v);
+}
+static void pushStr(std::vector<unsigned char>& b, const std::string& s) {
+    size_t n=s.size(); if(n>65535) n=65535;
+    b.push_back(static_cast<unsigned char>(n&255)); b.push_back(static_cast<unsigned char>((n>>8)&255));
+    b.insert(b.end(), s.data(), s.data()+n);
+}
+static void pushParamEntry(std::vector<unsigned char>& b, uint32_t index, float value, const std::string& name, const std::string& display, const std::string& label) {
+    pushU32(b,index); pushF32(b,value); pushStr(b,name); pushStr(b,display); pushStr(b,label);
+}
+static int sendParamResponse(const std::vector<unsigned char>& body, uint32_t status) {
+    Header r{}; std::memcpy(r.magic,"VPR1",4); r.frames=static_cast<uint32_t>(body.size()); r.channels=status;
+    if(!writeExact(&r,sizeof(r))) return 8;
+    if(!body.empty() && !writeExact(body.data(),body.size())) return 8;
+    return 0;
+}
 #ifdef _WIN32
 #include <windows.h>
 struct V2;
@@ -41,6 +66,28 @@ struct V2 {
     void* doubleReplacing;
     char future[56];
 };
+static void v2ParamEntry(V2* p, int32_t index, std::vector<unsigned char>& body) {
+    char name[64]={0}, display[64]={0}, label[64]={0};
+    p->dispatch(p,8,index,0,name,0);
+    p->dispatch(p,7,index,0,display,0);
+    p->dispatch(p,6,index,0,label,0);
+    pushParamEntry(body,static_cast<uint32_t>(index),p->getParameter(p,index),name,display,label);
+}
+static int handleV2Params(V2* p, uint32_t cmd, uint32_t index) {
+    std::vector<unsigned char> body;
+    uint32_t status=0;
+    if(cmd==0) {
+        pushU32(body,static_cast<uint32_t>(p->params));
+        for(int32_t i=0;i<p->params;++i) v2ParamEntry(p,i,body);
+    } else if(cmd==1 || cmd==2) {
+        if(static_cast<int32_t>(index)<0 || static_cast<int32_t>(index)>=p->params) { status=1; }
+        else {
+            if(cmd==2) { float v; if(!readExact(&v,4)) return 7; p->setParameter(p,static_cast<int32_t>(index),v); }
+            v2ParamEntry(p,static_cast<int32_t>(index),body);
+        }
+    } else { status=1; }
+    return sendParamResponse(body,status);
+}
 static double v2Rate=44100;
 static VInt __cdecl hostCallback(V2*, int32_t op, int32_t, VInt, void*, float) {
     switch(op) {
@@ -70,6 +117,7 @@ static int runV2(HMODULE lib, double rate) {
     Header h{};
     int result=0;
     while(readExact(&h,sizeof(h))) {
+        if(std::memcmp(h.magic,"VPR1",4)==0) { int code=handleV2Params(p,h.frames,h.channels); if(code){ result=code; break; } continue; }
         if(std::memcmp(h.magic,"VST1",4)!=0 || h.channels!=2 || !h.frames || h.frames>8192) { result=6; break; }
         std::vector<float> samples(h.frames*2), l(h.frames), r(h.frames), ol(h.frames), orr(h.frames);
         if(!readExact(samples.data(),samples.size()*sizeof(float))) { result=7; break; }
@@ -90,6 +138,29 @@ static int runV2(HMODULE lib, double rate) {
 }
 #endif
 
+static void juceParamEntry(juce::AudioProcessorParameter* param, uint32_t index, std::vector<unsigned char>& body) {
+    pushParamEntry(body,index,param->getValue(),
+        std::string(param->getName(256).toRawUTF8()),
+        std::string(param->getText(param->getValue(),256).toRawUTF8()),
+        std::string(param->getLabel().toRawUTF8()));
+}
+static int handleJuceParams(juce::AudioProcessor* plugin, uint32_t cmd, uint32_t index) {
+    auto params=plugin->getParameters();
+    std::vector<unsigned char> body;
+    uint32_t status=0;
+    if(cmd==0) {
+        pushU32(body,static_cast<uint32_t>(params.size()));
+        for(int i=0;i<params.size();++i) juceParamEntry(params[i],static_cast<uint32_t>(i),body);
+    } else if(cmd==1 || cmd==2) {
+        if(static_cast<int>(index)<0 || static_cast<int>(index)>=params.size()) { status=1; }
+        else {
+            if(cmd==2) { float v; if(!readExact(&v,4)) return 7; params[static_cast<int>(index)]->setValue(v); }
+            juceParamEntry(params[static_cast<int>(index)],index,body);
+        }
+    } else { status=1; }
+    return sendParamResponse(body,status);
+}
+
 int main(int argc, char** argv) {
     if(argc != 3) return 2;
 #ifdef _WIN32
@@ -99,6 +170,8 @@ int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
     const double rate=std::atof(argv[2]);
     if(rate<8000 || rate>192000) return 2;
+    std::fprintf(stderr,"SRBVST 2\n");
+    std::fflush(stderr);
 #ifdef _WIN32
     auto path=juce::String::fromUTF8(argv[1]);
     if(path.endsWithIgnoreCase(".dll")) {
@@ -131,6 +204,7 @@ int main(int argc, char** argv) {
     plugin->prepareToPlay(rate,8192);
     Header h{};
     while(readExact(&h,sizeof(h))) {
+        if(std::memcmp(h.magic,"VPR1",4)==0) { int code=handleJuceParams(plugin.get(),h.frames,h.channels); if(code) return code; continue; }
         if(std::memcmp(h.magic,"VST1",4)!=0 || h.channels!=2 || h.frames==0 || h.frames>8192) return 6;
         std::vector<float> samples(h.frames*2);
         if(!readExact(samples.data(),samples.size()*sizeof(float))) return 7;

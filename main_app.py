@@ -2463,6 +2463,10 @@ class MultiDeckAudioEngine:
                 for name, chain in self.master_bus.vst_outputs.items():
                     selected = settings.get("enabled") and audio_config.output_effects[name].get("vst", False) and audio_config.output_device(name) != -2
                     configure_changed(chain, entries if selected else [])
+                saved_params = settings.get("params", {})
+                if saved_params:
+                    for chain in [self.master_bus.vst_chain, self.master_bus.vst_recording, self.master_bus.vst_remote_server, *self.master_bus.vst_outputs.values(), *new_chains.values()]:
+                        chain.apply_parameters(saved_params)
                 if self.master_bus._stop_event.is_set():
                     for chain in self.master_bus.vst_outputs.values():
                         chain.close()
@@ -3928,6 +3932,114 @@ class RadioScheduler(QDialog):
 # -------------------------------------------------------------
 # 12. DIÁLOGO GENERAL DE CONFIGURACIÓN
 # -------------------------------------------------------------
+class VSTParamsDialog(QDialog):
+    """Parámetros de un plugin VST: un deslizador por parámetro, con búsqueda por nombre.
+    Flechas: pasos del 1%; Re Pág/Av Pág: 10%; Inicio/Fin: mínimo/máximo."""
+    value_applied = Signal(int, float, str)
+
+    def __init__(self, parent, plugin_path, bridges, saved_values, params):
+        super().__init__(parent)
+        self.setWindowTitle("Parámetros de " + os.path.basename(plugin_path))
+        self.bridges = bridges
+        self.saved_values = saved_values
+        self._pending = {}
+        self._applying = False
+        self._failed_notice = False
+        layout = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setAccessibleName("Buscar parámetro por nombre")
+        self.search.setPlaceholderText("Buscar parámetro por nombre")
+        layout.addWidget(self.search)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        inner = QWidget()
+        self._inner_layout = QVBoxLayout(inner)
+        area.setWidget(inner)
+        layout.addWidget(area)
+        self.rows = []
+        for param in params:
+            row = QWidget()
+            row_layout = QVBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            text = self._display_text(param)
+            label = QLabel(param["name"] or f"Parámetro {param['index']}")
+            slider = QSlider(Qt.Horizontal)
+            slider.setRange(0, 1000)
+            slider.setSingleStep(10)
+            slider.setPageStep(100)
+            slider.setValue(int(round(param["value"] * 1000)))
+            slider.setAccessibleName((param["name"] or f"Parámetro {param['index']}") + ": " + text)
+            row_layout.addWidget(label)
+            row_layout.addWidget(slider)
+            self._inner_layout.addWidget(row)
+            self.rows.append((param, row, slider))
+            slider.valueChanged.connect(lambda v, p=param, s=slider: self._slider_changed(p, s, v))
+        self.value_applied.connect(self._on_value_applied)
+        self.search.textChanged.connect(self._filter)
+        self.search.returnPressed.connect(self._focus_first)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.accept)
+        layout.addWidget(buttons)
+        self.setMinimumSize(520, 420)
+        self.search.setFocus()
+
+    @staticmethod
+    def _display_text(param):
+        text = (param.get("display") or "").strip()
+        label = (param.get("label") or "").strip()
+        if text:
+            return text + ((" " + label) if label and label.lower() not in text.lower() else "")
+        return f"{param['value'] * 100:.0f} %"
+
+    def _slider_changed(self, param, slider, raw):
+        value = raw / 1000.0
+        self.saved_values[str(param["index"])] = value
+        self._pending[param["index"]] = value
+        if not self._applying:
+            self._applying = True
+            threading.Thread(target=self._apply_worker, daemon=True).start()
+
+    def _apply_worker(self):
+        while self._pending:
+            index, value = next(iter(self._pending.items()))
+            del self._pending[index]
+            result = None
+            for bridge in list(self.bridges):
+                result = bridge.set_parameter(index, value) or result
+            if result is not None:
+                self.value_applied.emit(index, value, self._display_text(result))
+            elif not self._failed_notice:
+                self._failed_notice = True
+                self.value_applied.emit(-1, 0.0, "")
+        self._applying = False
+
+    def _on_value_applied(self, index, value, text):
+        if index < 0:
+            accessibility.speak_player("Sin respuesta del puente VST", interrupt=False)
+            return
+        for param, row, slider in self.rows:
+            if param["index"] == index:
+                param["value"] = value
+                if text:
+                    param["display"] = text
+                slider.setAccessibleName((param["name"] or f"Parámetro {index}") + ": " + self._display_text(param))
+                break
+
+    def _filter(self, text):
+        needle = text.strip().lower()
+        for param, row, slider in self.rows:
+            row.setVisible(not needle or needle in (param["name"] or "").lower())
+
+    def _focus_first(self):
+        visible = [row for param, row, slider in self.rows if row.isVisibleTo(self)]
+        count = len(visible)
+        accessibility.speak_player(f"{count} parámetro" + ("s" if count != 1 else ""), interrupt=True)
+        for param, row, slider in self.rows:
+            if row.isVisibleTo(self):
+                slider.setFocus()
+                break
+
+
 class AudioSettingsDialog(QDialog):
     def _active_focus_controls(self):
         controls = []
@@ -5076,6 +5188,7 @@ class AudioSettingsDialog(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         self.vst_entries = [dict(p) for p in self.engine.vst_settings.get("plugins", [])]
+        self.vst_param_values = {k: dict(v) for k, v in self.engine.vst_settings.get("params", {}).items()}
         self.vst_list = QListWidget()
         self.vst_list.setAccessibleName("Plugins VST registrados")
         layout.addWidget(self.vst_list)
@@ -5136,7 +5249,33 @@ class AudioSettingsDialog(QDialog):
                     self.vst_list.setCurrentRow(j)
                     return
             refresh()
-        for title, callback in (("Añadir plugin", add), ("Eliminar plugin", lambda: change("remove")), ("Subir plugin", lambda: change(-1)), ("Bajar plugin", lambda: change(1))):
+        def configure_params():
+            i = self.vst_list.currentRow()
+            if not 0 <= i < len(self.vst_entries):
+                QMessageBox.warning(self, "Parámetros VST", "Seleccione un plugin de la lista.")
+                return
+            entry = self.vst_entries[i]
+            target = os.path.normcase(entry["path"])
+            bus = self.engine.master_bus
+            chains = [bus.vst_chain, bus.vst_recording, bus.vst_remote_server, *bus.vst_encoders.values(), *bus.vst_outputs.values()]
+            bridges = []
+            for chain in chains:
+                for b in chain.active_bridges():
+                    if os.path.normcase(b.plugin) == target and b not in bridges:
+                        bridges.append(b)
+            if not bridges:
+                QMessageBox.information(self, "Parámetros VST", "El plugin no está cargado. Active el procesamiento VST y el plugin para configurar sus parámetros.")
+                return
+            if not bridges[0].params_supported:
+                QMessageBox.information(self, "Parámetros VST", "El puente VST en uso no admite configurar parámetros. Actualice los ejecutables VSTBridge junto al programa.")
+                return
+            params = bridges[0].list_parameters()
+            if not params:
+                QMessageBox.information(self, "Parámetros VST", "El plugin no informa de parámetros.")
+                return
+            saved = self.vst_param_values.setdefault(entry["path"], {})
+            VSTParamsDialog(self, entry["path"], bridges, saved, params).exec()
+        for title, callback in (("Añadir plugin", add), ("Eliminar plugin", lambda: change("remove")), ("Subir plugin", lambda: change(-1)), ("Bajar plugin", lambda: change(1)), ("Configurar parámetros del plugin seleccionado", configure_params)):
             button = QPushButton(title)
             button.clicked.connect(callback)
             layout.addWidget(button)
@@ -5768,7 +5907,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.event_warning = {"beep_volume": self.event_beep_volume.value(), "mode": self.event_warning_mode.currentData(), "enabled": self.event_warning_enabled.isChecked(), "lead": (self.event_warning_lead[0].value() * 60 + self.event_warning_lead[1].value()), "interval": (self.event_warning_interval[0].value() * 60 + self.event_warning_interval[1].value())}
         audio_engine.ad_warnings = {"beep_volume": self.ads_beep_volume.value(), "mode": self.ads_warning_mode.currentData(), "enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [int(row[0].text()) for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": (self.ads_pre[0].value() * 60 + self.ads_pre[1].value()), "interval": (self.ads_interval[0].value() * 60 + self.ads_interval[1].value())}
         if self._vst_placeholder is None:
-            audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value(), "peak_options": self.vst_peak_options}
+            audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value(), "peak_options": self.vst_peak_options, "params": self.vst_param_values}
             for label, chain in [("Emisión", audio_engine.master_bus.vst_chain), ("Grabación", audio_engine.master_bus.vst_recording), *audio_engine.master_bus.vst_outputs.items()]:
                 opts = self.vst_peak_options.get(str(label), {})
                 chain.protect_peaks = bool(opts.get("protect", False))
