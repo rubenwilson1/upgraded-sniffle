@@ -60,7 +60,9 @@ Son los nucleos numericos. Lo que queda en Python es orquestacion con mucho esta
 - Al aceptar el diálogo de evento solo se dice "Evento añadido" (antes añadía "para las <hora>", que NVDA leía como última hora del horario). Qt: mismo texto corto, sin hora.
 
 ## Ideas de Andrés: aclaraciones de Rubén (4 dic)
-1. Cue points: YA existen, son el detector de silencio. No se añaden ni se rehacen; el motor C++ debe portar ese detector tal cual.
+1. Cue points (corregido por Rubén): NO es el detector de silencio de final. Muchas canciones empiezan con silencio; al pulsar reproducir, la pista debe arrancar directamente en su punto de cue inicial, saltando el silencio del principio.
+   - Hoy: `play_track(trim_silence=...)` (player.py) ya recorta el silencio inicial y final con el detector de silencio (ventanas de 10 ms, umbral `silence_db`, margen 30 ms) en Principal y en los pisadores, sujeto a `fade_settings["trim_silence"]` y a la exclusión por carpeta. Auxiliar se reproduce con `trim_silence=False`, y hay que revisar Sintonías: ahí no se recorta el inicio.
+   - Pendiente: confirmar con Rubén si quiere un cue inicial separado (marcado por pista o detectado solo al inicio, con su propio umbral y opción para Auxiliar/Sintonías) o reutilizar el detector actual solo para el inicio. En C++: lectura del cue inicial al abrir la pista (sin recorrer el archivo entero) y arranque del lector en ese frame; con el seek de Ctrl+AvPág como base.
 2. Pendiente (idea de Andrés): parada con fundido. Al parar un reproductor (tecla S, botón o parada desde evento) la pista baja con un fade-out y luego para. Hoy la parada es en seco. Hará falta duración configurable (Opciones > Reproductores) y que el fundido no bloquee la UI ni el foco.
 3. Pendiente: cambio manual de canción con el fundido cruzado ya configurado. Hoy el fundido cruzado solo se aplica en el paso automático; el cambio manual (N, Intro en otra pista) corta y arranca. Debe usar los mismos fundidos/solape configurados. En el motor C++ (bus.cpp) es una capa más con fade, ya cubierto por las capas y fundidos de H1/H2b.
 - Estado: solo planificado, sin código. Sin compilar.
