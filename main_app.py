@@ -3732,7 +3732,7 @@ class RadioScheduler(QDialog):
                         queue.extend(kept)
             self._refresh_list()
             ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
-            accessibility.speak_player(f"Evento añadido para las {t}", interrupt=True)
+            accessibility.speak_player("Evento añadido", interrupt=True)
 
     def _remove_event(self):
         row = self._selected_index()
