@@ -6,6 +6,8 @@
 #endif
 [Setup]
 AppId=ServiciosRadioBroadcaster
+AppCopyright=Copyright (c) 2026 Servicios de Radio
+LicenseFile=LICENCIA.txt
 AppName=Servicios Radio Broadcaster
 AppVersion={#AppVersion}
 VersionInfoProductTextVersion={#AppVersion}
