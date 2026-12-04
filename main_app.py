@@ -7727,7 +7727,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not hidden:
             accessibility.speak_player(f"Locución horaria: {now.hour:02d} horas {now.minute:02d} minutos", interrupt=True)
         folder = getattr(self.audio_engine, 'time_announcement_folder', '')
-        filepath = self._find_time_announcement(now, folder, getattr(self.audio_engine, 'manual_time_folder', ''))
+        filepath = self._find_time_announcement(now, folder)
         if filepath:
             filename = os.path.basename(filepath)
             if self.audio_engine.player_sintonias.is_playing:
@@ -8182,7 +8182,7 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             if action == "Insertar / Reproducir Locución Horaria":
                 now = datetime.datetime.now()
-                param = self._find_time_announcement(now, self.audio_engine.time_announcement_folder, self.audio_engine.manual_time_folder) or os.path.join(self.audio_engine.time_announcement_folder, self._time_announcement_filename(now))
+                param = self._find_time_announcement(now, self.audio_engine.time_announcement_folder) or os.path.join(self.audio_engine.time_announcement_folder, self._time_announcement_filename(now))
             elif action == "Emitir secuencia DTMF":
                 gen = DTMFGenerator()
                 sequence = param.strip().upper()
