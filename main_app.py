@@ -3246,14 +3246,30 @@ class RadioScheduler(QDialog):
                 sub = QDialog(child)
                 sub.setWindowTitle("Editar horario" if index >= 0 else "Añadir horario")
                 form = QFormLayout(sub)
-                fields = []
-                for label, value, maximum in zip(("Hora", "Minutos", "Segundos"), map(int, old_rule["time"].split(":")), (23, 59, 59)):
-                    field = QSpinBox()
-                    field.setRange(0, maximum)
-                    field.setValue(value)
-                    field.setAccessibleName(label)
-                    form.addRow(label, field)
-                    fields.append(field)
+                hour_field = QSpinBox()
+                hour_field.setRange(0, 23)
+                hour_field.setAccessibleName("Hora")
+                second_field = QSpinBox()
+                second_field.setRange(0, 59)
+                second_field.setAccessibleName("Segundos")
+                old_h, old_m, old_s = map(int, old_rule["time"].split(":"))
+                hour_field.setValue(old_h)
+                second_field.setValue(old_s)
+                minutes_field = QLineEdit(str(old_m))
+                minutes_field.setAccessibleName("Minutos, de 0 a 59; varios separados por coma, por ejemplo 15,45")
+                form.addRow("Hora", hour_field)
+                form.addRow("Minutos (varios separados por coma, ej. 15,45):", minutes_field)
+                form.addRow("Segundos", second_field)
+
+                def parse_minutes():
+                    parts = [p.strip() for p in minutes_field.text().replace(";", ",").split(",")]
+                    values = []
+                    for part in parts:
+                        if not part.isdigit() or not 0 <= int(part) <= 59:
+                            return None
+                        if int(part) not in values:
+                            values.append(int(part))
+                    return sorted(values)
                 checks = []
                 for d, name in enumerate(day_names):
                     check = QCheckBox(name)
@@ -3266,6 +3282,10 @@ class RadioScheduler(QDialog):
                     form.addRow(button)
                 buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
                 def accept():
+                    if parse_minutes() is None:
+                        QMessageBox.warning(sub, "Minutos", "Escriba minutos entre 0 y 59, separados por coma. Ejemplo: 15,45.")
+                        minutes_field.setFocus()
+                        return
                     if not any(c.isChecked() for c in checks) and not selected_dates:
                         QMessageBox.warning(sub, "Horarios", "Seleccione al menos un día.")
                         return
@@ -3274,13 +3294,19 @@ class RadioScheduler(QDialog):
                 buttons.rejected.connect(sub.reject)
                 form.addRow(buttons)
                 if sub.exec() == QDialog.Accepted:
-                    rule = {"time": ":".join(f"{f.value():02d}" for f in fields), "days": [i for i,c in enumerate(checks) if c.isChecked()]}
+                    days_chosen = [i for i,c in enumerate(checks) if c.isChecked()]
+                    new_rules = [{"time": f"{hour_field.value():02d}:{minute:02d}:{second_field.value():02d}", "days": list(days_chosen)}
+                                 for minute in parse_minutes()]
                     if index >= 0:
-                        working[index] = rule
+                        working[index:index + 1] = new_rules
                     else:
-                        working.append(rule)
+                        working.extend(new_rules)
                     working.sort(key=lambda r: r["time"])
                     refresh()
+                    if len(new_rules) > 1:
+                        accessibility.speak_player(f"{len(new_rules)} horarios: " + ", ".join(r["time"][3:5] for r in new_rules) + " minutos", interrupt=True)
+                    else:
+                        accessibility.speak_player("Horario editado" if index >= 0 else "Horario añadido", interrupt=True)
             def remove():
                 if listing.currentRow() >= 0:
                     working.pop(listing.currentRow())
