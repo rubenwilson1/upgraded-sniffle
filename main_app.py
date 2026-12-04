@@ -3283,20 +3283,25 @@ class RadioScheduler(QDialog):
                 sub = QDialog(child)
                 sub.setWindowTitle("Editar horario" if index >= 0 else "Añadir horario")
                 form = QFormLayout(sub)
-                hour_field = QSpinBox()
-                hour_field.setRange(0, 23)
-                hour_field.setAccessibleName("Hora")
+                hour_field = QLineEdit(f"{int(old_rule['time'].split(':')[0]):02d}")
+                hour_field.setMaxLength(2)
+                hour_field.setAccessibleName("Hora, 2 dígitos, de 00 a 23")
                 second_field = QSpinBox()
                 second_field.setRange(0, 59)
                 second_field.setAccessibleName("Segundos")
                 old_h, old_m, old_s = map(int, old_rule["time"].split(":"))
-                hour_field.setValue(old_h)
                 second_field.setValue(old_s)
-                minutes_field = QLineEdit(str(old_m))
-                minutes_field.setAccessibleName("Minutos, de 0 a 59; varios separados por coma, por ejemplo 15,45")
-                form.addRow("Hora", hour_field)
-                form.addRow("Minutos (varios separados por coma, ej. 15,45):", minutes_field)
+                minutes_field = QLineEdit(f"{old_m:02d}")
+                minutes_field.setAccessibleName("Minutos, 2 dígitos, de 00 a 59; varios separados por coma, por ejemplo 15,45")
+                form.addRow("Hora (00 a 23):", hour_field)
+                form.addRow("Minutos (2 dígitos; varios separados por coma, ej. 15,45):", minutes_field)
                 form.addRow("Segundos", second_field)
+
+                def parse_hour():
+                    text = hour_field.text().strip()
+                    if not text.isdigit() or not 0 <= int(text) <= 23:
+                        return None
+                    return int(text)
 
                 def parse_minutes():
                     parts = [p.strip() for p in minutes_field.text().replace(";", ",").split(",")]
@@ -3319,8 +3324,12 @@ class RadioScheduler(QDialog):
                     form.addRow(button)
                 buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
                 def accept():
+                    if parse_hour() is None:
+                        QMessageBox.warning(sub, "Hora", "Escriba la hora con 2 dígitos, de 00 a 23. Ejemplo: 08.")
+                        hour_field.setFocus()
+                        return
                     if parse_minutes() is None:
-                        QMessageBox.warning(sub, "Minutos", "Escriba minutos entre 0 y 59, separados por coma. Ejemplo: 15,45.")
+                        QMessageBox.warning(sub, "Minutos", "Escriba minutos con 2 dígitos, de 00 a 59, separados por coma. Ejemplo: 15,45.")
                         minutes_field.setFocus()
                         return
                     if not any(c.isChecked() for c in checks) and not selected_dates:
@@ -3332,7 +3341,7 @@ class RadioScheduler(QDialog):
                 form.addRow(buttons)
                 if sub.exec() == QDialog.Accepted:
                     days_chosen = [i for i,c in enumerate(checks) if c.isChecked()]
-                    new_rules = [{"time": f"{hour_field.value():02d}:{minute:02d}:{second_field.value():02d}", "days": list(days_chosen)}
+                    new_rules = [{"time": f"{parse_hour():02d}:{minute:02d}:{second_field.value():02d}", "days": list(days_chosen)}
                                  for minute in parse_minutes()]
                     if index >= 0:
                         working[index:index + 1] = new_rules
