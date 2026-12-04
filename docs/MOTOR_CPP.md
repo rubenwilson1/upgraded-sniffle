@@ -55,3 +55,6 @@ Son los nucleos numericos. Lo que queda en Python es orquestacion con mucho esta
 - Motor C++: añadir `seek(frames)` al reproductor de pista y al timeline nativo; mismos límites y mismo aviso. Hoy el DeckTimeline nativo (DLL) no tiene seek, por eso se recrea.
 - Salto configurable: Opciones > Sistema, lista desplegable "Salto de adelantar y retroceder (Ctrl+AvPág / Ctrl+RePág)", valores de 1 a 30 s, por defecto 5. Se guarda en `system_settings["seek_seconds"]`; valores inválidos vuelven a 5. En la UI Qt: mismo campo en la página Sistema, con nombre accesible propio.
 - Opciones > Sistema se divide en 2 pestañas internas (QTabWidget "Apartados de Sistema", Ctrl+Tab/Ctrl+AvPág entre pestañas): "Opciones de inicio y actualización" (todo lo que había en Sistema) y "Reproductores" (el desplegable del salto, 1 a 30 s). Mismo patrón que los demás apartados de Opciones. En Qt: mismo reparto, con nombres accesibles y foco inicial en el primer control de cada pestaña.
+
+## Programación: anuncio al añadir evento (pedido de Rubén, 4 dic)
+- Al aceptar el diálogo de evento solo se dice "Evento añadido" (antes añadía "para las <hora>", que NVDA leía como última hora del horario). Qt: mismo texto corto, sin hora.
