@@ -577,6 +577,15 @@ class AudioPlayerDeck:
         self.position_seconds = 0.0
         self.duration_seconds = 0.0
         self.fade_parameters = (0.0, 0.0, 0.0)
+        self._pending_seek = 0.0
+
+    def seek_relative(self, seconds: float) -> bool:
+        """Pide adelantar (+) o retroceder (-) dentro de la pista que suena. Lo aplica el bucle de audio."""
+        with self._stream_lock:
+            if not self.is_playing or self._timeline is None or self.duration_seconds <= 0:
+                return False
+            self._pending_seek += float(seconds)
+            return True
 
     def _stop_locked(self):
         self.stop_requested.set()
@@ -619,6 +628,7 @@ class AudioPlayerDeck:
             self.current_track = file_path
             self.position_seconds = 0.0
             self.duration_seconds = 0.0
+            self._pending_seek = 0.0
             my_token = self._play_token
 
         def _run():
@@ -821,10 +831,29 @@ class AudioPlayerDeck:
                     self._timeline = timeline
                     self.duration_seconds = total_frames / samplerate
                 pos = 0
+                base = 0
                 block_size = 1024
                 duck_factor = 1.0
 
                 while pos < total_frames and my_token == self._play_token and not stop_requested.is_set():
+                    with self._stream_lock:
+                        seek_sec, self._pending_seek = self._pending_seek, 0.0
+                    if seek_sec:
+                        # Límites seguros: nunca antes de 0 ni a menos de 1 s del final (si la pista lo permite).
+                        end_guard = int(samplerate) if total_frames > 3 * samplerate else 0
+                        target = int(min(max(0, pos + seek_sec * samplerate), max(0, total_frames - end_guard - 1)))
+                        if target != pos:
+                            if file_stream is not None and track_reader is None and stream_resampler is None:
+                                file_stream.seek(first_frame + target)
+                            base = target
+                            pos = target
+                            new_timeline = DeckTimeline(samplerate, total_frames - base, local_stream is None, reserve, stop_requested)
+                            with self._stream_lock:
+                                if my_token != self._play_token or stop_requested.is_set():
+                                    break
+                                self._timeline = new_timeline
+                            timeline = new_timeline
+                            self.position_seconds = pos / samplerate
                     if self.deck_num != 92 and engine and engine.is_ducking_needed() and send_to_broadcast:
                         att_pct = getattr(config, 'ducking_attenuation_pct', 30) if config else 30
                         target_duck = att_pct / 100.0
@@ -882,6 +911,7 @@ class AudioPlayerDeck:
                     if progress is None:
                         break
                     pos, transition = progress
+                    pos += base
                     with self._stream_lock:
                         if my_token != self._play_token or stop_requested.is_set():
                             break
@@ -1007,10 +1037,10 @@ class DeckListWidget(QListWidget):
             return
         if (event.key() in (Qt.Key_PageUp, Qt.Key_PageDown)
                 and event.modifiers() == Qt.ControlModifier):
-            # Ctrl+AvPág: pista siguiente; Ctrl+RePág: pista anterior (la ventana decide y reproduce).
-            skip = getattr(self.window(), "_skip_track_from_key", None)
-            if skip is not None:
-                skip(self.deck_title, 1 if event.key() == Qt.Key_PageDown else -1)
+            # Ctrl+AvPág: adelantar 5 s; Ctrl+RePág: retroceder 5 s dentro de la pista que suena.
+            seek = getattr(self.window(), "_seek_deck_from_key", None)
+            if seek is not None:
+                seek(self.deck_title, 5.0 if event.key() == Qt.Key_PageDown else -5.0)
                 event.accept()
                 return
         super().keyPressEvent(event)
