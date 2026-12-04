@@ -98,3 +98,4 @@ Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisado
 ## Planificador: botones de días (pedido de Rubén, 4 dic)
 - Se quitan los botones "Lunes a viernes" y "Fin de semana" de los diálogos de días del planificador (evento y regla de horario). Quedan "Todos los días" y "Desmarcar todos". Qt: igual.
 - Casillas de los días de la semana desmarcadas por defecto al crear un evento o una regla de horario nuevos (editar conserva lo guardado). Hay que marcar al menos un día o una fecha para aceptar. Qt: igual.
+- Evento nuevo: el campo "Nombre del evento" sale vacío (antes "Nuevo Evento"). Si se acepta sin nombre se guarda como "Evento" (comportamiento previo, por confirmar con Rubén). Qt: igual.
