@@ -49,6 +49,7 @@ Son los nucleos numericos. Lo que queda en Python es orquestacion con mucho esta
 - Guardado: los valores editados se guardan por plugin en el perfil y se aplican al cargar.
 
 ## Atajos Ctrl+AvPág / Ctrl+RePág (pedido de Rubén, 4 dic)
-- En Principal, Sintonías y Auxiliar: Ctrl+AvPág = pista siguiente, Ctrl+RePág = pista anterior. Hoy esas teclas (con o sin Ctrl) solo movían el cursor una página y leían la pista; ningún otro atajo las usaba.
-- Python (arreglos-acumulado): `DeckListWidget.keyPressEvent` (player.py) llama a `_skip_track_from_key` (main_app.py). Principal siguiente = igual que la tecla N; el resto: fila ±1 con vuelta al final, y reproduce (Principal por `_play_principal_selection`, Sintonías `_play_sintonias(manual=True)`, Auxiliar `_play_auxiliar_selection`). Lista vacía: "<lista> vacío". AvPág/RePág sin Ctrl siguen moviendo el cursor.
-- UI Qt: mismo reparto de teclas en las 3 listas, con el cursor como base si no hay pista en emisión.
+- En Principal, Sintonías y Auxiliar: Ctrl+AvPág = adelantar 5 s, Ctrl+RePág = retroceder 5 s dentro de la pista que suena. NO cambia de pista (eso es otra función, tecla N). AvPág/RePág sin Ctrl siguen moviendo el cursor de la lista.
+- Hoy ningún otro atajo usaba Ctrl+AvPág/RePág.
+- Python: `DeckListWidget.keyPressEvent` -> `_seek_deck_from_key` (main_app.py) -> `AudioPlayerDeck.seek_relative` (player.py). El bucle de audio aplica la petición: límites 0 y fin menos 1 s, recoloca el lector y recrea el DeckTimeline con el resto. Dice "Adelantar 5 segundos, mm:ss". Sin pista sonando: "<lista>: no hay pista sonando".
+- Motor C++: añadir `seek(frames)` al reproductor de pista y al timeline nativo; mismos límites y mismo aviso. Hoy el DeckTimeline nativo (DLL) no tiene seek, por eso se recrea.
