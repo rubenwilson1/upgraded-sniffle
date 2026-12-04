@@ -120,3 +120,8 @@ Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisado
 ## Pistas M3U inaccesibles sin aviso (pedido de Rubén, 4 dic)
 - Quitado el aviso hablado "Pista M3U inaccesible". Comportamiento que queda: la pista que no se puede abrir se salta en silencio y se intenta la siguiente de la lista; si ninguna se puede abrir, el evento sigue avisando "Error en evento: Lista vacía o inaccesible" (ese aviso se mantiene).
 - Qt: igual; no anunciar pistas saltadas, solo el error cuando toda la lista falla.
+
+## Aviso al ejecutar un evento manualmente (pedido de Rubén, 4 dic)
+- Al pulsar "Ejecutar evento ahora" y lanzarse el evento, se anuncia "Evento ejecutado". Si falla, se mantiene el cuadro de error.
+- Se mantiene el aviso "Error en evento: Lista vacía o inaccesible" cuando ninguna pista de la lista se puede abrir (Rubén pidió NO quitarlo).
+- Qt: mismo aviso en la ejecución manual de eventos.
