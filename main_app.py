@@ -6239,6 +6239,34 @@ class RadioAutomationMainWindow(QMainWindow):
         entries = [(self.list_tracks.get_item_path(self.list_tracks.item(i)), self.list_tracks.item(i).text()) for i in range(count)]
         self.deck_principal_list.set_tracks(entries)
 
+    def _skip_track_from_key(self, deck_title, step):
+        """Ctrl+AvPág (step=1) y Ctrl+RePág (step=-1) en Principal, Sintonías y Auxiliar."""
+        lists = {"Principal": self.deck_principal_list, "Sintonías": self.deck_sintonias_list, "Auxiliar": self.deck_auxiliar_list}
+        target = lists.get(deck_title)
+        if target is None:
+            return
+        count = target.count()
+        if count == 0:
+            accessibility.speak_player(f"{deck_title} vacío", interrupt=True)
+            return
+        if deck_title == "Principal":
+            if step > 0:
+                self._next_track_deck(1)
+                return
+            base = self._playing_row if self._playing_row >= 0 else target.currentRow()
+        else:
+            deck_num = 2 if deck_title == "Sintonías" else 3
+            playing = getattr(self, "_secondary_playing_rows", {}).get(deck_num, -1)
+            base = playing if playing >= 0 else target.currentRow()
+        row = (base + step) % count if base >= 0 else (0 if step > 0 else count - 1)
+        target.setCurrentRow(row)
+        if deck_title == "Principal":
+            self._play_principal_selection()
+        elif deck_title == "Sintonías":
+            self._play_sintonias(manual=True)
+        else:
+            self._play_auxiliar_selection()
+
     def _play_principal_selection(self):
         row = self.deck_principal_list.currentRow()
         if row >= 0:
