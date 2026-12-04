@@ -28,6 +28,7 @@ class VSTBridge:
         self.pending = False
         self.missed = 0
         self.stderr_tail = []
+        self.last_detail = ""
 
     def start(self):
         if self.process is not None:
@@ -69,7 +70,7 @@ class VSTBridge:
                     self.responses.put_nowait(result)
         except Exception as exc:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
-            self.last_error = str(exc)
+            self.last_error = f"{type(exc).__name__}: {exc}"
             self.failed = True
             try:
                 self.responses.put_nowait(None)
@@ -98,7 +99,8 @@ class VSTBridge:
         if self.failed:
             return audio
         if self.process is None or self.process.poll() is not None:
-            self.last_error = "El proceso del puente no está activo"
+            code = self.process.poll() if self.process is not None else None
+            self.last_error = "El proceso del puente terminó" + (f" con código {code}" if code is not None else " sin iniciarse")
             self.close()
             return audio
         block = np.ascontiguousarray(audio, dtype="<f4")
@@ -112,7 +114,7 @@ class VSTBridge:
                     stale = self.responses.get_nowait()
                 except queue.Empty:
                     self.missed += 1
-                    if self.missed >= 20:
+                    if self.missed >= 100:
                         self.last_error = "Puente VST sin respuesta sostenida"
                         self.close()
                     return audio
@@ -131,7 +133,7 @@ class VSTBridge:
             return result
         except queue.Empty:
             self.missed += 1
-            if self.timeout >= 1 or self.missed >= 20:
+            if self.timeout >= 1 or self.missed >= 100:
                 self.last_error = "Tiempo de espera VST agotado"
                 self.close()
             return audio
@@ -143,6 +145,7 @@ class VSTBridge:
     def close(self):
         self.failed = True
         if self.last_error:
+            self.last_detail = self.last_error + ((" | " + " | ".join(self.stderr_tail[-3:])) if self.stderr_tail else "")
             logging.getLogger(__name__).warning("VST %s: %s; %s", self.plugin, self.last_error, " | ".join(self.stderr_tail))
         try:
             self.requests.put_nowait(None)
