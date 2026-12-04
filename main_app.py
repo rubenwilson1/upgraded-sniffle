@@ -112,7 +112,8 @@ from PySide6.QtWidgets import (
     QLabel, QGroupBox, QPushButton, QMenu, QDialog,
     QFormLayout, QComboBox, QSlider, QCheckBox, QDialogButtonBox, QScrollArea,
     QListWidget, QListWidgetItem, QLineEdit, QSpinBox, QTabWidget, QFileDialog,
-    QDoubleSpinBox, QMessageBox, QDateEdit, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle, QInputDialog
+    QDoubleSpinBox, QMessageBox, QDateEdit, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle, QInputDialog,
+    QAbstractSpinBox
 )
 from PySide6.QtCore import QTimer, Qt, QDate, QTime, QObject, Signal, QEvent, QRect, QSize
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter, QTextCursor
@@ -206,6 +207,74 @@ class RemoteMonitorVisualBar(EventClipboardVisualButtons):
             self.style().drawControl(QStyle.CE_PushButton, option, painter, self)
             if i in self.active:
                 painter.fillRect(option.rect.adjusted(4, 3, -4, -option.rect.height()+6), Qt.GlobalColor.darkGreen)
+
+
+class DigitsField(QLineEdit):
+    """Campo de escritura para horas, minutos, segundos y duraciones: exactamente 2 dígitos, sin flechas.
+    Imita lo básico de QSpinBox (value, setValue, setRange, setMaximum, setMinimum, valueChanged)."""
+    valueChanged = Signal(int)
+
+    def __init__(self, minimum=0, maximum=99, name="", parent=None):
+        super().__init__(parent)
+        self._min, self._max = int(minimum), min(99, int(maximum))
+        self.setMaxLength(2)
+        self.setAccessibleName(f"{name}, 2 dígitos, de {self._min:02d} a {self._max:02d}" if name else "")
+        self._label = name
+        self.textChanged.connect(lambda _text: self.valueChanged.emit(self.value()))
+
+    def setRange(self, minimum, maximum):
+        self._min, self._max = int(minimum), min(99, int(maximum))
+
+    def setMaximum(self, maximum):
+        self._max = min(99, int(maximum))
+
+    def setMinimum(self, minimum):
+        self._min = int(minimum)
+
+    def setSuffix(self, _suffix):
+        pass
+
+    def setSpecialValueText(self, _text):
+        pass
+
+    def setValue(self, value):
+        self.setText(f"{int(value):02d}")
+
+    def value(self):
+        text = self.text().strip()
+        return int(text) if text.isdigit() else 0
+
+    def is_valid(self):
+        text = self.text().strip()
+        return len(text) == 2 and text.isdigit() and self._min <= int(text) <= self._max
+
+    def error_text(self):
+        return f"Escriba {self._label or 'el valor'} con 2 dígitos, de {self._min:02d} a {self._max:02d}."
+
+
+def first_invalid_digits(fields):
+    """Primer DigitsField inválido de la lista, o None."""
+    return next((f for f in fields if not f.is_valid()), None)
+
+
+class _TypedSpinFilter(QObject):
+    """Bloquea flechas, rueda y avance/retroceso de página en selectores numéricos."""
+    _blocked = (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown)
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Wheel:
+            return True
+        if event.type() == QEvent.KeyPress and event.key() in self._blocked:
+            return True
+        return False
+
+
+def typed_spin(box):
+    """Deja un QSpinBox/QDoubleSpinBox como campo de escritura: sin flechas visibles y sin que las flechas del teclado ni la rueda cambien el valor."""
+    box.setButtonSymbols(QAbstractSpinBox.NoButtons)
+    spin_filter = _TypedSpinFilter(box)
+    box.installEventFilter(spin_filter)
+    box._typed_spin_filter = spin_filter
+    return box
 
 
 class AccessibleForms(QObject):
@@ -993,6 +1062,8 @@ class DTMFGeneratorDialog(QDialog):
             field.setRange(low, high)
             field.setValue(self.settings.get(attr, default))
             field.setAccessibleName(label)
+            if attr != "volume":
+                typed_spin(field)
             setattr(self, attr, field)
             layout.addRow(label, field)
         for attr, label, default in (("mf_duration", "Duración MF (segundos)", 3.0), ("mf_pause", "Pausa MF (segundos)", 1.0)):
@@ -1001,6 +1072,7 @@ class DTMFGeneratorDialog(QDialog):
             field.setRange(2.0 if attr == "mf_duration" else 0.0, 60.0)
             field.setValue(self.settings.get(attr, default))
             field.setAccessibleName(label)
+            typed_spin(field)
             setattr(self, attr, field)
             layout.addRow(label, field)
         self.kind.currentTextChanged.connect(self._select_kind)
@@ -3283,16 +3355,19 @@ class RadioScheduler(QDialog):
                 sub = QDialog(child)
                 sub.setWindowTitle("Editar horario" if index >= 0 else "Añadir horario")
                 form = QFormLayout(sub)
-                hour_field = QLineEdit(f"{int(old_rule['time'].split(':')[0]):02d}")
+                hour_field = QLineEdit()
                 hour_field.setMaxLength(2)
                 hour_field.setAccessibleName("Hora, 2 dígitos, de 00 a 23")
                 second_field = QLineEdit()
                 second_field.setMaxLength(2)
                 second_field.setAccessibleName("Segundos, 2 dígitos, de 00 a 59")
                 old_h, old_m, old_s = map(int, old_rule["time"].split(":"))
-                second_field.setText(f"{old_s:02d}")
-                minutes_field = QLineEdit(f"{old_m:02d}")
+                minutes_field = QLineEdit()
                 minutes_field.setAccessibleName("Minutos, 2 dígitos, de 00 a 59; varios separados por coma, por ejemplo 15,45")
+                if index >= 0:
+                    hour_field.setText(f"{old_h:02d}")
+                    second_field.setText(f"{old_s:02d}")
+                    minutes_field.setText(f"{old_m:02d}")
                 form.addRow("Hora (00 a 23):", hour_field)
                 form.addRow("Minutos (2 dígitos; varios separados por coma, ej. 15,45):", minutes_field)
                 form.addRow("Segundos (00 a 59):", second_field)
@@ -3438,6 +3513,7 @@ class RadioScheduler(QDialog):
             field.setSingleStep(0.1)
             field.setValue(float(old.get(key, 0.0)))
             field.setAccessibleName(label + " en segundos")
+            typed_spin(field)
             action_form.addRow(label + " (segundos):", field)
             remote_event_fades[key] = field
         relay_dialog = QDialog(settings_dialog)
@@ -3481,6 +3557,8 @@ class RadioScheduler(QDialog):
             field.setRange(low, high)
             field.setValue(old.get(key, default))
             field.setAccessibleName(label)
+            if key == "silence_seconds":
+                typed_spin(field)
             silence_form.addRow(label, field)
             silence_fields[key] = field
         kind = QComboBox()
@@ -3510,10 +3588,9 @@ class RadioScheduler(QDialog):
         block_fields = []
         for label, maximum, value in (("Días", 36500, days_value), ("Horas", 23, hours_value),
                                       ("Minutos", 59, minutes_value), ("Segundos", 59, seconds_value)):
-            field = QSpinBox()
-            field.setRange(0, maximum)
-            field.setValue(value)
-            field.setAccessibleName("Duración del bloqueo, " + label.lower())
+            field = DigitsField(0, maximum, "Duración del bloqueo, " + label.lower())
+            if index is not None:
+                field.setValue(value)
             block_form.addRow(label + ":", field)
             block_fields.append(field)
         def refresh_block_duration(*args):
@@ -3528,13 +3605,11 @@ class RadioScheduler(QDialog):
             if block_infinite.isChecked():
                 return 0
             return sum(field.value() * factor for field, factor in zip(block_fields, (86400, 3600, 60, 1)))
-        wait_minutes = QSpinBox()
-        wait_minutes.setRange(0, 60)
-        wait_minutes.setSpecialValueText("0")
-        wait_minutes.setValue(old.get("wait_minutes", 0))
-        wait_seconds = QSpinBox()
-        wait_seconds.setRange(0, 59)
-        wait_seconds.setValue(old.get("wait_seconds", 0))
+        wait_minutes = DigitsField(0, 60, "Tiempo máximo de espera, minutos")
+        wait_seconds = DigitsField(0, 59, "Tiempo máximo de espera, segundos")
+        if index is not None:
+            wait_minutes.setValue(old.get("wait_minutes", 0))
+            wait_seconds.setValue(old.get("wait_seconds", 0))
         expiry = QComboBox()
         expiry.addItems(["Descartar evento", "Reproducir inmediatamente"])
         expiry.setCurrentText(old.get("expiry_action", "Descartar evento"))
@@ -3590,6 +3665,7 @@ class RadioScheduler(QDialog):
         connection_wait = QSpinBox()
         connection_wait.setRange(1, 1440)
         connection_wait.setValue(old.get("connection_wait", 5))
+        typed_spin(connection_wait)
         connection_enabled.setChecked(old.get("connection_enabled", False))
         connection_code.setText(old.get("connection_code", "#"))
         dtmf_enabled.setChecked(old.get("dtmf_enabled", False))
@@ -3627,6 +3703,8 @@ class RadioScheduler(QDialog):
             spin.setRange(2,60) if key.endswith("seconds") else spin.setRange(5,100)
             spin.setValue(old.get(key,default))
             spin.setAccessibleName(label)
+            if key.endswith("seconds"):
+                typed_spin(spin)
             (connect_form if key.startswith("mf_c") else disconnect_form).addRow(label,spin)
             mf_fields.append((key,spin))
         connection_wait.setAccessibleName("Tiempo máximo de espera en minutos")
@@ -3717,6 +3795,14 @@ class RadioScheduler(QDialog):
         settings_button.clicked.connect(settings_dialog.exec)
         btn_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, diag)
         def validate_event():
+            wait_set = [f for f in (wait_minutes, wait_seconds) if f.text().strip()]
+            bad = first_invalid_digits(wait_set)
+            if bad is None and block.isChecked() and kind.currentText() == "Normal" and not block_infinite.isChecked():
+                bad = first_invalid_digits(block_fields)
+            if bad is not None:
+                QMessageBox.warning(diag, "Duración", bad.error_text())
+                bad.setFocus()
+                return
             if not txt_name.text().strip():
                 QMessageBox.warning(diag, "Nombre", "Escriba un nombre para el evento.")
                 txt_name.setFocus()
@@ -4444,6 +4530,8 @@ class AudioSettingsDialog(QDialog):
             spin.setSuffix(suffix)
             spin.setValue(getattr(audio_config, key))
             spin.setAccessibleName(label)
+            if key.endswith("_ms"):
+                typed_spin(spin)
             l_att.addRow(label, spin)
             self.ducking_controls[key] = spin
         duck_spin("ducking_manual_down_ms", "Manual: tiempo de bajada", 0, 10000, " ms")
@@ -4513,6 +4601,7 @@ class AudioSettingsDialog(QDialog):
         self.spin_split_mins.setRange(1, 1440)
         self.spin_split_mins.setValue(rec.split_interval_minutes if rec else 60)
         self.spin_split_mins.setSuffix(" minutos")
+        typed_spin(self.spin_split_mins)
 
         l_rec.addRow(QLabel("Carpeta de Grabación:"), hb_dir)
         l_rec.addRow("Formato de Grabación:", self.combo_rec_format)
@@ -4608,6 +4697,7 @@ class AudioSettingsDialog(QDialog):
         self.time_advance.setSingleStep(0.1)
         self.time_advance.setValue(parent.audio_engine.time_fades.get("overlap", 0))
         self.time_advance.setAccessibleName("Adelanto de la siguiente pista en segundos")
+        typed_spin(self.time_advance)
         l_time_ann.addRow("Adelanto de la siguiente pista (segundos)", self.time_advance)
         self.time_fade_fields = {}
         self.toks_fade_fields = {}
@@ -4617,6 +4707,7 @@ class AudioSettingsDialog(QDialog):
             spin.setDecimals(2)
             spin.setValue(parent.audio_engine.time_fades.get(key, 0))
             spin.setAccessibleName(label)
+            typed_spin(spin)
             l_time_ann.addRow(label + " (segundos)", spin)
             self.time_fade_fields[key] = spin
         toks = parent.audio_engine.toks_settings
@@ -4626,6 +4717,7 @@ class AudioSettingsDialog(QDialog):
             spin.setDecimals(2)
             spin.setValue(toks.get("fades", {}).get(key, 0))
             spin.setAccessibleName(label)
+            typed_spin(spin)
             l_time_ann.addRow(label + " (segundos)", spin)
             self.toks_fade_fields[key] = spin
         self.toks_half = QCheckBox("Emitir toks a los 29:55")
@@ -4658,6 +4750,7 @@ class AudioSettingsDialog(QDialog):
         self.toks_previous_duration.setSingleStep(0.1)
         self.toks_previous_duration.setValue(float(toks.get("previous_fade_duration", 5.0)))
         self.toks_previous_duration.setAccessibleName("Duración del fundido previo a los toks en segundos")
+        typed_spin(self.toks_previous_duration)
         l_time_ann.addRow("Duración del fundido previo (segundos):", self.toks_previous_duration)
         l_time_ann.addRow("Archivo de toks horarios:", toks_row)
         l_time_ann.addRow("Volumen de toks (%):", self.toks_volume)
@@ -4671,11 +4764,8 @@ class AudioSettingsDialog(QDialog):
         warning = parent.audio_engine.end_warning
         self.warning_enabled = QCheckBox("Activar aviso de fin de canción")
         self.warning_enabled.setChecked(warning["enabled"])
-        self.warning_seconds = QSpinBox()
-        self.warning_seconds.setRange(1, 120)
-        self.warning_seconds.setValue(int(warning["seconds"]))
-        self.warning_seconds.setSuffix(" segundos")
-        self.warning_seconds.setAccessibleName("Segundos antes del fin de canción")
+        self.warning_seconds = DigitsField(1, 99, "Segundos antes del fin de canción")
+        self.warning_seconds.setValue(min(99, int(warning["seconds"])))
         def warning_mode(label, value):
             combo = QComboBox()
             combo.setAccessibleName(label)
@@ -4698,14 +4788,10 @@ class AudioSettingsDialog(QDialog):
         self.event_warning_enabled = QCheckBox("Activar aviso del próximo evento programado")
         self.event_warning_enabled.setChecked(ev_cfg["enabled"])
         def duration_fields(label, value, minimum, maximum):
-            minutes = QSpinBox()
-            seconds = QSpinBox()
-            minutes.setRange(0, maximum // 60)
-            seconds.setRange(0, 59)
+            minutes = DigitsField(0, maximum // 60, label + ", minutos")
+            seconds = DigitsField(0, 59, label + ", segundos")
             minutes.setValue(int(value) // 60)
             seconds.setValue(int(value) % 60)
-            minutes.setAccessibleName(label + ", minutos")
-            seconds.setAccessibleName(label + ", segundos")
             def refresh(*args):
                 seconds.setMaximum(min(59, maximum - minutes.value() * 60))
                 seconds.setMinimum(max(0, minimum - minutes.value() * 60))
@@ -4751,8 +4837,7 @@ class AudioSettingsDialog(QDialog):
             start = QLineEdit(f"{int(ads['starts'][i]):02d}")
             start.setMaxLength(2)
             start.setAccessibleName(f"Minuto de inicio pauta {i+1}, 2 dígitos, de 00 a 59")
-            duration = QSpinBox()
-            duration.setRange(1, 59)
+            duration = DigitsField(1, 59, f"Duración pauta {i+1}, minutos")
             duration.setValue(ads["durations"][i])
             access_form.addRow(f"Minuto de inicio pauta {i+1}:", start)
             access_form.addRow(f"Duración pauta {i+1} (minutos):", duration)
@@ -4797,6 +4882,8 @@ class AudioSettingsDialog(QDialog):
                     spin.setSingleStep(0.1)
                 spin.setValue(settings[key])
                 spin.setAccessibleName(label)
+                if key in ("in", "out", "overlap", "delay"):
+                    typed_spin(spin)
                 fields[key] = spin
                 form.addRow(label, spin)
             if title == "Fundidos":
@@ -5298,6 +5385,8 @@ class AudioSettingsDialog(QDialog):
                 spin.setRange(0, maximum)
                 spin.setValue(old.get(key, default))
                 spin.setAccessibleName(label)
+                if key == "delay":
+                    typed_spin(spin)
                 form.addRow(label, spin)
                 numbers[key] = spin
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -5383,6 +5472,7 @@ class AudioSettingsDialog(QDialog):
                 spin.setSingleStep(0.1)
                 spin.setValue(old.get(key,self.engine.fade_settings[key]))
                 spin.setAccessibleName(label)
+                typed_spin(spin)
                 form.addRow(label,spin)
                 fields[key]=spin
             kind = QComboBox()
@@ -5574,6 +5664,8 @@ class AudioSettingsDialog(QDialog):
             spin.setRange(low, high)
             spin.setValue(getattr(effect, key))
             spin.setAccessibleName(label)
+            if key in ("depth", "delay"):
+                typed_spin(spin)
             form.addRow(label, spin)
             fields[key] = spin
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -5601,6 +5693,8 @@ class AudioSettingsDialog(QDialog):
             spin.setRange(low, high)
             spin.setValue(getattr(effect, key))
             spin.setAccessibleName(label)
+            if key in ("depth", "delay"):
+                typed_spin(spin)
             form.addRow(label, spin)
             fields[key] = spin
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -5617,6 +5711,13 @@ class AudioSettingsDialog(QDialog):
             MicReverbConfigDialog(ch_num, dsp_proc, self).exec()
 
     def _accept_checked(self):
+        digit_fields = [self.warning_seconds, *self.event_warning_lead, *self.event_warning_interval, *self.ads_pre, *self.ads_interval,
+                        *(row[1] for row in getattr(self, "ads_rows", []))]
+        bad = first_invalid_digits(digit_fields)
+        if bad is not None:
+            QMessageBox.warning(self, "Valor no válido", bad.error_text())
+            bad.setFocus()
+            return
         for i, (start, _duration) in enumerate(getattr(self, "ads_rows", [])):
             text = start.text().strip()
             if len(text) != 2 or not text.isdigit() or int(text) > 59:
@@ -9497,6 +9598,8 @@ class RadioAutomationMainWindow(QMainWindow):
             field.setRange(low,high)
             field.setValue(cfg[key])
             field.setAccessibleName(label)
+            if key in ("duration","gap"):
+                typed_spin(field)
             form.addRow(label,field)
             fields[key]=field
         for key,label,default,minimum in (("mf_duration","Duración mínima MF (segundos)",2.0,2.0),("mf_gap","Intervalo máximo MF (segundos)",5.0,0.0)):
@@ -9504,6 +9607,7 @@ class RadioAutomationMainWindow(QMainWindow):
             field.setRange(minimum,60.0)
             field.setDecimals(2)
             field.setValue(cfg.get(key,default))
+            typed_spin(field)
             form.addRow(label,field)
             fields[key]=field
         rules=[dict(r) for r in cfg["rules"]]
