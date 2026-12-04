@@ -3672,6 +3672,10 @@ class RadioScheduler(QDialog):
         settings_button.clicked.connect(settings_dialog.exec)
         btn_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, diag)
         def validate_event():
+            if not txt_name.text().strip():
+                QMessageBox.warning(diag, "Nombre", "Escriba un nombre para el evento.")
+                txt_name.setFocus()
+                return
             if not category.currentText().strip() or category.currentText().strip().casefold() in ("todos", "todas las categorías"):
                 QMessageBox.warning(diag, "Categoría", "Introduzca un nombre de categoría válido.")
                 category.setFocus()
@@ -3733,7 +3737,7 @@ class RadioScheduler(QDialog):
 
         if diag.exec() == QDialog.Accepted:
             t = selected_times[0]
-            n = txt_name.text().strip() or "Evento"
+            n = txt_name.text().strip()
             act = combo_action.currentText()
             p = txt_file.text().strip()
             if act in ("Activar recepción remota", "Desactivar recepción remota"):
