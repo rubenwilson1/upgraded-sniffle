@@ -2821,6 +2821,41 @@ class DeleteKeyList(QListWidget):
         super().keyPressEvent(event)
 
 
+class MarkableList(DeleteKeyList):
+    """Lista con elementos marcables con Espacio (Ctrl+A marca todos) y Suprimir."""
+    def add_marked_item(self, text):
+        item = QListWidgetItem(text)
+        item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+        item.setCheckState(Qt.Unchecked)
+        self.addItem(item)
+        return item
+
+    def rows_to_act_on(self):
+        rows = [i for i in range(self.count()) if self.item(i).checkState() == Qt.Checked]
+        if not rows:
+            rows = sorted({self.row(item) for item in self.selectedItems()})
+        if not rows and self.currentRow() >= 0:
+            rows = [self.currentRow()]
+        return rows
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.SelectAll):
+            for i in range(self.count()):
+                self.item(i).setCheckState(Qt.Checked)
+            accessibility.speak_player(f"{self.count()} seleccionados", interrupt=True)
+            event.accept()
+            return
+        if event.key() == Qt.Key_Space and not event.modifiers():
+            item = self.currentItem()
+            if item is not None:
+                marked = item.checkState() != Qt.Checked
+                item.setCheckState(Qt.Checked if marked else Qt.Unchecked)
+                accessibility.speak_player(item.text() + (", seleccionado" if marked else ", deseleccionado"), interrupt=True)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class EventSelectionList(DeleteKeyList):
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.StandardKey.SelectAll):
@@ -3869,7 +3904,7 @@ class AudioSettingsDialog(QDialog):
         dialog = QDialog(self)
         dialog.setWindowTitle("Exclusiones de toks" if toks else "Exclusiones de locuciones automáticas")
         layout = QVBoxLayout(dialog)
-        listing = DeleteKeyList()
+        listing = MarkableList()
         listing.setAccessibleName("Reglas de exclusión")
         listing.setSelectionMode(QListWidget.ExtendedSelection)
         layout.addWidget(listing)
@@ -3879,7 +3914,7 @@ class AudioSettingsDialog(QDialog):
             row = listing.currentRow()
             listing.clear()
             for rule in working:
-                listing.addItem(rule["name"] + (" - Activada" if rule["enabled"] else " - Desactivada") + " - " + ", ".join(days[d] for d in rule["days"]) + " - " + ", ".join(f"{h:02d}:{m:02d}" for h, m in rule.get("schedules", [(h, m) for h in rule.get("hours", []) for m in rule.get("minutes", [29, 59] if toks else range(60))])))
+                listing.add_marked_item(rule["name"] + (" - Activada" if rule["enabled"] else " - Desactivada") + " - " + ", ".join(days[d] for d in rule["days"]) + " - " + ", ".join(f"{h:02d}:{m:02d}" for h, m in rule.get("schedules", [(h, m) for h in rule.get("hours", []) for m in rule.get("minutes", [29, 59] if toks else range(60))])))
             if working:
                 listing.setCurrentRow(max(0, min(row, len(working)-1)))
         def edit(index):
@@ -3907,7 +3942,7 @@ class AudioSettingsDialog(QDialog):
                 dlg = QDialog(editor)
                 dlg.setWindowTitle("Gestionar horarios de la regla")
                 lay = QVBoxLayout(dlg)
-                items = DeleteKeyList()
+                items = MarkableList()
                 items.setAccessibleName("Horarios de la regla")
                 items.setSelectionMode(QListWidget.ExtendedSelection)
                 lay.addWidget(items)
@@ -3916,7 +3951,7 @@ class AudioSettingsDialog(QDialog):
                     row = items.currentRow()
                     items.clear()
                     for h, m in working_times:
-                        items.addItem(f"{h:02d}:{m:02d}")
+                        items.add_marked_item(f"{h:02d}:{m:02d}")
                     if working_times:
                         items.setCurrentRow(max(0, min(row, len(working_times)-1)))
                 def edit_time(index):
@@ -3956,7 +3991,7 @@ class AudioSettingsDialog(QDialog):
                         refresh_times()
                         accessibility.speak_player("Horario editado" if index >= 0 else "Horario añadido", interrupt=True)
                 def remove_time(*_):
-                    rows = sorted({items.row(i) for i in items.selectedItems()} or ({items.currentRow()} if items.currentRow() >= 0 else set()), reverse=True)
+                    rows = sorted(items.rows_to_act_on(), reverse=True)
                     if rows:
                         for r in rows:
                             working_times.pop(r)
@@ -3997,7 +4032,7 @@ class AudioSettingsDialog(QDialog):
                 refresh()
                 accessibility.speak_player("Regla editada" if index >= 0 else "Regla añadida", interrupt=True)
         def remove(*_):
-            rows = sorted({listing.row(i) for i in listing.selectedItems()} or ({listing.currentRow()} if listing.currentRow() >= 0 else set()), reverse=True)
+            rows = sorted(listing.rows_to_act_on(), reverse=True)
             if rows:
                 for r in rows:
                     working.pop(r)
