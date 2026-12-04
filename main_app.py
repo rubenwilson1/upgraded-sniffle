@@ -3162,7 +3162,7 @@ class RadioScheduler(QDialog):
                 check.setChecked(i in selected_days)
                 checks.append(check)
                 layout.addWidget(check)
-            for label, indices in (("Todos los días", range(7)), ("Lunes a viernes", range(5)), ("Fin de semana", (5, 6)), ("Desmarcar todos", ())):
+            for label, indices in (("Todos los días", range(7)), ("Desmarcar todos", ())):
                 button = QPushButton(label)
                 button.clicked.connect(lambda checked=False, ids=tuple(indices): [c.setChecked(i in ids) for i,c in enumerate(checks)])
                 layout.addWidget(button)
@@ -3260,7 +3260,7 @@ class RadioScheduler(QDialog):
                     check.setChecked(d in old_rule["days"])
                     form.addRow(check)
                     checks.append(check)
-                for label, indices in (("Todos los días", range(7)), ("Lunes a viernes", range(5)), ("Fin de semana", (5, 6)), ("Desmarcar todos", ())):
+                for label, indices in (("Todos los días", range(7)), ("Desmarcar todos", ())):
                     button = QPushButton(label)
                     button.clicked.connect(lambda checked=False, ids=tuple(indices): [c.setChecked(i in ids) for i,c in enumerate(checks)])
                     form.addRow(button)
