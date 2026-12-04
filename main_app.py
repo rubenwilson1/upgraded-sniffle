@@ -1266,7 +1266,7 @@ class BroadcastMasterBus:
             entries.append((self._dry, flat))
         if variants is not None:
             entries.extend((self._variants[key], convert_once(value)) for key, value in variants.items())
-        nbus = self._nbus
+        nbus = getattr(self, "_nbus", None)
         if nbus is not None and not remote:
             try:
                 nbus.submit("wet", source_id, wet)
@@ -1326,7 +1326,7 @@ class BroadcastMasterBus:
             return buf.frames if buf is not None else 0
 
     def clear_source(self, source_id):
-        if self._nbus is not None:
+        if getattr(self, "_nbus", None) is not None:
             self._nbus.clear_source(source_id)
         with self._lock:
             self._remote_primed.discard(source_id)
@@ -1633,7 +1633,7 @@ class BroadcastMasterBus:
                 dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf and not sid.startswith('remote:')}
                 variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items() if buf} for key, store in self._variants.items()}
             native_blocks = {}
-            nbus = self._nbus
+            nbus = getattr(self, "_nbus", None)
             if nbus is not None:
                 try:
                     nbus.sync(audio_config, self)
