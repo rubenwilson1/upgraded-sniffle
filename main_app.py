@@ -10994,10 +10994,21 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
             self._restore_from_tray()
 
+    def _focus_principal_list(self):
+        if self.isVisible() and not self.isMinimized():
+            self.deck_principal_list.setFocus(Qt.OtherFocusReason)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Qt puede dejar el foco en otro reproductor al activar la ventana; Principal es el inicial.
+        QTimer.singleShot(0, self._focus_principal_list)
+        QTimer.singleShot(250, self._focus_principal_list)
+
     def _restore_from_tray(self):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        QTimer.singleShot(100, self._focus_principal_list)
         self._tray_icon.hide()
 
     def changeEvent(self, event):
@@ -11139,6 +11150,8 @@ if __name__ == "__main__":
         window.showMinimized()
     else:
         window.show()
+        window.activateWindow()
+        window.deck_principal_list.setFocus(Qt.OtherFocusReason)
     QTimer.singleShot(0, window._autoplay_startup_playlist)
     integrated_server.start_acme_renewal(window)
     sys.exit(app.exec())
