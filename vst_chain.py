@@ -125,11 +125,20 @@ class VSTChain:
         with self._lock:
             return list(self._bridges)
 
-    def apply_parameters(self, saved):
-        """Aplica los valores guardados ({ruta del plugin: {índice: valor}}) a los puentes activos."""
+    def apply_parameters(self, saved, programs=None):
+        """Aplica preset y valores guardados ({ruta del plugin: ...}) a los puentes activos."""
         for bridge in self.active_bridges():
+            if not getattr(bridge, "params_supported", False):
+                continue
+            if programs:
+                program = programs.get(bridge.plugin)
+                if program is not None:
+                    try:
+                        bridge.set_program(int(program))
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning("VST %s: no se pudo aplicar el preset %s: %s", bridge.plugin, program, exc)
             values = saved.get(bridge.plugin)
-            if not values or not getattr(bridge, "params_supported", False):
+            if not values:
                 continue
             for index, value in values.items():
                 try:
