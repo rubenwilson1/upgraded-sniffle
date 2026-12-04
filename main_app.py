@@ -3299,13 +3299,13 @@ class RadioScheduler(QDialog):
 
                 def parse_hour():
                     text = hour_field.text().strip()
-                    if not text.isdigit() or not 0 <= int(text) <= 23:
+                    if len(text) != 2 or not text.isdigit() or not 0 <= int(text) <= 23:
                         return None
                     return int(text)
 
                 def parse_seconds():
                     text = second_field.text().strip()
-                    if not text.isdigit() or not 0 <= int(text) <= 59:
+                    if len(text) != 2 or not text.isdigit() or not 0 <= int(text) <= 59:
                         return None
                     return int(text)
 
@@ -3313,7 +3313,7 @@ class RadioScheduler(QDialog):
                     parts = [p.strip() for p in minutes_field.text().replace(";", ",").split(",")]
                     values = []
                     for part in parts:
-                        if not part.isdigit() or not 0 <= int(part) <= 59:
+                        if len(part) != 2 or not part.isdigit() or not 0 <= int(part) <= 59:
                             return None
                         if int(part) not in values:
                             values.append(int(part))
