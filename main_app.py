@@ -6015,7 +6015,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # Botón único Grabar / Detener grabación (nombre accesible según el estado).
         self.btn_record = QPushButton("Grabar")
         self.btn_record.setObjectName("btn_record")
-        self.btn_record.setFocusPolicy(Qt.StrongFocus)
+        self.btn_record.setFocusPolicy(Qt.NoFocus)  # visible para el ratón; no es parada de Tab (R y menú Herramientas)
         self.btn_record.setAccessibleName("Grabar")
         self.btn_record.setAccessibleDescription("Inicia o detiene la grabación local. Atajo: R")
         self.btn_record.clicked.connect(self._toggle_recording)
@@ -6027,11 +6027,10 @@ class RadioAutomationMainWindow(QMainWindow):
         self.list_tracks.setAccessibleName("Datos internos de Principal")
         main_layout.addWidget(group_playlist)
 
-        # Orden explícito de tabulación: las listas de los 3 reproductores y el botón Grabar / Detener grabación
+        # Orden explícito de tabulación: únicamente las listas de los 3 reproductores y la Lista Principal (el botón Grabar no entra en Tab)
         self.setTabOrder(self.deck_principal_list, self.deck_sintonias_list)
         self.setTabOrder(self.deck_sintonias_list, self.deck_auxiliar_list)
-        self.setTabOrder(self.deck_auxiliar_list, self.btn_record)
-        self.setTabOrder(self.btn_record, self.deck_principal_list)
+        self.setTabOrder(self.deck_auxiliar_list, self.deck_principal_list)
 
         self.setCentralWidget(central_widget)
         self._setup_global_actions()
