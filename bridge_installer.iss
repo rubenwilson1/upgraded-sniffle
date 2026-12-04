@@ -1,5 +1,7 @@
 [Setup]
 AppId=ServiciosRadioBridge
+AppCopyright=Copyright (c) 2026 Servicios de Radio
+LicenseFile=LICENCIA.txt
 AppName=Servicios Radio Bridge
 AppVersion=1.0
 DefaultDirName={autopf}\ServiciosRadioBridge
