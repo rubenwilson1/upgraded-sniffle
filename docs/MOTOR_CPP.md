@@ -143,3 +143,8 @@ Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisado
 - Protocolo: comando 3=listar presets (cuenta + actual + nombres), 4=fijar preset (respuesta: índice actual + nombre). Host: ruta JUCE (getNumPrograms/getProgramName/getCurrentProgram/setCurrentProgram) y ruta VST2 (effSetProgram/effGetProgram/effGetProgramName, con effGetProgramNameIndexed para enumerar y nombre "Programa N" de reserva).
 - Estado: protocolo Python probado con host falso (listar/fijar preset, fuera de rango, valores recargados, audio intacto); aplicación en cadena probada con puentes falsos. SIN PROBAR: host C++ (sin compilar), diálogo en Qt real/Windows/NVDA, plugins reales.
 - Qt: QComboBox accesible de presets sobre los QSlider de parámetros; misma persistencia.
+
+## Página de aceptación de términos en el instalador (5 dic 2026)
+- installer.iss: LicenseFile=LICENCIA.txt y AppCopyright "Servicios de Radio". Inno Setup 6 muestra la página estándar de contrato (Acepto/No acepto, Siguiente bloqueado hasta aceptar), accesible con teclado y NVDA al ser controles nativos del asistente.
+- LICENCIA.txt (UTF-8 con BOM): términos propietarios adaptados del LICENSE del repo (permiso de instalar/usar; prohibido copiar, redistribuir, modificar, descompilar; "tal cual").
+- Estado: sin compilar; verificar en la próxima build que la página aparece en español antes de [Files].
