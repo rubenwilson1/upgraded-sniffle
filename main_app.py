@@ -513,6 +513,26 @@ def _selectable_audio_devices(devices=None):
             if "wasapi" in apis[dev["hostapi"]]["name"].lower()]
 
 
+# Entradas físicas: cantidad de micrófonos y de líneas (mismas opciones para cada una). Atajos: micrófonos 1-4 = Ctrl+Mayús+1-4, líneas 1-4 = Ctrl+Mayús+5-8.
+INPUT_COUNT = 4
+_INPUT_SHORTCUTS = {("mic", 1): "Ctrl+Shift+1", ("mic", 2): "Ctrl+Shift+2", ("mic", 3): "Ctrl+Shift+3", ("mic", 4): "Ctrl+Shift+4",
+                    ("line", 1): "Ctrl+Shift+5", ("line", 2): "Ctrl+Shift+6", ("line", 3): "Ctrl+Shift+7", ("line", 4): "Ctrl+Shift+8"}
+
+
+def input_shortcut(kind, number):
+    """Atajo de teclado de un micrófono o línea."""
+    return _INPUT_SHORTCUTS[(kind, number)]
+
+
+# Ranuras del detector de tonos de eventos: 0-9 receptores remotos, 10-12 líneas 1-3, 13 URL, 14 línea 4.
+def line_tone_slot(number):
+    return 10 + number - 1 if 1 <= number <= 3 else 14 if number == 4 else -1
+
+
+def line_for_tone_slot(slot):
+    return slot - 9 if 10 <= slot <= 12 else 4 if slot == 14 else 0
+
+
 class AudioDevicesConfig:
     def __init__(self):
         self.principal_device_id = -1
@@ -523,7 +543,7 @@ class AudioDevicesConfig:
         self.preview_enabled = False
         for name in ('principal', 'monitor', 'master2', 'monitor2'):
             setattr(self, name + '_enabled', False)
-        self.output_routes = {name: {f'{kind}_{i}': True for kind in ('mic', 'line') for i in range(1, 4)} for name in ('principal', 'master2', 'monitor', 'monitor2')}
+        self.output_routes = {name: {f'{kind}_{i}': True for kind in ('mic', 'line') for i in range(1, INPUT_COUNT + 1)} for name in ('principal', 'master2', 'monitor', 'monitor2')}
         self.output_processed = {name: True for name in self.output_routes}
         self.output_volumes = {name: 100 for name in (*self.output_routes, "preview")}
         self.mute_on_mic = {"principal": False, "master2": False}
@@ -550,7 +570,7 @@ class AudioDevicesConfig:
         self.ducking_voice_up_ms = 500
         self.ducking_voice_hold_ms = 350
 
-        for i in range(1, 4):
+        for i in range(1, INPUT_COUNT + 1):
             setattr(self, f"mic{i}_active", False)
             setattr(self, f"mic{i}_device_id", -1)
             setattr(self, f"mic{i}_volume", 100)
@@ -832,8 +852,8 @@ class ChannelDSPProcessor:
 class ChannelEffectsBank:
     def __init__(self, sample_rate=44100):
         self.enabled = False
-        self.mic_processors = {i: ChannelDSPProcessor(sample_rate) for i in range(1, 4)}
-        self.line_processors = {i: ChannelDSPProcessor(sample_rate) for i in range(1, 4)}
+        self.mic_processors = {i: ChannelDSPProcessor(sample_rate) for i in range(1, INPUT_COUNT + 1)}
+        self.line_processors = {i: ChannelDSPProcessor(sample_rate) for i in range(1, INPUT_COUNT + 1)}
 
 
 # -------------------------------------------------------------
@@ -1738,12 +1758,12 @@ class BroadcastMasterBus:
                         np.multiply(block, gain, out=gain_scratch)
                         mix += gain_scratch
                 return mix
-            encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True) for kind in ('mic', 'line') for i in range(1, 4)}
+            encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True) for kind in ('mic', 'line') for i in range(1, INPUT_COUNT + 1)}
             mix = mix_sources(wet, encoder_routes)
             if self.vst_enabled:
                 mix = self.vst_chain.process(mix)
             mix = clip_audio(mix)
-            mic_open = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, 4))
+            mic_open = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, INPUT_COUNT + 1))
             for name in audio_config.output_routes:
                 if audio_config.output_device(name) == -2:
                     if name in monitor_remote_outputs:
@@ -2162,8 +2182,8 @@ class MultiDeckAudioEngine:
         self.player_preview = AudioPlayerDeck("Preescucha", deck_num=91)
         self.toks_settings = {"half": True, "hour": True, "file": "", "volume": 100, "fade_stop": False}
 
-        self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, 4)}
-        self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, 4)}
+        self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, INPUT_COUNT + 1)}
+        self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, INPUT_COUNT + 1)}
 
         self.scheduler_paused = False
         self.event_warning = {"enabled": False, "lead": 120, "interval": 30}
@@ -2469,7 +2489,7 @@ class ConfigManager:
                         "send_encoder": getattr(audio_config, f"mic{i}_send_encoder", True),
                         "preamp_db": getattr(audio_config, f"mic{i}_preamp_db", 0),
                     }
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
                 "lines": {
                     str(i): {
@@ -2479,7 +2499,7 @@ class ConfigManager:
                         "send_encoder": getattr(audio_config, f"line{i}_send_encoder", True),
                         "preamp_db": getattr(audio_config, f"line{i}_preamp_db", 0),
                     }
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
             },
             "dsp": {
@@ -2492,43 +2512,43 @@ class ConfigManager:
                         "release_ms": audio_engine.dsp.mic_processors[i].noise_gate.release_ms,
                         "reduction_db": audio_engine.dsp.mic_processors[i].noise_gate.reduction_db,
                     }
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
                 "mic_delays": {
                     str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_delay)
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
                 "mic_flangers": {
                     str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_flanger)
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
                 "mic_choruses": {
                     str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_chorus)
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
                 "mic_reverbs": {
                     str(i): _serialize_effect_params(audio_engine.dsp.mic_processors[i].stereo_reverb)
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
                 "line_gates": {
                     str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].noise_gate)
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
                 "line_delays": {
                     str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].stereo_delay)
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
                 "line_flangers": {
                     str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].stereo_flanger)
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
                 "line_choruses": {
                     str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].stereo_chorus)
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
                 "line_reverbs": {
                     str(i): _serialize_effect_params(audio_engine.dsp.line_processors[i].stereo_reverb)
-                    for i in range(1, 4)
+                    for i in range(1, INPUT_COUNT + 1)
                 },
             },
             "recorder": {
@@ -2631,7 +2651,7 @@ class ConfigManager:
         audio_config.ducking_manual_down_ms = max(0, min(10000, int(audio.get("ducking_manual_down_ms", 80))))
         audio_config.ducking_manual_up_ms = max(0, min(10000, int(audio.get("ducking_manual_up_ms", 150))))
         audio_config.ducking_voice_enabled = bool(audio.get("ducking_voice_enabled", False))
-        audio_config.ducking_voice_sources = [s for s in audio.get("ducking_voice_sources", []) if s in ("mic_1", "mic_2", "mic_3", "line_1", "line_2", "line_3")]
+        audio_config.ducking_voice_sources = [s for s in audio.get("ducking_voice_sources", []) if s in tuple(f"{k}_{i}" for k in ("mic", "line") for i in range(1, INPUT_COUNT + 1))]
         audio_config.ducking_voice_threshold_db = max(-80, min(0, int(audio.get("ducking_voice_threshold_db", -35))))
         audio_config.ducking_voice_pct = max(0, min(100, int(audio.get("ducking_voice_pct", 30))))
         audio_config.ducking_voice_down_ms = max(0, min(10000, int(audio.get("ducking_voice_down_ms", 100))))
@@ -2639,7 +2659,7 @@ class ConfigManager:
         audio_config.ducking_voice_hold_ms = max(0, min(10000, int(audio.get("ducking_voice_hold_ms", 350))))
 
         mics = audio.get("mics", {})
-        for i in range(1, 4):
+        for i in range(1, INPUT_COUNT + 1):
             m = mics.get(str(i), {})
             setattr(audio_config, f"mic{i}_device_id", m.get("device_id", -1))
             setattr(audio_config, f"mic{i}_volume", int(m.get("volume", 100)))
@@ -2648,7 +2668,7 @@ class ConfigManager:
             setattr(audio_config, f"mic{i}_preamp_db", max(-24, min(24, int(m.get("preamp_db", 0)))))
 
         lines = audio.get("lines", {})
-        for i in range(1, 4):
+        for i in range(1, INPUT_COUNT + 1):
             ln = lines.get(str(i), {})
             setattr(audio_config, f"line{i}_device_id", ln.get("device_id", -1))
             setattr(audio_config, f"line{i}_volume", int(ln.get("volume", 100)))
@@ -2665,7 +2685,7 @@ class ConfigManager:
         line_delays = dsp.get("line_delays", {})
         line_reverbs = dsp.get("line_reverbs", {})
 
-        for i in range(1, 4):
+        for i in range(1, INPUT_COUNT + 1):
             g = mic_gates.get(str(i), {})
             gate = audio_engine.dsp.mic_processors[i].noise_gate
             gate.enabled = bool(g.get("enabled", gate.enabled))
@@ -3463,7 +3483,7 @@ class RadioScheduler(QDialog):
         close_line.setChecked(old.get("disconnect_close_line", old.get("tone_action") == "Desactivar línea de entrada"))
         connection_line = QComboBox()
         tone_line = QComboBox()
-        for number in range(1, 4):
+        for number in range(1, INPUT_COUNT + 1):
             connection_line.addItem(f"Línea de entrada {number}", number)
             tone_line.addItem(f"Línea de entrada {number}", number)
         connection_line.setAccessibleName("Línea de entrada a activar")
@@ -4021,7 +4041,7 @@ class AudioSettingsDialog(QDialog):
             form = QFormLayout(group)
             self.route_checks[name] = {}
             for kind, title in (("mic", "Micrófono"), ("line", "Línea de entrada")):
-                for i in range(1, 4):
+                for i in range(1, INPUT_COUNT + 1):
                     sid = f"{kind}_{i}"
                     check = QCheckBox(f"Incluir {title} {i} en {label}")
                     check.setChecked(audio_config.output_routes[name][sid])
@@ -4046,7 +4066,7 @@ class AudioSettingsDialog(QDialog):
         l_mics_form.addWidget(mics_tabs)
 
         self.mic_configs = []
-        for i in range(1, 4):
+        for i in range(1, INPUT_COUNT + 1):
             group_mic = QGroupBox(f"Micrófono {i}")
             g_layout = QFormLayout(group_mic)
 
@@ -4117,8 +4137,8 @@ class AudioSettingsDialog(QDialog):
 
         self.line_tone_settings = json.loads(json.dumps(self.engine.tone_detector_settings.get("lines", {})))
         self.line_configs = []
-        for i in range(1, 4):
-            group_line = QGroupBox(f"Línea de Entrada {i} (Ctrl+Shift+{i+3})")
+        for i in range(1, INPUT_COUNT + 1):
+            group_line = QGroupBox(f"Línea de Entrada {i} ({input_shortcut('line', i)})")
             g_layout = QFormLayout(group_line)
 
             combo_line_dev = QComboBox()
@@ -4236,7 +4256,7 @@ class AudioSettingsDialog(QDialog):
         l_att.addRow(self.duck_voice_enabled)
         self.duck_voice_sources = {}
         for kind, label in (("mic", "Micrófono"), ("line", "Línea de entrada")):
-            for i in range(1, 4):
+            for i in range(1, INPUT_COUNT + 1):
                 sid = f"{kind}_{i}"
                 check = QCheckBox(f"Detectar voz en {label} {i}")
                 check.setChecked(sid in audio_config.ducking_voice_sources)
@@ -5888,7 +5908,7 @@ class RadioAutomationMainWindow(QMainWindow):
         for kind, title, callback in (("mic", "Micrófonos", self._toggle_mic), ("line", "Líneas de entrada", self._toggle_line)):
             group = QGroupBox(title)
             controls = QHBoxLayout(group)
-            for number in range(1, 4):
+            for number in range(1, INPUT_COUNT + 1):
                 button = QPushButton()
                 button.setFocusPolicy(Qt.NoFocus)
                 button.clicked.connect(lambda checked=False, n=number, cb=callback: cb(n))
@@ -6321,13 +6341,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 shortcut.setAutoRepeat(False)
                 shortcut.activated.connect(lambda i=index, cb=callback: self._run_if_main_active_and_not_typing(lambda: cb(i)))
                 self._shortcuts.append(shortcut)
-        for i in range(1, 4):
-            sc_m = QShortcut(QKeySequence(f"Ctrl+Shift+{i}"), self)
+        for i in range(1, INPUT_COUNT + 1):
+            sc_m = QShortcut(QKeySequence(input_shortcut("mic", i)), self)
             sc_m.setContext(Qt.ApplicationShortcut)
             sc_m.activated.connect(lambda idx=i: self._toggle_mic(idx))
             self._shortcuts.append(sc_m)
 
-            sc_l = QShortcut(QKeySequence(f"Ctrl+Shift+{i+3}"), self)
+            sc_l = QShortcut(QKeySequence(input_shortcut("line", i)), self)
             sc_l.setContext(Qt.ApplicationShortcut)
             sc_l.activated.connect(lambda idx=i: self._toggle_line(idx))
             self._shortcuts.append(sc_l)
@@ -6454,9 +6474,27 @@ class RadioAutomationMainWindow(QMainWindow):
         if not path:
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
-        if is_random_track_entry(path) or os.path.isdir(path) or path.lower().endswith(".rot"):
+        def _needs_pick(entry):
+            return is_random_track_entry(entry) or os.path.isdir(entry) or entry.lower().endswith(".rot")
+
+        # La fila que suena ya consumió su pista elegida: se preescucha la siguiente de la lista.
+        if item is not None and (target is None or target is self.deck_principal_list) \
+                and self.audio_engine.player_principal.is_playing and _needs_pick(path):
+            count = self.list_tracks.count()
+            row_now = self.list_tracks.row(item)
+            if count > 1 and row_now >= 0 and row_now == self._playing_row:
+                item = self.list_tracks.item((row_now + 1) % count)
+                path = str(self.list_tracks.get_item_path(item) or "").strip()
+        if not path:
+            error = "No hay audio disponible para preescuchar"
+        elif _needs_pick(path):
             cached = item.data(Qt.UserRole + 20) if item is not None else None
-            path = cached[1] if cached and cached[0] == path else None
+            if cached and cached[0] == path and os.path.isfile(cached[1]):
+                path = cached[1]
+            elif item is not None:
+                path = self._preload_playlist_item(item, path)
+            else:
+                path = None
             error = "" if path else "No hay una pista preparada para preescuchar"
         else:
             path, _, error = self._resolve_playable_path(path)
@@ -8856,7 +8894,7 @@ class RadioAutomationMainWindow(QMainWindow):
         bus = self.audio_engine.master_bus
         wrappers = {slot: cb for slot, cb in getattr(bus, 'remote_tone_callbacks', {}).items() if getattr(cb, '_event_tone_wrapper', False)}
         self._stop_tone_detector(preserve_events=True)
-        for line in range(1, 4):
+        for line in range(1, INPUT_COUNT + 1):
             cfg = self.audio_engine.tone_detector_settings.get("lines", {}).get(str(line), {})
             if cfg.get("enabled") and cfg.get("rules"):
                 self._start_line_tone_detector(dict(cfg, device=getattr(audio_config, f"line{line}_device_id", -1)), line)
@@ -9018,8 +9056,8 @@ class RadioAutomationMainWindow(QMainWindow):
             number = int(ev.get(prefix+"_source_number", index+1))
             if relay_event and source == "url":
                 continue
-            slot = number-1 if source == "remote" else (10+number-1 if source == "line" else 13)
-            if not 0 <= slot <= 13 or (source == "line" and not 1 <= number <= 3):
+            slot = number-1 if source == "remote" else (line_tone_slot(number) if source == "line" else 13)
+            if not 0 <= slot <= 14 or (source == "line" and not 1 <= number <= INPUT_COUNT):
                 continue
             job = {"detector":None, "rate":None, "kind":kind, "code":code, "hz":hz, "seconds":seconds, "deadline":time.monotonic()+max(1,int(ev.get("connection_wait",5)))*60, "event":dict(ev), "relay_event":relay_event}
             jobs[index,prefix,slot] = job
@@ -9057,8 +9095,8 @@ class RadioAutomationMainWindow(QMainWindow):
             feed._event_tone_wrapper = True
             feed._previous_callback = previous
             callbacks[slot] = feed
-            if 10 <= slot < 13:
-                device = getattr(audio_config, f"line{slot-9}_device_id", -1)
+            if line_for_tone_slot(slot):
+                device = getattr(audio_config, f"line{line_for_tone_slot(slot)}_device_id", -1)
                 def input_callback(indata, frames, timing, status, feed=feed):
                     feed(indata.copy(), 16000)
                 device = None if device < 0 else device
@@ -9903,8 +9941,8 @@ class RadioAutomationMainWindow(QMainWindow):
             ("Cartuchera", ("deck_92_Pisador",)),
             ("Retransmisión", ("relay",)),
         ]
-        sources.extend((f"Micrófono {i}", (f"mic_{i}",)) for i in range(1, 4))
-        sources.extend((f"Línea de entrada {i}", (f"line_{i}",)) for i in range(1, 4))
+        sources.extend((f"Micrófono {i}", (f"mic_{i}",)) for i in range(1, INPUT_COUNT + 1))
+        sources.extend((f"Línea de entrada {i}", (f"line_{i}",)) for i in range(1, INPUT_COUNT + 1))
         sources.extend((f"Recepción {i+1}: {receiver.name}", (f"remote:{i+1}",))
                        for i, receiver in enumerate(router.receivers))
         selected = set(router.export_config()["send_sources"])
@@ -10499,8 +10537,8 @@ Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha
 Ajusta sus volúmenes independientes.
 En Salidas, Enrrutado, selecciona las entradas y efectos de cada salida.
 Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
-Ctrl+Mayús+1 a 3 activa o desactiva micrófonos.
-Ctrl+Mayús+4 a 6 controla líneas.
+Ctrl+Mayús+1 a 4 activa o desactiva los micrófonos 1 a 4.
+Ctrl+Mayús+5 a 8 controla las líneas de entrada 1 a 4.
 M alterna la atenuación manual.
 
 4.
@@ -10891,9 +10929,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             sys.setswitchinterval(previous_switch_interval)
         if accepted:
             previous_tones = json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True)
-            previous_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, 4))
+            previous_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, INPUT_COUNT + 1))
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
-            current_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, 4))
+            current_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, INPUT_COUNT + 1))
             if previous_tones != json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True) or previous_line_devices != current_line_devices:
                 self._start_tone_detector()
             self._configure_update_timer()
