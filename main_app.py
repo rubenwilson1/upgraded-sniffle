@@ -2277,13 +2277,19 @@ class MultiDeckAudioEngine:
         rule = self.folder_rule(path)
         return {**self.fade_settings, **rule} if rule is not None else dict(self.fade_settings)
 
+    def should_trim_silence(self, path):
+        """Detector de silencio único (inicio y final): opción global activa y la carpeta no lo excluye. Cualquier tipo de pista."""
+        if not self.fade_settings.get("trim_silence", True):
+            return False
+        return not self.fades_for(path).get("exclude_silence", False)
+
     def playback_fade_options(self, path):
         fades = self.fades_for(path)
         return dict(fade_curve=fades.get("curve", "linear"),
                     fade_in=fades["in"] if fades["enabled"] else 0,
                     fade_out=fades["out"] if fades["enabled"] else 0,
                     overlap=0,
-                    trim_silence=self.fade_settings.get("trim_silence", True) and not fades.get("exclude_silence", False) and self.track_type(path) == "Música",
+                    trim_silence=self.should_trim_silence(path),
                     silence_db=self.fade_settings.get("silence_db", -50))
 
     def is_ducking_needed(self):
@@ -7161,7 +7167,7 @@ class RadioAutomationMainWindow(QMainWindow):
             fade_in=fades["in"] if fades["enabled"] else 0,
             fade_out=fades["out"] if fades["enabled"] else 0,
             overlap=fades["overlap"] if fades["enabled"] else 0,
-            trim_silence=e.fade_settings.get("trim_silence", True) and not fades.get("exclude_silence", False) and e.track_type(track_text) == "Música",
+            trim_silence=e.should_trim_silence(track_text),
             silence_db=e.fade_settings.get("silence_db", -50),
         )
         self._playing_resolved_path = track_text
@@ -7579,7 +7585,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True,
                 config=audio_config,
-                fade_in=0, fade_out=0, overlap=0, trim_silence=False,
+                fade_in=0, fade_out=0, overlap=0,
+                trim_silence=self.audio_engine.should_trim_silence(track),
+                silence_db=self.audio_engine.fade_settings.get("silence_db", -50),
             )
         else:
             accessibility.speak_player(err_msg or "El elemento seleccionado no es un archivo de audio", interrupt=True)
@@ -8640,7 +8648,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     fade_in=fades["in"] if fades["enabled"] else 0,
                     fade_out=fades["out"] if fades["enabled"] else 0,
                     overlap=fades["overlap"] if fades["enabled"] else 0,
-                    trim_silence=e.fade_settings.get("trim_silence", True) and not fades.get("exclude_silence", False) and e.track_type(path) == "Música",
+                    trim_silence=e.should_trim_silence(path),
                     silence_db=e.fade_settings.get("silence_db", -50))
 
     def _continue_event_m3u(self, crossfade=False):
@@ -8830,7 +8838,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     resolved_path, -2, audio_config.principal_volume,
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
-                    **(self._event_track_fades(resolved_path) if param.lower().endswith(".m3u") else {}),
+                    **(self._event_track_fades(resolved_path) if param.lower().endswith(".m3u") else
+                       dict(trim_silence=self.audio_engine.should_trim_silence(resolved_path),
+                            silence_db=self.audio_engine.fade_settings.get("silence_db", -50))),
                 )
                 self._mark_hidden_event()
                 self._send_event_metadata(ev)
@@ -10383,7 +10393,7 @@ class RadioAutomationMainWindow(QMainWindow):
         bus = self.audio_engine.master_bus
         bus.pisador_gain = slot["music"] / 100
         bus.pisador_source = self._pisador_deck
-        self._pisador_deck.play_track(path, -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, trim_silence=self.audio_engine.fade_settings.get("trim_silence", True), silence_db=self.audio_engine.fade_settings.get("silence_db", -50), on_started=lambda: self._pisador_messages.put((generation, label)), on_error=lambda error: self._pisador_messages.put((generation, "Error reproduciendo pisador " + label + ": " + error)))
+        self._pisador_deck.play_track(path, -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, trim_silence=self.audio_engine.should_trim_silence(path), silence_db=self.audio_engine.fade_settings.get("silence_db", -50), on_started=lambda: self._pisador_messages.put((generation, label)), on_error=lambda error: self._pisador_messages.put((generation, "Error reproduciendo pisador " + label + ": " + error)))
 
     def _manage_pisadores(self):
         pages = json.loads(json.dumps(self._pisador_pages))
