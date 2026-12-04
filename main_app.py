@@ -1152,9 +1152,17 @@ class RotFileManager:
                 lines = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
             if not lines:
                 return None
-            idx = random.randrange(len(lines)) if random_order else (position - 1 if position else self.rot_indices.get(rot_path, 0))
-            if position and not 0 <= idx < len(lines):
-                return None
+            anchor = ("posicion", rot_path)
+            if random_order:
+                idx = random.randrange(len(lines))
+            elif position and self.rot_indices.get(anchor) != position:
+                # La posicion elegida solo vale como punto de partida; despues la rotacion continua.
+                idx = position - 1
+                if not 0 <= idx < len(lines):
+                    return None
+                self.rot_indices[anchor] = position
+            else:
+                idx = self.rot_indices.get(rot_path, 0)
             if idx >= len(lines):
                 idx = 0
             track_path = lines[idx]
@@ -10343,6 +10351,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 f.write("".join(p + "\n" for p in tracks))
             os.replace(path + ".tmp", path)
             self.audio_engine.rot_manager.rot_indices.pop(path, None)
+            self.audio_engine.rot_manager.rot_indices.pop(("posicion", path), None)
             if target is self.deck_principal_list:
                 self._playlist_file = path
                 self._playlist_saved = tuple(entries)

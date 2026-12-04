@@ -57,6 +57,7 @@ class VSTChain:
                         if bridge.failed:
                             raise RuntimeError(bridge.last_error or "El anfitrión no respondió")
                         bridge.timeout = 0.040
+                        bridge._spec = (exe, path, rate)
                         new.append(bridge)
                         break
                     except Exception:
@@ -77,6 +78,45 @@ class VSTChain:
             bridge.close()
         return errors
 
+    def _restart_async(self, bridge):
+        """Reinicia un puente caido sin tocar el hilo de audio. Avisa solo si fallan 3 intentos."""
+        spec = getattr(bridge, "_spec", None)
+        if spec is None or getattr(bridge, "_restarting", False):
+            return
+        bridge._restarting = True
+        detail = bridge.last_detail or bridge.last_error
+        def work():
+            log = logging.getLogger(__name__)
+            log.warning("VST %s caido (%s); reiniciando", bridge.plugin, detail)
+            last = detail
+            for attempt in range(3):
+                time.sleep(2 * (attempt + 1))
+                with self._lock:
+                    if bridge not in self._bridges:
+                        return
+                fresh = VSTBridge(spec[0], spec[1], spec[2], timeout=25.0)
+                try:
+                    fresh.start()
+                    fresh.process_block(np.zeros((1024, 2), dtype=np.float32))
+                    if fresh.failed:
+                        raise RuntimeError(fresh.last_detail or fresh.last_error or "sin respuesta")
+                    fresh.timeout = 0.040
+                    fresh._spec = spec
+                    with self._lock:
+                        if bridge not in self._bridges:
+                            fresh.close()
+                            return
+                        self._bridges = tuple(fresh if b is bridge else b for b in self._bridges)
+                    log.warning("VST %s reiniciado", bridge.plugin)
+                    return
+                except Exception as exc:
+                    last = f"{type(exc).__name__}: {exc}"
+                    fresh.close()
+            log.error("VST %s no se pudo reiniciar: %s", bridge.plugin, last)
+            if self.failure_callback:
+                self.failure_callback(os.path.basename(bridge.plugin) + " (" + str(last)[:200] + ")")
+        threading.Thread(target=work, daemon=True).start()
+
     def has_active(self):
         with self._lock:
             return any(not b.failed for b in self._bridges)
@@ -92,8 +132,8 @@ class VSTChain:
         for bridge in bridges:
             if not bridge.failed:
                 audio = bridge.process_block(audio)
-                if bridge.failed and self.failure_callback:
-                    self.failure_callback(os.path.basename(bridge.plugin))
+                if bridge.failed:
+                    self._restart_async(bridge)
         if not any(not b.failed for b in bridges):
             return original
         output, peak = vst_output(audio, 10 ** (self.output_db / 20),
