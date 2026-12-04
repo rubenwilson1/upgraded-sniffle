@@ -3153,6 +3153,8 @@ class RadioScheduler(QDialog):
         except Exception as exc:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             QMessageBox.warning(self, "Error al ejecutar evento", str(exc))
+        else:
+            accessibility.speak_player("Evento ejecutado", interrupt=True)
 
     def _add_event_dialog(self, index=None):
         if isinstance(index, bool):
