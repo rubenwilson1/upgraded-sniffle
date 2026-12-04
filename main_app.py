@@ -2766,7 +2766,25 @@ class ConfigManager:
 # -------------------------------------------------------------
 # 11. PLANIFICADOR DE EVENTOS
 # -------------------------------------------------------------
-class EventSelectionList(QListWidget):
+class DeleteKeyList(QListWidget):
+    """Lista que avisa al pulsar Suprimir (acepta el ShortcutOverride para que el atajo global no se lo quede)."""
+    delete_pressed = Signal()
+
+    def event(self, event):
+        if event.type() == QEvent.ShortcutOverride and event.key() == Qt.Key_Delete and not event.modifiers():
+            event.accept()
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Delete and not event.modifiers():
+            self.delete_pressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class EventSelectionList(DeleteKeyList):
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.StandardKey.SelectAll):
             for i in range(self.count()):
@@ -2824,6 +2842,7 @@ class RadioScheduler(QDialog):
 
         self.btn_remove = QPushButton("Eliminar Evento Seleccionado")
         self.btn_remove.clicked.connect(self._remove_event)
+        self.list_events.delete_pressed.connect(self._remove_event)
 
         edit = QPushButton("Editar evento")
         edit.clicked.connect(self._edit_event)
@@ -3695,14 +3714,15 @@ class RadioScheduler(QDialog):
                         queue.extend(kept)
             self._refresh_list()
             ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
-            accessibility.speak_player("Evento añadido", interrupt=True)
+            accessibility.speak_player("Evento añadido" if index is None else "Evento editado", interrupt=True)
 
-    def _remove_event(self):
+    def _remove_event(self, *_):
         row = self._selected_index()
         if 0 <= row < len(self.audio_engine.scheduled_events):
             self.audio_engine.scheduled_events.pop(row)
             self._refresh_list()
             ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist())
+            accessibility.speak_player("Evento eliminado", interrupt=True)
             accessibility.speak_player("Evento eliminado", interrupt=True)
         else:
             accessibility.speak_player("Selecciona un evento para eliminar", interrupt=True)
@@ -3800,7 +3820,7 @@ class AudioSettingsDialog(QDialog):
         dialog = QDialog(self)
         dialog.setWindowTitle("Exclusiones de toks" if toks else "Exclusiones de locuciones automáticas")
         layout = QVBoxLayout(dialog)
-        listing = QListWidget()
+        listing = DeleteKeyList()
         listing.setAccessibleName("Reglas de exclusión")
         layout.addWidget(listing)
         working = json.loads(json.dumps(rules))
@@ -3837,7 +3857,7 @@ class AudioSettingsDialog(QDialog):
                 dlg = QDialog(editor)
                 dlg.setWindowTitle("Gestionar horarios de la regla")
                 lay = QVBoxLayout(dlg)
-                items = QListWidget()
+                items = DeleteKeyList()
                 items.setAccessibleName("Horarios de la regla")
                 lay.addWidget(items)
                 working_times = list(schedules)
@@ -3883,10 +3903,13 @@ class AudioSettingsDialog(QDialog):
                             working_times.append(pair)
                         working_times.sort()
                         refresh_times()
-                def remove_time():
+                        accessibility.speak_player("Horario editado" if index >= 0 else "Horario añadido", interrupt=True)
+                def remove_time(*_):
                     if items.currentRow() >= 0:
                         working_times.pop(items.currentRow())
                         refresh_times()
+                        accessibility.speak_player("Horario eliminado", interrupt=True)
+                items.delete_pressed.connect(remove_time)
                 for caption, callback in (("Añadir horario", lambda: edit_time(-1)), ("Editar horario", lambda: edit_time(items.currentRow()) if items.currentRow() >= 0 else None), ("Eliminar horario", remove_time)):
                     button = QPushButton(caption)
                     button.clicked.connect(callback)
@@ -3919,11 +3942,14 @@ class AudioSettingsDialog(QDialog):
                 else:
                     working.append(rule)
                 refresh()
-        def remove():
+                accessibility.speak_player("Regla editada" if index >= 0 else "Regla añadida", interrupt=True)
+        def remove(*_):
             row = listing.currentRow()
             if row >= 0:
                 working.pop(row)
                 refresh()
+                accessibility.speak_player("Regla eliminada", interrupt=True)
+        listing.delete_pressed.connect(remove)
         for caption, callback in (("Añadir regla", lambda: edit(-1)), ("Editar regla", lambda: edit(listing.currentRow()) if listing.currentRow() >= 0 else None), ("Eliminar regla", remove)):
             button = QPushButton(caption)
             button.clicked.connect(callback)
