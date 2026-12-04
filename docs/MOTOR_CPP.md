@@ -125,3 +125,14 @@ Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisado
 - Al pulsar "Ejecutar evento ahora" y lanzarse el evento, se anuncia "Evento ejecutado". Si falla, se mantiene el cuadro de error.
 - Se mantiene el aviso "Error en evento: Lista vacía o inaccesible" cuando ninguna pista de la lista se puede abrir (Rubén pidió NO quitarlo).
 - Qt: mismo aviso en la ejecución manual de eventos.
+
+## Diálogo de parámetros VST accesible (pedido de Rubén, 5 dic)
+- Entrada: Opciones > Plugins VST > Plugins, botón "Configurar parámetros del plugin seleccionado". Requiere el plugin cargado (procesamiento VST activo); si el puente es antiguo, avisa de actualizar los ejecutables VSTBridge.
+- Diálogo por plugin: búsqueda por nombre arriba (Enter anuncia cuántos parámetros coinciden y lleva el foco al primero) y un deslizador (slider) por parámetro debajo, con el nombre y el valor en el nombre accesible.
+- Teclado (regla de Rubén): flechas = pasos del 1% del rango; Re Pág/Av Pág = 10%; Inicio/Fin = mínimo/máximo. NVDA anuncia nombre y porcentaje al mover.
+- Valores: normalizados 0..1; el plugin envía su propio texto de valor (display + unidad) y se usa en el nombre accesible cuando está disponible.
+- Los cambios se aplican a todas las instancias cargadas del mismo plugin (emisión, grabación, servidor remoto, salidas, encoders) y se guardan por ruta del plugin en vst_settings["params"], reaplicándose al cargar.
+- Protocolo puente (extensión binaria, magia "VPR1" sobre las mismas tuberías): comando 0=listar, 1=leer, 2=fijar (índice en cabecera, float para fijar); respuesta con entradas índice+valor+nombre+display+unidad en UTF-8. El host nuevo anuncia "SRBVST 2" por stderr al arrancar; sin ese banner Python no envía peticiones de parámetros (un host viejo las rechazaría cerrando el audio), así que el diálogo solo se abre con puente compatible.
+- Host (vst_host/main.cpp): soporte añadido en la ruta JUCE (AudioProcessorParameter) y en la ruta VST2 (dispatch 6/7/8 + getParameter/setParameter). TODO queda en el repo PRIVADO; VST2 no va al público hasta revisión legal.
+- Estado: protocolo Python probado con host falso (listar/leer/fijar, índice fuera de rango, audio intacto tras peticiones). SIN PROBAR: host C++ (sin compilar), diálogo en Qt real/Windows/NVDA, plugins VST reales.
+- Qt (C++ definitivo): QDialog con QLineEdit de búsqueda y QSlider por parámetro (range 0-1000, singleStep 10, pageStep 100), nombre accesible "nombre: valor" actualizado al cambiar; misma lógica de aplicación a todas las instancias y persistencia.
