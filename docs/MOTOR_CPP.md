@@ -94,3 +94,6 @@ Causas probables en Python (sin poder medir sin NVDA):
 2. Guardado de sesión de reproductores cada 1 s en el hilo de interfaz: recorre las 3 listas y escribe con fsync cuando cambia algo (incluida la fila actual). Corregido: la escritura va en un hilo; al cerrar sigue siendo síncrona.
 3. Atajos globales de una tecla (S, N, P, Q, H, B, Delete...) activos con un menú abierto. Corregido: se desactivan mientras haya un menú desplegado y se reactivan al cerrarlo.
 Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisadores, 250 ms botones, 500 ms reloj, 1 s sesión) y el filtro de eventos global `AccessibleForms` (Python en cada evento). En Qt/C++: voz de lector con hilo y cola propios desde el diseño, sin RPC en el hilo de interfaz; trabajo periódico en hilos; menús sin atajos de una tecla activos.
+
+## Planificador: botones de días (pedido de Rubén, 4 dic)
+- Se quitan los botones "Lunes a viernes" y "Fin de semana" de los diálogos de días del planificador (evento y regla de horario). Quedan "Todos los días" y "Desmarcar todos". Qt: igual.
