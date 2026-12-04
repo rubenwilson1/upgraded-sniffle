@@ -257,7 +257,7 @@ extern "C" SRB_EXPORT void srb_bus_submit_layer(void* h, int layer, const char* 
     std::lock_guard<std::mutex> lock(b->mutex);
     auto& q = b->layers[layer][id];
     q.insert(q.end(), stereo, stereo + frames * 2);
-    const std::size_t cap = b->block * 2 * 64;
+    const std::size_t cap = std::max<std::size_t>(b->block, std::size_t(b->rate / 2)) * 2;  // medio segundo, como el bus Python
     while (q.size() > cap) q.pop_front();
 }
 

@@ -26,6 +26,10 @@ from collections import deque
 from audio_buffer import AudioChunkBuffer
 
 import numpy as np
+try:
+    from native_bus import NativeBus
+except Exception:
+    NativeBus = None
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
@@ -1223,6 +1227,9 @@ class BroadcastMasterBus:
             for name in audio_config.output_routes
         }
         self._physical_queue_drops = {name: 0 for name in self._physical_queues}
+        self._nbus = NativeBus.open(block_size, sample_rate, tuple(audio_config.output_routes)) if NativeBus is not None else None
+        if self._nbus is not None:
+            logging.getLogger(__name__).info("Bus de programa nativo (C++) activo")
         self._physical_threads = [threading.Thread(target=self._physical_output_loop, args=(name,), daemon=True) for name in self._physical_queues]
         for worker in self._physical_threads:
             worker.start()
@@ -1251,6 +1258,17 @@ class BroadcastMasterBus:
             entries.append((self._dry, flat))
         if variants is not None:
             entries.extend((self._variants[key], convert_once(value)) for key, value in variants.items())
+        nbus = self._nbus
+        if nbus is not None and not remote:
+            try:
+                nbus.submit("wet", source_id, wet)
+                nbus.submit("dry", source_id, flat)
+                for key, value in (variants or {}).items():
+                    if key in ("delay", "reverb"):
+                        nbus.submit(key, source_id, convert_once(value))
+            except Exception:
+                logging.getLogger(__name__).exception("Bus nativo: error al recibir audio; vuelvo a Python")
+                self._nbus = None
         with self._lock:
             for store, chunk in entries:
                 buf = store.get(source_id)
@@ -1300,6 +1318,8 @@ class BroadcastMasterBus:
             return buf.frames if buf is not None else 0
 
     def clear_source(self, source_id):
+        if self._nbus is not None:
+            self._nbus.clear_source(source_id)
         with self._lock:
             self._remote_primed.discard(source_id)
             self._remote_last_sample.pop(source_id, None)
@@ -1604,6 +1624,17 @@ class BroadcastMasterBus:
                             wet[sid] = block
                 dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf and not sid.startswith('remote:')}
                 variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items() if buf} for key, store in self._variants.items()}
+            native_blocks = {}
+            nbus = self._nbus
+            if nbus is not None:
+                try:
+                    nbus.sync(audio_config, self)
+                    nbus.step()
+                    native_blocks = {n: nbus.pull(n) for n in audio_config.output_routes}
+                except Exception:
+                    logging.getLogger(__name__).exception("Bus nativo: error al mezclar; vuelvo a Python")
+                    self._nbus = None
+                    native_blocks = {}
             remote_blocks = {sid: wet.pop(sid) for sid in tuple(wet) if sid.startswith("remote:")}
             for sid in tuple(dry):
                 if sid.startswith("remote:"):
@@ -1778,6 +1809,12 @@ class BroadcastMasterBus:
                 key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
                 blocks = (wet if key == "both" else {**wet, **variants[key]}) if audio_config.output_processed[name] else dry
                 try:
+                    native_out = native_blocks.get(name)
+                    if (native_out is not None and name not in remote_outputs and name not in monitor_remote_outputs
+                            and not (self.vst_enabled and effects.get("vst", False))):
+                        # Mezcla ya hecha por el bus C++ (volumen, silenciar con micro y recorte incluidos).
+                        self._queue_physical_output(name, native_out)
+                        continue
                     # Enforce input exclusions before any output processing, including DSP variants.
                     routes = audio_config.output_routes[name]
                     # mix_sources enforces explicit hardware input permissions.
