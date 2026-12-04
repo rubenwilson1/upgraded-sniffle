@@ -53,3 +53,4 @@ Son los nucleos numericos. Lo que queda en Python es orquestacion con mucho esta
 - Hoy ningún otro atajo usaba Ctrl+AvPág/RePág.
 - Python: `DeckListWidget.keyPressEvent` -> `_seek_deck_from_key` (main_app.py) -> `AudioPlayerDeck.seek_relative` (player.py). El bucle de audio aplica la petición: límites 0 y fin menos 1 s, recoloca el lector y recrea el DeckTimeline con el resto. Dice "Adelantar 5 segundos, mm:ss". Sin pista sonando: "<lista>: no hay pista sonando".
 - Motor C++: añadir `seek(frames)` al reproductor de pista y al timeline nativo; mismos límites y mismo aviso. Hoy el DeckTimeline nativo (DLL) no tiene seek, por eso se recrea.
+- Salto configurable: Opciones > Sistema, cuadro numérico "Salto de adelantar y retroceder (Ctrl+AvPág / Ctrl+RePág)", 1 a 60 s, por defecto 5. Se guarda en `system_settings["seek_seconds"]`; valores inválidos vuelven a 5. En la UI Qt: mismo campo en la página Sistema, con nombre accesible propio.
