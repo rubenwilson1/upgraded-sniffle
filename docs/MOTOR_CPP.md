@@ -116,3 +116,7 @@ Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisado
 - Resto de selectores numéricos de tiempo (fundidos, ducking, tonos DTMF/MF, detector de silencio, división de grabaciones, Chorus/Flanger, detector de tonos de línea, espera de conexión, adelanto de pista, retraso de AutoIntros): DECISIÓN de Rubén (4 dic): se quedan como estaban, selectores con flechas normales. NO pasarlos a texto ni quitarles flechas, Re Pág/Av Pág ni rueda.
 - NO tocados por no ser de tiempo: volúmenes (%), umbrales (dBFS), frecuencias (Hz), probabilidad (%), número de línea/receptor, posición de rotación, puerto, cuenta de pautas.
 - Qt: solo horas/minutos/segundos y duraciones (las listadas arriba) usan el componente de escritura de 2 dígitos, vacío al crear; el resto de campos numéricos quedan como selectores con flechas, igual que en la versión actual.
+
+## Pistas M3U inaccesibles sin aviso (pedido de Rubén, 4 dic)
+- Quitado el aviso hablado "Pista M3U inaccesible". Comportamiento que queda: la pista que no se puede abrir se salta en silencio y se intenta la siguiente de la lista; si ninguna se puede abrir, el evento sigue avisando "Error en evento: Lista vacía o inaccesible" (ese aviso se mantiene).
+- Qt: igual; no anunciar pistas saltadas, solo el error cuando toda la lista falla.
