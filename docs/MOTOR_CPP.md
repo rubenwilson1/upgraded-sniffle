@@ -64,3 +64,8 @@ Son los nucleos numericos. Lo que queda en Python es orquestacion con mucho esta
 2. Pendiente (idea de Andrés): parada con fundido. Al parar un reproductor (tecla S, botón o parada desde evento) la pista baja con un fade-out y luego para. Hoy la parada es en seco. Hará falta duración configurable (Opciones > Reproductores) y que el fundido no bloquee la UI ni el foco.
 3. Pendiente: cambio manual de canción con el fundido cruzado ya configurado. Hoy el fundido cruzado solo se aplica en el paso automático; el cambio manual (N, Intro en otra pista) corta y arranca. Debe usar los mismos fundidos/solape configurados. En el motor C++ (bus.cpp) es una capa más con fade, ya cubierto por las capas y fundidos de H1/H2b.
 - Estado: solo planificado, sin código. Sin compilar.
+
+## Anuncios añadido/editado/eliminado y tecla Suprimir (pedido de Rubén, 4 dic)
+- Programación (eventos): "Evento añadido" solo al crear, "Evento editado" al editar, "Evento eliminado" al borrar. Suprimir en la lista de eventos elimina el evento seleccionado (misma acción que el botón).
+- Gestores de exclusiones de locuciones horarias y de tocks horarios (comparten código): lista de reglas ("Regla añadida/editada/eliminada") y lista de horarios de cada regla ("Horario añadido/editado/eliminado"), ambas con Suprimir.
+- Python: clase `DeleteKeyList` (acepta ShortcutOverride para que el atajo global Suprimir no se lo quede). Qt: mismo patrón en las 3 listas; el texto anunciado es corto y sin horas.
