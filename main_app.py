@@ -3979,25 +3979,36 @@ class AudioSettingsDialog(QDialog):
                     sub = QDialog(dlg)
                     sub.setWindowTitle("Editar horario" if index >= 0 else "Añadir horario")
                     fields = QFormLayout(sub)
-                    hour = QSpinBox()
-                    hour.setRange(0, 23)
-                    hour.setAccessibleName("Hora")
-                    minute = QComboBox()
-                    minute.setAccessibleName("Minuto")
-                    for m in available:
-                        minute.addItem(f"{m:02d}", m)
+                    hour = QLineEdit()
+                    hour.setMaxLength(2)
+                    hour.setAccessibleName("Hora, 2 dígitos, de 00 a 23")
+                    minute = QLineEdit()
+                    minute.setMaxLength(2)
+                    minute.setAccessibleName("Minuto, 2 dígitos, de 00 a 59")
                     if index >= 0:
                         h, m = working_times[index]
-                        hour.setValue(h)
-                        minute.setCurrentIndex(max(0, minute.findData(m)))
-                    fields.addRow("Hora:", hour)
-                    fields.addRow("Minuto:", minute)
+                        hour.setText(f"{h:02d}")
+                        minute.setText(f"{m:02d}")
+                    fields.addRow("Hora (00 a 23):", hour)
+                    fields.addRow("Minuto (2 dígitos):", minute)
+
+                    def accept_time():
+                        ht, mt = hour.text().strip(), minute.text().strip()
+                        if len(ht) != 2 or not ht.isdigit() or int(ht) > 23:
+                            QMessageBox.warning(sub, "Hora", "Escriba la hora con 2 dígitos, de 00 a 23. Ejemplo: 08.")
+                            hour.setFocus()
+                            return
+                        if len(mt) != 2 or not mt.isdigit() or int(mt) not in available:
+                            QMessageBox.warning(sub, "Minuto", "Escriba el minuto con 2 dígitos, entre los habilitados: " + ", ".join(f"{a:02d}" for a in available) + ".")
+                            minute.setFocus()
+                            return
+                        sub.accept()
                     buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-                    buttons.accepted.connect(sub.accept)
+                    buttons.accepted.connect(accept_time)
                     buttons.rejected.connect(sub.reject)
                     fields.addRow(buttons)
                     if sub.exec() == QDialog.Accepted:
-                        pair = (hour.value(), minute.currentData())
+                        pair = (int(hour.text()), int(minute.text()))
                         if pair in working_times and (index < 0 or working_times[index] != pair):
                             QMessageBox.warning(dlg, "Horarios", "Este horario ya existe.")
                             return
@@ -4700,9 +4711,9 @@ class AudioSettingsDialog(QDialog):
         access_form.addRow("Pautas por hora:", self.ads_count)
         self.ads_rows = []
         for i in range(4):
-            start = QSpinBox()
-            start.setRange(0, 59)
-            start.setValue(ads["starts"][i])
+            start = QLineEdit(f"{int(ads['starts'][i]):02d}")
+            start.setMaxLength(2)
+            start.setAccessibleName(f"Minuto de inicio pauta {i+1}, 2 dígitos, de 00 a 59")
             duration = QSpinBox()
             duration.setRange(1, 59)
             duration.setValue(ads["durations"][i])
@@ -4864,7 +4875,7 @@ class AudioSettingsDialog(QDialog):
             tabs.tabBar().setElideMode(Qt.ElideRight)
         dialog_layout.addWidget(self.tabs)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self._accept_checked)
         buttons.rejected.connect(self.reject)
         dialog_layout.addWidget(buttons)
         self.tabs.currentChanged.connect(self._ensure_encoder_tab)
@@ -5568,6 +5579,15 @@ class AudioSettingsDialog(QDialog):
         if dsp_proc:
             MicReverbConfigDialog(ch_num, dsp_proc, self).exec()
 
+    def _accept_checked(self):
+        for i, (start, _duration) in enumerate(getattr(self, "ads_rows", [])):
+            text = start.text().strip()
+            if len(text) != 2 or not text.isdigit() or int(text) > 59:
+                QMessageBox.warning(self, "Pautas publicitarias", f"Escriba el minuto de inicio de la pauta {i+1} con 2 dígitos, de 00 a 59. Ejemplo: 05.")
+                start.setFocus()
+                return
+        self.accept()
+
     def save_settings(self, audio_engine: MultiDeckAudioEngine, playlist_items=None):
         audio_engine.tone_detector_settings["lines"] = self.line_tone_settings
         previous_vst = dict(audio_engine.vst_settings)
@@ -5652,7 +5672,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
         audio_engine.event_warning = {"beep_volume": self.event_beep_volume.value(), "mode": self.event_warning_mode.currentData(), "enabled": self.event_warning_enabled.isChecked(), "lead": (self.event_warning_lead[0].value() * 60 + self.event_warning_lead[1].value()), "interval": (self.event_warning_interval[0].value() * 60 + self.event_warning_interval[1].value())}
-        audio_engine.ad_warnings = {"beep_volume": self.ads_beep_volume.value(), "mode": self.ads_warning_mode.currentData(), "enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [row[0].value() for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": (self.ads_pre[0].value() * 60 + self.ads_pre[1].value()), "interval": (self.ads_interval[0].value() * 60 + self.ads_interval[1].value())}
+        audio_engine.ad_warnings = {"beep_volume": self.ads_beep_volume.value(), "mode": self.ads_warning_mode.currentData(), "enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [int(row[0].text()) for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": (self.ads_pre[0].value() * 60 + self.ads_pre[1].value()), "interval": (self.ads_interval[0].value() * 60 + self.ads_interval[1].value())}
         if self._vst_placeholder is None:
             audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value(), "peak_options": self.vst_peak_options}
             for label, chain in [("Emisión", audio_engine.master_bus.vst_chain), ("Grabación", audio_engine.master_bus.vst_recording), *audio_engine.master_bus.vst_outputs.items()]:
