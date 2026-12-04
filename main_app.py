@@ -3242,7 +3242,7 @@ class RadioScheduler(QDialog):
                 if working:
                     listing.setCurrentRow(max(0, min(row, len(working)-1)))
             def edit(index):
-                old_rule = working[index] if index >= 0 else {"time": "00:00:00", "days": list(range(7))}
+                old_rule = working[index] if index >= 0 else {"time": "00:00:00", "days": []}
                 sub = QDialog(child)
                 sub.setWindowTitle("Editar horario" if index >= 0 else "Añadir horario")
                 form = QFormLayout(sub)
