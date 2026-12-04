@@ -31,3 +31,9 @@ Son los nucleos numericos. Lo que queda en Python es orquestacion con mucho esta
 - H3a: remote_router.cpp = estado por receptor remoto (silencio, fundidos, ganancia de ruteo), con paridad
   frente a RemoteAudioRouter en NumPy puro (test_remote_router.py). Aun NO enganchado.
 - Siguiente: H3b mezcla remota dentro del bus (jitter, ruteo a destinos, monitor, servidor), luego VST/grabacion/codificadores.
+
+## Plan de UI: grabar y detener (pedido de Rubén, 4 dic, voz)
+- Hoy existe: tecla R (atajo global, `_toggle_recording`, main_app.py ~6611) y la entrada "Iniciar / Detener Grabación (R)" solo en el menú contextual de la lista de deck. No hay botón ni entrada en los menús; el estado solo se anuncia por voz ("Grabación local iniciada/guardada").
+- Pedido: un único botón que cambie entre "Grabar" y "Detener grabación", accesible con NVDA.
+- Propuesta: (1) entrada de menú en Herramientas con el mismo texto cambiante y atajo R (no toca el foco ni el orden de tabulación); (2) botón en la ventana principal con nombre accesible que cambia con el estado, y anuncio del cambio. Si se añade el botón, el ciclo de Tab pasa de 3 a 4 paradas: decisión de Rubén. El foco inicial sigue en Principal.
+- En la UI Qt/C++ futura: misma lógica, `QPushButton` + `setAccessibleName` actualizado al cambiar de estado.
