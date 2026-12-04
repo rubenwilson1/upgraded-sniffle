@@ -8801,7 +8801,6 @@ class RadioAutomationMainWindow(QMainWindow):
             raw = self._event_m3u_remaining.popleft()
             path, _, error = self._resolve_playable_path(raw)
             if error or not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
-                accessibility.speak_player("Pista M3U inaccesible: " + str(raw), interrupt=False)
                 continue
             previous = self.audio_engine.player_principal
             if crossfade:
@@ -8953,7 +8952,6 @@ class RadioAutomationMainWindow(QMainWindow):
                     if not err_msg and resolved_path and (os.path.isfile(resolved_path) or virtual_spec(resolved_path) is not None):
                         self._event_m3u_remaining = entries
                         break
-                    accessibility.speak_player("Pista M3U inaccesible: " + str(raw_entry), interrupt=False)
                 else:
                     resolved_path, is_random, err_msg = None, False, "Lista vacía o inaccesible"
             else:
