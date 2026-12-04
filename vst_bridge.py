@@ -186,6 +186,32 @@ class VSTBridge:
         entries = self._decode_entries(body) if body else []
         return entries[0] if entries else None
 
+    def list_programs(self, timeout=10.0):
+        """Presets del plugin: {count, current, names}, o None si el puente no los admite."""
+        body = self._param_call(3, timeout=timeout)
+        if body is None or len(body) < 8:
+            return None
+        count, current = struct.unpack_from("<Ii", body, 0)
+        off = 8
+        names = []
+        for _ in range(count):
+            if off + 2 > len(body):
+                break
+            (n,) = struct.unpack_from("<H", body, off)
+            off += 2
+            names.append(body[off:off+n].decode("utf-8", errors="replace"))
+            off += n
+        return {"count": count, "current": current, "names": names}
+
+    def set_program(self, index, timeout=10.0):
+        """Cambia el preset activo y devuelve {index, name}, o None si falla."""
+        body = self._param_call(4, index, timeout=timeout)
+        if body is None or len(body) < 6:
+            return None
+        (current,) = struct.unpack_from("<i", body, 0)
+        (n,) = struct.unpack_from("<H", body, 4)
+        return {"index": current, "name": body[6:6+n].decode("utf-8", errors="replace")}
+
     def process_block(self, audio):
         """Bypass ante error. Llamar desde trabajador DSP, no callback de dispositivo."""
         if self.failed:

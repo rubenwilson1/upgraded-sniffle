@@ -85,6 +85,25 @@ static int handleV2Params(V2* p, uint32_t cmd, uint32_t index) {
             if(cmd==2) { float v; if(!readExact(&v,4)) return 7; p->setParameter(p,static_cast<int32_t>(index),v); }
             v2ParamEntry(p,static_cast<int32_t>(index),body);
         }
+    } else if(cmd==3) {
+        pushU32(body,static_cast<uint32_t>(p->programs));
+        pushU32(body,static_cast<uint32_t>(static_cast<int32_t>(p->dispatch(p,3,0,0,nullptr,0))));
+        for(int32_t i=0;i<p->programs;++i) {
+            char name[64]={0};
+            if(!p->dispatch(p,29,i,0,name,0) || !name[0]) std::snprintf(name,sizeof(name),"Programa %d",static_cast<int>(i+1));
+            pushStr(body,name);
+        }
+    } else if(cmd==4) {
+        if(static_cast<int32_t>(index)<0 || static_cast<int32_t>(index)>=p->programs) { status=1; }
+        else {
+            p->dispatch(p,2,0,static_cast<VInt>(index),nullptr,0);
+            int32_t cur=static_cast<int32_t>(p->dispatch(p,3,0,0,nullptr,0));
+            pushU32(body,static_cast<uint32_t>(cur));
+            char name[64]={0};
+            p->dispatch(p,5,0,0,name,0);
+            if(!name[0]) std::snprintf(name,sizeof(name),"Programa %d",static_cast<int>(cur+1));
+            pushStr(body,name);
+        }
     } else { status=1; }
     return sendParamResponse(body,status);
 }
@@ -156,6 +175,17 @@ static int handleJuceParams(juce::AudioProcessor* plugin, uint32_t cmd, uint32_t
         else {
             if(cmd==2) { float v; if(!readExact(&v,4)) return 7; params[static_cast<int>(index)]->setValue(v); }
             juceParamEntry(params[static_cast<int>(index)],index,body);
+        }
+    } else if(cmd==3) {
+        pushU32(body,static_cast<uint32_t>(plugin->getNumPrograms()));
+        pushU32(body,static_cast<uint32_t>(plugin->getCurrentProgram()));
+        for(int i=0;i<plugin->getNumPrograms();++i) pushStr(body,std::string(plugin->getProgramName(i).toRawUTF8()));
+    } else if(cmd==4) {
+        if(static_cast<int>(index)<0 || static_cast<int>(index)>=plugin->getNumPrograms()) { status=1; }
+        else {
+            plugin->setCurrentProgram(static_cast<int>(index));
+            pushU32(body,static_cast<uint32_t>(plugin->getCurrentProgram()));
+            pushStr(body,std::string(plugin->getProgramName(plugin->getCurrentProgram()).toRawUTF8()));
         }
     } else { status=1; }
     return sendParamResponse(body,status);
