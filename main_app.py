@@ -3097,7 +3097,7 @@ class RadioScheduler(QDialog):
         selected_days = list(old.get("days", range(7) if index is not None else []))
         selected_schedules = json.loads(json.dumps(old.get("schedules", [{"time": t, "days": selected_days} for t in selected_times])))
         selected_dates = sorted(set(old.get("emission_dates", [])))
-        txt_name = QLineEdit(old.get("name", "Nuevo Evento"))
+        txt_name = QLineEdit(old.get("name", ""))
         category = QComboBox()
         category.setEditable(True)
         category.setAccessibleName("Categoría del evento")
