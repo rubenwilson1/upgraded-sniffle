@@ -58,3 +58,9 @@ Son los nucleos numericos. Lo que queda en Python es orquestacion con mucho esta
 
 ## Programación: anuncio al añadir evento (pedido de Rubén, 4 dic)
 - Al aceptar el diálogo de evento solo se dice "Evento añadido" (antes añadía "para las <hora>", que NVDA leía como última hora del horario). Qt: mismo texto corto, sin hora.
+
+## Ideas de Andrés: aclaraciones de Rubén (4 dic)
+1. Cue points: YA existen, son el detector de silencio. No se añaden ni se rehacen; el motor C++ debe portar ese detector tal cual.
+2. Pendiente (idea de Andrés): parada con fundido. Al parar un reproductor (tecla S, botón o parada desde evento) la pista baja con un fade-out y luego para. Hoy la parada es en seco. Hará falta duración configurable (Opciones > Reproductores) y que el fundido no bloquee la UI ni el foco.
+3. Pendiente: cambio manual de canción con el fundido cruzado ya configurado. Hoy el fundido cruzado solo se aplica en el paso automático; el cambio manual (N, Intro en otra pista) corta y arranca. Debe usar los mismos fundidos/solape configurados. En el motor C++ (bus.cpp) es una capa más con fade, ya cubierto por las capas y fundidos de H1/H2b.
+- Estado: solo planificado, sin código. Sin compilar.
