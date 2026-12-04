@@ -31,6 +31,7 @@ def _enter_audio_mmcss():
 
 import numpy as np
 from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, NativeHipTrack, DeckTimeline, stop_ffmpeg
+import media_probe_native
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -512,10 +513,15 @@ def get_audio_duration_seconds(file_path: str) -> float:
         return 0.0
     if not os.path.isfile(file_path):
         return 0.0
+    fast = media_probe_native.duration(file_path)
+    if fast is not None:
+        return fast
     try:
         info = sf.info(file_path)
         if info and info.samplerate > 0:
-            return float(info.frames) / float(info.samplerate)
+            value = float(info.frames) / float(info.samplerate)
+            media_probe_native.remember(file_path, value)
+            return value
     except Exception:
         logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
         pass
@@ -526,6 +532,14 @@ def pick_random_audio_from_folder(folder_path: str):
     if not folder_path or not os.path.isdir(folder_path):
         return None
     try:
+        # Listado en cache (nativo si está): evita un stat por archivo en cada refresco.
+        listed = media_probe_native.audio_files(folder_path, AUDIO_EXTENSIONS)
+        if listed:
+            for _ in range(3):
+                choice = random.choice(listed)
+                if os.path.isfile(choice):
+                    return choice
+            media_probe_native.invalidate_folder(folder_path)
         candidates = [
             os.path.join(folder_path, name)
             for name in os.listdir(folder_path)
