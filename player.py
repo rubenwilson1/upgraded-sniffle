@@ -1037,10 +1037,10 @@ class DeckListWidget(QListWidget):
             return
         if (event.key() in (Qt.Key_PageUp, Qt.Key_PageDown)
                 and event.modifiers() == Qt.ControlModifier):
-            # Ctrl+AvPág: adelantar 5 s; Ctrl+RePág: retroceder 5 s dentro de la pista que suena.
+            # Ctrl+AvPág: adelantar; Ctrl+RePág: retroceder (el salto se configura en Opciones > Sistema, 5 s por defecto) dentro de la pista que suena.
             seek = getattr(self.window(), "_seek_deck_from_key", None)
             if seek is not None:
-                seek(self.deck_title, 5.0 if event.key() == Qt.Key_PageDown else -5.0)
+                seek(self.deck_title, 1 if event.key() == Qt.Key_PageDown else -1)
                 event.accept()
                 return
         super().keyPressEvent(event)

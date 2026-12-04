@@ -46,6 +46,14 @@ def _shared_audio_settings(device, kind):
     return sd.WasapiSettings(exclusive=False, auto_convert=True) if "WASAPI" in host.upper() else None
 
 
+def seek_step_from(settings):
+    """Salto de Ctrl+AvPág / Ctrl+RePág en segundos (1 a 60, por defecto 5)."""
+    try:
+        return max(1, min(60, int(settings.get("seek_seconds", 5))))
+    except (TypeError, ValueError):
+        return 5
+
+
 class _BufferedToneInput:
     """Keep tone processing outside PortAudio's Windows capture callback."""
 
@@ -2244,7 +2252,7 @@ class MultiDeckAudioEngine:
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
         self.event_categories = []
-        self.system_settings = {"start_minimized": False, "tray": False, "tray_on_close": False, "playlist_autoplay": False, "autostart": False, "development_updates": False}
+        self.system_settings = {"start_minimized": False, "tray": False, "tray_on_close": False, "playlist_autoplay": False, "seek_seconds": 5, "autostart": False, "development_updates": False}
         self.time_fades = {"curve": "linear", "enabled": True, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_format = 24
@@ -4704,6 +4712,12 @@ class AudioSettingsDialog(QDialog):
         self.system_playlist_autoplay = QCheckBox("Iniciar automáticamente la lista principal al abrir el programa")
         self.system_playlist_autoplay.setChecked(self.engine.system_settings.get("playlist_autoplay", False))
         system_form.addRow(self.system_playlist_autoplay)
+        self.system_seek_seconds = QSpinBox()
+        self.system_seek_seconds.setRange(1, 60)
+        self.system_seek_seconds.setSuffix(" segundos")
+        self.system_seek_seconds.setAccessibleName("Salto de Control+AvPág y Control+RePág, en segundos")
+        self.system_seek_seconds.setValue(seek_step_from(self.engine.system_settings))
+        system_form.addRow("Salto de adelantar y retroceder (Ctrl+AvPág / Ctrl+RePág):", self.system_seek_seconds)
         self.system_development = QCheckBox("Activar canal de desarrollo (usuarios avanzados)")
         self.system_development.setChecked(self.engine.system_settings.get("development_updates", False))
         self.system_development.setAccessibleDescription("Recibir versiones experimentales que pueden contener errores")
@@ -5562,6 +5576,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
+        audio_engine.system_settings["seek_seconds"] = int(self.system_seek_seconds.value())
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
         audio_engine.system_settings.pop("update_interval", None)
         if (sys.platform == "win32" and PROFILE_NAME is None
@@ -6276,8 +6291,9 @@ class RadioAutomationMainWindow(QMainWindow):
         entries = [(self.list_tracks.get_item_path(self.list_tracks.item(i)), self.list_tracks.item(i).text()) for i in range(count)]
         self.deck_principal_list.set_tracks(entries)
 
-    def _seek_deck_from_key(self, deck_title, seconds):
-        """Ctrl+AvPág / Ctrl+RePág: salto de 5 s en la pista que suena del reproductor de la lista enfocada."""
+    def _seek_deck_from_key(self, deck_title, direction):
+        """Ctrl+AvPág (+1) / Ctrl+RePág (-1): salto configurable (Opciones > Sistema, 5 s) en la pista que suena."""
+        seconds = direction * seek_step_from(self.audio_engine.system_settings)
         decks = {"Principal": self.audio_engine.player_principal, "Sintonías": self.audio_engine.player_sintonias,
                  "Auxiliar": self.audio_engine.player_auxiliar}
         deck = decks.get(deck_title)
