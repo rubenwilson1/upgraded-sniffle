@@ -148,3 +148,4 @@ Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisado
 - installer.iss: LicenseFile=LICENCIA.txt y AppCopyright "Servicios de Radio". Inno Setup 6 muestra la página estándar de contrato (Acepto/No acepto, Siguiente bloqueado hasta aceptar), accesible con teclado y NVDA al ser controles nativos del asistente.
 - LICENCIA.txt (UTF-8 con BOM): términos propietarios adaptados del LICENSE del repo (permiso de instalar/usar; prohibido copiar, redistribuir, modificar, descompilar; "tal cual").
 - Estado: sin compilar; verificar en la próxima build que la página aparece en español antes de [Files].
+- Lo mismo aplicado a bridge_installer.iss (instalador del puente remoto).
