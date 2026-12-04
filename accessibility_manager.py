@@ -2,6 +2,8 @@ import os
 import sys
 import struct
 import ctypes
+import threading
+import collections
 
 
 class AccessibilityManager:
@@ -12,6 +14,11 @@ class AccessibilityManager:
         self._jaws = None
         self._ao2 = None
         self._sapi = None
+        # Voz por NVDA en un hilo propio: la interfaz nunca espera la llamada RPC a NVDA.
+        self._nvda_async_ok = False
+        self._nvda_queue = collections.deque()
+        self._nvda_cond = threading.Condition()
+        self._nvda_thread = None
         self._init_speech()
 
     def _find_nvda_dll_candidates(self):
@@ -101,11 +108,42 @@ class AccessibilityManager:
         except Exception:
             return False
 
+    def _nvda_worker(self):
+        while True:
+            with self._nvda_cond:
+                while not self._nvda_queue:
+                    self._nvda_cond.wait()
+                text, interrupt = self._nvda_queue.popleft()
+            try:
+                if self._nvda.nvdaController_testIfRunning() == 0:
+                    if interrupt and hasattr(self._nvda, "nvdaController_cancelSpeech"):
+                        self._nvda.nvdaController_cancelSpeech()
+                    if self._nvda.nvdaController_speakText(text) == 0:
+                        continue
+            except Exception:
+                pass
+            # NVDA ya no responde: los próximos avisos vuelven a la ruta síncrona con lectores de respaldo.
+            self._nvda_async_ok = False
+
+    def _enqueue_nvda(self, text, interrupt):
+        with self._nvda_cond:
+            if interrupt:
+                # Un aviso con interrupción cancela lo anterior: no hace falta decir lo pendiente.
+                self._nvda_queue.clear()
+            self._nvda_queue.append((text, interrupt))
+            if self._nvda_thread is None:
+                self._nvda_thread = threading.Thread(target=self._nvda_worker, daemon=True, name="NVDASpeech")
+                self._nvda_thread.start()
+            self._nvda_cond.notify()
+
     def speak_player(self, message: str, interrupt: bool = False, reader_only: bool = False):
         if message is None:
             return
         text = str(message).strip()
         if not text:
+            return
+        if self._nvda and self._nvda_async_ok:
+            self._enqueue_nvda(text, interrupt)
             return
 
         # 1. NVDA directo (siempre comprueba en vivo si NVDA está activo)
@@ -116,6 +154,7 @@ class AccessibilityManager:
                         self._nvda.nvdaController_cancelSpeech()
                     res = self._nvda.nvdaController_speakText(text)
                     if res == 0:
+                        self._nvda_async_ok = True
                         return
             except Exception:
                 pass

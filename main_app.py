@@ -6172,18 +6172,39 @@ class RadioAutomationMainWindow(QMainWindow):
                 "sintonias_m3u": bool(getattr(self, "_sintonias_m3u", False)),
                 "auxiliar_m3u": bool(getattr(self, "_auxiliar_m3u", False))}
 
-    def _save_playlist_session(self):
+    def _write_playlist_session(self, path, state):
+        with open(path + ".tmp", "w", encoding="utf-8") as stream:
+            json.dump(state, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(path + ".tmp", path)
+        self._last_playlist_session = state
+
+    def _save_playlist_session(self, sync=False):
+        """Guarda la sesión. Con el temporizador (sync=False) la escritura y el fsync van en un hilo,
+        para no bloquear la interfaz; al cerrar (sync=True) se escribe y se espera."""
         path = os.path.join(DATA_DIR, "playlist_session.json")
         try:
+            if not sync and getattr(self, "_session_write_busy", False):
+                return True
             state = self._playlist_session_state()
             if state == getattr(self, "_last_playlist_session", None):
                 return True
-            with open(path + ".tmp", "w", encoding="utf-8") as stream:
-                json.dump(state, stream, ensure_ascii=False)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(path + ".tmp", path)
-            self._last_playlist_session = state
+            if sync:
+                while getattr(self, "_session_write_busy", False):
+                    time.sleep(0.01)
+                self._write_playlist_session(path, state)
+                return True
+            self._session_write_busy = True
+
+            def work():
+                try:
+                    self._write_playlist_session(path, state)
+                except Exception:
+                    logging.getLogger(__name__).exception("Error al guardar sesión de reproductores")
+                finally:
+                    self._session_write_busy = False
+            threading.Thread(target=work, daemon=True, name="SessionSave").start()
             return True
         except Exception:
             logging.getLogger(__name__).exception("Error al guardar sesión de reproductores")
@@ -10310,6 +10331,13 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_help.addAction(help_action)
         menu_help.addAction(QAction("Historial de cambios...", self, triggered=self._show_change_history))
         menu_help.addAction(QAction("Contactar por e-mail...", self, triggered=lambda: webbrowser.open("mailto:radio@serviciosderadio.com")))
+        # Con un menú abierto, las teclas sueltas (S, N, P, Q...) no deben activar los atajos globales.
+        def set_global_shortcuts(enabled):
+            for shortcut in getattr(self, "_shortcuts", []):
+                shortcut.setEnabled(enabled)
+        for top_menu in menu_bar.findChildren(QMenu):
+            top_menu.aboutToShow.connect(lambda: set_global_shortcuts(False))
+            top_menu.aboutToHide.connect(lambda: QTimer.singleShot(0, lambda: set_global_shortcuts(QApplication.activePopupWidget() is None)))
 
     def _load_pisadores(self):
         self._pisador_path = os.path.join(DATA_DIR, "pisadores.json")
@@ -11228,7 +11256,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             event.ignore()
             self.hide()
             return
-        if not self._save_playlist_session():
+        if not self._save_playlist_session(sync=True):
             QMessageBox.warning(self, "Error de guardado", "No se pudo guardar la sesión de los reproductores.")
             event.ignore()
             return
