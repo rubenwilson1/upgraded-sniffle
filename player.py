@@ -1005,6 +1005,14 @@ class DeckListWidget(QListWidget):
             self.activated_key.emit()
             event.accept()
             return
+        if (event.key() in (Qt.Key_PageUp, Qt.Key_PageDown)
+                and event.modifiers() == Qt.ControlModifier):
+            # Ctrl+AvPág: pista siguiente; Ctrl+RePág: pista anterior (la ventana decide y reproduce).
+            skip = getattr(self.window(), "_skip_track_from_key", None)
+            if skip is not None:
+                skip(self.deck_title, 1 if event.key() == Qt.Key_PageDown else -1)
+                event.accept()
+                return
         super().keyPressEvent(event)
         if event.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right,
                            Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown):
