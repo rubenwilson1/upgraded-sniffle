@@ -22,3 +22,12 @@ Son los nucleos numericos. Lo que queda en Python es orquestacion con mucho esta
 - Banco: entradas sinteticas deterministas, referencia Python (numpy) frente a C++, muestra a muestra.
 - Despues H2: bus C++ con hilo propio que usa esa funcion; flag SRB_NATIVE_BUS=0 conserva el bucle Python.
 - VST, accesibilidad y UI se quedan en Python.
+
+## Estado (4 dic)
+- H1: mezcla por salida (bus.cpp, srb_bus_mix_output), paridad con referencia Python.
+- H2/H2b/H2c: bus con capas, modo por salida, ducking, pisador, fundidos; enganchado en BroadcastMasterBus
+  (native_bus.py), encendido por defecto, SRB_NATIVE_BUS=0 vuelve a Python, cae solo si falla.
+  Sigue en Python: remoto, VST, codificadores, grabacion.
+- H3a: remote_router.cpp = estado por receptor remoto (silencio, fundidos, ganancia de ruteo), con paridad
+  frente a RemoteAudioRouter en NumPy puro (test_remote_router.py). Aun NO enganchado.
+- Siguiente: H3b mezcla remota dentro del bus (jitter, ruteo a destinos, monitor, servidor), luego VST/grabacion/codificadores.
