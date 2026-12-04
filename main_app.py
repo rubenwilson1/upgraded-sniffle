@@ -43,9 +43,9 @@ def _shared_audio_settings(device, kind):
 
 
 def seek_step_from(settings):
-    """Salto de Ctrl+AvPág / Ctrl+RePág en segundos (1 a 60, por defecto 5)."""
+    """Salto de Ctrl+AvPág / Ctrl+RePág en segundos (1 a 30, por defecto 5)."""
     try:
-        return max(1, min(60, int(settings.get("seek_seconds", 5))))
+        return max(1, min(30, int(settings.get("seek_seconds", 5))))
     except (TypeError, ValueError):
         return 5
 
@@ -4675,11 +4675,11 @@ class AudioSettingsDialog(QDialog):
         self.system_playlist_autoplay = QCheckBox("Iniciar automáticamente la lista principal al abrir el programa")
         self.system_playlist_autoplay.setChecked(self.engine.system_settings.get("playlist_autoplay", False))
         system_form.addRow(self.system_playlist_autoplay)
-        self.system_seek_seconds = QSpinBox()
-        self.system_seek_seconds.setRange(1, 60)
-        self.system_seek_seconds.setSuffix(" segundos")
-        self.system_seek_seconds.setAccessibleName("Salto de Control+AvPág y Control+RePág, en segundos")
-        self.system_seek_seconds.setValue(seek_step_from(self.engine.system_settings))
+        self.system_seek_seconds = QComboBox()
+        for sec in range(1, 31):
+            self.system_seek_seconds.addItem(f"{sec} segundo" if sec == 1 else f"{sec} segundos", sec)
+        self.system_seek_seconds.setAccessibleName("Salto de Control+AvPág y Control+RePág")
+        self.system_seek_seconds.setCurrentIndex(max(0, self.system_seek_seconds.findData(seek_step_from(self.engine.system_settings))))
         system_form.addRow("Salto de adelantar y retroceder (Ctrl+AvPág / Ctrl+RePág):", self.system_seek_seconds)
         self.system_development = QCheckBox("Activar canal de desarrollo (usuarios avanzados)")
         self.system_development.setChecked(self.engine.system_settings.get("development_updates", False))
@@ -5539,7 +5539,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
-        audio_engine.system_settings["seek_seconds"] = int(self.system_seek_seconds.value())
+        audio_engine.system_settings["seek_seconds"] = int(self.system_seek_seconds.currentData())
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
         audio_engine.system_settings.pop("update_interval", None)
         if (sys.platform == "win32" and PROFILE_NAME is None
