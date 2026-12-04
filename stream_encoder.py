@@ -657,17 +657,8 @@ class EncoderManager:
 
         self._save_lock = threading.RLock()
         if not self.load():
-            self.encoders.append(Encoder(
-                name="Emisión Principal",
-                server_type="Servidor Integrado",
-                host="127.0.0.1",
-                port=8000,
-                mount="/live",
-                codec="MP3",
-                bitrate=128,
-                max_listeners=100,
-                auto_connect=False,
-            ))
+            # Instalación limpia: lista de encoders vacía, sin encoders por defecto.
+            self.encoders = []
             self.save()
 
     def start_auto_connect(self):
