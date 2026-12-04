@@ -136,3 +136,10 @@ Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisado
 - Host (vst_host/main.cpp): soporte añadido en la ruta JUCE (AudioProcessorParameter) y en la ruta VST2 (dispatch 6/7/8 + getParameter/setParameter). TODO queda en el repo PRIVADO; VST2 no va al público hasta revisión legal.
 - Estado: protocolo Python probado con host falso (listar/leer/fijar, índice fuera de rango, audio intacto tras peticiones). SIN PROBAR: host C++ (sin compilar), diálogo en Qt real/Windows/NVDA, plugins VST reales.
 - Qt (C++ definitivo): QDialog con QLineEdit de búsqueda y QSlider por parámetro (range 0-1000, singleStep 10, pageStep 100), nombre accesible "nombre: valor" actualizado al cambiar; misma lógica de aplicación a todas las instancias y persistencia.
+
+## Presets de plugin VST (pedido de Rubén, 5 dic)
+- El diálogo de parámetros añade arriba un cuadro combinado "Preset del plugin" con los presets del plugin (oculto si el plugin no tiene). Al cambiarlo se aplica a todas las instancias, se anuncia "Preset: nombre", y los deslizadores se recargan con los valores que el plugin fija con ese preset.
+- Se guarda el preset elegido por plugin (vst_settings["programs"]) y al cargar se aplica ANTES que los valores de parámetros (el preset pisa los parámetros).
+- Protocolo: comando 3=listar presets (cuenta + actual + nombres), 4=fijar preset (respuesta: índice actual + nombre). Host: ruta JUCE (getNumPrograms/getProgramName/getCurrentProgram/setCurrentProgram) y ruta VST2 (effSetProgram/effGetProgram/effGetProgramName, con effGetProgramNameIndexed para enumerar y nombre "Programa N" de reserva).
+- Estado: protocolo Python probado con host falso (listar/fijar preset, fuera de rango, valores recargados, audio intacto); aplicación en cadena probada con puentes falsos. SIN PROBAR: host C++ (sin compilar), diálogo en Qt real/Windows/NVDA, plugins reales.
+- Qt: QComboBox accesible de presets sobre los QSlider de parámetros; misma persistencia.
