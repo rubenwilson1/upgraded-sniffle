@@ -6012,16 +6012,26 @@ class RadioAutomationMainWindow(QMainWindow):
         pl_buttons.addWidget(self.btn_time)
         layout_playlist.addLayout(pl_buttons)
 
+        # Botón único Grabar / Detener grabación (nombre accesible según el estado).
+        self.btn_record = QPushButton("Grabar")
+        self.btn_record.setObjectName("btn_record")
+        self.btn_record.setFocusPolicy(Qt.StrongFocus)
+        self.btn_record.setAccessibleName("Grabar")
+        self.btn_record.setAccessibleDescription("Inicia o detiene la grabación local. Atajo: R")
+        self.btn_record.clicked.connect(self._toggle_recording)
+        main_layout.addWidget(self.btn_record)
+
         # La lista interna conserva los datos; solo se muestra el Principal navegable.
         group_playlist.hide()
         self.list_tracks.setFocusPolicy(Qt.NoFocus)
         self.list_tracks.setAccessibleName("Datos internos de Principal")
         main_layout.addWidget(group_playlist)
 
-        # Orden explícito de tabulación: únicamente las listas de los 3 reproductores y la Lista Principal
+        # Orden explícito de tabulación: las listas de los 3 reproductores y el botón Grabar / Detener grabación
         self.setTabOrder(self.deck_principal_list, self.deck_sintonias_list)
         self.setTabOrder(self.deck_sintonias_list, self.deck_auxiliar_list)
-        self.setTabOrder(self.deck_auxiliar_list, self.deck_principal_list)
+        self.setTabOrder(self.deck_auxiliar_list, self.btn_record)
+        self.setTabOrder(self.btn_record, self.deck_principal_list)
 
         self.setCentralWidget(central_widget)
         self._setup_global_actions()
@@ -6584,6 +6594,22 @@ class RadioAutomationMainWindow(QMainWindow):
                 accessibility.speak_player(f"Grabación local iniciada: {fmt_info}", interrupt=True)
             else:
                 accessibility.speak_player("Error al iniciar grabación local", interrupt=True)
+        self._update_record_button()
+
+    def _update_record_button(self):
+        button = getattr(self, "btn_record", None)
+        if button is None:
+            return
+        recording = bool(self.audio_engine.recorder.is_recording)
+        text = "Detener grabación" if recording else "Grabar"
+        if button.text() != text:
+            button.setText(text)
+            button.setAccessibleName(text)
+        action = getattr(self, "act_record_menu", None)
+        if action is not None:
+            label = "Detener grabación (R)" if recording else "Iniciar grabación (R)"
+            if action.text() != label:
+                action.setText(label)
 
     def _transition_ready(self, deck_num, play_token=None):
         if play_token is not None and getattr(self, "_stop_after_track", None) == (deck_num, play_token):
@@ -7923,6 +7949,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._finish_deferred_hourly_announcement()
         self._check_vst_peak_warnings()
         self._check_event_recording()
+        self._update_record_button()
         if not self.audio_engine.scheduler_paused:
             for pending_queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
                 urgent = next((ev for ev in pending_queue if not getattr(self, "_immediate_fade_active", False) and ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto")), None)
@@ -10129,6 +10156,8 @@ class RadioAutomationMainWindow(QMainWindow):
             action.triggered.connect(lambda checked=False, i=index: self._select_remote_reception(i))
             remote_menu.addAction(action)
 
+        self.act_record_menu = QAction("Iniciar grabación (R)", self, triggered=self._toggle_recording)
+        menu_tools.addAction(self.act_record_menu)
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
         menu_tools.addAction(QAction("Detener pisador", self, shortcut=QKeySequence("Escape"), shortcutContext=Qt.WindowShortcut, triggered=self._stop_pisador))
         menu_tools.addAction(QAction("Guardar rotaciones...", self, triggered=self._save_rotation))
