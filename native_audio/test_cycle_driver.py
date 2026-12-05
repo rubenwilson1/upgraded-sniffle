@@ -284,6 +284,29 @@ class CycleDriverTest(unittest.TestCase):
         np.testing.assert_allclose(recibidos[2], 0.5, atol=1e-6)
         drv.close()
 
+    def test_salidas_grabacion_y_encoder(self):
+        """Fase a: attach_output tambien sirve para destinos de grabacion y
+        codificador (el drenaje los lee con get, como las salidas fisicas)."""
+        from native_mixer import NativeBusQueue, _lib as mixer_lib
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("recording", KIND_RECORD, routes={sid: True})
+        drv.add_dest("encoder:1", KIND_ENCODER, routes={sid: True}, encoder_mode=1)
+        q_rec = NativeBusQueue(mixer_lib, FRAMES, 8)
+        q_enc = NativeBusQueue(mixer_lib, FRAMES, 8)
+        drv.attach_output("recording", q_rec)
+        drv.attach_output("encoder:1", q_enc)
+        bloques = [np.full((FRAMES, 2), v, dtype=np.float32) for v in (0.25, -0.25)]
+        for b in bloques:
+            drv.submit(sid, b)
+            drv.run()
+        np.testing.assert_allclose(q_rec.get(timeout=1.0), 0.25, atol=1e-6)
+        np.testing.assert_allclose(q_rec.get(timeout=1.0), -0.25, atol=1e-6)
+        np.testing.assert_allclose(q_enc.get(timeout=1.0), 0.25, atol=1e-6)
+        np.testing.assert_allclose(q_enc.get(timeout=1.0), -0.25, atol=1e-6)
+        drv.close()
+
     def test_duck_interno(self):
         """H11d: el driver calcula el duck el mismo (voz desde los dry del ciclo),
         bit a bit como duck_control de native_mixer con la misma secuencia."""

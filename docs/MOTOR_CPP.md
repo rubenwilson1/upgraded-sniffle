@@ -588,3 +588,20 @@ consume salidas por colas. Nada de esto esta implementado todavia.
   Python actual sin cambios.
 - Windows: el reloj usaria el mismo mecanismo de alta resolucion que
   BroadcastClock; NO verificable en el sandbox (sin Windows ni audio real).
+
+## Fase a — Grabacion y codificadores alimentados por el driver
+
+El driver empuja los bloques de los destinos "recording" y "encoder:<id>" a
+NativeBusQueues acopladas (mismo attach_output de las salidas fisicas,
+capacidad 8); un hilo de drenaje por destino llama a recorder.write_audio /
+enc.send_audio FUERA del hilo de mezcla (mismo patron que los hilos de
+salida fisica: get con timeout 0.1 y stop_event). El hilo de mezcla ya no
+convierte ni encola para grabacion ni codificadores: solo compone. Si no hay
+cola nativa (no Windows) o el destino no existe, todo sigue el camino
+sincrono de antes. Los hilos de drenaje sobreviven reconstrucciones del
+driver (las colas son persistentes por nombre y se reacoplan en cada setup);
+stop() los une y cierra sus colas. Descartes por cola llena cuentan en
+_physical_queue_drops; _output_stats solo para nombres que son salidas.
+Prueba nueva: destinos KIND_RECORD y KIND_ENCODER con cola acoplada reciben
+los bloques en orden via get. Suites completas verdes; el shim, verificado
+por inspeccion (main_app no se importa en el sandbox).

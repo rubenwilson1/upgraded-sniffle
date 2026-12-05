@@ -1314,7 +1314,10 @@ class BroadcastMasterBus:
         self._ndriver_sig = None
         self._ndriver_refs = {}        # (sid, capa) o ("rx", i) -> cola acoplada viva
         self._ndriver_graveyard = []   # colas desacopladas que el driver aun podria leer
-        self._ndriver_out_attached = set()  # salidas fisicas que el driver alimenta solo
+        self._ndriver_out_attached = set()  # salidas que el driver alimenta solo
+        self._ndriver_drain_queues = {}   # nombre de destino -> NativeBusQueue
+        self._ndriver_drain_threads = {}  # nombre de destino -> hilo de drenaje
+        self._ndriver_drain_encoders = {} # nombre de destino -> codificador
         if self._ndriver is not None:
             logging.getLogger(__name__).info("Motor de ciclo C++ activo (experimental)")
         if self._nbus is not None:
@@ -1757,12 +1760,75 @@ class BroadcastMasterBus:
                     self._ndriver_out_attached.add(name)
                 except (TypeError, ValueError):
                     pass
+        # Grabacion y codificadores con cola nativa: el driver los alimenta y
+        # un hilo de drenaje escribe/envia fuera del hilo de mezcla.
+        drain_targets = {}
+        if self.recorder is not None:
+            drain_targets["recording"] = None
+        for enc in encoders:
+            drain_targets[f"encoder:{enc.id}"] = enc
+        for name, enc in drain_targets.items():
+            if name not in fresh._dests:
+                continue
+            q = self._ndriver_drain_queues.get(name)
+            if q is None:
+                q = NativeBusQueue.open(self.block_size, 8)
+                if q is None:
+                    continue  # sin cola nativa: el hilo de mezcla alimenta como antes
+                self._ndriver_drain_queues[name] = q
+            if enc is None:
+                target, args = self._recording_drain_loop, (q,)
+            else:
+                self._ndriver_drain_encoders[name] = enc
+                target, args = self._encoder_drain_loop, (q, name)
+            worker = self._ndriver_drain_threads.get(name)
+            if worker is None or not worker.is_alive():
+                worker = threading.Thread(target=target, args=args, daemon=True)
+                self._ndriver_drain_threads[name] = worker
+                worker.start()
+            try:
+                fresh.attach_output(name, q)
+                self._ndriver_out_attached.add(name)
+            except (TypeError, ValueError):
+                pass
         if hasattr(fresh, "duck_set_state"):
             fresh.duck_set_state(getattr(self, "manual_duck_gain", 1.0),
                                  getattr(self, "auto_duck_gain", 1.0),
                                  getattr(self, "_duck_voice_until", 0.0))
         logging.getLogger(__name__).info("Motor de ciclo C++: configuracion aplicada")
         return encoder_routes, encoders
+
+    def _recording_drain_loop(self, q):
+        """Hilo de drenaje de la grabacion: escribe los bloques que el driver
+        empuja a la cola, fuera del hilo de mezcla."""
+        while not self._stop_event.is_set():
+            try:
+                block = q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            rec = self.recorder
+            if rec is None:
+                continue
+            try:
+                rec.write_audio(block)
+            except Exception:
+                logging.getLogger(__name__).exception("Drenaje de grabación: error")
+
+    def _encoder_drain_loop(self, q, name):
+        """Hilo de drenaje de un codificador: envia los bloques que el driver
+        empuja a su cola, fuera del hilo de mezcla."""
+        while not self._stop_event.is_set():
+            try:
+                block = q.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            enc = self._ndriver_drain_encoders.get(name)
+            if enc is None:
+                continue
+            try:
+                enc.send_audio(block)
+            except Exception:
+                logging.getLogger(__name__).exception("Drenaje de codificador: error")
 
     def _native_duck_config(self):
         """Manda la config del duck al driver (H11d): el C++ calcula la envolvente
@@ -1898,7 +1964,8 @@ class BroadcastMasterBus:
                 drops = 0
             if drops:
                 self._physical_queue_drops[name] = self._physical_queue_drops.get(name, 0) + drops
-                self._output_stats[name]['queue_drops'] += drops
+                if name in self._output_stats:
+                    self._output_stats[name]['queue_drops'] += drops
         # Avisos de silencio para accesibilidad, como el bucle Python.
         if silence_callback is not None:
             for i in range(10):
@@ -2292,7 +2359,8 @@ class BroadcastMasterBus:
             if self.recorder and self.recorder.is_recording:
                 try:
                     if engine_out is not None:
-                        self.recorder.write_audio(engine_out["recording"])
+                        if "recording" not in self._ndriver_out_attached:
+                            self.recorder.write_audio(engine_out["recording"])
                         record_mix = None
                     else:
                         record_mix = mix_sources(wet, destination="recording")
@@ -2321,6 +2389,8 @@ class BroadcastMasterBus:
                     if self.vst_encoders or remote_outputs or monitor_remote_outputs or (ndriver_active and engine_out is not None):
                         for enc in connected:
                             if engine_out is not None:
+                                if f"encoder:{enc.id}" in self._ndriver_out_attached:
+                                    continue
                                 enc.send_audio(engine_out[f"encoder:{enc.id}"])
                                 continue
                             base = mix_sources(wet if enc.processed else dry, encoder_routes, destination=f"encoder:{enc.id}")
@@ -2367,6 +2437,11 @@ class BroadcastMasterBus:
         self._thread.join(timeout=2)
         for worker in self._physical_threads:
             worker.join(timeout=2)
+        for worker in self._ndriver_drain_threads.values():
+            worker.join(timeout=2)
+        for pending in self._ndriver_drain_queues.values():
+            if isinstance(pending, NativeBusQueue):
+                pending.close()
         self.vst_chain.close()
         self.vst_recording.close()
         self.vst_remote_server.close()
