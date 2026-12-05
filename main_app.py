@@ -23,7 +23,7 @@ import subprocess
 import shutil
 import zipfile
 from collections import deque
-from audio_buffer import AudioChunkBuffer
+from audio_buffer import AudioChunkBuffer, drain_frames
 
 import numpy as np
 try:
@@ -38,6 +38,10 @@ try:
     from native_engine import NativeEngine
 except Exception:
     NativeEngine = None
+try:
+    from native_cycle import NativeCycleDriver, KIND_MASTER, KIND_RECORD, KIND_ENCODER, KIND_PHYSICAL
+except Exception:
+    NativeCycleDriver = None
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
@@ -1302,6 +1306,12 @@ class BroadcastMasterBus:
         self._nbus = NativeBus.open(block_size, sample_rate, tuple(audio_config.output_routes)) if NativeBus is not None else None
         self._nremote = NativeRemoteMix.open(block_size, sample_rate) if NativeRemoteMix is not None else None
         self._nengine = NativeEngine.open(block_size, sample_rate) if NativeEngine is not None else None
+        self._ndriver = (NativeCycleDriver.open(block_size, sample_rate)
+                         if NativeCycleDriver is not None
+                         and os.environ.get("SRB_NATIVE_CYCLE", "0") == "1" else None)
+        self._ndriver_sig = None
+        if self._ndriver is not None:
+            logging.getLogger(__name__).info("Motor de ciclo C++ activo (experimental)")
         if self._nbus is not None:
             logging.getLogger(__name__).info("Bus de programa nativo (C++) activo")
         self._physical_threads = [threading.Thread(target=self._physical_output_loop, args=(name,), daemon=True) for name in self._physical_queues]
@@ -1664,6 +1674,163 @@ class BroadcastMasterBus:
             return native
         return np.minimum(np.linspace(manual_start, self.manual_duck_gain, self.block_size, dtype=np.float32), np.linspace(auto_start, self.auto_duck_gain, self.block_size, dtype=np.float32))[:, None]
 
+    def _native_cycle_setup(self):
+        """(Re)construye el motor de ciclo si cambio la configuracion de destinos.
+        Devuelve (encoder_routes, encoders_conectados). Reconstruir reinicia el
+        jitter y los fundidos remotos del driver: solo pasa al cambiar la config."""
+        drv = self._ndriver
+        encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True)
+                          for kind in ('mic', 'line') for i in range(1, INPUT_COUNT + 1)}
+        encoders = [enc for enc in encoder_manager.encoders if enc.is_connected]
+        master_hook = self.vst_chain.process if self.vst_enabled else None
+        record_hook = (self.vst_recording.process
+                       if (self.recorder and getattr(self.recorder, "use_vst", False)
+                           and self.vst_enabled and self.vst_recording.has_active()) else None)
+        want_dry = any(not enc.processed for enc in encoders)
+        sig = [("enc_routes", tuple(sorted(encoder_routes.items()))),
+               ("hooks", master_hook, record_hook), ("dry", want_dry)]
+        enc_conf = []
+        for enc in encoders:
+            chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
+            hook = chain.process if chain is not None else (
+                self.vst_chain.process if enc.processed and self.vst_enabled else None)
+            mode = 0 if chain is not None else 1
+            enc_conf.append((f"encoder:{enc.id}", enc.processed, mode, hook))
+            sig.append(("enc", enc.id, enc.processed, mode, hook))
+        out_conf = []
+        for name in audio_config.output_routes:
+            device = audio_config.output_device(name)
+            effects = audio_config.output_effects[name]
+            processed = audio_config.output_processed[name]
+            key = ("both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"]
+                   else "reverb" if effects["reverb"] else "none")
+            vmode = 1 if not processed else (0 if key == "both" else {"delay": 2, "reverb": 3, "none": 4}[key])
+            hook = (self.vst_outputs[name].process
+                    if (self.vst_enabled and effects.get("vst", False) and device != -2) else None)
+            routes = audio_config.output_routes[name]
+            out_conf.append((name, audio_config.output_volumes[name] / 100.0,
+                             audio_config.mute_on_mic.get(name, False),
+                             name.startswith("monitor"), vmode, device == -2, routes, hook))
+            sig.append(("out", name, out_conf[-1][1], out_conf[-1][2], out_conf[-1][3],
+                        vmode, device == -2, tuple(sorted(routes.items())), hook))
+        sig = tuple(sig)
+        if sig == self._ndriver_sig:
+            return encoder_routes, encoders
+        fresh = NativeCycleDriver.open(self.block_size, self.sample_rate)
+        if fresh is None:
+            raise RuntimeError("no se pudo abrir el motor de ciclo C++")
+        fresh.add_dest("master", KIND_MASTER, routes=encoder_routes)
+        if master_hook is not None:
+            fresh.set_hook("master", master_hook)
+        if want_dry:
+            fresh.add_dest("dry_mix", KIND_MASTER, variant=1, routes=encoder_routes)
+        fresh.add_dest("recording", KIND_RECORD)
+        if record_hook is not None:
+            fresh.set_hook("recording", record_hook)
+        for name, processed, mode, hook in enc_conf:
+            fresh.add_dest(name, KIND_ENCODER, variant=0 if processed else 1,
+                           routes=encoder_routes, encoder_mode=mode)
+            if hook is not None:
+                fresh.set_hook(name, hook)
+        for name, volume, mute, preview, vmode, minus2, routes, hook in out_conf:
+            fresh.add_dest(name, KIND_PHYSICAL, volume=volume, mute_on_mic=mute,
+                           preview=preview, variant=vmode, minus2=minus2, routes=routes)
+            if hook is not None:
+                fresh.set_hook(name, hook)
+        old, self._ndriver, self._ndriver_sig = self._ndriver, fresh, sig
+        if old is not None:
+            old.close()
+        logging.getLogger(__name__).info("Motor de ciclo C++: configuracion aplicada")
+        return encoder_routes, encoders
+
+    def _native_cycle_step(self, wet, dry, variants, remote_raw, duck_gain, duck_sources,
+                           toks_gain, previous_gain):
+        """Un ciclo entero en el motor C++: devuelve los bloques por destino."""
+        encoder_routes, encoders = self._native_cycle_setup()
+        drv = self._ndriver  # setup puede reconstruirlo; nunca usar la referencia anterior
+        source_ids = set(wet) | set(dry)
+        for store in variants.values():
+            source_ids.update(store)
+        for sid in source_ids:
+            drv.add_source(sid, NativeEngine._flags(sid, duck_sources, self.toks_music_sources,
+                                                    self.toks_intro_source))
+        for sid in drv.source_ids():
+            drv.set_source_flags(sid, NativeEngine._flags(sid, duck_sources, self.toks_music_sources,
+                                                          self.toks_intro_source))
+        for sid, block in wet.items():
+            drv.submit(sid, block, 0)
+        for sid, block in dry.items():
+            drv.submit(sid, block, 1)
+        for key, layer in (("delay", 2), ("reverb", 3), ("none", 4)):
+            for sid, block in variants.get(key, {}).items():
+                if not sid.startswith("remote:"):
+                    drv.submit(sid, block, layer)
+        for sid, data in remote_raw.items():
+            drv.receiver_receive(int(sid.split(":")[1]) - 1, data)
+        for i in range(10):
+            rcv = self.remote_audio.receivers[i]
+            drv.receiver_config(i, rcv, [d for d in rcv.monitor_destinations if d in drv._dests])
+            drv.receiver_stopping(i, i in getattr(self, "remote_fading_out", set()))
+        drv.server_config(self.remote_audio.server_enabled,
+                          [k for k in self.remote_audio.send_sources if not k.startswith("remote:")],
+                          [int(k.split(":")[1]) - 1 for k in self.remote_audio.send_sources
+                           if k.startswith("remote:")])
+        silence_before = {i: drv.receiver_state(i)[1] for i in range(10)}
+        event_deck = getattr(self, "scheduled_event_deck", None)
+        event_active = bool(event_deck and event_deck[0].is_playing
+                            and event_deck[0]._play_token == event_deck[1])
+        event_source = event_deck[0].source_id if event_active else None
+        tok_excl = getattr(self, "hourly_tok_exclusive", None)
+        tok_excl_active = bool(tok_excl and tok_excl[0].is_playing
+                               and tok_excl[0]._play_token == tok_excl[1])
+        mic_open_now = any(getattr(audio_config, f"mic{i}_active", False)
+                           for i in range(1, INPUT_COUNT + 1))
+        automatic = {name for name in audio_config.output_routes
+                     if audio_config.output_device(name) != -2}
+        automatic.update(f"encoder:{enc.id}" for enc in encoders)
+        if self.recorder and self.recorder.is_recording:
+            automatic.add("recording")
+        automatic = [n for n in automatic if n in drv._dests]
+        transitions = getattr(self, "remote_event_envelopes", {})
+        out = drv.run(tok_active=tok_excl_active, event_active=event_active,
+                      event_source=event_source, mic_open=mic_open_now,
+                      pisador_duck=self.pisador_duck, previous_gain=previous_gain,
+                      toks_gain=toks_gain, duck_gain=duck_gain,
+                      auto_mask=drv.mask_of(automatic),
+                      transitions={**transitions, "now": time.monotonic()},
+                      slot_order=tuple(self.remote_monitor_slots))
+        # Avisos de silencio para accesibilidad, como el bucle Python.
+        callback = getattr(self, "remote_silence_callback", None)
+        if callback is not None:
+            for i in range(10):
+                rcv = self.remote_audio.receivers[i]
+                if not rcv.enabled or not rcv.silence_enabled:
+                    continue
+                silent = drv.receiver_state(i)[1]
+                if silent != silence_before[i]:
+                    callback(i, "silencio detectado" if silent else "sonido recuperado")
+        # Envio al servidor: el VST del envio va despues, como en el bucle.
+        if self.remote_audio.server_enabled:
+            send = out.pop("server", None)
+            if send is None:
+                send = np.zeros((self.block_size, 2), dtype=np.float32)
+            if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
+                send = clip_audio(self.vst_remote_server.process(send))
+            if isinstance(self.remote_send_queue, NativeBusQueue):
+                self.remote_send_queue.push_latest(send)
+            else:
+                try:
+                    self.remote_send_queue.put_nowait(send)
+                except queue.Full:
+                    try:
+                        self.remote_send_queue.get_nowait()
+                    except queue.Empty:
+                        pass
+                    self.remote_send_queue.put_nowait(send)
+        else:
+            out.pop("server", None)
+        return out
+
     def _mix_loop(self):
         mmcss = _enter_audio_mmcss() if audio_config.audio_mmcss_enabled else None
         try:
@@ -1689,13 +1856,24 @@ class BroadcastMasterBus:
                 next_report = time.perf_counter() + 10
             if not clock.next():
                 break
+            ndriver_active = getattr(self, "_ndriver", None) is not None
             with self._lock:
                 wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items() if buf and not sid.startswith('remote:')}
-                for sid, buf in self._sources.items():
-                    if sid.startswith('remote:'):
-                        block = self._pop_remote_frames(sid, buf)
-                        if block is not None:
-                            wet[sid] = block
+                remote_raw = {}
+                if ndriver_active:
+                    # El motor de ciclo C++ lleva su propio jitter: recibe los
+                    # fotogramas crudos; _pop_remote_frames queda para el bucle Python.
+                    for sid, buf in self._sources.items():
+                        if sid.startswith('remote:') and buf:
+                            data = drain_frames(buf)
+                            if data is not None and len(data):
+                                remote_raw[sid] = data
+                else:
+                    for sid, buf in self._sources.items():
+                        if sid.startswith('remote:'):
+                            block = self._pop_remote_frames(sid, buf)
+                            if block is not None:
+                                wet[sid] = block
                 dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf and not sid.startswith('remote:')}
                 variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items() if buf} for key, store in self._variants.items()}
             native_blocks = {}
@@ -1709,146 +1887,146 @@ class BroadcastMasterBus:
                     logging.getLogger(__name__).exception("Bus nativo: error al mezclar; vuelvo a Python")
                     self._nbus = None
                     native_blocks = {}
-            remote_blocks = {sid: wet.pop(sid) for sid in tuple(wet) if sid.startswith("remote:")}
-            for sid in tuple(dry):
-                if sid.startswith("remote:"):
-                    dry.pop(sid)
-            for store in variants.values():
-                for sid in tuple(store):
-                    if sid.startswith("remote:"):
-                        store.pop(sid)
             remote_outputs = {}
-            prefade_blocks = dict(remote_blocks)
-            automatic_destinations = {name for name in audio_config.output_routes if audio_config.output_device(name) != -2}
-            automatic_destinations.update(f"encoder:{enc.id}" for enc in encoder_manager.encoders)
-            if self.recorder and self.recorder.is_recording:
-                automatic_destinations.add("recording")
             monitor_remote_outputs = {}
-            monitor_candidates = []
-            for index in tuple(self.remote_monitor_slots):
-                receiver = self.remote_audio.receivers[index]
-                block = remote_blocks.get(f"remote:{index+1}")
-                if block is not None and receiver.enabled:
-                    destinations = tuple(receiver.monitor_destinations)
-                    if destinations:
-                        # Shared read-only candidate; each destination accumulator owns its copy.
-                        scaled = scale_audio(block, receiver.volume)
-                        for destination in destinations:
-                            monitor_candidates.append((index, destination, scaled))
-            # Count missing PCM as silence as well as quiet received blocks.
-            for index in range(10):
-                sid = f"remote:{index+1}"
-                if not self.remote_audio.receivers[index].enabled:
-                    continue
-                block = remote_blocks.get(sid)
-                with self.remote_audio._lock:
-                    was_silent = self.remote_audio._silent[index]
-                    if block is None:
-                        silent = self.remote_audio.advance_missing_audio(index, self.block_size, self.sample_rate)
-                    else:
-                        silent = self.remote_audio.detect_silence(index, block, self.sample_rate)
-                    notify = self.remote_audio.receivers[index].silence_enabled and was_silent != silent
-                if block is not None:
-                    stopping = index in getattr(self, "remote_fading_out", set())
-                    remote_blocks[sid] = self.remote_audio.apply_fade(index, block, self.sample_rate,
-                        audible=not silent and not stopping)
-                if notify:
-                    callback = getattr(self, "remote_silence_callback", None)
-                    if callback is not None:
-                        callback(index, "silencio detectado" if silent else "sonido recuperado")
-            routed_by_receiver = {}
-            transition_now = time.monotonic()
-            remote_toks_gain = self._toks_fade_gain(self.toks_fade_deadline, transition_now, self.toks_fade_duration)
-            transitions = getattr(self, "remote_event_envelopes", {})
-            event_deck = getattr(self, "scheduled_event_deck", None)
-            event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
-            native_remote = getattr(self, "_nremote", None)
-            native_done = False
-            if native_remote is not None:
-                try:
-                    remote_outputs, monitor_remote_outputs = native_remote.route_and_monitor(
-                        remote_blocks, prefade_blocks, self.remote_audio.receivers, automatic_destinations,
-                        remote_toks_gain, transitions, transition_now, tuple(self.remote_monitor_slots),
-                        event_active, self.sample_rate)
-                    native_done = True
-                except Exception:
-                    logging.getLogger(__name__).exception("Mezcla remota nativa: error; vuelvo a Python")
-                    self._nremote = None
-                    remote_outputs = {}
-                    monitor_remote_outputs = {}
-            if not native_done:
-                for sid, block in remote_blocks.items():
-                    index = int(sid.split(":")[1])-1
-                    routed_by_receiver[index] = self.remote_audio.route_received(index, block, automatic_destinations)
-                    envelope = transitions.get(index)
-                    gain = None
-                    if envelope is not None and routed_by_receiver[index]:
-                        start, duration, entering = envelope
-                        gain = transition_envelope(self.block_size, transition_now - start, duration, self.sample_rate, entering)
-                        if gain is None:
-                            progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
-                            gain = (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
-                    for destination, routed in routed_by_receiver[index].items():
-                        # route_received already gives each destination an owned buffer.
-                        if remote_toks_gain != 1.0:
-                            routed = scale_audio(routed, remote_toks_gain)
-                        if gain is not None:
-                            if destination in remote_outputs and native_mix_add(remote_outputs[destination], routed, gain):
-                                continue
-                            routed = scale_envelope(routed, gain)
-                        if destination in remote_outputs:
-                            if not native_mix_add(remote_outputs[destination], routed, 1.0):
-                                remote_outputs[destination] += routed
-                        else:
-                            remote_outputs[destination] = routed
-                for index, destination, block in monitor_candidates:
-                    if not event_active and destination in routed_by_receiver.get(index, {}):
-                        continue
-                    if destination in monitor_remote_outputs:
-                        if not native_mix_add(monitor_remote_outputs[destination], block, 1.0):
-                            monitor_remote_outputs[destination] += block
-                    else:
-                        monitor_remote_outputs[destination] = block.copy()
             duck_gain = self._ducking_envelope(dry)
             duck_sources = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "deck_3_Auxiliar", "relay")
-            # Monitoring is independent of programme switching.
-            if self.remote_audio.server_enabled:
-                try:
-                    server_sources = {}
-                    scalar_duck = np.isscalar(duck_gain)
-                    unity_duck = scalar_duck and duck_gain == 1.0
-                    for sid, block in wet.items():
-                        if sid in duck_sources and not unity_duck:
-                            server_sources[sid] = (scale_audio(block, duck_gain)
-                                if scalar_duck else scale_envelope(block, duck_gain))
+            if not ndriver_active:
+                remote_blocks = {sid: wet.pop(sid) for sid in tuple(wet) if sid.startswith("remote:")}
+                for sid in tuple(dry):
+                    if sid.startswith("remote:"):
+                        dry.pop(sid)
+                for store in variants.values():
+                    for sid in tuple(store):
+                        if sid.startswith("remote:"):
+                            store.pop(sid)
+                prefade_blocks = dict(remote_blocks)
+                automatic_destinations = {name for name in audio_config.output_routes if audio_config.output_device(name) != -2}
+                automatic_destinations.update(f"encoder:{enc.id}" for enc in encoder_manager.encoders)
+                if self.recorder and self.recorder.is_recording:
+                    automatic_destinations.add("recording")
+                monitor_candidates = []
+                for index in tuple(self.remote_monitor_slots):
+                    receiver = self.remote_audio.receivers[index]
+                    block = remote_blocks.get(f"remote:{index+1}")
+                    if block is not None and receiver.enabled:
+                        destinations = tuple(receiver.monitor_destinations)
+                        if destinations:
+                            # Shared read-only candidate; each destination accumulator owns its copy.
+                            scaled = scale_audio(block, receiver.volume)
+                            for destination in destinations:
+                                monitor_candidates.append((index, destination, scaled))
+                # Count missing PCM as silence as well as quiet received blocks.
+                for index in range(10):
+                    sid = f"remote:{index+1}"
+                    if not self.remote_audio.receivers[index].enabled:
+                        continue
+                    block = remote_blocks.get(sid)
+                    with self.remote_audio._lock:
+                        was_silent = self.remote_audio._silent[index]
+                        if block is None:
+                            silent = self.remote_audio.advance_missing_audio(index, self.block_size, self.sample_rate)
                         else:
-                            server_sources[sid] = block
-                    server_sources.update(remote_blocks)
-                    send = None
-                    if native_remote is not None:
-                        try:
-                            send = native_remote.server(server_sources, self.remote_audio)
-                        except Exception:
-                            logging.getLogger(__name__).exception("Mezcla de servidor nativa: error; vuelvo a Python")
-                            self._nremote = None
-                            send = None
-                    if send is None:
-                        send = self.remote_audio.mix_for_server(server_sources, self.block_size)
-                    if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
-                        send = clip_audio(self.vst_remote_server.process(send))
-                    if isinstance(self.remote_send_queue, NativeBusQueue):
-                        self.remote_send_queue.push_latest(send)
-                    else:
-                        try:
-                            self.remote_send_queue.put_nowait(send)
-                        except queue.Full:
+                            silent = self.remote_audio.detect_silence(index, block, self.sample_rate)
+                        notify = self.remote_audio.receivers[index].silence_enabled and was_silent != silent
+                    if block is not None:
+                        stopping = index in getattr(self, "remote_fading_out", set())
+                        remote_blocks[sid] = self.remote_audio.apply_fade(index, block, self.sample_rate,
+                            audible=not silent and not stopping)
+                    if notify:
+                        callback = getattr(self, "remote_silence_callback", None)
+                        if callback is not None:
+                            callback(index, "silencio detectado" if silent else "sonido recuperado")
+                routed_by_receiver = {}
+                transition_now = time.monotonic()
+                remote_toks_gain = self._toks_fade_gain(self.toks_fade_deadline, transition_now, self.toks_fade_duration)
+                transitions = getattr(self, "remote_event_envelopes", {})
+                event_deck = getattr(self, "scheduled_event_deck", None)
+                event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
+                native_remote = getattr(self, "_nremote", None)
+                native_done = False
+                if native_remote is not None:
+                    try:
+                        remote_outputs, monitor_remote_outputs = native_remote.route_and_monitor(
+                            remote_blocks, prefade_blocks, self.remote_audio.receivers, automatic_destinations,
+                            remote_toks_gain, transitions, transition_now, tuple(self.remote_monitor_slots),
+                            event_active, self.sample_rate)
+                        native_done = True
+                    except Exception:
+                        logging.getLogger(__name__).exception("Mezcla remota nativa: error; vuelvo a Python")
+                        self._nremote = None
+                if not native_done:
+                    for sid, block in remote_blocks.items():
+                        index = int(sid.split(":")[1])-1
+                        routed_by_receiver[index] = self.remote_audio.route_received(index, block, automatic_destinations)
+                        envelope = transitions.get(index)
+                        gain = None
+                        if envelope is not None and routed_by_receiver[index]:
+                            start, duration, entering = envelope
+                            gain = transition_envelope(self.block_size, transition_now - start, duration, self.sample_rate, entering)
+                            if gain is None:
+                                progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
+                                gain = (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
+                        for destination, routed in routed_by_receiver[index].items():
+                            # route_received already gives each destination an owned buffer.
+                            if remote_toks_gain != 1.0:
+                                routed = scale_audio(routed, remote_toks_gain)
+                            if gain is not None:
+                                if destination in remote_outputs and native_mix_add(remote_outputs[destination], routed, gain):
+                                    continue
+                                routed = scale_envelope(routed, gain)
+                            if destination in remote_outputs:
+                                if not native_mix_add(remote_outputs[destination], routed, 1.0):
+                                    remote_outputs[destination] += routed
+                            else:
+                                remote_outputs[destination] = routed
+                    for index, destination, block in monitor_candidates:
+                        if not event_active and destination in routed_by_receiver.get(index, {}):
+                            continue
+                        if destination in monitor_remote_outputs:
+                            if not native_mix_add(monitor_remote_outputs[destination], block, 1.0):
+                                monitor_remote_outputs[destination] += block
+                        else:
+                            monitor_remote_outputs[destination] = block.copy()
+                # Monitoring is independent of programme switching.
+                if self.remote_audio.server_enabled:
+                    try:
+                        server_sources = {}
+                        scalar_duck = np.isscalar(duck_gain)
+                        unity_duck = scalar_duck and duck_gain == 1.0
+                        for sid, block in wet.items():
+                            if sid in duck_sources and not unity_duck:
+                                server_sources[sid] = (scale_audio(block, duck_gain)
+                                    if scalar_duck else scale_envelope(block, duck_gain))
+                            else:
+                                server_sources[sid] = block
+                        server_sources.update(remote_blocks)
+                        send = None
+                        if native_remote is not None:
                             try:
-                                self.remote_send_queue.get_nowait()
-                            except queue.Empty:
-                                pass
-                            self.remote_send_queue.put_nowait(send)
-                except Exception:
-                    logging.getLogger(__name__).exception("Error en mezcla de audio remoto")
+                                send = native_remote.server(server_sources, self.remote_audio)
+                            except Exception:
+                                logging.getLogger(__name__).exception("Mezcla de servidor nativa: error; vuelvo a Python")
+                                self._nremote = None
+                                send = None
+                        if send is None:
+                            send = self.remote_audio.mix_for_server(server_sources, self.block_size)
+                        if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
+                            send = clip_audio(self.vst_remote_server.process(send))
+                        if isinstance(self.remote_send_queue, NativeBusQueue):
+                            self.remote_send_queue.push_latest(send)
+                        else:
+                            try:
+                                self.remote_send_queue.put_nowait(send)
+                            except queue.Full:
+                                try:
+                                    self.remote_send_queue.get_nowait()
+                                except queue.Empty:
+                                    pass
+                                self.remote_send_queue.put_nowait(send)
+                    except Exception:
+                        logging.getLogger(__name__).exception("Error en mezcla de audio remoto")
+
             active = self.pisador_source
             target = self.pisador_gain if active and active.is_playing else 1.0
             self.pisador_duck += (target - self.pisador_duck) * .35
@@ -1890,8 +2068,16 @@ class BroadcastMasterBus:
                 return mix
             encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True) for kind in ('mic', 'line') for i in range(1, INPUT_COUNT + 1)}
             engine_out = None
+            if ndriver_active:
+                try:
+                    engine_out = self._native_cycle_step(wet, dry, variants, remote_raw,
+                                                         duck_gain, duck_sources, toks_gain, previous_gain)
+                except Exception:
+                    logging.getLogger(__name__).exception("Motor de ciclo C++: error; vuelvo al bucle actual")
+                    self._ndriver = None
+                    engine_out = None
             neng = getattr(self, "_nengine", None)
-            if neng is not None:
+            if neng is not None and engine_out is None:
                 try:
                     event_source = event_deck[0].source_id if event_active else None
                     tok_excl = getattr(self, "hourly_tok_exclusive", None)
@@ -2018,7 +2204,7 @@ class BroadcastMasterBus:
                     elif any(not enc.processed for enc in connected):
                         dry_mix = mix_sources(dry, encoder_routes)
                         gain_clip_inplace(dry_mix, 1.0)
-                    if self.vst_encoders or remote_outputs or monitor_remote_outputs:
+                    if self.vst_encoders or remote_outputs or monitor_remote_outputs or (ndriver_active and engine_out is not None):
                         for enc in connected:
                             if engine_out is not None:
                                 enc.send_audio(engine_out[f"encoder:{enc.id}"])

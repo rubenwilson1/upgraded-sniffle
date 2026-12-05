@@ -31,3 +31,31 @@ class AudioChunkBuffer:
         chunk = self._chunks.popleft()
         self.frames -= len(chunk)
         return chunk
+
+
+def drain_frames(buf):
+    """Extrae TODOS los fotogramas disponibles de un buffer remoto.
+
+    Acepta AudioChunkBuffer (deque de trozos) o NativeAudioQueue (cola nativa).
+    Devuelve un array (n, 2) float32 o None si no hay nada. El motor de ciclo
+    C++ lleva su propio jitter: necesita los fotogramas crudos, no bloques.
+    """
+    import numpy as np
+    n = buf.frames
+    if not n:
+        return None
+    read = getattr(buf, "read", None)
+    if read is not None:  # NativeAudioQueue
+        return read(n)
+    out = np.empty((n, 2), dtype=np.float32)
+    pos = 0
+    while pos < n:
+        head = buf[0]
+        take = min(len(head), n - pos)
+        out[pos:pos + take] = head[:take]
+        pos += take
+        if take == len(head):
+            buf.popleft()
+        else:
+            buf[0] = head[take:]
+    return out

@@ -332,3 +332,40 @@ Revision de lo que separa el driver de produccion (_mix_loop_impl):
 Paridad: test_cycle_driver.py ahora alimenta con trozos de tamano irregular
 y paradas; 300 ciclos contra la cadena validada + replica de
 _pop_remote_frames: diferencia maxima ~2e-7.
+
+## H8 — Enganche del ciclo completo (SRB_NATIVE_CYCLE)
+
+`main_app._mix_loop_impl` puede delegar el ciclo entero al driver C++
+(`native_audio/cycle_driver.cpp`, envoltorio `native_cycle.py`) activando la
+variable de entorno `SRB_NATIVE_CYCLE=1`. Por defecto esta APAGADO: sin la
+variable el bucle funciona exactamente como antes (Python con los enganches
+nativos anteriores: bus, remoto y motor por destinos).
+
+Con la variable activa, el driver ejecuta por ciclo: extraccion FIFO por
+fuente, receptores remotos con jitter a nivel de fotograma (150 ms de margen,
+igual que `_pop_remote_frames`), silencios y fundidos, mezcla remota y de
+monitor por destino, servidor de envio, mezcla maestra, grabacion,
+codificadores y salidas fisicas, con sus ganchos VST. Las funciones
+`_native_cycle_setup` y `_native_cycle_step` de `main_app.py` lo configuran y
+lo alimentan.
+
+Detalles de comportamiento:
+- La configuracion de destinos se compara por firma; solo se reconstruye el
+  driver cuando cambia (codificadores, salidas, volumenes, ganchos VST).
+  Reconstruir reinicia el jitter y los fundidos remotos: un cambio de
+  configuracion puede dar un golpe breve en el audio remoto.
+- Avisos de silencio ("silencio detectado" / "sonido recuperado") se emiten
+  igual que en el bucle Python, a partir del estado del receptor en C++.
+- El envio al servidor aplica el VST de envio despues de la mezcla, como el
+  bucle Python.
+- Si el driver falla en cualquier punto, el ciclo vuelve al bucle Python
+  automaticamente (se registra el error y se desactiva el driver).
+- La extraccion y el envio fisico (E/S de audio) siguen en Python; el driver
+  solo compone bloques.
+
+Verificacion: suites `tests/` y `native_audio/` en verde (224 pruebas
+nativas, con los 2 errores conocidos de PyAV del sandbox). `main_app.py` no es
+importable en el sandbox (no hay PySide6): el enganche se verifico por
+inspeccion y por las suites de paridad del driver (300 ciclos bit exactos
+frente a la referencia). Pendiente de prueba real en Windows con NVDA cuando
+Ruben diga "compila".

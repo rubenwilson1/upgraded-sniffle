@@ -33,6 +33,7 @@ _SIG = {
     "srb_cyc_receiver_reset": (None, [ctypes.c_void_p, _I]),
     "srb_cyc_receiver_receive": (_I, [ctypes.c_void_p, _I, _F, _SZ]),
     "srb_cyc_receiver_stopping": (None, [ctypes.c_void_p, _I, _I]),
+    "srb_cyc_receiver_state": (None, [ctypes.c_void_p, _I, ctypes.POINTER(_SZ), ctypes.POINTER(_I), ctypes.POINTER(_D)]),
     "srb_cyc_receiver_queued": (_SZ, [ctypes.c_void_p, _I]),
     "srb_cyc_server_config": (None, [ctypes.c_void_p, _I, ctypes.POINTER(ctypes.c_char_p), _I, _U64]),
     "srb_cyc_run": (_U64, [ctypes.c_void_p, _I, _I, ctypes.c_char_p, _I, _D, _D, _D, _F, _D,
@@ -102,6 +103,9 @@ class NativeCycleDriver:
             raise RuntimeError(f"no se pudo dar de alta la fuente {sid}")
         self._sources[sid] = slot
         return slot
+
+    def source_ids(self):
+        return list(self._sources)
 
     def set_source_flags(self, sid, flags):
         self._l.srb_cyc_set_source_flags(self._h, self._sources[sid], flags)
@@ -191,6 +195,12 @@ class NativeCycleDriver:
         if not self._l.srb_cyc_receiver_receive(self._h, i, data.ctypes.data_as(_F), data.shape[0]):
             raise RuntimeError("no se pudo encolar el bloque remoto")
         self._keep = data
+
+    def receiver_state(self, i):
+        """(silence_frames, silent, fade_gain) del receptor, para avisos de accesibilidad."""
+        sf, sil, fg = _SZ(), _I(), _D()
+        self._l.srb_cyc_receiver_state(self._h, i, ctypes.byref(sf), ctypes.byref(sil), ctypes.byref(fg))
+        return sf.value, bool(sil.value), fg.value
 
     def receiver_stopping(self, i, stopping):
         self._l.srb_cyc_receiver_stopping(self._h, i, int(bool(stopping)))

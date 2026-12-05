@@ -32,6 +32,7 @@ extern "C" void srb_rr_reset(void*, int);
 extern "C" int srb_rr_advance_missing(void*, int, std::size_t, double);
 extern "C" int srb_rr_detect_silence(void*, int, const float*, std::size_t, double);
 extern "C" void srb_rr_apply_fade(void*, int, const float*, float*, std::size_t, double, int);
+extern "C" void srb_rr_state(void*, int, std::size_t*, int*, double*);
 // Identica a la de remote_mix.cpp (ABI).
 struct SrbRmReceiverCfg {
     int32_t enabled;
@@ -271,6 +272,14 @@ extern "C" SRB_EXPORT void srb_cyc_receiver_stopping(void* h, int i, int stoppin
     if (!d || i < 0 || i >= kReceivers) return;
     std::lock_guard<std::mutex> lock(d->m);
     d->stopping[i] = stopping;
+}
+
+// Estado de silencio/fundido del receptor (para los avisos de accesibilidad).
+extern "C" SRB_EXPORT void srb_cyc_receiver_state(void* h, int i, std::size_t* silence_frames,
+                                                  int* silent, double* fade_gain) {
+    auto* d = drv(h);
+    if (!d || i < 0 || i >= kReceivers) return;
+    srb_rr_state(d->rr, i, silence_frames, silent, fade_gain);
 }
 
 extern "C" SRB_EXPORT void srb_cyc_server_config(void* h, int enabled,
