@@ -369,3 +369,39 @@ importable en el sandbox (no hay PySide6): el enganche se verifico por
 inspeccion y por las suites de paridad del driver (300 ciclos bit exactos
 frente a la referencia). Pendiente de prueba real en Windows con NVDA cuando
 Ruben diga "compila".
+
+## H9 — Auditoria del enganche, pruebas de ganchos VST y estado del resto del port
+
+Auditoria ciclo a ciclo del bucle de mezcla con SRB_NATIVE_CYCLE=1 (que hace
+cada efecto del bucle Python cuando el driver esta activo):
+
+- Extraccion de fuentes: la hace Python (colas); el driver recibe los bloques.
+- Receptores remotos: jitter, silencios, fundidos y "stopping" los hace el
+  driver en C++ (paridad 300 ciclos bit exactos; `_pop_remote_frames` no tiene
+  efectos laterales fuera del audio, comprobado por inspeccion).
+- Mezclas remota/monitor/servidor por destino: driver en C++.
+- Maestra, grabacion, codificadores y salidas fisicas: driver en C++, con
+  ganchos VST por destino. Un gancho que falla deja su bloque en cero y run()
+  lanza: el ciclo vuelve al bucle Python (nuevas pruebas en
+  native_audio/test_cycle_driver.py: gancho aplicado, gancho que lanza, forma
+  incorrecta y recuperacion en el ciclo siguiente).
+- Avisos de silencio para NVDA: desde el estado del receptor en C++.
+- Bus nativo por separado (_nbus): se salta con el driver activo (era trabajo
+  doble: sus bloques no se usan en ese modo).
+- E/S fisica (captura y salida a dispositivos), codificacion ffmpeg,
+  escritura de grabacion en disco y puente VST: siguen en Python/sus
+  procesos nativos actuales, por diseno.
+
+Estado del resto del port (encuesta de VST, grabacion y codificadores):
+- VST: el procesamiento real ya va en procesos puente nativos (vst_bridge);
+  lo que queda en Python (vst_chain) es orquestacion e IPC: ganancia de
+  entrada/salida y proteccion de picos ya usan kernels nativos (peak_level,
+  vst_output, scale_audio). El host VST2 no entra en el repo publico hasta la
+  revision legal.
+- Grabacion local: cola y escritor nativos (NativeRecordingQueue,
+  NativeRecordingWriter); el resto es apertura de archivo y hilo escritor.
+- Codificadores: ffmpeg como proceso aparte, con cola, reconexion, saludo y
+  medidor nativos (NativeEncoderQueue, EncoderReconnectLoop,
+  encoder_handshake, encoder_meter); el resto es dialogo Qt y gestion.
+- Conclusion: en el camino de audio en tiempo real ya no queda DSP pesado en
+  Python fuera del bucle; lo pendiente es orquestacion, IPC e interfaz.

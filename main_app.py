@@ -1877,7 +1877,8 @@ class BroadcastMasterBus:
                 dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf and not sid.startswith('remote:')}
                 variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items() if buf} for key, store in self._variants.items()}
             native_blocks = {}
-            nbus = getattr(self, "_nbus", None)
+            # Con el motor de ciclo activo, el bus nativo por separado es trabajo doble: se salta.
+            nbus = None if ndriver_active else getattr(self, "_nbus", None)
             if nbus is not None:
                 try:
                     nbus.sync(audio_config, self)

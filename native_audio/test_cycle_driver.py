@@ -125,6 +125,52 @@ class CycleDriverTest(unittest.TestCase):
         self.assertEqual(drv.queued(sid), 0)
         drv.close()
 
+    def test_gancho_master(self):
+        """El gancho VST de un destino transforma su bloque, como en NativeEngine."""
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        eng = NativeEngine.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("master", KIND_MASTER)
+        drv.set_hook("master", lambda b: b * 0.5)
+        block = np.full((FRAMES, 2), 0.4, dtype=np.float32)
+        drv.submit(sid, block)
+        got = drv.run()
+        ref = eng.cycle({sid: block}, {}, {}, duck_sources=(), toks_music_sources=set(),
+                        toks_intro_source=None, tok_active=False, event_active=False,
+                        event_source=None, pisador_duck=1.0, previous_gain=1.0, toks_gain=1.0,
+                        duck_gain=1.0, remote_outputs={}, monitor_remote_outputs={},
+                        record_active=False, record_hook=None, master_hook=lambda b: b * 0.5,
+                        encoders=[], mic_open=False)
+        np.testing.assert_allclose(got["master"], ref["master"], atol=1e-6)
+        drv.close()
+
+    def test_gancho_fallido(self):
+        """Un gancho que lanza: run() avisa, el bloque sale en cero y el driver se recupera."""
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("master", KIND_MASTER)
+
+        def roto(b):
+            raise ValueError("plugin caido")
+
+        drv.set_hook("master", roto)
+        drv.submit(sid, np.full((FRAMES, 2), 0.4, dtype=np.float32))
+        with self.assertRaises(RuntimeError):
+            drv.run()
+        # Gancho con forma incorrecta: tambien es fallo.
+        drv.set_hook("master", lambda b: b[:, :1])
+        drv.submit(sid, np.full((FRAMES, 2), 0.4, dtype=np.float32))
+        with self.assertRaises(RuntimeError):
+            drv.run()
+        # El fallo no queda pegado: con un gancho sano, el siguiente ciclo funciona.
+        drv.set_hook("master", lambda b: b)
+        drv.submit(sid, np.full((FRAMES, 2), 0.4, dtype=np.float32))
+        got = drv.run()
+        np.testing.assert_allclose(got["master"], 0.4, atol=1e-6)
+        drv.close()
+
     def test_parity_larga(self):
         drv, nrm, eng = self.drv, self.nrm, self.eng
         toks_music = {"deck_1_Principal", "deck_3_Auxiliar"}
