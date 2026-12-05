@@ -27,10 +27,37 @@ Son los nucleos numericos. Lo que queda en Python es orquestacion con mucho esta
 - H1: mezcla por salida (bus.cpp, srb_bus_mix_output), paridad con referencia Python.
 - H2/H2b/H2c: bus con capas, modo por salida, ducking, pisador, fundidos; enganchado en BroadcastMasterBus
   (native_bus.py), encendido por defecto, SRB_NATIVE_BUS=0 vuelve a Python, cae solo si falla.
-  Sigue en Python: remoto, VST, codificadores, grabacion.
 - H3a: remote_router.cpp = estado por receptor remoto (silencio, fundidos, ganancia de ruteo), con paridad
-  frente a RemoteAudioRouter en NumPy puro (test_remote_router.py). Aun NO enganchado.
-- Siguiente: H3b mezcla remota dentro del bus (jitter, ruteo a destinos, monitor, servidor), luego VST/grabacion/codificadores.
+  frente a RemoteAudioRouter en NumPy puro (test_remote_router.py). Enganchado a nivel de nucleo: los
+  kernels receiver_state/remote_fade ya corren la ruta caliente de RemoteAudioRouter con reserva Python.
+  El objeto Router completo (srb_rr_*) queda como artefacto de paridad, sin enganchar: no aporta sobre los
+  kernels granulares ya activos.
+- H3b/H3c: remote_mix.cpp (ruteo a destinos, monitor, servidor, plan de jitter) enganchado en el bucle via
+  native_remote.py (SRB_NATIVE_REMOTE=0 lo desactiva, reserva Python automatica).
+
+## Repaso de fases grabacion/codificadores/DSP (5 dic): ya nativas
+- Grabacion local: cola (srb_recording_queue_*), escritor con division por tiempo (srb_recording_write/flush),
+  input_stereo_gain. En Python: apertura de archivo (libsndfile), nombres, rotacion.
+- Codificadores: pcm16le/encode_broadcast_pcm16le, NativeEncoderQueue.feed_pipe (C++ alimenta a ffmpeg),
+  encoder_meter, encoder_handshake, send_encoded_stream, EncoderReconnectLoop. En Python: ciclo de vida de
+  ffmpeg, sockets y dialogos Qt.
+- DSP y detectores: puerta (process_noise_gate), delay (stereo_delay_into), reverb (reverb_*), chorus/flanger
+  (modulated_delay_ring), DTMF/MF (TonePowerBank, dtmf_*, mf_*), jitter remoto (remote_jitter_plan,
+  remote_fade, native_resample_stereo), reloj (BroadcastClock), reproductor (process_deck_audio, resample_*).
+- dsp_processor.py es CODIGO MUERTO (nadie lo importa); pendiente decision de Ruben para borrarlo.
+- Conclusion: el port por nucleos esta completo salvo VST (bloqueo legal + repo publico). Lo que queda en
+  Python es orquestacion: el hilo del bucle, salidas fisicas (sounddevice), procesos ffmpeg, archivos, sockets.
+
+## Plan H5: el ciclo completo vive en C++
+- H5a: native_audio/engine.cpp = composicion del ciclo. Entrada por ciclo: bloques ya extraidos (wet/dry/
+  variantes/remoto), listas de rutas resueltas por el kernel srb_programme_routes, ganancias, estado remoto
+  (srb_rm) y configuracion de salidas. Salida: bloque final de cada destino (salidas fisicas, grabacion,
+  encoder:<id>, mezcla maestra, servidor) con el orden exacto del bucle (sumas, remotos, monitor, ganancia
+  final y recorte). Ganchos VST como punteros a funcion por etapa (nulos = sin VST); VST sigue en Python.
+  Paridad: referencia Python extraida del bucle frente al kernel sobre ciclos aleatorios guionizados.
+- H5b: enganche detras de SRB_NATIVE_ENGINE con reserva Python, como H2c/H3c.
+- H5c: el motor tira el mismo de las colas de fuentes (extraccion nativa) y el hilo pasa a ser C++.
+- NO tocar comportamiento en produccion hasta que cada subfase tenga paridad verde.
 
 ## Plan de UI: grabar y detener (pedido de Rubén, 4 dic, voz)
 - Hoy existe: tecla R (atajo global, `_toggle_recording`, main_app.py ~6611) y la entrada "Iniciar / Detener Grabación (R)" solo en el menú contextual de la lista de deck. No hay botón ni entrada en los menús; el estado solo se anuncia por voz ("Grabación local iniciada/guardada").
