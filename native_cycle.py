@@ -104,6 +104,13 @@ class NativeCycleDriver:
         self._rcv_cfg_cache = [None] * RECEIVER_COUNT
         self._rcv_stop_cache = [None] * RECEIVER_COUNT
         self._server_cfg_key = None
+        # Borradores persistentes de salida (H11f): un array por destino reutilizado
+        # cada ciclo; solo se copian los producidos (el consumidor se queda la copia).
+        self._out_bufs = None
+        self._out_ptr = None
+        self._slot_key = None
+        self._slot_arr = None
+        self._server_buf = np.zeros((self.block, 2), dtype=np.float32)
 
     def close(self):
         h, self._h = self._h, None
@@ -209,6 +216,7 @@ class NativeCycleDriver:
         if idx < 0:
             raise RuntimeError(f"no se pudo dar de alta el destino {name}")
         self._dests[name] = idx
+        self._out_bufs = None  # nuevo destino: los borradores se reconstruyen en run
         if routes is not None:
             for sid, allowed in routes.items():
                 self._l.srb_cyc_set_route(self._h, idx, self._sources[sid], 1 if allowed else 0)
@@ -324,20 +332,25 @@ class NativeCycleDriver:
                 env_elapsed[i] = max(0.0, now - start)
                 env_duration[i] = float(duration)
                 env_entering[i] = int(bool(entering))
-        slots = list(slot_order)
-        slot_arr = (_I * max(1, len(slots)))(*slots)
-        outs = [np.zeros((self.block, 2), dtype=np.float32) for _ in self._dests]
-        out_ptr = (_F * len(self._dests))(*[a.ctypes.data_as(_F) for a in outs]) if outs else None
-        server = np.zeros((self.block, 2), dtype=np.float32)
+        slots = tuple(slot_order)
+        if slots != self._slot_key:
+            self._slot_arr = (_I * max(1, len(slots)))(*slots)
+            self._slot_key = slots
+        if self._out_bufs is None or len(self._out_bufs) != len(self._dests):
+            self._out_bufs = [np.empty((self.block, 2), dtype=np.float32) for _ in self._dests]
+            self._out_ptr = (_F * len(self._dests))(
+                *[a.ctypes.data_as(_F) for a in self._out_bufs]) if self._dests else None
         mask = self._l.srb_cyc_run(
             self._h, int(bool(tok_active)), int(bool(event_active)),
             event_source.encode("utf-8") if event_source else None, int(bool(mic_open)),
             float(pisador_duck), float(previous_gain), float(toks_gain), duck_env, duck_scalar,
             auto_mask, has_env, env_elapsed, env_duration, env_entering,
-            slot_arr, len(slots), out_ptr, len(self._dests), server.ctypes.data_as(_F))
+            self._slot_arr, len(slots), self._out_ptr, len(self._dests),
+            self._server_buf.ctypes.data_as(_F))
         if self._hook_failed:
             raise RuntimeError("un gancho VST falló durante el ciclo nativo")
-        result = {name: outs[idx].copy() for name, idx in self._dests.items() if mask & (1 << idx)}
+        result = {name: self._out_bufs[idx].copy()
+                  for name, idx in self._dests.items() if mask & (1 << idx)}
         if self._server_on:
-            result["server"] = server
+            result["server"] = self._server_buf.copy()
         return result

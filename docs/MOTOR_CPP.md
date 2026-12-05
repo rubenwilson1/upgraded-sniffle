@@ -517,3 +517,14 @@ comportamiento: la primera llamada siempre cruza y los cambios se envian en
 el mismo ciclo que antes. Pruebas nuevas con biblioteca falsa que graba las
 llamadas: repeticiones no cruzan, cambios cruzan una vez, caches separadas
 por receptor, _server_on se actualiza aunque la llamada se salte.
+
+### H11f — Borradores persistentes en run
+
+Cada ciclo reservaba dos arrays por destino (zeros + copia), uno para el
+servidor y el array de orden de monitores. Ahora el envoltorio mantiene un
+borrador por destino y solo copia los destinos producidos (el consumidor se
+queda la copia; el borrador se sobrescribe el ciclo siguiente), el bloque del
+servidor es persistente con copia solo cuando el envio esta activo, y el
+array de orden de monitores se reconstruye solo si cambia. Las suites de
+paridad (300 y 1500 ciclos contra la cadena Python) dan la misma diferencia
+maxima que antes (~2e-7, ruido float32).
