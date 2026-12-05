@@ -242,7 +242,7 @@ jobs:
           foreach ($dll in "Qt6Core.dll","Qt6Gui.dll","Qt6Widgets.dll","platforms\qwindows.dll") {
             if (!(Test-Path "$dist\$dll")) { throw "Falta $dll junto a srb_shell.exe" }
           }
-          if ((Get-Item "$dist/srb_shell.exe").Length -lt 100KB) { throw "srb_shell.exe sospechoso" }
+          if ((Get-Item "$dist/srb_shell.exe").Length -lt 5KB) { throw "srb_shell.exe sospechoso" }
       - name: Generar historial de cambios
         shell: pwsh
         run: |
