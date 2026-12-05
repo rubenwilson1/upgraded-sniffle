@@ -528,3 +528,63 @@ servidor es persistente con copia solo cuando el envio esta activo, y el
 array de orden de monitores se reconstruye solo si cambia. Las suites de
 paridad (300 y 1500 ciclos contra la cadena Python) dan la misma diferencia
 maxima que antes (~2e-7, ruido float32).
+
+## H12 — Bomba nativa (hilo C++ con reloj propio): DISENO, aun sin codigo
+
+Meta: que un hilo C++ de alta prioridad marque el ritmo del bloque
+(frames/rate, como BroadcastClock pero sin GIL), ejecute srb_cyc_run y
+alimente las colas acopladas; Python solo aporta configuracion (por cambio) y
+consume salidas por colas. Nada de esto esta implementado todavia.
+
+### Entradas por ciclo que hoy cruzan desde Python y destino propuesto
+
+- toks_gain, previous_gain, pisador_duck (floats del estado de reproduccion
+  de los decks): quedan como parametros por ciclo. Son 3 doubles; calcularlos
+  exige estado de los reproductores que seguira en Python.
+- duck config (umbrales, suelos, tiempos + now): por ciclo por el "now";
+  el resto cambia solo con la config, candidato a setter por cambio + now
+  como parametro.
+- tok_active, event_active, event_source, mic_open (banderas de estado):
+  setter por cambio (cambian con acciones del usuario o al empezar/dejar de
+  sonar eventos, no cada bloque).
+- auto_mask (destinos automaticos): setter por cambio (cambia con rutas,
+  codificadores conectados o grabacion activa).
+- transitions (remote_event_envelopes) + now: por ciclo mientras haya
+  transicion; el elapsed avanza cada bloque. Ojo: el envio de ceros cuando
+  no hay transiciones BORRA envolventes en el driver; con bomba nativa hace
+  falta el mismo barrido o un mensaje explicito de "fin de transicion".
+- slot_order: ya por cambio (H11f reusa el array).
+- Banderas de fuentes, config/parada de receptores, servidor: ya por cambio
+  (H11e).
+
+### Consumidores Python de la salida y alimentacion propuesta
+
+- Salidas fisicas: ya acopladas (H11c), las lee su hilo de sonido.
+- Grabacion (recorder.write_audio): acoplar una NativeBusQueue al destino
+  "recording"; el hilo de la grabadora (ya existe para codificar) la drena.
+  Hoy escribe sincronamente en el hilo de mezcla: con cola se desacopla y el
+  ciclo no espera al disco.
+- Codificadores (enc.send_audio): igual, una cola por destino "encoder:id"
+  y el hilo del codificador drena. Quita el envio de red del hilo de mezcla.
+- Servidor (out["server"]): el driver ya lo compone; falta
+  srb_cyc_attach_server(cola) homologo a attach_output, empujando a
+  remote_send_queue (push_latest) sin pasar por el dict.
+- Avisos de silencio y estadisticas: un vigilante Python a baja frecuencia
+  (1-2 Hz) leyendo receiver_state/output_drops, no por ciclo.
+- master: solo lo usa el camino de reserva Python; con bomba nativa no se
+  necesita como salida.
+
+### Reglas y riesgos anotados
+
+- Sin llamadas a Python desde el hilo nativo salvo los ganchos VST, que HOY
+  se ejecutan dentro de run via ctypes (adquieren el GIL). Con bomba nativa
+  seguirian funcionando, pero acoplan el ritmo del hilo a Python; la opcion
+  limpia a futuro es procesar VST en los drenajes de cada consumidor.
+- La bomba debe compartir el mismo mutex del driver que los setters de
+  configuracion (ya existe d->m).
+- Apagado ordenado: primero parar la bomba, luego drenar colas, luego
+  destruir (como stop() actual).
+- Reserva: si la bomba nativa falla al arrancar, se sigue con el bucle
+  Python actual sin cambios.
+- Windows: el reloj usaria el mismo mecanismo de alta resolucion que
+  BroadcastClock; NO verificable en el sandbox (sin Windows ni audio real).
