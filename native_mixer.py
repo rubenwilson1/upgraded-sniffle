@@ -14,24 +14,23 @@ _FLOAT_PTR = ctypes.POINTER(ctypes.c_float)
 _DOUBLE_PTR = ctypes.POINTER(ctypes.c_double)
 
 _lib = None
-if os.environ.get("SRB_NATIVE_AUDIO", "1") != "0":
-    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-    name = "srb_audio.dll" if sys.platform == "win32" else "libsrb_audio.dylib" if sys.platform == "darwin" else "libsrb_audio.so"
-    for path in (root / name, root / "native_audio" / name):
-        try:
-            lib = ctypes.CDLL(str(path))
-            lib.srb_audio_abi.restype = ctypes.c_int
-            if lib.srb_audio_abi() != 1:
-                continue
-            ptr = _FLOAT_PTR
-            lib.srb_mix_add.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_float]
-            lib.srb_mix_add.restype = None
-            lib.srb_mix_envelope.argtypes = [ptr, ptr, ptr, ctypes.c_size_t]
-            lib.srb_mix_envelope.restype = None
-            _lib = lib
-            break
-        except (OSError, AttributeError):
+root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+name = "srb_audio.dll" if sys.platform == "win32" else "libsrb_audio.dylib" if sys.platform == "darwin" else "libsrb_audio.so"
+for path in (root / name, root / "native_audio" / name):
+    try:
+        lib = ctypes.CDLL(str(path))
+        lib.srb_audio_abi.restype = ctypes.c_int
+        if lib.srb_audio_abi() != 1:
             continue
+        ptr = _FLOAT_PTR
+        lib.srb_mix_add.argtypes = [ptr, ptr, ctypes.c_size_t, ctypes.c_float]
+        lib.srb_mix_add.restype = None
+        lib.srb_mix_envelope.argtypes = [ptr, ptr, ptr, ctypes.c_size_t]
+        lib.srb_mix_envelope.restype = None
+        _lib = lib
+        break
+    except (OSError, AttributeError):
+        continue
 
 def mix_add(dst, src, gain):
     """Return True only if the native kernel handled this block."""

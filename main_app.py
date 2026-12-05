@@ -1306,11 +1306,10 @@ class BroadcastMasterBus:
         self._nbus = NativeBus.open(block_size, sample_rate, tuple(audio_config.output_routes)) if NativeBus is not None else None
         self._nremote = NativeRemoteMix.open(block_size, sample_rate) if NativeRemoteMix is not None else None
         self._nengine = NativeEngine.open(block_size, sample_rate) if NativeEngine is not None else None
-        # Motor de ciclo C++ encendido por defecto (Ruben, 5 dic 2026); SRB_NATIVE_CYCLE=0 lo apaga.
-        # Si el driver falla en cualquier ciclo, el bucle vuelve solo a Python.
+        # Motor de ciclo C++ siempre activo (Ruben, 5 dic 2026). Sin interruptores:
+        # si la biblioteca no carga, el aviso fuerte del arranque lo anuncia.
         self._ndriver = (NativeCycleDriver.open(block_size, sample_rate)
-                         if NativeCycleDriver is not None
-                         and os.environ.get("SRB_NATIVE_CYCLE", "1") != "0" else None)
+                         if NativeCycleDriver is not None else None)
         self._ndriver_sig = None
         self._ndriver_refs = {}        # (sid, capa) o ("rx", i) -> cola acoplada viva
         self._ndriver_graveyard = []   # colas desacopladas que el driver aun podria leer
@@ -1318,8 +1317,8 @@ class BroadcastMasterBus:
         self._ndriver_drain_queues = {}   # nombre de destino -> NativeBusQueue
         self._ndriver_drain_threads = {}  # nombre de destino -> hilo de drenaje
         self._ndriver_drain_encoders = {} # nombre de destino -> codificador
-        self._npump = os.environ.get("SRB_NATIVE_PUMP", "1") != "0"  # bomba nativa (H12), encendida por defecto; =0 la apaga
-        self._ndevice = os.environ.get("SRB_NATIVE_DEVICE", "1") != "0"  # E/S nativa (fase c2), encendida por defecto; =0 la apaga
+        self._npump = True    # bomba nativa siempre activa; el respaldo de emergencia es _npump_broken
+        self._ndevice = True  # E/S nativa siempre activa
         self._output_pipes = {}       # nombre de salida -> NativePipe (None si fallo al crearlo)
         self._npump_broken = False    # un fallo de la bomba la apaga para la sesion
         self._native_missing = self._ndriver is None  # motor C++ no disponible: avisar fuerte al arrancar

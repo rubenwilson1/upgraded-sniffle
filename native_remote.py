@@ -36,8 +36,6 @@ _SIG = {
 
 
 def _load():
-    if os.environ.get("SRB_NATIVE_AUDIO", "1") == "0" or os.environ.get("SRB_NATIVE_REMOTE", "1") == "0":
-        return None
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     name = "srb_audio.dll" if sys.platform == "win32" else "libsrb_audio.dylib" if sys.platform == "darwin" else "libsrb_audio.so"
     for path in (root / name, root / "native_audio" / name):

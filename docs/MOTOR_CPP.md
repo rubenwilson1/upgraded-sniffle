@@ -1,5 +1,11 @@
 # Motor C++ del bus maestro (rama motor-cpp)
 
+Nota (1.70.171-dev, 5 dic 2026): los interruptores SRB_NATIVE_PUMP, SRB_NATIVE_DEVICE,
+SRB_NATIVE_AUDIO, SRB_NATIVE_CYCLE, SRB_NATIVE_BUS, SRB_NATIVE_ENGINE y SRB_NATIVE_REMOTE
+ya no existen: el motor C++ va siempre encendido (aprobado por Ruben). Las menciones a
+esos flags mas abajo son historia del desarrollo. Se conservan: el respaldo de emergencia
+_npump_broken, el camino Python del servidor VST y las referencias NumPy de las pruebas.
+
 Estado: H1 en curso. Nada de esto esta probado en Windows ni con audio real.
 
 ## Lectura de BroadcastMasterBus._mix_loop_impl (main_app.py, ~280 lineas)
