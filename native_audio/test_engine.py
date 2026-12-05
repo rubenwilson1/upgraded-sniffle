@@ -1,7 +1,8 @@
-import ctypes, os, unittest
+import ctypes, os, sys, unittest
 import numpy as np
 
-LIB = ctypes.CDLL(os.path.join(os.path.dirname(__file__), "..", "libsrb_audio.so"))
+_NAME = "srb_audio.dll" if sys.platform == "win32" else "libsrb_audio.dylib" if sys.platform == "darwin" else "libsrb_audio.so"
+LIB = ctypes.CDLL(os.path.join(os.path.dirname(__file__), "..", _NAME))
 FRAMES = 512
 P = ctypes.POINTER(ctypes.c_float)
 HOOK = ctypes.CFUNCTYPE(None, ctypes.c_void_p, P, ctypes.c_size_t)
