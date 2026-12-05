@@ -160,6 +160,7 @@ struct CycleDriver {
     std::vector<CycSource> sources;
     std::vector<CycDest> dests;
     std::vector<unsigned long long> oq_drops;  // bloques descartados por cola llena, por destino
+    void* server_q = nullptr;                // cola del envio al servidor (H12), prestada
     SrbRmReceiverCfg rcfg[kReceivers] = {};
     std::deque<float> recv_buf[kReceivers];  // muestras L/R consecutivas (jitter, no bloques)
     void* raq[kReceivers] = {};              // cola nativa acoplada por receptor (H11b), prestada
@@ -182,6 +183,7 @@ struct CycleDriver {
     std::vector<std::vector<float>> route_acc, mon_acc;
     std::vector<float*> route_ptr, mon_ptr;
     std::vector<float> scratch;
+    std::vector<float> server_buf;         // mezcla del servidor cuando solo hay cola
     // Duck interno (H11d): la config llega cada ciclo desde Python; la rampa vive aqui.
     SrbDuckMirror duck{1.0, 1.0, 0.0};
     bool duck_cfg_set = false;
@@ -203,6 +205,7 @@ struct CycleDriver {
 
     CycleDriver(std::size_t f, double r) : frames(f), rate(r) {
         duck_env_buf.assign(f, 1.0f);
+        server_buf.assign(f * 2, 0.0f);
         rr = srb_rr_create();
         rm = srb_rm_create(f, 64);
         for (int i = 0; i < kReceivers; ++i) {
@@ -346,6 +349,13 @@ extern "C" SRB_EXPORT void srb_cyc_duck_set_state(void* h, double manual_gain, d
     std::lock_guard<std::mutex> lock(d->m);
     d->duck.manual_gain = manual_gain; d->duck.auto_gain = auto_gain;
     d->duck.voice_until = voice_until;
+}
+extern "C" SRB_EXPORT int srb_cyc_attach_server(void* h, void* queue) {
+    auto* d = drv(h);
+    if (!d) return 0;
+    std::lock_guard<std::mutex> lock(d->m);
+    d->server_q = queue;
+    return 1;
 }
 extern "C" SRB_EXPORT int srb_cyc_attach_output(void* h, int dest, void* queue) {
     auto* d = drv(h);
@@ -683,9 +693,10 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     // 4b. Mezcla del servidor: fuentes locales (wet, pre-escaladas por duck si
     // son fuentes de duck y el duck no es la unidad) + remotos con fundido,
     // seleccionados y saneados como mix_for_server / NativeRemoteMix.server.
-    if (server_out) {
+    if (server_out || d->server_q) {
+        float* server_dst = server_out ? server_out : d->server_buf.data();
         if (!d->server_enabled) {
-            std::memset(server_out, 0, frames * 2 * sizeof(float));
+            std::memset(server_dst, 0, frames * 2 * sizeof(float));
         } else {
             const int unity_duck = (!duck_env_use && duck_scalar_use == 1.0);
             std::vector<const float*> in;
@@ -711,9 +722,10 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
                 if (!c.enabled || c.muted || !d->has_block[i]) continue;
                 in.push_back(d->fade[i].data());
             }
-            srb_rm_server(server_out, in.empty() ? nullptr : in.data(), nullptr, nullptr,
+            srb_rm_server(server_dst, in.empty() ? nullptr : in.data(), nullptr, nullptr,
                           static_cast<int>(in.size()), frames);
         }
+        if (d->server_q) srb_bus_queue_push(d->server_q, server_dst);
     }
     for (int t = 0; t < ndest; ++t) {
         if (has_remote[t]) srb_eng_put_remote(eng, ed[t], d->route_acc[t].data());

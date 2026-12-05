@@ -399,6 +399,21 @@ class CycleDriverTest(unittest.TestCase):
         self.assertGreaterEqual(recibidos, 30)
         self.assertLessEqual(recibidos, 80)
 
+    def test_servidor_acoplado(self):
+        """H12: la mezcla del servidor tambien sale por cola acoplada."""
+        from native_mixer import NativeBusQueue, _lib as mixer_lib
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("master", KIND_MASTER)
+        drv.server_config(True, [sid], [])
+        q = NativeBusQueue(mixer_lib, FRAMES, 4)
+        drv.attach_server(q)
+        drv.submit(sid, np.full((FRAMES, 2), 0.5, dtype=np.float32))
+        drv.run()
+        np.testing.assert_allclose(q.get(timeout=1.0), 0.5, atol=1e-6)
+        drv.close()
+
     def test_bomba_cierra_sin_parar(self):
         """H12: destruir el driver con la bomba encendida no cuelga ni rompe."""
         drv = NativeCycleDriver.open(FRAMES, RATE)

@@ -29,6 +29,7 @@ _SIG = {
     "srb_cyc_add_dest": (_I, [ctypes.c_void_p, ctypes.c_char_p, _I, _D, _I, _I, _I, _I, _I, _I]),
     "srb_cyc_dest_index": (_I, [ctypes.c_void_p, ctypes.c_char_p]),
     "srb_cyc_attach_output": (_I, [ctypes.c_void_p, _I, ctypes.c_void_p]),
+    "srb_cyc_attach_server": (_I, [ctypes.c_void_p, ctypes.c_void_p]),
     "srb_cyc_output_drops": (ctypes.c_ulonglong, [ctypes.c_void_p, _I]),
     "srb_cyc_set_route": (None, [ctypes.c_void_p, _I, _I, _I]),
     "srb_cyc_set_hook": (None, [ctypes.c_void_p, _I, _HOOK, ctypes.c_void_p]),
@@ -319,10 +320,10 @@ class NativeCycleDriver:
         env_elapsed = (_D * RECEIVER_COUNT)()
         env_duration = (_D * RECEIVER_COUNT)()
         env_entering = (_I * RECEIVER_COUNT)()
-        has_env_ptr = None
+        # Las envolventes se barren cada sincronizacion (ceros = sin transicion),
+        # con la misma semantica que el modo directo.
         if transitions:
             now = transitions.get("now", 0.0)
-            marcadas = False
             for i, env in transitions.items():
                 if i == "now":
                     continue
@@ -331,9 +332,7 @@ class NativeCycleDriver:
                 env_elapsed[i] = max(0.0, now - start)
                 env_duration[i] = float(duration)
                 env_entering[i] = int(bool(entering))
-                marcadas = True
-            if marcadas:
-                has_env_ptr = has_env
+        has_env_ptr = has_env
         if slot_order is None:
             slot_arr = None
             nslots = 0
@@ -347,6 +346,15 @@ class NativeCycleDriver:
             float(pisador_duck), float(previous_gain), float(toks_gain), float(duck_scalar),
             int(auto_mask), has_env_ptr, env_elapsed, env_duration, env_entering,
             slot_arr, nslots)
+
+    def attach_server(self, queue):
+        """Acopla la cola del envio al servidor (NativeBusQueue): el driver
+        empuja la mezcla del servidor cada ciclo el mismo."""
+        handle = getattr(queue, "handle", None)
+        if handle is None:
+            raise TypeError("attach_server necesita una NativeBusQueue")
+        if not self._l.srb_cyc_attach_server(self._h, handle):
+            raise ValueError("driver invalido")
 
     def pump_start(self):
         """Arranca la bomba nativa (hilo C++ con reloj propio). True si corre."""

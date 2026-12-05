@@ -623,3 +623,13 @@ directo, no hay barrido de ceros por ciclo, y los fallos de ganchos VST no
 tienen todavia via de aviso en modo bomba. Pruebas: bomba alimentando una
 cola fisica a ~10 ms por bloque (30-80 bloques en medio segundo, valores
 exactos), y cierre con la bomba encendida sin colgar.
+
+### H12-b2-prep — Cola del servidor acoplada y barrido de envolventes
+
+srb_cyc_attach_server(cola): la mezcla del servidor se empuja a una
+NativeBusQueue cada ciclo (la misma remote_send_queue de la app), para que el
+modo bomba no necesite el dict de salida. Y set_params ahora envia siempre el
+array de envolventes (ceros = sin transicion): la bomba barre las
+envolventes remotas cada sincronizacion, con la misma semantica que el modo
+directo; el aviso de la nota de diseno queda resuelto. Prueba nueva: servidor
+acoplado recibe el bloque por get. Suites verdes.
