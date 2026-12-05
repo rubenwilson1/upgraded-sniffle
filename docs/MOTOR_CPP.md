@@ -249,3 +249,14 @@ compartidos, interaccion con el jitter remoto, locks y callbacks de NVDA). DECIS
   silencios, huecos de jitter, eventos, ducking, VST simulados).
 - Enganchar a produccion solo cuando la paridad larga sea solida, detras de flag, como H2c.
 - Despues: E/S de dispositivos (PortAudio) y la app Qt segun el plan de UI.
+
+## H6a: simulacion de larga duracion (soak)
+
+`native_audio/test_cycle_soak.py` corre 1500 ciclos completos con
+configuraciones que EVOLUCIONAN (receptores que llegan/salen, cambios de
+volumen/dst/mute, eventos, toks, pisador, ducking, variantes, hooks) y
+compara la cadena nativa (RemoteAudioRouter -> NativeRemoteMix ->
+NativeEngine) contra la referencia Python+NumPy ciclo a ciclo.
+Diferencia maxima: ~2e-7 en 1500 ciclos. La cadena nativa es fiel a
+largo plazo, no solo en ciclos aislados.
+Pendiente H6b: motor de ciclo en C++ consumiendo colas reales.
