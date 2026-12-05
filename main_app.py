@@ -12195,6 +12195,32 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self.list_tracks.setCurrentRow(row if 0 <= row < self.list_tracks.count() else 0)
             self._play_deck(1)
 
+    def _run_native_selfcheck(self):
+        """Autocomprobacion del motor C++ (SRB_NATIVE_SELFCHECK=1): corre en
+        segundo plano, escribe un informe y lo anuncia de forma accesible."""
+        def work():
+            try:
+                from native_selfcheck import run as _selfcheck_run
+                ok, informe = _selfcheck_run()
+            except Exception as exc:
+                ok = False
+                informe = f"Autocomprobacion del motor: {type(exc).__name__}: {exc}"
+            ruta = os.path.join(DATA_DIR, "autocomprobacion_motor.txt")
+            try:
+                with open(ruta, "w", encoding="utf-8") as fh:
+                    fh.write(informe + "\n")
+            except Exception:
+                ruta = ""
+            def avisar():
+                mensaje = ("Autocomprobación del motor correcta." if ok
+                           else "Autocomprobación del motor con fallos.")
+                if ruta:
+                    mensaje += f" Informe en {ruta}"
+                accessibility.announce_warning(mensaje, "voice", interrupt=True)
+                QMessageBox.information(self, "Autocomprobación del motor", informe)
+            QTimer.singleShot(0, avisar)
+        threading.Thread(target=work, daemon=True).start()
+
     def _exit_application(self):
         self._force_application_exit = True
         try:
@@ -12316,5 +12342,7 @@ if __name__ == "__main__":
         window.activateWindow()
         window.deck_principal_list.setFocus(Qt.OtherFocusReason)
     QTimer.singleShot(0, window._autoplay_startup_playlist)
+    if os.environ.get("SRB_NATIVE_SELFCHECK", "0") != "0":
+        QTimer.singleShot(100, window._run_native_selfcheck)
     integrated_server.start_acme_renewal(window)
     sys.exit(app.exec())
