@@ -11392,7 +11392,10 @@ class RadioAutomationMainWindow(QMainWindow):
 
         menu_help = menu_bar.addMenu("&Ayuda")
         menu_help.addAction(QAction("Acerca de...", self, triggered=self._show_build_info))
-        menu_help.addAction(QAction("Buscar actualizaciones...", self, triggered=lambda: self._check_updates(True)))
+        update_action = QAction("Buscar actualizaciones...", self, triggered=lambda: self._check_updates(True))
+        update_action.setShortcut(QKeySequence("Ctrl+Alt+U"))
+        update_action.setShortcutContext(Qt.WindowShortcut)
+        menu_help.addAction(update_action)
         help_action = QAction("Manual de ayuda...", self, triggered=self._show_help_manual)
         help_action.setShortcut(QKeySequence("F1"))
         help_action.setShortcutContext(Qt.WindowShortcut)
