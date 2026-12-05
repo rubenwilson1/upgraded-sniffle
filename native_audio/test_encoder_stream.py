@@ -155,7 +155,7 @@ class FakeServer:
                     part = conn.recv(4096)
                 except socket.timeout:
                     continue
-                except ConnectionResetError:
+                except (ConnectionResetError, ConnectionAbortedError):
                     break  # el cliente cerró en caliente: fin normal del stream
                 if not part:
                     break
