@@ -4603,7 +4603,6 @@ class AudioSettingsDialog(QDialog):
         self.chk_audio_mmcss = QCheckBox("Activar prioridad multimedia en Windows")
         self.chk_audio_mmcss.setChecked(audio_config.audio_mmcss_enabled)
         performance_layout.addRow(self.chk_audio_mmcss)
-        self.tabs.addTab(tab_performance, "Rendimiento y estabilidad")
 
         # 5. Ducking
         tab_att = QWidget()
@@ -5052,6 +5051,7 @@ class AudioSettingsDialog(QDialog):
         system_tabs.setAccessibleName("Apartados de Sistema")
         system_tabs.addTab(system_tab, "Opciones de inicio y actualización")
         system_tabs.addTab(players_tab, "Reproductores")
+        system_tabs.addTab(tab_performance, "Rendimiento y estabilidad")
         self.tabs.addTab(system_tabs, "Sistema")
         self.tabs.setAccessibleName("Categorías de configuración")
         self.tabs.setCurrentIndex(0)
