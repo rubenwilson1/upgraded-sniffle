@@ -405,3 +405,27 @@ Estado del resto del port (encuesta de VST, grabacion y codificadores):
   encoder_handshake, encoder_meter); el resto es dialogo Qt y gestion.
 - Conclusion: en el camino de audio en tiempo real ya no queda DSP pesado en
   Python fuera del bucle; lo pendiente es orquestacion, IPC e interfaz.
+
+## H10 — Grabacion y Bridge: sin port nuevo; el DSP del motor esta completo
+
+Revision del hilo escritor de grabacion y del Bridge para nuevas fases de port:
+
+- Grabacion local: el camino caliente ya es nativo de punta a punta
+  (NativeRecordingQueue en el hilo de mezcla, NativeRecordingWriter con
+  lotes acotados llamando a sf_writef_float de libsndfile desde C++).
+  El hilo escritor en Python itera una vez por lote (~185 ms de audio):
+  su coste es despreciable y la rotacion de archivos abre via soundfile,
+  inherentemente Python. Portarlo exigiria enlazar libsndfile en la
+  biblioteca propia: cambio de build sin ganancia medible. No se hace.
+- Bridge de distribucion: Opus ya tiene codificador/decodificador nativos
+  (NativeRemoteOpusEncoder/Decoder) y el empaquetado de fotogramas es nativo
+  (NativeDistributionFrames). Lo que queda en Python son sockets, TLS, HTTP y
+  sesiones: E/S de red, sin DSP. Portarlo es riesgo alto sin ganancia en
+  tiempo real. No se hace ahora.
+
+Conclusion: la lista del port del motor (audio remoto, jitter, envio por
+destino, monitor, servidor, VST, grabacion, codificadores) esta completa en
+el lado DSP. El siguiente paso con valor real es compilar en Windows y
+probar SRB_NATIVE_CYCLE=1 con NVDA (cuando Ruben diga "compila"), y despues
+decidir si la orquestacion/IPC/interfaz que queda en Python merece fases
+propias.
