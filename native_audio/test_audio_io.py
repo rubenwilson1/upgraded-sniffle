@@ -111,3 +111,59 @@ class NativeAudioIOTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NativeCallbackStreamTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if FAKE_PATH is None or not native_audio_io.HAS_NATIVE:
+            raise unittest.SkipTest("sin compilador o sin biblioteca nativa")
+        if not native_audio_io.load(FAKE_PATH):
+            raise unittest.SkipTest("no carga el PortAudio falso")
+        cls.fake = ctypes.CDLL(FAKE_PATH)
+        cls.fake.fakepa_reset.restype = None
+        cls.fake.fakepa_pump_output.restype = ctypes.c_double
+        cls.fake.fakepa_pump_output.argtypes = [ctypes.c_ulong, ctypes.c_ulong]
+        cls.fake.fakepa_pump_input.argtypes = [
+            ctypes.POINTER(ctypes.c_float), ctypes.c_ulong]
+
+    def setUp(self):
+        self.fake.fakepa_reset()
+
+    def test_playback_queue_stream_renders_queue_audio(self):
+        from native_mixer import NativePlaybackQueue
+        queue = NativePlaybackQueue(8)
+        stream = native_audio_io.NativeCallbackStream(
+            output_device=0, channels_out=2, samplerate=48000.0, blocksize=256,
+            callback_kind=native_audio_io.CB_PLAYBACK_QUEUE, queue=queue)
+        stream.start()
+        block = np.ones((256, 2), dtype=np.float32) * 0.5
+        queue.put_nowait(block)
+        rendered = self.fake.fakepa_pump_output(256, 0)
+        self.assertAlmostEqual(rendered, 256.0, places=4)  # 256 tramas x 2 x 0.5
+        self.assertAlmostEqual(self.fake.fakepa_pump_output(256, 0), 0.0)  # cola vacía
+        stream.close()
+
+    def test_capture_queue_stream_receives_input_audio(self):
+        from native_mixer import NativeCaptureQueue
+        queue = NativeCaptureQueue(2)
+        stream = native_audio_io.NativeCallbackStream(
+            input_device=1, channels_in=2, samplerate=44100.0, blocksize=256,
+            callback_kind=native_audio_io.CB_CAPTURE_QUEUE, queue=queue)
+        stream.start()
+        data = (np.arange(256 * 2, dtype=np.float32) / 100.0)
+        self.fake.fakepa_pump_input(data.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), 256)
+        self.assertGreaterEqual(len(queue), 1)
+        block = queue.popleft()
+        np.testing.assert_allclose(block, data.reshape(256, 2), atol=1e-6)
+        stream.close()
+
+    def test_userdata_is_the_queue_handle(self):
+        from native_mixer import NativePlaybackQueue
+        queue = NativePlaybackQueue(8)
+        stream = native_audio_io.NativeCallbackStream(
+            output_device=0, channels_out=2, samplerate=48000.0, blocksize=256,
+            callback_kind=native_audio_io.CB_PLAYBACK_QUEUE, queue=queue)
+        self.fake.fakepa_last_userdata.restype = ctypes.c_void_p
+        self.assertEqual(self.fake.fakepa_last_userdata(), queue.handle)
+        stream.close()

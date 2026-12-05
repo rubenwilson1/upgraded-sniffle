@@ -238,6 +238,26 @@ extern "C" SRB_EXPORT int srb_audio_device_info(int index, char* name, std::size
     return 1;
 }
 
+// --- Streams por callback (colas nativas, sin Python por bloque) ------------
+
+// Callbacks de mixer.cpp (misma biblioteca): el userData es el handle de la cola.
+struct PaStreamCallbackTimeInfo;
+extern "C" int srb_portaudio_output_callback(const void*, void*, unsigned long,
+    const PaStreamCallbackTimeInfo*, unsigned long, void*);
+extern "C" int srb_portaudio_input_callback(const void*, void*, unsigned long,
+    const PaStreamCallbackTimeInfo*, unsigned long, void*);
+extern "C" int srb_portaudio_monitor_mono(const void*, void*, unsigned long,
+    const PaStreamCallbackTimeInfo*, unsigned long, void*);
+extern "C" int srb_portaudio_monitor_stereo(const void*, void*, unsigned long,
+    const PaStreamCallbackTimeInfo*, unsigned long, void*);
+
+enum SrbAudioCallbackKind {
+    SRB_AUDIO_CB_PLAYBACK_QUEUE = 0,
+    SRB_AUDIO_CB_CAPTURE_QUEUE = 1,
+    SRB_AUDIO_CB_MONITOR_MONO = 2,
+    SRB_AUDIO_CB_MONITOR_STEREO = 3,
+};
+
 // --- Salida bloqueante ------------------------------------------------------
 
 extern "C" SRB_EXPORT void* srb_audio_output_open(int device, double rate, int channels,
@@ -313,4 +333,84 @@ extern "C" SRB_EXPORT void srb_audio_output_close(void* ptr, int abort) {
     }
     delete output;
     release_loaded();
+}
+
+// Abre un stream por callback alimentado por una cola nativa (playback,
+// captura o monitor). El userData que recibe el callback es el handle de la
+// cola, exactamente como hacía sounddevice con _open_portaudio_stream.
+extern "C" SRB_EXPORT void* srb_audio_stream_open_cb(
+    int input_device, int output_device, int channels_in, int channels_out,
+    double rate, unsigned long blocksize, double latency_s, int wasapi_autoconvert,
+    int callback_kind, void* userdata, char* err, std::size_t err_size) {
+    if (ensure_loaded("", err, err_size) != paNoError) return nullptr;
+    void* callback = nullptr;
+    switch (callback_kind) {
+        case SRB_AUDIO_CB_PLAYBACK_QUEUE: callback = reinterpret_cast<void*>(&srb_portaudio_output_callback); break;
+        case SRB_AUDIO_CB_CAPTURE_QUEUE: callback = reinterpret_cast<void*>(&srb_portaudio_input_callback); break;
+        case SRB_AUDIO_CB_MONITOR_MONO: callback = reinterpret_cast<void*>(&srb_portaudio_monitor_mono); break;
+        case SRB_AUDIO_CB_MONITOR_STEREO: callback = reinterpret_cast<void*>(&srb_portaudio_monitor_stereo); break;
+        default:
+            if (err && err_size) std::snprintf(err, err_size, "%s", "tipo de callback desconocido");
+            return nullptr;
+    }
+    PaStreamParameters input{};
+    PaStreamParameters output{};
+    PaWasapiStreamInfo wasapi_in{};
+    PaWasapiStreamInfo wasapi_out{};
+    const PaStreamParameters* in_params = nullptr;
+    const PaStreamParameters* out_params = nullptr;
+#if defined(_WIN32)
+    const bool wasapi = wasapi_autoconvert != 0;
+#else
+    const bool wasapi = false;
+    (void)wasapi_autoconvert;
+#endif
+    if (channels_in > 0 && input_device >= 0) {
+        input.device = input_device;
+        input.channelCount = channels_in;
+        input.sampleFormat = paFloat32;
+        input.suggestedLatency = latency_s;
+        if (wasapi) {
+            wasapi_in.size = sizeof(PaWasapiStreamInfo);
+            wasapi_in.hostApiType = paWASAPI;
+            wasapi_in.version = 1;
+            wasapi_in.flags = paWinWasapiAutoConvert;
+            input.hostApiSpecificStreamInfo = &wasapi_in;
+        }
+        in_params = &input;
+    }
+    if (channels_out > 0 && output_device >= 0) {
+        output.device = output_device;
+        output.channelCount = channels_out;
+        output.sampleFormat = paFloat32;
+        output.suggestedLatency = latency_s;
+        if (wasapi) {
+            wasapi_out.size = sizeof(PaWasapiStreamInfo);
+            wasapi_out.hostApiType = paWASAPI;
+            wasapi_out.version = 1;
+            wasapi_out.flags = paWinWasapiAutoConvert;
+            output.hostApiSpecificStreamInfo = &wasapi_out;
+        }
+        out_params = &output;
+    }
+    if (!in_params && !out_params) {
+        if (err && err_size) std::snprintf(err, err_size, "%s", "stream sin entrada ni salida");
+        return nullptr;
+    }
+    void* stream = nullptr;
+    const PaError rc = g_pa.OpenStream(&stream, in_params, out_params, rate, blocksize,
+                                       paNoFlag, callback, userdata);
+    if (rc != paNoError) {
+        if (err && err_size) std::snprintf(err, err_size, "%s", g_pa.GetErrorText(rc));
+        release_loaded();
+        return nullptr;
+    }
+    auto* opened = new (std::nothrow) NativeOutput();
+    if (!opened) {
+        g_pa.CloseStream(stream);
+        release_loaded();
+        return nullptr;
+    }
+    opened->stream = stream;
+    return opened;
 }

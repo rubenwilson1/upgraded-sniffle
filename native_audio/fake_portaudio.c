@@ -92,12 +92,21 @@ const PaDeviceInfo* Pa_GetDeviceInfo(int index) {
 const PaHostApiInfo* Pa_GetHostApiInfo(int index) { return index == 0 ? &g_api : NULL; }
 int Pa_GetDefaultOutputDevice(void) { return 0; }
 
+typedef int (*PaStreamCallback)(const void* input, void* output,
+                                unsigned long frameCount, const void* timeInfo,
+                                unsigned long statusFlags, void* userData);
+
+static PaStreamCallback g_last_callback = NULL;
+static void* g_last_userdata = NULL;
+
 int Pa_OpenStream(void** stream, const PaStreamParameters* input,
                   const PaStreamParameters* output, double rate,
                   unsigned long blocksize, unsigned long flags,
                   void* callback, void* user) {
-    (void)input; (void)callback; (void)user;
+    (void)input;
     if (g_open_error) return g_open_error;
+    g_last_callback = (PaStreamCallback)callback;
+    g_last_userdata = user;
     g_last_rate = rate;
     g_last_blocksize = blocksize;
     g_last_flags = (int)flags;
@@ -142,3 +151,25 @@ int fakepa_last_channels(void) { return g_last_channels; }
 unsigned long fakepa_last_blocksize(void) { return g_last_blocksize; }
 double fakepa_last_latency(void) { return g_last_latency; }
 int fakepa_last_device(void) { return g_last_device; }
+
+/* Bombeo manual del stream por callback: entrada (el callback recibe `input`)
+ * o salida (el callback rellena un búfer y se suma para inspección). */
+static float g_pump_buffer[8192 * 2];
+
+double fakepa_pump_output(unsigned long frames, unsigned long flags) {
+    double sum = 0.0;
+    unsigned long i;
+    if (!g_last_callback) return -1.0;
+    if (frames > 8192) frames = 8192;
+    memset(g_pump_buffer, 0, sizeof(g_pump_buffer));
+    g_last_callback(NULL, g_pump_buffer, frames, NULL, flags, g_last_userdata);
+    for (i = 0; i < frames * 2; ++i) sum += g_pump_buffer[i];
+    return sum;
+}
+
+void fakepa_pump_input(const float* data, unsigned long frames) {
+    if (g_last_callback) g_last_callback(data, NULL, frames, NULL, 0, g_last_userdata);
+}
+
+int fakepa_has_callback(void) { return g_last_callback != NULL; }
+void* fakepa_last_userdata(void) { return g_last_userdata; }

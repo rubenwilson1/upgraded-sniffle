@@ -43,6 +43,10 @@ try:
 except Exception:
     NativeCycleDriver = None
 import native_fx
+try:
+    import native_audio_io as _native_audio_io
+except Exception:
+    _native_audio_io = None
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, NativePipe, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
@@ -101,6 +105,53 @@ class _BufferedToneInput:
                 self._worker.join()
 
 
+def _native_queue_stream(kind, queue, options):
+    """Stream PortAudio con el callback en C++ (audio_io.cpp) sobre una cola
+    nativa: ningún bloque de audio pasa por Python. Devuelve None si el motor
+    nativo o el dispositivo no lo admiten; el llamador cae a sounddevice."""
+    if _native_audio_io is None or not _native_audio_io.HAS_NATIVE:
+        return None
+    try:
+        if not _native_audio_io.load():
+            return None
+        nio = _native_audio_io
+        device = options.get("device")
+        latency = options.get("latency", "low")
+        if not isinstance(latency, (int, float)):
+            latency = None
+        common = dict(
+            samplerate=float(options["samplerate"]),
+            blocksize=int(options.get("blocksize") or 0),
+            queue=queue,
+        )
+        if kind == "input":
+            if device is None or int(device) < 0:
+                device = int(sd.default.device[0])
+            if latency is None:
+                latency = float(sd.query_devices(device, "input")["default_low_input_latency"])
+            return nio.NativeCallbackStream(
+                input_device=int(device), channels_in=int(options["channels"]),
+                latency=max(0.005, float(latency)),
+                callback_kind=nio.CB_CAPTURE_QUEUE, **common)
+        if device is None or int(device) < 0:
+            device = int(sd.default.device[1])
+        if latency is None:
+            latency = float(sd.query_devices(device, "output")["default_low_output_latency"])
+        if kind == "monitor":
+            if getattr(queue, "channels", None) != 2 or int(options["channels"]) not in (1, 2):
+                return None
+            cb_kind = nio.CB_MONITOR_STEREO if int(options["channels"]) == 2 else nio.CB_MONITOR_MONO
+        else:
+            cb_kind = nio.CB_PLAYBACK_QUEUE
+        return nio.NativeCallbackStream(
+            output_device=int(device), channels_out=int(options["channels"]),
+            latency=max(0.005, float(latency)), callback_kind=cb_kind, **common)
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "Stream PortAudio nativo no disponible (%s); se usa el camino sounddevice", exc)
+        return None
+
+
 def _open_tone_input(callback, **options):
     if sys.platform == "win32" and os.environ.get("SRB_NATIVE_CAPTURE_QUEUE", "1") == "1":
         try:
@@ -108,7 +159,11 @@ def _open_tone_input(callback, **options):
         except (RuntimeError, AttributeError, MemoryError):
             capture = None
         if capture is not None:
-            stream = capture.open_portaudio_stream(sd, **options)
+            stream = _native_queue_stream("input", capture, options)
+            if stream is None:
+                stream = capture.open_portaudio_stream(sd, **options)
+            else:
+                capture.native_stream = True
             if stream is not None:
                 return _BufferedToneInput(stream, capture, callback)
     return sd.InputStream(callback=callback, **options)
@@ -1637,7 +1692,9 @@ class BroadcastMasterBus:
                 )
                 native_queue = isinstance(q, NativePlaybackQueue)
                 if native_queue and sys.platform == "win32":
-                    stream = q.open_portaudio_stream(sd, **options)
+                    stream = _native_queue_stream("output", q, options)
+                    if stream is None:
+                        stream = q.open_portaudio_stream(sd, **options)
                 if stream is None:
                     stream = sd.OutputStream(callback=native_callback if native_queue else callback, **options)
                 stream.start()
@@ -2860,7 +2917,9 @@ class RealtimeHardwarePassThrough:
                         channels=ch_out, dtype='float32', blocksize=512, latency='low',
                     )
                     if sys.platform == "win32" and isinstance(monitor_queue, NativeCaptureQueue):
-                        self._out_stream = monitor_queue.open_monitor_stream(sd, **output_options)
+                        self._out_stream = _native_queue_stream("monitor", monitor_queue, output_options)
+                        if self._out_stream is None:
+                            self._out_stream = monitor_queue.open_monitor_stream(sd, **output_options)
                     if self._out_stream is None:
                         self._out_stream = sd.OutputStream(callback=out_callback, **output_options)
                 input_options = dict(
@@ -2870,7 +2929,11 @@ class RealtimeHardwarePassThrough:
                 )
                 self._in_stream = None
                 if sys.platform == "win32" and isinstance(capture_queue, NativeCaptureQueue):
-                    self._in_stream = capture_queue.open_portaudio_stream(sd, **input_options)
+                    self._in_stream = _native_queue_stream("input", capture_queue, input_options)
+                    if self._in_stream is None:
+                        self._in_stream = capture_queue.open_portaudio_stream(sd, **input_options)
+                    else:
+                        capture_queue.native_stream = True
                 if self._in_stream is None:
                     self._in_stream = sd.InputStream(callback=in_callback, **input_options)
                 self._worker_thread = threading.Thread(target=self._process_worker, daemon=True)

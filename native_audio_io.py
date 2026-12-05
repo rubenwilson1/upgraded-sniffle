@@ -39,6 +39,11 @@ def _prepare():
         _lib.srb_audio_output_active.restype = ctypes.c_int
         _lib.srb_audio_output_close.argtypes = [ctypes.c_void_p, ctypes.c_int]
         _lib.srb_audio_output_close.restype = None
+        _lib.srb_audio_stream_open_cb.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_double, ctypes.c_ulong, ctypes.c_double, ctypes.c_int,
+            ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
+        _lib.srb_audio_stream_open_cb.restype = ctypes.c_void_p
         return True
     except AttributeError:
         return False
@@ -153,6 +158,74 @@ class NativeOutputStream:
             _lib.srb_audio_output_close(self._handle, 0)
             self._handle = None
             self._started = False
+
+    def __del__(self):
+        handle = getattr(self, "_handle", None)
+        if handle:
+            _lib.srb_audio_output_close(handle, 1)
+            self._handle = None
+
+CB_PLAYBACK_QUEUE = 0
+CB_CAPTURE_QUEUE = 1
+CB_MONITOR_MONO = 2
+CB_MONITOR_STEREO = 3
+
+
+def _wasapi_flag(device):
+    return any(d["index"] == int(device) and "WASAPI" in d["hostapi"].upper()
+               for d in devices())
+
+
+class NativeCallbackStream:
+    """Stream PortAudio por callback alimentado por una cola nativa
+    (NativePlaybackQueue, NativeCaptureQueue o monitor): sin Python por bloque.
+    Misma cara que el stream de sounddevice para el gestor: start/stop/close."""
+
+    def __init__(self, *, input_device=-1, output_device=-1, channels_in=0,
+                 channels_out=0, samplerate, blocksize=0, latency=0.05,
+                 callback_kind=CB_PLAYBACK_QUEUE, queue):
+        if not HAS_NATIVE:
+            raise OSError("audio nativo no disponible")
+        if queue is None or not getattr(queue, "handle", None):
+            raise ValueError("cola nativa requerida")
+        self._queue = queue  # mantiene viva la cola mientras viva el stream
+        if output_device >= 0:
+            wasapi = _wasapi_flag(output_device)
+        elif input_device >= 0:
+            wasapi = _wasapi_flag(input_device)
+        else:
+            wasapi = False
+        errbuf = ctypes.create_string_buffer(256)
+        handle = _lib.srb_audio_stream_open_cb(
+            int(input_device), int(output_device), int(channels_in), int(channels_out),
+            float(samplerate), int(blocksize), float(latency), int(wasapi),
+            int(callback_kind), ctypes.c_void_p(queue.handle), errbuf, len(errbuf))
+        if not handle:
+            raise OSError(errbuf.value.decode("utf-8", "replace") or "no se pudo abrir el stream")
+        self._handle = handle
+        self._started = False
+
+    def start(self):
+        errbuf = ctypes.create_string_buffer(256)
+        rc = _lib.srb_audio_output_start(self._handle, errbuf, len(errbuf))
+        if rc != 0:
+            raise OSError(errbuf.value.decode("utf-8", "replace") or f"Pa_StartStream: {rc}")
+        self._started = True
+
+    def stop(self):
+        self.close()
+
+    def abort(self):
+        self.close()
+
+    def close(self):
+        if self._handle:
+            _lib.srb_audio_output_close(self._handle, 1)
+            self._handle = None
+            self._started = False
+
+    def active(self):
+        return bool(self._handle) and bool(_lib.srb_audio_output_active(self._handle))
 
     def __del__(self):
         handle = getattr(self, "_handle", None)
