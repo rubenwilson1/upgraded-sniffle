@@ -27,6 +27,12 @@ UninstallDisplayIcon={app}\ServiciosRadioBroadcaster.exe
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Crear acceso directo en el escritorio"
+[InstallDelete]
+; Vaciar el runtime Python viejo antes de copiar el nuevo: las librerias que la
+; nueva version ya no trae desaparecen de las instalaciones existentes (pedido
+; de Ruben). Los perfiles y ajustes viven fuera de {app}, no se tocan.
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 Source: "dist\ServiciosRadioBroadcaster\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
