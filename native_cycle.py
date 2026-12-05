@@ -30,6 +30,7 @@ _SIG = {
     "srb_cyc_dest_index": (_I, [ctypes.c_void_p, ctypes.c_char_p]),
     "srb_cyc_set_route": (None, [ctypes.c_void_p, _I, _I, _I]),
     "srb_cyc_set_hook": (None, [ctypes.c_void_p, _I, _HOOK, ctypes.c_void_p]),
+    "srb_cyc_attach_receiver": (_I, [ctypes.c_void_p, _I, ctypes.c_void_p]),
     "srb_cyc_receiver_config": (None, [ctypes.c_void_p, _I, _I, _I, _I, _D, _U64, _I, _D, _D, _D, _D]),
     "srb_cyc_receiver_reset": (None, [ctypes.c_void_p, _I]),
     "srb_cyc_receiver_receive": (_I, [ctypes.c_void_p, _I, _F, _SZ]),
@@ -110,6 +111,15 @@ class NativeCycleDriver:
 
     def set_source_flags(self, sid, flags):
         self._l.srb_cyc_set_source_flags(self._h, self._sources[sid], flags)
+
+    def attach_receiver(self, i, queue):
+        """Acopla la cola nativa del receptor i (0..9): el driver la drena el
+        mismo cada ciclo, como el shim con drain_frames."""
+        handle = getattr(queue, "handle", None)
+        if handle is None:
+            raise TypeError("attach_receiver necesita una cola nativa (NativeAudioQueue)")
+        if not self._l.srb_cyc_attach_receiver(self._h, i, handle):
+            raise ValueError("receptor invalido")
 
     def attach_queue(self, sid, queue, layer=0):
         """Acopla la cola nativa de la fuente a una capa: si un ciclo no recibe

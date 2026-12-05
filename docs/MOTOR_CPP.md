@@ -453,3 +453,12 @@ mezcla el Python que queda (extraccion, reparto) con una bomba C++.
 - Aun no enganchado a main_app: el shim H8 sigue usando submit. La bomba
   completa (extraccion + driver + reparto a colas fisicas dentro de C++)
   queda para H11b/H11c.
+
+### H11b — Receptores con cola acoplada
+
+srb_cyc_attach_receiver(h, i, cola): el driver drena la cola nativa del
+receptor al empezar cada ciclo (todo lo que haya, como el shim con
+drain_frames; el recorte de desbordamiento sigue en submit_audio). Prueba:
+dos drivers alimentados por cola acoplada y por receiver_receive con los
+mismos trozos irregulares dan salida identica bit a bit durante 45 ciclos.
+Aun sin enganchar a main_app.

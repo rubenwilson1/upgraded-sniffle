@@ -115,6 +115,7 @@ struct CycleDriver {
     std::vector<CycDest> dests;
     SrbRmReceiverCfg rcfg[kReceivers] = {};
     std::deque<float> recv_buf[kReceivers];  // muestras L/R consecutivas (jitter, no bloques)
+    void* raq[kReceivers] = {};              // cola nativa acoplada por receptor (H11b), prestada
     SrbRmSource rsrc[kReceivers] = {};
     int stopping[kReceivers] = {};           // fundido de salida pedido por la UI
     std::vector<float> raw_in;               // borrador de lectura (hasta frames+16)*2
@@ -277,6 +278,13 @@ extern "C" SRB_EXPORT int srb_cyc_receiver_receive(void* h, int i, const float* 
     d->recv_buf[i].insert(d->recv_buf[i].end(), raw, raw + count * 2);
     return 1;
 }
+extern "C" SRB_EXPORT int srb_cyc_attach_receiver(void* h, int i, void* queue) {
+    auto* d = drv(h);
+    if (!d || i < 0 || i >= kReceivers) return 0;
+    std::lock_guard<std::mutex> lock(d->m);
+    d->raq[i] = queue;
+    return 1;
+}
 extern "C" SRB_EXPORT std::size_t srb_cyc_receiver_queued(void* h, int i) {
     auto* d = drv(h);
     if (!d || i < 0 || i >= kReceivers) return 0;
@@ -334,6 +342,26 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
     // produccion, los receptores APAGADOS tambien drenan su buffer (bloque
     // descartado sin tocar estado). El fundido se aplica con
     // audible = no silencio y no parada pedida, como el bucle.
+    // 0. Drenaje de colas acopladas de receptores: todo lo que haya, como el
+    // shim H8 con drain_frames (el recorte de desbordamiento sigue haciendolo
+    // submit_audio al apendar, en la app).
+    {
+        std::vector<float> drained;
+        for (int i = 0; i < kReceivers; ++i) {
+            void* q;
+            { std::lock_guard<std::mutex> lock(d->m); q = d->raq[i]; }
+            if (!q) continue;
+            drained.clear();
+            float chunk[8192 * 2];
+            std::size_t got;
+            while ((got = srb_queue_read(q, chunk, 8192)) > 0)
+                drained.insert(drained.end(), chunk, chunk + got * 2);
+            if (!drained.empty()) {
+                std::lock_guard<std::mutex> lock(d->m);
+                d->recv_buf[i].insert(d->recv_buf[i].end(), drained.begin(), drained.end());
+            }
+        }
+    }
     const std::size_t target = frames * 4 + static_cast<std::size_t>(d->rate) * 150 / 1000;
     for (int i = 0; i < kReceivers; ++i) {
         d->has_block[i] = false; d->has_prefade[i] = false;

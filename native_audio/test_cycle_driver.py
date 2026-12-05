@@ -219,6 +219,42 @@ class CycleDriverTest(unittest.TestCase):
         np.testing.assert_allclose(got["dry_mix"], 0.1, atol=1e-6)
         drv.close()
 
+    def test_receptor_acoplado(self):
+        """H11b: el receptor con cola acoplada drena igual que receiver_receive."""
+        from native_mixer import NativeAudioQueue
+        da = NativeCycleDriver.open(FRAMES, RATE)
+        db = NativeCycleDriver.open(FRAMES, RATE)
+        for d in (da, db):
+            d.add_dest("principal", KIND_PHYSICAL)
+            r = RemoteAudioRouter().receivers[0]
+            r.enabled = True
+            r.muted = False
+            r.automatic_active = True
+            r.volume = 0.8
+            r.monitor_destinations = set()
+            for d2 in (da, db):
+                d2.receiver_config(0, r, [])
+        q = NativeAudioQueue()
+        da.attach_receiver(0, q)
+        rng = np.random.default_rng(7)
+        trozos = [rng.uniform(-1, 1, (n, 2)).astype(np.float32) for n in (3000, 1701, 4096, 999, 12000)]
+        salidas_a, salidas_b = [], []
+        mask_a, mask_b = da.mask_of(["principal"]), db.mask_of(["principal"])
+        for t in trozos:
+            q.append(t)
+            db.receiver_receive(0, t)
+            salidas_a.append(da.run(auto_mask=mask_a)["principal"])
+            salidas_b.append(db.run(auto_mask=mask_b)["principal"])
+        # Unos ciclos mas sin alimentar: el jitter drena igual en ambos.
+        for _ in range(40):
+            salidas_a.append(da.run(auto_mask=mask_a)["principal"])
+            salidas_b.append(db.run(auto_mask=mask_b)["principal"])
+        for k, (a, b) in enumerate(zip(salidas_a, salidas_b)):
+            np.testing.assert_allclose(a, b, atol=0, err_msg=f"ciclo {k}")
+        # Y el contenido no es todo ceros (el receptor llego a sonar).
+        self.assertTrue(any(np.abs(x).max() > 0.01 for x in salidas_a))
+        da.close(); db.close()
+
     def test_parity_larga(self):
         drv, nrm, eng = self.drv, self.nrm, self.eng
         toks_music = {"deck_1_Principal", "deck_3_Auxiliar"}
