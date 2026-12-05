@@ -501,3 +501,19 @@ Arreglo colateral: el borrador cycle_blocks reservaba para 2 capas por
 fuente pero una fuente puede tener bloque en las 5 capas; si se pasaba, la
 reubicacion del vector dejaba wet_ptrs colgando. Ahora reserva para kLayers
 por fuente mas holgura.
+
+### H11e — Sincronizacion por cambio
+
+El shim pide la misma configuracion cada ciclo (banderas de fuentes, config y
+parada de 10 receptores, mezcla del servidor): unas 30 llamadas ctypes por
+ciclo que casi nunca cambian nada. Ahora el envoltorio NativeCycleDriver
+guarda lo ultimo enviado y solo cruza a C++ cuando el valor cambio
+(banderas por fuente, config y stopping por receptor, servidor por
+habilitado+fuentes+mascara). Las caches viven por instancia: un driver
+reconstruido empieza vacio y sincroniza todo la primera vez. Ademas, la
+lectura de estados de silencio previos (10 llamadas por ciclo) solo se hace
+cuando hay callback de avisos de silencio registrado. Sin cambio de
+comportamiento: la primera llamada siempre cruza y los cambios se envian en
+el mismo ciclo que antes. Pruebas nuevas con biblioteca falsa que graba las
+llamadas: repeticiones no cruzan, cambios cruzan una vez, caches separadas
+por receptor, _server_on se actualiza aunque la llamada se salte.

@@ -1858,7 +1858,10 @@ class BroadcastMasterBus:
                           [k for k in self.remote_audio.send_sources if not k.startswith("remote:")],
                           [int(k.split(":")[1]) - 1 for k in self.remote_audio.send_sources
                            if k.startswith("remote:")])
-        silence_before = {i: drv.receiver_state(i)[1] for i in range(10)}
+        # Los estados previos solo hacen falta si hay avisos de silencio activos.
+        silence_callback = getattr(self, "remote_silence_callback", None)
+        silence_before = ({i: drv.receiver_state(i)[1] for i in range(10)}
+                          if silence_callback is not None else {})
         event_deck = getattr(self, "scheduled_event_deck", None)
         event_active = bool(event_deck and event_deck[0].is_playing
                             and event_deck[0]._play_token == event_deck[1])
@@ -1897,15 +1900,14 @@ class BroadcastMasterBus:
                 self._physical_queue_drops[name] = self._physical_queue_drops.get(name, 0) + drops
                 self._output_stats[name]['queue_drops'] += drops
         # Avisos de silencio para accesibilidad, como el bucle Python.
-        callback = getattr(self, "remote_silence_callback", None)
-        if callback is not None:
+        if silence_callback is not None:
             for i in range(10):
                 rcv = self.remote_audio.receivers[i]
                 if not rcv.enabled or not rcv.silence_enabled:
                     continue
                 silent = drv.receiver_state(i)[1]
                 if silent != silence_before[i]:
-                    callback(i, "silencio detectado" if silent else "sonido recuperado")
+                    silence_callback(i, "silencio detectado" if silent else "sonido recuperado")
         # Envio al servidor: el VST del envio va despues, como en el bucle.
         if self.remote_audio.server_enabled:
             send = out.pop("server", None)

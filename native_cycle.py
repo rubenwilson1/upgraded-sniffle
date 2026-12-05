@@ -97,6 +97,13 @@ class NativeCycleDriver:
         self._hook_failed = False
         self._duck_env_ref = None
         self._server_on = False
+        # Sincronizacion por cambio (H11e): el shim pide config cada ciclo; solo
+        # se cruza a C++ cuando el valor cambio. Caches por instancia (un driver
+        # reconstruido empieza vacio).
+        self._flags_cache = {}
+        self._rcv_cfg_cache = [None] * RECEIVER_COUNT
+        self._rcv_stop_cache = [None] * RECEIVER_COUNT
+        self._server_cfg_key = None
 
     def close(self):
         h, self._h = self._h, None
@@ -110,13 +117,17 @@ class NativeCycleDriver:
         if slot < 0:
             raise RuntimeError(f"no se pudo dar de alta la fuente {sid}")
         self._sources[sid] = slot
+        self._flags_cache[sid] = flags
         return slot
 
     def source_ids(self):
         return list(self._sources)
 
     def set_source_flags(self, sid, flags):
+        if self._flags_cache.get(sid) == flags:
+            return
         self._l.srb_cyc_set_source_flags(self._h, self._sources[sid], flags)
+        self._flags_cache[sid] = flags
 
     def attach_output(self, name, queue):
         """Acopla la cola de salida fisica (NativeBusQueue): tras componer el
@@ -240,18 +251,27 @@ class NativeCycleDriver:
         remote_mask = 0
         for i in remote_indices:
             remote_mask |= 1 << i
+        key = (bool(enabled), tuple(source_ids), remote_mask)
+        self._server_on = bool(enabled)
+        if self._server_cfg_key == key:
+            return
         arr = (ctypes.c_char_p * max(1, len(source_ids)))(
             *[s.encode("utf-8") for s in source_ids]) if source_ids else None
-        self._l.srb_cyc_server_config(self._h, int(bool(enabled)), arr, len(source_ids), remote_mask)
-        self._server_on = bool(enabled)
+        self._l.srb_cyc_server_config(self._h, int(key[0]), arr, len(source_ids), remote_mask)
+        self._server_cfg_key = key
 
     def receiver_config(self, i, receiver, monitor_names=()):
         monitor_mask = self.mask_of(monitor_names)
+        key = (bool(receiver.enabled), bool(receiver.muted), bool(receiver.automatic_active),
+               float(receiver.volume), monitor_mask, bool(receiver.silence_enabled),
+               float(receiver.silence_db), float(receiver.silence_seconds),
+               float(receiver.fade_in), float(receiver.fade_out))
+        if self._rcv_cfg_cache[i] == key:
+            return
         self._l.srb_cyc_receiver_config(
-            self._h, i, int(bool(receiver.enabled)), int(bool(receiver.muted)),
-            int(bool(receiver.automatic_active)), float(receiver.volume), monitor_mask,
-            int(bool(receiver.silence_enabled)), float(receiver.silence_db),
-            float(receiver.silence_seconds), float(receiver.fade_in), float(receiver.fade_out))
+            self._h, i, int(key[0]), int(key[1]), int(key[2]), key[3], key[4],
+            int(key[5]), key[6], key[7], key[8], key[9])
+        self._rcv_cfg_cache[i] = key
 
     def receiver_receive(self, i, block):
         """block: (n, 2) fotogramas crudos; n puede diferir del bloque (ritmo de red)."""
@@ -269,7 +289,11 @@ class NativeCycleDriver:
         return sf.value, bool(sil.value), fg.value
 
     def receiver_stopping(self, i, stopping):
-        self._l.srb_cyc_receiver_stopping(self._h, i, int(bool(stopping)))
+        stopping = bool(stopping)
+        if self._rcv_stop_cache[i] == stopping:
+            return
+        self._l.srb_cyc_receiver_stopping(self._h, i, int(stopping))
+        self._rcv_stop_cache[i] = stopping
 
     def run(self, *, tok_active=False, event_active=False, event_source=None, mic_open=False,
             pisador_duck=1.0, previous_gain=1.0, toks_gain=1.0, duck_gain=1.0,
