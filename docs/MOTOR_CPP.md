@@ -198,3 +198,17 @@ Jitter/lectura de red (remote_audio) sigue en Python. Orden de suma: destinos en
 de bit ascendente y receptores 0..9 (dict/set de Python puede variar): diferencias de
 redondeo ~1e-7. Test: native_audio/test_native_remote.py (paridad con el bucle Python
 sobre 30 casos aleatorios, atol 1e-5).
+
+## H5a composicion del ciclo (5 dic)
+
+native_audio/engine.cpp: srb_eng_* compone los bloques finales de todos los destinos en una
+pasada C++: seleccion de rutas (orden de insercion del ciclo, reglas relay/preview/remoto/
+hardware), ganancias por fuente (pisador, duck escalar o envolvente, toks, previo), suma,
+remoto por destino (cede con evento) + monitor manual, ganancia final y recorte, salidas
+solo-monitor (-2), maestro (sin sumas remotas), grabacion y codificadores con los dos
+ordenes VST (modo A: remoto antes de la cadena propia; modo B: cadena maestra antes del
+remoto). Los ganchos VST son callbacks por destino. Sin enganchar a produccion: eso es H5b.
+Paridad: native_audio/test_engine.py (25 configuraciones x 6 ciclos aleatorios contra una
+referencia NumPy independiente del bucle, atol 1e-5; posiciones de gancho verificadas).
+Correcciones de fidelidad que salieron en la paridad: el maestro no recibe sumas remotas y
+su remote_here es el global; modo B tambien suma monitor y respeta el evento.
