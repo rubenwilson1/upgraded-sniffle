@@ -18,6 +18,8 @@
 #include <cstdint>
 #include <unordered_set>
 
+#include "scheduler_internal.h"
+
 #if defined(_WIN32)
 #define SRB_EXPORT __declspec(dllexport)
 #else
@@ -26,26 +28,9 @@
 
 namespace {
 
-struct SrbRuleC {
-    int32_t event_index;
-    int32_t hour;
-    int32_t minute;
-    int32_t second;
-    uint8_t days_mask;  // bit 0 = lunes (weekday() de Python)
-};
-
-struct SrbDateC {
-    int32_t event_index;
-    int32_t ymd;  // año*10000 + mes*100 + día
-};
-
-struct SrbStampC {
-    int32_t hour;
-    int32_t minute;
-    int32_t second;
-    int32_t weekday;  // 0 = lunes
-    int32_t ymd;
-};
+using srbsession::SrbRuleC;
+using srbsession::SrbDateC;
+using srbsession::SrbStampC;
 
 // Reglas de exclusión (toks horarios, anuncio de la hora):
 //   enabled y weekday en days y
