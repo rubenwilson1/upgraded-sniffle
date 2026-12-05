@@ -44,6 +44,7 @@ except Exception:
     NativeCycleDriver = None
 import native_fx
 import native_scheduler
+import native_json
 try:
     import native_audio_io as _native_audio_io
 except Exception:
@@ -510,7 +511,7 @@ def _read_backup(path):
             if archive.getinfo(name).file_size > 64 * 1024 * 1024:
                 raise ValueError("Archivo demasiado grande.")
             raw = archive.read(name)
-            if name.endswith(".json") and not isinstance(json.loads(raw), list if name == "encoders_config.json" else dict):
+            if name.endswith(".json") and not isinstance(native_json.loads(raw), list if name == "encoders_config.json" else dict):
                 raise ValueError("Formato inválido: " + name)
             result[name] = raw
         return result
@@ -3282,7 +3283,7 @@ class ConfigManager:
         if playlist_items is None and os.path.exists(path):
             try:
                 with open(path, "r", encoding="utf-8") as f:
-                    prev = json.load(f)
+                    prev = native_json.loads(f.read())
                 if isinstance(prev.get("playlist"), list):
                     existing_playlist = prev["playlist"]
             except Exception:
@@ -3435,7 +3436,7 @@ class ConfigManager:
         try:
             tmp_path = path + ".tmp"
             with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4, ensure_ascii=False)
+                f.write(native_json.dumps(data, indent=4))
             os.replace(tmp_path, path)
             return True
         except Exception as e:
@@ -3449,7 +3450,7 @@ class ConfigManager:
             return []
         try:
             with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+                data = native_json.loads(f.read())
         except Exception as e:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
             print(f"Error leyendo configuración JSON: {e}")
@@ -7249,7 +7250,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _write_playlist_session(self, path, state):
         with open(path + ".tmp", "w", encoding="utf-8") as stream:
-            json.dump(state, stream, ensure_ascii=False)
+            stream.write(native_json.dumps(state))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(path + ".tmp", path)
@@ -7289,7 +7290,7 @@ class RadioAutomationMainWindow(QMainWindow):
         path = os.path.join(DATA_DIR, "playlist_session.json")
         try:
             with open(path, encoding="utf-8") as stream:
-                state = json.load(stream)
+                state = native_json.loads(stream.read())
             decks = state["decks"]
             if state["version"] != 1 or len(decks) != 3:
                 raise ValueError("Sesión de reproductores incompatible")
@@ -8452,7 +8453,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     line=line.strip()
                     if line.startswith("#SRB-TONE:"):
                         try:
-                            entries.append(self._restore_m3u_tone(json.loads(line[len("#SRB-TONE:"):])))
+                            entries.append(self._restore_m3u_tone(native_json.loads(line[len("#SRB-TONE:"):])))
                         except (ValueError, KeyError, TypeError, OSError) as exc:
                             accessibility.speak_player("Error de tono M3U: "+str(exc), interrupt=False)
                         continue
@@ -11429,7 +11430,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _save_pisadores(self):
         with open(self._pisador_path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"pages": self._pisador_pages, "active": self._pisador_page}, f, ensure_ascii=False, indent=2)
+            f.write(native_json.dumps({"pages": self._pisador_pages, "active": self._pisador_page}, indent=2))
         os.replace(self._pisador_path + ".tmp", self._pisador_path)
 
     def _refresh_mouse_cart(self):
