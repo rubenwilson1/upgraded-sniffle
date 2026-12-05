@@ -9,6 +9,7 @@ from remote_audio import RemoteAudioRouter
 from native_remote import NativeRemoteMix
 from native_engine import NativeEngine
 from native_cycle import NativeCycleDriver, KIND_MASTER, KIND_RECORD, KIND_ENCODER, KIND_PHYSICAL
+from native_mixer import scale_audio, scale_envelope
 from native_audio.test_cycle_soak import python_remote_cycle
 
 FRAMES, RATE = 512, 48000
@@ -96,6 +97,8 @@ class CycleDriverTest(unittest.TestCase):
         _setup_driver(drv, toks_music)
         rng = np.random.default_rng(20261206)
         router = RemoteAudioRouter()
+        router.server_enabled = True
+        router.send_sources = {"deck_1_Principal", "mic_1", "remote:2"}
         out_names = ["principal", "monitor"]
         transitions = {}
         cycles, max_diff = 300, 0.0
@@ -110,6 +113,15 @@ class CycleDriverTest(unittest.TestCase):
                 r.volume = float(rng.uniform(0, 1.3))
                 r.monitor_destinations = {o for o in out_names + ENCODERS + ["recording"]
                                           if rng.random() < .4}
+            if cycle % 80 == 10:
+                sel = {sid for sid in SIDS if rng.random() < .5}
+                sel |= {f"remote:{i+1}" for i in range(10) if rng.random() < .25}
+                router.send_sources = sel
+            router.server_enabled = not (cycle % 250 in range(120, 140))
+            drv.server_config(router.server_enabled,
+                              [k for k in router.send_sources if not k.startswith("remote:")],
+                              [int(k.split(":")[1]) - 1 for k in router.send_sources
+                               if k.startswith("remote:")])
             if cycle % 120 == 40:
                 i = int(rng.integers(0, 10))
                 transitions[i] = (time.monotonic(), float(rng.uniform(.02, .2)), bool(rng.random() < .5))
@@ -157,16 +169,32 @@ class CycleDriverTest(unittest.TestCase):
             ref = _reference_cycle(eng, wet, dry, ro_ref, mo_ref, toks_music, tok_active,
                                    event_active, pisador, toks_gain, duck, mic_open)
             # Motor de ciclo completo.
+            # Mezcla del servidor (referencia: NativeRemoteMix.server con el guion de produccion).
+            scalar_duck = np.isscalar(duck)
+            unity_duck = scalar_duck and duck == 1.0
+            server_sources = {}
+            for sid, block in wet.items():
+                if sid in DUCK_SOURCES and not unity_duck:
+                    server_sources[sid] = (scale_audio(block, duck) if scalar_duck
+                                           else scale_envelope(block, duck))
+                else:
+                    server_sources[sid] = block
+            server_sources.update(remote_blocks)
+            srv_ref = nrm.server(server_sources, router)
             got = drv.run(tok_active=tok_active, event_active=event_active,
                           event_source="deck_1_Principal" if event_active else None,
                           mic_open=mic_open, pisador_duck=pisador, toks_gain=toks_gain,
                           duck_gain=duck, auto_mask=drv.mask_of(automatic),
                           transitions={**transitions, "now": now}, slot_order=slot_order)
+            srv_got = got.pop("server", np.zeros((FRAMES, 2), dtype=np.float32))
             self.assertEqual(set(ref), set(got), f"ciclo {cycle}: destinos distintos")
             for k in ref:
                 d = float(np.abs(ref[k] - got[k]).max())
                 max_diff = max(max_diff, d)
                 self.assertLess(d, 1e-5, f"ciclo {cycle} destino {k}")
+            d = float(np.abs(srv_ref - srv_got).max())
+            max_diff = max(max_diff, d)
+            self.assertLess(d, 1e-5, f"ciclo {cycle} servidor")
         print(f"\n[driver] {cycles} ciclos, diferencia maxima: {max_diff:.3e}")
 
 

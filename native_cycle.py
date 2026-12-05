@@ -33,10 +33,11 @@ _SIG = {
     "srb_cyc_receiver_reset": (None, [ctypes.c_void_p, _I]),
     "srb_cyc_receiver_receive": (_I, [ctypes.c_void_p, _I, _F]),
     "srb_cyc_receiver_queued": (_SZ, [ctypes.c_void_p, _I]),
+    "srb_cyc_server_config": (None, [ctypes.c_void_p, _I, ctypes.POINTER(ctypes.c_char_p), _I, _U64]),
     "srb_cyc_run": (_U64, [ctypes.c_void_p, _I, _I, ctypes.c_char_p, _I, _D, _D, _D, _F, _D,
                            _U64, ctypes.POINTER(_I), ctypes.POINTER(_D), ctypes.POINTER(_D),
                            ctypes.POINTER(_I), ctypes.POINTER(_I), _I,
-                           ctypes.POINTER(_F), _I]),
+                           ctypes.POINTER(_F), _I, _F]),
 }
 
 RECEIVER_COUNT = 10
@@ -85,6 +86,7 @@ class NativeCycleDriver:
         self._cbs = []
         self._hook_failed = False
         self._duck_env_ref = None
+        self._server_on = False
 
     def close(self):
         h, self._h = self._h, None
@@ -162,6 +164,16 @@ class NativeCycleDriver:
         cb = self._make_hook(fn)
         self._l.srb_cyc_set_hook(self._h, self._dests[name], cb, None)
 
+    def server_config(self, enabled, source_ids=(), remote_indices=()):
+        """remote_indices: indices de receptor (0..9) seleccionados (remote:i+1)."""
+        remote_mask = 0
+        for i in remote_indices:
+            remote_mask |= 1 << i
+        arr = (ctypes.c_char_p * max(1, len(source_ids)))(
+            *[s.encode("utf-8") for s in source_ids]) if source_ids else None
+        self._l.srb_cyc_server_config(self._h, int(bool(enabled)), arr, len(source_ids), remote_mask)
+        self._server_on = bool(enabled)
+
     def receiver_config(self, i, receiver, monitor_names=()):
         monitor_mask = self.mask_of(monitor_names)
         self._l.srb_cyc_receiver_config(
@@ -211,12 +223,16 @@ class NativeCycleDriver:
         slot_arr = (_I * max(1, len(slots)))(*slots)
         outs = [np.zeros((self.block, 2), dtype=np.float32) for _ in self._dests]
         out_ptr = (_F * len(self._dests))(*[a.ctypes.data_as(_F) for a in outs]) if outs else None
+        server = np.zeros((self.block, 2), dtype=np.float32)
         mask = self._l.srb_cyc_run(
             self._h, int(bool(tok_active)), int(bool(event_active)),
             event_source.encode("utf-8") if event_source else None, int(bool(mic_open)),
             float(pisador_duck), float(previous_gain), float(toks_gain), duck_env, duck_scalar,
             auto_mask, has_env, env_elapsed, env_duration, env_entering,
-            slot_arr, len(slots), out_ptr, len(self._dests))
+            slot_arr, len(slots), out_ptr, len(self._dests), server.ctypes.data_as(_F))
         if self._hook_failed:
             raise RuntimeError("un gancho VST falló durante el ciclo nativo")
-        return {name: outs[idx].copy() for name, idx in self._dests.items() if mask & (1 << idx)}
+        result = {name: outs[idx].copy() for name, idx in self._dests.items() if mask & (1 << idx)}
+        if self._server_on:
+            result["server"] = server
+        return result

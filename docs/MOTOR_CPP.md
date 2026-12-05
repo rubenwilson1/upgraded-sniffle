@@ -292,3 +292,13 @@ todas las pruebas y los __main__ del bridge), sin referencias por cadena ni
 en spec/docs/workflows, y ninguna prueba de paridad los usa. El bridge se
 queda intacto: es un desplegable aparte con sus propias entradas y pruebas.
 Autorizado por Ruben ("todo lo que ya no necesites de python desazte de ello").
+
+## H6c: mezcla del servidor dentro del motor de ciclo
+
+srb_cyc_server_config (fuentes locales seleccionadas + mascara de receptores)
+y el ciclo produce ademas el bloque del servidor: wet pre-escalado por duck
+(bit duck de flags, escalar o envolvente) + remotos con fundido, saneado con
+srb_rm_server; ceros si el servidor esta apagado, como mix_for_server.
+El VST del envio sigue fuera (gancho externo posterior). Paridad en
+test_cycle_driver.py contra NativeRemoteMix.server con el guion de produccion:
+diferencia maxima ~2e-7 en 300 ciclos (orden de suma de conjuntos Python).

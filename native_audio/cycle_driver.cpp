@@ -50,6 +50,9 @@ extern "C" void srb_rm_route(void*, const SrbRmReceiverCfg*, int, const float* c
                              double, double, uint64_t*, float* const*, int);
 extern "C" void srb_rm_monitor(void*, const SrbRmReceiverCfg*, const float* const*, const int*,
                                int, const uint64_t*, int, float* const*, int);
+extern "C" void srb_rm_server(float*, const float* const*, const float* const*, const float*, int, std::size_t);
+extern "C" void srb_scale_float(float*, const float*, std::size_t, float);
+extern "C" void srb_scale_envelope(float*, const float*, const float*, std::size_t);
 extern "C" void srb_rm_destroy(void*);
 extern "C" void* srb_eng_create(std::size_t);
 extern "C" void srb_eng_destroy(void*);
@@ -86,6 +89,7 @@ struct CycDest {
 };
 
 struct CycleDriver {
+    // flags de fuente: bit 1 (1<<1) = miembro de duck_sources, mismo convenio que srb_eng.
     std::size_t frames;
     double rate;
     std::mutex m;
@@ -95,6 +99,10 @@ struct CycleDriver {
     std::vector<CycDest> dests;
     SrbRmReceiverCfg rcfg[kReceivers] = {};
     std::deque<std::vector<float>> recv_q[kReceivers];
+    // Mezcla del servidor (H6c).
+    int server_enabled = 0;
+    std::vector<std::string> server_sources;  // ids de fuentes locales seleccionadas
+    uint64_t server_remote_mask = 0;          // bit i = receptor i+1 seleccionado
     // Borrador del ciclo (solo lo toca srb_cyc_run).
     std::vector<float> fade[kReceivers];
     std::vector<float> prefade[kReceivers];
@@ -241,6 +249,19 @@ extern "C" SRB_EXPORT std::size_t srb_cyc_receiver_queued(void* h, int i) {
     return d->recv_q[i].size();
 }
 
+extern "C" SRB_EXPORT void srb_cyc_server_config(void* h, int enabled,
+                                                 const char* const* source_ids, int nsrc,
+                                                 uint64_t remote_mask) {
+    auto* d = drv(h);
+    if (!d) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    d->server_enabled = enabled;
+    d->server_sources.clear();
+    for (int i = 0; i < nsrc; ++i)
+        if (source_ids && source_ids[i]) d->server_sources.emplace_back(source_ids[i]);
+    d->server_remote_mask = remote_mask;
+}
+
 // Ejecuta un ciclo entero. Devuelve la mascara de destinos con bloque producido
 // (una salida -2 sin monitor no produce, como en el bucle). out_ptrs[d] recibe
 // el bloque del destino d cuando el bit d esta activo (puede ser nulo para
@@ -252,7 +273,7 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
     uint64_t auto_mask,
     const int* has_env, const double* env_elapsed, const double* env_duration,
     const int* env_entering, const int* slot_order, int nslots,
-    float* const* out_ptrs, int nout) {
+    float* const* out_ptrs, int nout, float* server_out) {
     auto* d = drv(h);
     if (!d) return 0;
     const std::size_t frames = d->frames;
@@ -361,7 +382,8 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
     // 4. Extraccion por fuente: un bloque por capa, en orden de alta de la fuente.
     // El motor guarda el PUNTERO hasta finalize: los bloques viven en cycle_blocks.
     std::vector<std::vector<float>> cycle_blocks;
-    cycle_blocks.reserve(d->sources.size() * 2);
+    cycle_blocks.reserve(d->sources.size() * 2 + d->server_sources.size());
+    std::vector<const float*> wet_ptrs(d->sources.size(), nullptr);
     for (int layer = 0; layer < kLayers; ++layer) {
         for (std::size_t s = 0; s < d->sources.size(); ++s) {
             std::vector<float> block;
@@ -372,8 +394,45 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
             }
             if (!block.empty() && slots[s] >= 0) {
                 cycle_blocks.push_back(std::move(block));
+                if (layer == 0) wet_ptrs[s] = cycle_blocks.back().data();
                 srb_eng_put(eng, slots[s], layer, cycle_blocks.back().data());
             }
+        }
+    }
+
+    // 4b. Mezcla del servidor: fuentes locales (wet, pre-escaladas por duck si
+    // son fuentes de duck y el duck no es la unidad) + remotos con fundido,
+    // seleccionados y saneados como mix_for_server / NativeRemoteMix.server.
+    if (server_out) {
+        if (!d->server_enabled) {
+            std::memset(server_out, 0, frames * 2 * sizeof(float));
+        } else {
+            const int unity_duck = (!duck_env && duck_scalar == 1.0);
+            std::vector<const float*> in;
+            std::vector<std::vector<float>> scaled_store;
+            for (const std::string& id : d->server_sources) {
+                for (std::size_t s = 0; s < d->sources.size(); ++s) {
+                    if (d->sources[s].id != id || !wet_ptrs[s]) continue;
+                    if ((d->sources[s].flags & 2u) && !unity_duck) {
+                        scaled_store.emplace_back(frames * 2);
+                        float* dst = scaled_store.back().data();
+                        if (duck_env) srb_scale_envelope(dst, wet_ptrs[s], duck_env, frames);
+                        else srb_scale_float(dst, wet_ptrs[s], frames * 2, static_cast<float>(duck_scalar));
+                        in.push_back(dst);
+                    } else {
+                        in.push_back(wet_ptrs[s]);
+                    }
+                    break;
+                }
+            }
+            for (int i = 0; i < kReceivers; ++i) {
+                if (!((d->server_remote_mask >> i) & 1)) continue;
+                const SrbRmReceiverCfg& c = d->rcfg[i];
+                if (!c.enabled || c.muted || !d->has_block[i]) continue;
+                in.push_back(d->fade[i].data());
+            }
+            srb_rm_server(server_out, in.empty() ? nullptr : in.data(), nullptr, nullptr,
+                          static_cast<int>(in.size()), frames);
         }
     }
     for (int t = 0; t < ndest; ++t) {
