@@ -99,11 +99,29 @@ jobs:
           }
           & .\ffmpeg.exe -version
           if ($LASTEXITCODE -ne 0) { throw 'FFmpeg inválido' }
+      - name: Cache Qt 6.8 MSVC
+        uses: actions/cache@v4
+        with:
+          path: C:\Qt
+          key: qt-6.8-win64_msvc2022_64-v1
+      - name: Instalar Qt 6.8 MSVC (sin caché)
+        shell: pwsh
+        run: |
+          if (!(Test-Path "C:\Qt")) {
+            python -m pip install aqtinstall
+            if ($LASTEXITCODE -ne 0) { throw 'pip aqtinstall' }
+            $qtver = python -m aqt list-qt windows desktop --latest-version 6.8
+            if ($LASTEXITCODE -ne 0 -or !$qtver) { throw 'aqt no resolvió Qt 6.8' }
+            python -m aqt install-qt windows desktop $qtver win64_msvc2022_64 -O C:\Qt --archives qtbase
+            if ($LASTEXITCODE -ne 0) { throw 'aqt install-qt' }
+          }
+          $qtDir = (Get-ChildItem C:\Qt -Directory | Select-Object -First 1).FullName + "\msvc2022_64"
+          if (!(Test-Path "$qtDir\bin\windeployqt.exe")) { throw "Qt incompleto en $qtDir" }
       - name: Compilar mezclador nativo x64
         shell: pwsh
         run: |
-          $qtPrefix = python -c "import PySide6, os; print(os.path.dirname(PySide6.__file__))"
-          cmake -S native_audio -B native-audio-build -A x64 -DCMAKE_PREFIX_PATH="$qtPrefix"
+          $qtDir = (Get-ChildItem C:\Qt -Directory | Select-Object -First 1).FullName + "\msvc2022_64"
+          cmake -S native_audio -B native-audio-build -A x64 -DCMAKE_PREFIX_PATH="$qtDir"
           if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
           cmake --build native-audio-build --config Release
           if ($LASTEXITCODE -ne 0) { throw 'Compilación audio' }
@@ -219,16 +237,11 @@ jobs:
           $exe = "native-audio-build/Release/srb_shell.exe"
           if (!(Test-Path $exe)) { throw "srb_shell.exe no se compiló (Qt6 no encontrado)" }
           Copy-Item $exe "$dist/"
-          $qt = "$dist/PySide6"
-          foreach ($dll in "Qt6Core.dll","Qt6Gui.dll","Qt6Widgets.dll") {
-            if (!(Test-Path "$qt/$dll")) { throw "Falta $dll en el paquete PySide6" }
-            Copy-Item "$qt/$dll" "$dist/"
-          }
-          New-Item -ItemType Directory -Force "$dist/platforms" | Out-Null
-          Copy-Item "$qt/plugins/platforms/qwindows.dll" "$dist/platforms/"
-          New-Item -ItemType Directory -Force "$dist/styles" | Out-Null
-          if (Test-Path "$qt/plugins/styles/qmodernvistastyle.dll") {
-            Copy-Item "$qt/plugins/styles/qmodernvistastyle.dll" "$dist/styles/"
+          $qtDir = (Get-ChildItem C:\Qt -Directory | Select-Object -First 1).FullName + "\msvc2022_64"
+          & "$qtDir\bin\windeployqt.exe" --release --no-translations "$dist\srb_shell.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'windeployqt falló' }
+          foreach ($dll in "Qt6Core.dll","Qt6Gui.dll","Qt6Widgets.dll","platforms\qwindows.dll") {
+            if (!(Test-Path "$dist\$dll")) { throw "Falta $dll junto a srb_shell.exe" }
           }
           if ((Get-Item "$dist/srb_shell.exe").Length -lt 100KB) { throw "srb_shell.exe sospechoso" }
       - name: Generar historial de cambios
