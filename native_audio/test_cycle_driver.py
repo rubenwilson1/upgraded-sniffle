@@ -171,6 +171,54 @@ class CycleDriverTest(unittest.TestCase):
         np.testing.assert_allclose(got["master"], 0.4, atol=1e-6)
         drv.close()
 
+    def test_cola_acoplada(self):
+        """H11a: una fuente con cola nativa acoplada se lee sola, con ceros si falta."""
+        from native_mixer import NativeAudioQueue
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("master", KIND_MASTER)
+        q = NativeAudioQueue()
+        drv.attach_queue(sid, q, 0)
+        # Cola vacia: bloque de ceros (como _pop_frames).
+        got = drv.run()
+        np.testing.assert_allclose(got["master"], 0.0, atol=0)
+        # Trozo corto: completa con ceros.
+        q.append(np.full((FRAMES // 2, 2), 0.25, dtype=np.float32))
+        got = drv.run()
+        esperado = np.zeros((FRAMES, 2), dtype=np.float32)
+        esperado[:FRAMES // 2] = 0.25
+        np.testing.assert_allclose(got["master"], esperado, atol=1e-6)
+        # Dos bloques completos: salen en orden, sin submit.
+        q.append(np.full((FRAMES, 2), 0.5, dtype=np.float32))
+        q.append(np.full((FRAMES, 2), -0.5, dtype=np.float32))
+        np.testing.assert_allclose(drv.run()["master"], 0.5, atol=1e-6)
+        np.testing.assert_allclose(drv.run()["master"], -0.5, atol=1e-6)
+        # Un submit tiene prioridad sobre la cola ese ciclo.
+        q.append(np.full((FRAMES, 2), 0.9, dtype=np.float32))
+        drv.submit(sid, np.full((FRAMES, 2), -0.9, dtype=np.float32))
+        np.testing.assert_allclose(drv.run()["master"], -0.9, atol=1e-6)
+        np.testing.assert_allclose(drv.run()["master"], 0.9, atol=1e-6)
+        drv.close()
+
+    def test_cola_acoplada_capas(self):
+        """H11a: cada capa puede tener su cola; master usa la 0, dry_mix la 1."""
+        from native_mixer import NativeAudioQueue
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "mic_1"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("master", KIND_MASTER, routes={sid: True})
+        drv.add_dest("dry_mix", KIND_MASTER, variant=1, routes={sid: True})
+        qw, qd = NativeAudioQueue(), NativeAudioQueue()
+        drv.attach_queue(sid, qw, 0)
+        drv.attach_queue(sid, qd, 1)
+        qw.append(np.full((FRAMES, 2), 0.4, dtype=np.float32))
+        qd.append(np.full((FRAMES, 2), 0.1, dtype=np.float32))
+        got = drv.run()
+        np.testing.assert_allclose(got["master"], 0.4, atol=1e-6)
+        np.testing.assert_allclose(got["dry_mix"], 0.1, atol=1e-6)
+        drv.close()
+
     def test_parity_larga(self):
         drv, nrm, eng = self.drv, self.nrm, self.eng
         toks_music = {"deck_1_Principal", "deck_3_Auxiliar"}

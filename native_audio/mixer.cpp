@@ -976,6 +976,9 @@ struct AudioQueue {
     // reuse their sample storage instead of allocating a fresh vector each time.
     std::vector<std::vector<float>> free_blocks;
     std::size_t frames = 0, offset = 0;
+    // Las llamadas ctypes sueltan el GIL: append (hilo de red/reproductor) y
+    // read (hilo de mezcla o driver C++) pueden correr de verdad a la vez.
+    std::mutex m;
     static constexpr std::size_t max_cached_blocks = 32;
     static constexpr std::size_t max_cached_samples_per_block = 16384;
 
@@ -997,6 +1000,7 @@ SRB_EXPORT void* srb_queue_create() { try { return new AudioQueue; } catch (...)
 SRB_EXPORT void srb_queue_destroy(void* p) { delete static_cast<AudioQueue*>(p); }
 SRB_EXPORT int srb_queue_append(void* p, const float* src, std::size_t frames) {
     auto& q = *static_cast<AudioQueue*>(p);
+    std::lock_guard<std::mutex> lock(q.m);
     if (!frames) return 1;
     const auto max_size = static_cast<std::size_t>(-1);
     if (!src || frames > max_size / (2*sizeof(float)) ||
@@ -1014,23 +1018,37 @@ SRB_EXPORT int srb_queue_append(void* p, const float* src, std::size_t frames) {
         return 1;
     } catch (...) { return 0; }
 }
-SRB_EXPORT std::size_t srb_queue_frames(void* p) { return static_cast<AudioQueue*>(p)->frames; }
-SRB_EXPORT std::size_t srb_queue_chunks(void* p) { return static_cast<AudioQueue*>(p)->chunks.size(); }
-SRB_EXPORT void srb_queue_drop(void* p) {
+SRB_EXPORT std::size_t srb_queue_frames(void* p) {
     auto& q = *static_cast<AudioQueue*>(p);
+    std::lock_guard<std::mutex> lock(q.m);
+    return q.frames;
+}
+SRB_EXPORT std::size_t srb_queue_chunks(void* p) {
+    auto& q = *static_cast<AudioQueue*>(p);
+    std::lock_guard<std::mutex> lock(q.m);
+    return q.chunks.size();
+}
+static void srb_queue_drop_unlocked(AudioQueue& q) {
     if (q.chunks.empty()) return;
     q.frames -= q.chunks.front().size()/2 - q.offset;
     q.recycle_front();
 }
+SRB_EXPORT void srb_queue_drop(void* p) {
+    auto& q = *static_cast<AudioQueue*>(p);
+    std::lock_guard<std::mutex> lock(q.m);
+    srb_queue_drop_unlocked(q);
+}
 
 SRB_EXPORT void srb_queue_trim(void* p, std::size_t limit) {
     auto& q = *static_cast<AudioQueue*>(p);
+    std::lock_guard<std::mutex> lock(q.m);
     while (q.frames > limit && q.chunks.size() > 1)
-        srb_queue_drop(p);
+        srb_queue_drop_unlocked(q);
 }
 
 SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
     auto& q = *static_cast<AudioQueue*>(p);
+    std::lock_guard<std::mutex> lock(q.m);
     std::size_t done = 0;
     while (done < frames && !q.chunks.empty()) {
         auto& head = q.chunks.front();

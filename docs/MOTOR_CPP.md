@@ -433,3 +433,23 @@ probar el motor de ciclo (encendido por defecto) con NVDA (cuando Ruben
 diga "compila"), y despues
 decidir si la orquestacion/IPC/interfaz que queda en Python merece fases
 propias.
+
+## H11 — Bomba C++ del hilo de mezcla ( Ruben aprobo 1.70.168 y pidio seguir )
+
+Ruben probo la 1.70.168 con NVDA ("aprobado, el programa funciona
+correctamente, continua portando a C++"). Siguiente frente: sacar del hilo de
+mezcla el Python que queda (extraccion, reparto) con una bomba C++.
+
+- H11a: colas acopladas al driver. Nuevo srb_cyc_attach_queue(h, src, capa,
+  cola): si un ciclo no recibe bloque por submit, el driver lee el bloque de
+  la cola nativa y rellena con ceros, con la misma semantica que
+  main_app._pop_frames. Un submit tiene prioridad ese ciclo. Envoltorio
+  NativeCycleDriver.attach_queue. Pruebas: cola vacia (ceros), trozo corto
+  (relleno), orden FIFO, prioridad de submit y capas independientes
+  (wet/dry_mix).
+- Arreglo colateral real: AudioQueue nativa no tenia cerrojo; como ctypes
+  suelta el GIL, append (red/reproductor) y read (mezcla) podian correr a la
+  vez. Ahora tiene mutex propio (append/read/frames/chunks/drop/trim).
+- Aun no enganchado a main_app: el shim H8 sigue usando submit. La bomba
+  completa (extraccion + driver + reparto a colas fisicas dentro de C++)
+  queda para H11b/H11c.

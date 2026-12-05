@@ -23,6 +23,7 @@ _SIG = {
     "srb_cyc_add_source": (_I, [ctypes.c_void_p, ctypes.c_char_p, _U]),
     "srb_cyc_set_source_flags": (None, [ctypes.c_void_p, _I, _U]),
     "srb_cyc_submit": (_I, [ctypes.c_void_p, _I, _I, _F]),
+    "srb_cyc_attach_queue": (_I, [ctypes.c_void_p, _I, _I, ctypes.c_void_p]),
     "srb_cyc_clear_source": (None, [ctypes.c_void_p, _I]),
     "srb_cyc_source_queued": (_SZ, [ctypes.c_void_p, _I, _I]),
     "srb_cyc_add_dest": (_I, [ctypes.c_void_p, ctypes.c_char_p, _I, _D, _I, _I, _I, _I, _I, _I]),
@@ -109,6 +110,16 @@ class NativeCycleDriver:
 
     def set_source_flags(self, sid, flags):
         self._l.srb_cyc_set_source_flags(self._h, self._sources[sid], flags)
+
+    def attach_queue(self, sid, queue, layer=0):
+        """Acopla la cola nativa de la fuente a una capa: si un ciclo no recibe
+        bloque por submit, el driver lee de la cola y rellena con ceros,
+        igual que main_app._pop_frames. La cola sigue siendo de la app."""
+        handle = getattr(queue, "handle", None)
+        if handle is None:
+            raise TypeError("attach_queue necesita una cola nativa (NativeAudioQueue)")
+        if not self._l.srb_cyc_attach_queue(self._h, self._sources[sid], layer, handle):
+            raise ValueError("fuente o capa invalida")
 
     def submit(self, sid, block, layer=0):
         data = np.require(block, dtype=np.float32, requirements=["C", "A"])

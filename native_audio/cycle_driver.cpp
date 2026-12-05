@@ -64,6 +64,7 @@ extern "C" int srb_rm_remote_gap(SrbRmSource*, float*, std::size_t, double);
 extern "C" void srb_scale_float(float*, const float*, std::size_t, float);
 extern "C" void srb_scale_envelope(float*, const float*, const float*, std::size_t);
 extern "C" void srb_rm_destroy(void*);
+extern "C" std::size_t srb_queue_read(void*, float*, std::size_t);
 extern "C" void* srb_eng_create(std::size_t);
 extern "C" void srb_eng_destroy(void*);
 extern "C" int srb_eng_add_source(void*, const char*, unsigned);
@@ -85,6 +86,11 @@ struct CycSource {
     std::string id;
     unsigned flags = 0;
     std::deque<std::vector<float>> q[kLayers];
+    // Cola nativa acoplada por capa (H11a): si no hay bloque entregado con
+    // submit, el ciclo lee de la cola y rellena con ceros, igual que
+    // main_app._pop_frames. El puntero es prestado: su dueño es la app.
+    void* aq[kLayers] = {};
+    std::vector<float> aq_buf[kLayers];
 };
 
 struct CycDest {
@@ -182,6 +188,16 @@ extern "C" SRB_EXPORT int srb_cyc_submit(void* h, int src, int layer, const floa
     std::vector<float> copy(block, block + d->frames * 2);
     std::lock_guard<std::mutex> lock(d->m);
     d->sources[src].q[layer].push_back(std::move(copy));
+    return 1;
+}
+extern "C" SRB_EXPORT int srb_cyc_attach_queue(void* h, int src, int layer, void* queue) {
+    auto* d = drv(h);
+    if (!d || src < 0 || src >= (int)d->sources.size() || layer < 0 || layer >= kLayers) return 0;
+    std::lock_guard<std::mutex> lock(d->m);
+    auto& s = d->sources[src];
+    s.aq[layer] = queue;
+    if (queue && s.aq_buf[layer].size() != d->frames * 2)
+        s.aq_buf[layer].assign(d->frames * 2, 0.0f);
     return 1;
 }
 extern "C" SRB_EXPORT void srb_cyc_clear_source(void* h, int src) {
@@ -451,8 +467,15 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
             std::vector<float> block;
             {
                 std::lock_guard<std::mutex> lock(d->m);
-                auto& q = d->sources[s].q[layer];
+                auto& src = d->sources[s];
+                auto& q = src.q[layer];
                 if (!q.empty()) { block = std::move(q.front()); q.pop_front(); }
+                else if (src.aq[layer]) {
+                    auto& buf = src.aq_buf[layer];
+                    std::size_t got = srb_queue_read(src.aq[layer], buf.data(), d->frames);
+                    if (got < d->frames) std::memset(buf.data() + got * 2, 0, (d->frames - got) * 2 * sizeof(float));
+                    block = buf;  // copia: el borrador se reutiliza el siguiente ciclo
+                }
             }
             if (!block.empty() && slots[s] >= 0) {
                 cycle_blocks.push_back(std::move(block));
