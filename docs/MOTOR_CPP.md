@@ -633,3 +633,28 @@ array de envolventes (ceros = sin transicion): la bomba barre las
 envolventes remotas cada sincronizacion, con la misma semantica que el modo
 directo; el aviso de la nota de diseno queda resuelto. Prueba nueva: servidor
 acoplado recibe el bloque por get. Suites verdes.
+
+### H12-b2 — Bomba enganchada al shim detras de SRB_NATIVE_PUMP (apagada por defecto)
+
+Con SRB_NATIVE_PUMP=1 y el driver activo, el bucle de mezcla deja de ejecutar
+ciclos: la bomba C++ los corre con su reloj y el hilo Python solo sincroniza
+(alimentacion compartida _native_cycle_feed — censo, banderas, acoples,
+envios de reserva, receptores y servidor por cambio —, duck_config,
+set_params con los escalares y envolventes del momento, descartes y avisos de
+silencio). La alimentacion se factorizo fuera de _native_cycle_step para
+compartirla entre modo directo y bomba, sin cambiar el modo directo.
+
+Guardas: la bomba no arranca si el envio al servidor lleva VST activo (la
+mezcla del servidor iria sin VST; se cae al modo directo), si no hay cola
+nativa de envio, o si algo falla (un error la marca rota para la sesion y se
+sigue en modo directo; al salir del modo bomba se resetea la retencion de
+voz del duck, cuya epoca es la del reloj de la bomba). Un driver
+reconstruido rearranca la bomba el mismo; al destruir el driver viejo, su
+bomba se para antes de borrar nada, asi que el cementerio de colas sigue
+siendo seguro. stop() para la bomba. El barrido de envolventes quedo
+resuelto en b2-prep (set_params siempre envia el array). Limitacion conocida:
+los fallos de ganchos VST dentro de la bomba no avisan (el gancho traga la
+excepcion como siempre, pero nadie lee la bandera en modo bomba).
+
+Sin verificar en Windows, NVDA ni audio real: el shim esta verificado por
+inspeccion y ast.parse; la maquinaria, por las pruebas nativas.

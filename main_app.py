@@ -1318,6 +1318,10 @@ class BroadcastMasterBus:
         self._ndriver_drain_queues = {}   # nombre de destino -> NativeBusQueue
         self._ndriver_drain_threads = {}  # nombre de destino -> hilo de drenaje
         self._ndriver_drain_encoders = {} # nombre de destino -> codificador
+        self._npump = os.environ.get("SRB_NATIVE_PUMP", "0") != "0"  # bomba nativa (H12), apagada por defecto
+        self._npump_broken = False    # un fallo de la bomba la apaga para la sesion
+        self._npumped_driver = None   # driver sobre el que corre la bomba
+        self._npump_silence = {}      # ultimo estado de silencio por receptor (avisos)
         if self._ndriver is not None:
             logging.getLogger(__name__).info("Motor de ciclo C++ activo (experimental)")
         if self._nbus is not None:
@@ -1791,10 +1795,18 @@ class BroadcastMasterBus:
                 self._ndriver_out_attached.add(name)
             except (TypeError, ValueError):
                 pass
+        # La mezcla del servidor, directa a la cola de envio (modo bomba).
+        if self._npump and isinstance(self.remote_send_queue, NativeBusQueue):
+            try:
+                fresh.attach_server(self.remote_send_queue)
+            except (TypeError, ValueError, AttributeError):
+                pass
         if hasattr(fresh, "duck_set_state"):
+            # Con bomba, el duck vive en la epoca del reloj de la bomba: no
+            # sembrar la retencion de voz (vendria de otra epoca).
             fresh.duck_set_state(getattr(self, "manual_duck_gain", 1.0),
                                  getattr(self, "auto_duck_gain", 1.0),
-                                 getattr(self, "_duck_voice_until", 0.0))
+                                 0.0 if self._npump else getattr(self, "_duck_voice_until", 0.0))
         logging.getLogger(__name__).info("Motor de ciclo C++: configuracion aplicada")
         return encoder_routes, encoders
 
@@ -1852,11 +1864,88 @@ class BroadcastMasterBus:
                 continue
             drv.duck_voice(sid, bool(getattr(cfg, f"{kind}{index}_active", False)))
 
-    def _native_cycle_step(self, wet, dry, variants, remote_raw, duck_gain, duck_sources,
-                           toks_gain, previous_gain):
-        """Un ciclo entero en el motor C++: devuelve los bloques por destino."""
-        encoder_routes, encoders = self._native_cycle_setup()
-        drv = self._ndriver  # setup puede reconstruirlo; nunca usar la referencia anterior
+    def _native_pump_off(self):
+        """Para la bomba (cambio de condiciones o fallo) y deja el camino directo."""
+        drv = self._npumped_driver
+        self._npumped_driver = None
+        if drv is not None:
+            try:
+                drv.pump_stop()
+            except Exception:
+                pass
+        self._duck_voice_until = 0.0  # la epoca de la bomba no sirve fuera
+        self._npump_silence = {}
+
+    def _native_pump_sync(self, wet, dry, variants, remote_raw, duck_sources,
+                          toks_gain, previous_gain):
+        """Modo bomba (H12): el driver corre solo con su reloj; Python solo
+        sincroniza config, alimenta los buffers de reserva y mantiene avisos."""
+        self._native_cycle_setup()
+        drv = self._ndriver
+        self._native_cycle_feed(drv, wet, dry, variants, remote_raw, duck_sources)
+        self._native_duck_config()
+        event_deck = getattr(self, "scheduled_event_deck", None)
+        event_active = bool(event_deck and event_deck[0].is_playing
+                            and event_deck[0]._play_token == event_deck[1])
+        event_source = event_deck[0].source_id if event_active else None
+        tok_excl = getattr(self, "hourly_tok_exclusive", None)
+        tok_excl_active = bool(tok_excl and tok_excl[0].is_playing
+                               and tok_excl[0]._play_token == tok_excl[1])
+        mic_open_now = any(getattr(audio_config, f"mic{i}_active", False)
+                           for i in range(1, INPUT_COUNT + 1))
+        automatic = {name for name in audio_config.output_routes
+                     if audio_config.output_device(name) != -2}
+        automatic.update(f"encoder:{enc.id}" for enc in encoder_manager.encoders if enc.is_connected)
+        if self.recorder and self.recorder.is_recording:
+            automatic.add("recording")
+        automatic = [n for n in automatic if n in drv._dests]
+        transitions = getattr(self, "remote_event_envelopes", {})
+        drv.set_params(tok_active=tok_excl_active, event_active=event_active,
+                       event_source=event_source, mic_open=mic_open_now,
+                       pisador_duck=self.pisador_duck, previous_gain=previous_gain,
+                       toks_gain=toks_gain, auto_mask=drv.mask_of(automatic),
+                       transitions={**transitions, "now": time.monotonic()},
+                       slot_order=tuple(self.remote_monitor_slots))
+        if drv is not self._npumped_driver:
+            drv.pump_stop()  # por si acaso quedo algo
+            if not drv.pump_start():
+                raise RuntimeError("no se pudo arrancar la bomba nativa")
+            self._npumped_driver = drv
+            logging.getLogger(__name__).info("Bomba nativa C++: en marcha")
+        elif not drv.pump_running():
+            raise RuntimeError("la bomba nativa se detuvo")
+        # Sincroniza la rampa del duck por si toca el camino directo o Python.
+        try:
+            self.manual_duck_gain, self.auto_duck_gain, _ = drv.duck_state()
+            self._duck_voice_until = 0.0  # la epoca de la bomba no sirve fuera
+        except Exception:
+            pass
+        # Descartes de las salidas acopladas y avisos de silencio, como en modo directo.
+        for name in self._ndriver_out_attached:
+            try:
+                drops = drv.output_drops(name)
+            except Exception:
+                drops = 0
+            if drops:
+                self._physical_queue_drops[name] = self._physical_queue_drops.get(name, 0) + drops
+                if name in self._output_stats:
+                    self._output_stats[name]['queue_drops'] += drops
+        callback = getattr(self, "remote_silence_callback", None)
+        if callback is not None:
+            for i in range(10):
+                rcv = self.remote_audio.receivers[i]
+                if not rcv.enabled or not rcv.silence_enabled:
+                    continue
+                silent = drv.receiver_state(i)[1]
+                prev = self._npump_silence.get(i)
+                self._npump_silence[i] = silent
+                if prev is not None and silent != prev:  # la primera lectura no avisa
+                    callback(i, "silencio detectado" if silent else "sonido recuperado")
+
+    def _native_cycle_feed(self, drv, wet, dry, variants, remote_raw, duck_sources):
+        """Alimentacion compartida del driver (modo directo y bomba): censo y
+        altas de fuentes, banderas, acoples de colas, envios de reserva y
+        configuracion por cambio de receptores y servidor."""
         # Las fuentes con cola acoplada no salen en wet/dry/variants (se leen solas):
         # el censo sale de los almacenes, no de los bloques extraidos.
         source_ids = {sid for sid in self._sources if not sid.startswith("remote:")}
@@ -1924,6 +2013,13 @@ class BroadcastMasterBus:
                           [k for k in self.remote_audio.send_sources if not k.startswith("remote:")],
                           [int(k.split(":")[1]) - 1 for k in self.remote_audio.send_sources
                            if k.startswith("remote:")])
+
+    def _native_cycle_step(self, wet, dry, variants, remote_raw, duck_gain, duck_sources,
+                           toks_gain, previous_gain):
+        """Un ciclo entero en el motor C++: devuelve los bloques por destino."""
+        encoder_routes, encoders = self._native_cycle_setup()
+        drv = self._ndriver  # setup puede reconstruirlo; nunca usar la referencia anterior
+        self._native_cycle_feed(drv, wet, dry, variants, remote_raw, duck_sources)
         # Los estados previos solo hacen falta si hay avisos de silencio activos.
         silence_callback = getattr(self, "remote_silence_callback", None)
         silence_before = ({i: drv.receiver_state(i)[1] for i in range(10)}
@@ -2065,12 +2161,29 @@ class BroadcastMasterBus:
                     native_blocks = {}
             remote_outputs = {}
             monitor_remote_outputs = {}
+            server_vst = (getattr(self, "remote_server_use_vst", False) and self.vst_enabled
+                          and self.vst_remote_server.has_active())
+            pump_active = (ndriver_active and self._npump and not self._npump_broken
+                           and isinstance(self.remote_send_queue, NativeBusQueue)
+                           and not server_vst)
+            if not pump_active and self._npumped_driver is not None:
+                self._native_pump_off()
             if ndriver_active and self._ndriver is not None and hasattr(self._ndriver, "duck_config"):
-                self._native_duck_config()   # el duck lo calcula el C++ con los dry de este ciclo
+                if not pump_active:
+                    self._native_duck_config()   # el duck lo calcula el C++ con los dry de este ciclo
                 duck_gain = 1.0
             else:
                 duck_gain = self._ducking_envelope(dry)
             duck_sources = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "deck_3_Auxiliar", "relay")
+            if pump_active:
+                try:
+                    self._native_pump_sync(wet, dry, variants, remote_raw,
+                                           duck_sources, toks_gain, previous_gain)
+                except Exception:
+                    logging.getLogger(__name__).exception("Bomba nativa: error; vuelvo al modo directo")
+                    self._npump_broken = True
+                    self._native_pump_off()
+                continue
             if not ndriver_active:
                 remote_blocks = {sid: wet.pop(sid) for sid in tuple(wet) if sid.startswith("remote:")}
                 for sid in tuple(dry):
@@ -2437,6 +2550,7 @@ class BroadcastMasterBus:
         self._thread.join(timeout=2)
         for worker in self._physical_threads:
             worker.join(timeout=2)
+        self._native_pump_off()
         for worker in self._ndriver_drain_threads.values():
             worker.join(timeout=2)
         for pending in self._ndriver_drain_queues.values():
