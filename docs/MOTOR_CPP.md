@@ -260,3 +260,9 @@ NativeEngine) contra la referencia Python+NumPy ciclo a ciclo.
 Diferencia maxima: ~2e-7 en 1500 ciclos. La cadena nativa es fiel a
 largo plazo, no solo en ciclos aislados.
 Pendiente H6b: motor de ciclo en C++ consumiendo colas reales.
+
+## Limpieza: dsp_processor.py eliminado
+
+Modulo muerto (ningun import; los efectos DSP en vivo vienen de effects y
+sus kernels nativos srb_fx_*). Borrado con autorizacion expresa de Ruben,
+aplicado en arreglos-acumulado y fusionado a motor-cpp.
