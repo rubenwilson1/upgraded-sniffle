@@ -255,6 +255,99 @@ class CycleDriverTest(unittest.TestCase):
         self.assertTrue(any(np.abs(x).max() > 0.01 for x in salidas_a))
         da.close(); db.close()
 
+    def test_salida_acoplada(self):
+        """H11c: el destino con cola acoplada recibe el bloque y cuenta descartes."""
+        from native_mixer import NativeBusQueue, _lib as mixer_lib
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("principal", KIND_PHYSICAL)
+        # open() solo habilita en Windows (produccion); en el sandbox se
+        # construye directa sobre la misma biblioteca.
+        q = NativeBusQueue(mixer_lib, FRAMES, 3)
+        drv.attach_output("principal", q)
+        bloques = [np.full((FRAMES, 2), v, dtype=np.float32) for v in (0.1, 0.2, 0.3, 0.4, 0.5)]
+        for b in bloques:
+            drv.submit(sid, b)
+            drv.run()
+        # Capacidad 3 sin consumir: entran 3, se descartan los 2 mas viejos.
+        self.assertEqual(drv.output_drops("principal"), 2)
+        self.assertEqual(drv.output_drops("principal"), 0)  # se reinicia al leer
+        recibidos = []
+        while True:
+            try:
+                recibidos.append(q.get_nowait())
+            except Exception:
+                break
+        self.assertEqual(len(recibidos), 3)
+        np.testing.assert_allclose(recibidos[0], 0.3, atol=1e-6)
+        np.testing.assert_allclose(recibidos[2], 0.5, atol=1e-6)
+        drv.close()
+
+    def test_duck_interno(self):
+        """H11d: el driver calcula el duck el mismo (voz desde los dry del ciclo),
+        bit a bit como duck_control de native_mixer con la misma secuencia."""
+        from native_mixer import duck_control, voice_rms
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        deck_sid = "deck_1_Principal"
+        drv.add_source(deck_sid, _flags(deck_sid, {deck_sid}))
+        drv.add_source("mic_1", _flags("mic_1", set()))
+        drv.add_dest("principal", KIND_PHYSICAL, routes={deck_sid: True})
+        st = (1.0, 1.0, 0.0)
+        deck = np.full((FRAMES, 2), 0.5, dtype=np.float32)
+        mic = np.full((FRAMES, 2), 0.9, dtype=np.float32)
+        for ciclo in range(40):
+            now = ciclo * FRAMES / RATE
+            drv.submit(deck_sid, deck)
+            drv.submit("mic_1", mic, layer=1)
+            drv.duck_config(True, 0.1, 300.0, 0.5, False, (200.0, 200.0), 0.2,
+                            (100.0, 100.0), now)
+            drv.duck_voice("mic_1", True)
+            got = drv.run()["principal"]
+            voice = voice_rms(mic) >= 0.1
+            gain, m_, a_, u_ = duck_control(FRAMES, RATE, st, now, True, voice, 300.0,
+                                            0.5, False, (200.0, 200.0), 0.2, (100.0, 100.0))
+            st = (m_, a_, u_)
+            np.testing.assert_allclose(got, deck * gain, atol=1e-6,
+                                       err_msg=f"ciclo {ciclo}")
+        m_, a_, u_ = drv.duck_state()
+        self.assertAlmostEqual(m_, st[0], places=12)
+        self.assertAlmostEqual(a_, st[1], places=12)
+        self.assertAlmostEqual(u_, st[2], places=12)
+        # Sin voz la rampa sube de vuelta (hold superado).
+        drv.submit(deck_sid, deck)
+        drv.submit("mic_1", np.zeros((FRAMES, 2), dtype=np.float32), layer=1)
+        drv.duck_config(True, 0.1, 0.0, 0.5, False, (200.0, 200.0), 0.2,
+                        (100.0, 100.0), now + 10.0)
+        drv.duck_voice("mic_1", True)
+        got = drv.run()["principal"]
+        gain, *rest = duck_control(FRAMES, RATE, st, now + 10.0, True, False, 0.0,
+                                   0.5, False, (200.0, 200.0), 0.2, (100.0, 100.0))
+        np.testing.assert_allclose(got, deck * gain, atol=1e-6)
+        drv.close()
+
+    def test_duck_interno_manual(self):
+        """H11d: duck manual (pisador) tambien lo aplica el driver."""
+        from native_mixer import duck_control
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        deck_sid = "deck_1_Principal"
+        drv.add_source(deck_sid, _flags(deck_sid, {deck_sid}))
+        drv.add_dest("principal", KIND_PHYSICAL, routes={deck_sid: True})
+        st = (1.0, 1.0, 0.0)
+        deck = np.full((FRAMES, 2), -0.5, dtype=np.float32)
+        for ciclo in range(30):
+            now = ciclo * FRAMES / RATE
+            drv.submit(deck_sid, deck)
+            drv.duck_config(False, 0.1, 300.0, 0.25, True, (150.0, 150.0), 0.2,
+                            (100.0, 100.0), now)
+            got = drv.run()["principal"]
+            gain, m_, a_, u_ = duck_control(FRAMES, RATE, st, now, False, False, 300.0,
+                                            0.25, True, (150.0, 150.0), 0.2, (100.0, 100.0))
+            st = (m_, a_, u_)
+            np.testing.assert_allclose(got, deck * gain, atol=1e-6,
+                                       err_msg=f"ciclo {ciclo}")
+        drv.close()
+
     def test_parity_larga(self):
         drv, nrm, eng = self.drv, self.nrm, self.eng
         toks_music = {"deck_1_Principal", "deck_3_Auxiliar"}

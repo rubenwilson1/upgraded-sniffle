@@ -28,6 +28,8 @@ _SIG = {
     "srb_cyc_source_queued": (_SZ, [ctypes.c_void_p, _I, _I]),
     "srb_cyc_add_dest": (_I, [ctypes.c_void_p, ctypes.c_char_p, _I, _D, _I, _I, _I, _I, _I, _I]),
     "srb_cyc_dest_index": (_I, [ctypes.c_void_p, ctypes.c_char_p]),
+    "srb_cyc_attach_output": (_I, [ctypes.c_void_p, _I, ctypes.c_void_p]),
+    "srb_cyc_output_drops": (ctypes.c_ulonglong, [ctypes.c_void_p, _I]),
     "srb_cyc_set_route": (None, [ctypes.c_void_p, _I, _I, _I]),
     "srb_cyc_set_hook": (None, [ctypes.c_void_p, _I, _HOOK, ctypes.c_void_p]),
     "srb_cyc_attach_receiver": (_I, [ctypes.c_void_p, _I, ctypes.c_void_p]),
@@ -38,6 +40,10 @@ _SIG = {
     "srb_cyc_receiver_state": (None, [ctypes.c_void_p, _I, ctypes.POINTER(_SZ), ctypes.POINTER(_I), ctypes.POINTER(_D)]),
     "srb_cyc_receiver_queued": (_SZ, [ctypes.c_void_p, _I]),
     "srb_cyc_server_config": (None, [ctypes.c_void_p, _I, ctypes.POINTER(ctypes.c_char_p), _I, _U64]),
+    "srb_cyc_duck_config": (None, [ctypes.c_void_p, _I, _D, _D, _D, _I, _D, _D, _D, _D, _D, _D]),
+    "srb_cyc_duck_voice": (None, [ctypes.c_void_p, _I, _I]),
+    "srb_cyc_duck_state": (None, [ctypes.c_void_p, ctypes.POINTER(_D), ctypes.POINTER(_D), ctypes.POINTER(_D)]),
+    "srb_cyc_duck_set_state": (None, [ctypes.c_void_p, _D, _D, _D]),
     "srb_cyc_run": (_U64, [ctypes.c_void_p, _I, _I, ctypes.c_char_p, _I, _D, _D, _D, _F, _D,
                            _U64, ctypes.POINTER(_I), ctypes.POINTER(_D), ctypes.POINTER(_D),
                            ctypes.POINTER(_I), ctypes.POINTER(_I), _I,
@@ -111,6 +117,45 @@ class NativeCycleDriver:
 
     def set_source_flags(self, sid, flags):
         self._l.srb_cyc_set_source_flags(self._h, self._sources[sid], flags)
+
+    def attach_output(self, name, queue):
+        """Acopla la cola de salida fisica (NativeBusQueue): tras componer el
+        destino, el driver empuja el bloque a la cola el mismo."""
+        handle = getattr(queue, "handle", None)
+        if handle is None:
+            raise TypeError("attach_output necesita una NativeBusQueue")
+        if not self._l.srb_cyc_attach_output(self._h, self._dests[name], handle):
+            raise ValueError("destino invalido")
+
+    def output_drops(self, name):
+        """Descartes por cola llena desde la ultima lectura (se reinician)."""
+        return int(self._l.srb_cyc_output_drops(self._h, self._dests[name]))
+
+    def duck_config(self, voice_enabled, threshold, hold_ms, manual_floor, manual_active,
+                    manual_times, auto_floor, auto_times, now):
+        """Config del duck interno para ESTE ciclo (como _ducking_envelope):
+        con ella activa, run calcula el duck con los bloques dry del ciclo."""
+        md, mu = manual_times
+        ad, au = auto_times
+        self._l.srb_cyc_duck_config(self._h, 1 if voice_enabled else 0, float(threshold),
+                                    float(hold_ms), float(manual_floor), 1 if manual_active else 0,
+                                    float(md), float(mu), float(auto_floor), float(ad), float(au),
+                                    float(now))
+
+    def duck_voice(self, sid, active):
+        """Marca una fuente como medida para la voz este ciclo (mic con bandera activa)."""
+        if sid in self._sources:
+            self._l.srb_cyc_duck_voice(self._h, self._sources[sid], 1 if active else 0)
+
+    def duck_state(self):
+        """(manual_gain, auto_gain, voice_until) actuales del driver."""
+        m, a, u = _D(), _D(), _D()
+        self._l.srb_cyc_duck_state(self._h, ctypes.byref(m), ctypes.byref(a), ctypes.byref(u))
+        return m.value, a.value, u.value
+
+    def duck_set_state(self, manual_gain, auto_gain, voice_until):
+        """Siembra la rampa del driver (al crear el driver, desde los campos Python)."""
+        self._l.srb_cyc_duck_set_state(self._h, float(manual_gain), float(auto_gain), float(voice_until))
 
     def attach_receiver(self, i, queue):
         """Acopla la cola nativa del receptor i (0..9): el driver la drena el

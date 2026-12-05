@@ -1312,6 +1312,9 @@ class BroadcastMasterBus:
                          if NativeCycleDriver is not None
                          and os.environ.get("SRB_NATIVE_CYCLE", "1") != "0" else None)
         self._ndriver_sig = None
+        self._ndriver_refs = {}        # (sid, capa) o ("rx", i) -> cola acoplada viva
+        self._ndriver_graveyard = []   # colas desacopladas que el driver aun podria leer
+        self._ndriver_out_attached = set()  # salidas fisicas que el driver alimenta solo
         if self._ndriver is not None:
             logging.getLogger(__name__).info("Motor de ciclo C++ activo (experimental)")
         if self._nbus is not None:
@@ -1740,17 +1743,62 @@ class BroadcastMasterBus:
             if hook is not None:
                 fresh.set_hook(name, hook)
         old, self._ndriver, self._ndriver_sig = self._ndriver, fresh, sig
+        self._ndriver_refs = {}
+        self._ndriver_out_attached = set()
         if old is not None:
             old.close()
+            self._ndriver_graveyard = []  # el driver viejo ya no lee ninguna cola
+        # Salidas fisicas con cola nativa: el driver las alimenta el mismo.
+        for name in audio_config.output_routes:
+            q = self._physical_queues.get(name)
+            if name in fresh._dests and q is not None and getattr(q, "handle", None) is not None:
+                try:
+                    fresh.attach_output(name, q)
+                    self._ndriver_out_attached.add(name)
+                except (TypeError, ValueError):
+                    pass
+        if hasattr(fresh, "duck_set_state"):
+            fresh.duck_set_state(getattr(self, "manual_duck_gain", 1.0),
+                                 getattr(self, "auto_duck_gain", 1.0),
+                                 getattr(self, "_duck_voice_until", 0.0))
         logging.getLogger(__name__).info("Motor de ciclo C++: configuracion aplicada")
         return encoder_routes, encoders
+
+    def _native_duck_config(self):
+        """Manda la config del duck al driver (H11d): el C++ calcula la envolvente
+        con los bloques dry de este ciclo, como _ducking_envelope pero sin Python.
+        Marca las fuentes de voz con su bandera activa."""
+        cfg = audio_config
+        drv = self._ndriver
+        drv.duck_config(bool(cfg.ducking_voice_enabled),
+                        float(10.0 ** (cfg.ducking_voice_threshold_db / 20.0)),
+                        float(cfg.ducking_voice_hold_ms),
+                        cfg.ducking_attenuation_pct / 100.0,
+                        bool(getattr(self, "manual_ducking", False)),
+                        (float(cfg.ducking_manual_down_ms), float(cfg.ducking_manual_up_ms)),
+                        cfg.ducking_voice_pct / 100.0,
+                        (float(cfg.ducking_voice_down_ms), float(cfg.ducking_voice_up_ms)),
+                        time.monotonic())
+        for sid in cfg.ducking_voice_sources:
+            try:
+                kind, index = sid.split("_")
+            except ValueError:
+                continue
+            drv.duck_voice(sid, bool(getattr(cfg, f"{kind}{index}_active", False)))
 
     def _native_cycle_step(self, wet, dry, variants, remote_raw, duck_gain, duck_sources,
                            toks_gain, previous_gain):
         """Un ciclo entero en el motor C++: devuelve los bloques por destino."""
         encoder_routes, encoders = self._native_cycle_setup()
         drv = self._ndriver  # setup puede reconstruirlo; nunca usar la referencia anterior
-        source_ids = set(wet) | set(dry)
+        # Las fuentes con cola acoplada no salen en wet/dry/variants (se leen solas):
+        # el censo sale de los almacenes, no de los bloques extraidos.
+        source_ids = {sid for sid in self._sources if not sid.startswith("remote:")}
+        source_ids.update(sid for sid in self._dry if not sid.startswith("remote:"))
+        for store in self._variants.values():
+            source_ids.update(store)
+        source_ids.update(wet)
+        source_ids.update(dry)
         for store in variants.values():
             source_ids.update(store)
         for sid in source_ids:
@@ -1759,6 +1807,39 @@ class BroadcastMasterBus:
         for sid in drv.source_ids():
             drv.set_source_flags(sid, NativeEngine._flags(sid, duck_sources, self.toks_music_sources,
                                                           self.toks_intro_source))
+        refs = self._ndriver_refs
+        for store, layer in ((self._sources, 0), (self._dry, 1),
+                             (self._variants["delay"], 2), (self._variants["reverb"], 3),
+                             (self._variants["none"], 4)):
+            for sid, buf in store.items():
+                if sid.startswith("remote:"):
+                    continue
+                if isinstance(buf, NativeAudioQueue) and sid in drv._sources:
+                    key = (sid, layer)
+                    if refs.get(key) is not buf:
+                        prev = refs.get(key)
+                        if prev is not None:
+                            self._ndriver_graveyard.append(prev)
+                        try:
+                            drv.attach_queue(sid, buf, layer)
+                            refs[key] = buf
+                        except (TypeError, ValueError):
+                            refs.pop(key, None)
+        for sid, buf in self._sources.items():
+            if not sid.startswith("remote:"):
+                continue
+            if isinstance(buf, NativeAudioQueue):
+                i = int(sid.split(":")[1]) - 1
+                key = ("rx", i)
+                if refs.get(key) is not buf:
+                    prev = refs.get(key)
+                    if prev is not None:
+                        self._ndriver_graveyard.append(prev)
+                    try:
+                        drv.attach_receiver(i, buf)
+                        refs[key] = buf
+                    except (TypeError, ValueError):
+                        refs.pop(key, None)
         for sid, block in wet.items():
             drv.submit(sid, block, 0)
         for sid, block in dry.items():
@@ -1801,6 +1882,20 @@ class BroadcastMasterBus:
                       auto_mask=drv.mask_of(automatic),
                       transitions={**transitions, "now": time.monotonic()},
                       slot_order=tuple(self.remote_monitor_slots))
+        # La rampa del duck vive en el driver: se sincroniza por si toca el camino Python.
+        try:
+            self.manual_duck_gain, self.auto_duck_gain, self._duck_voice_until = drv.duck_state()
+        except Exception:
+            pass
+        # Descartes de las salidas acopladas (cola llena): mismas estadisticas.
+        for name in self._ndriver_out_attached:
+            try:
+                drops = drv.output_drops(name)
+            except Exception:
+                drops = 0
+            if drops:
+                self._physical_queue_drops[name] = self._physical_queue_drops.get(name, 0) + drops
+                self._output_stats[name]['queue_drops'] += drops
         # Avisos de silencio para accesibilidad, como el bucle Python.
         callback = getattr(self, "remote_silence_callback", None)
         if callback is not None:
@@ -1860,24 +1955,33 @@ class BroadcastMasterBus:
                 break
             ndriver_active = getattr(self, "_ndriver", None) is not None
             with self._lock:
-                wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items() if buf and not sid.startswith('remote:')}
                 remote_raw = {}
                 if ndriver_active:
-                    # El motor de ciclo C++ lleva su propio jitter: recibe los
-                    # fotogramas crudos; _pop_remote_frames queda para el bucle Python.
+                    # Las colas nativas acopladas se leen solas dentro del driver;
+                    # aqui solo se extraen las de reserva (AudioChunkBuffer).
+                    wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items()
+                           if buf and not sid.startswith('remote:') and not isinstance(buf, NativeAudioQueue)}
                     for sid, buf in self._sources.items():
-                        if sid.startswith('remote:') and buf:
+                        if sid.startswith('remote:') and buf and not isinstance(buf, NativeAudioQueue):
                             data = drain_frames(buf)
                             if data is not None and len(data):
                                 remote_raw[sid] = data
                 else:
+                    wet = {sid: self._pop_frames(buf) for sid, buf in self._sources.items() if buf and not sid.startswith('remote:')}
                     for sid, buf in self._sources.items():
                         if sid.startswith('remote:'):
                             block = self._pop_remote_frames(sid, buf)
                             if block is not None:
                                 wet[sid] = block
-                dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf and not sid.startswith('remote:')}
-                variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items() if buf} for key, store in self._variants.items()}
+                if ndriver_active:
+                    dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items()
+                           if buf and not sid.startswith('remote:') and not isinstance(buf, NativeAudioQueue)}
+                    variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items()
+                                      if buf and not isinstance(buf, NativeAudioQueue)}
+                                for key, store in self._variants.items()}
+                else:
+                    dry = {sid: self._pop_frames(buf) for sid, buf in self._dry.items() if buf and not sid.startswith('remote:')}
+                    variants = {key: {sid: self._pop_frames(buf) for sid, buf in store.items() if buf} for key, store in self._variants.items()}
             native_blocks = {}
             # Con el motor de ciclo activo, el bus nativo por separado es trabajo doble: se salta.
             nbus = None if ndriver_active else getattr(self, "_nbus", None)
@@ -1892,7 +1996,11 @@ class BroadcastMasterBus:
                     native_blocks = {}
             remote_outputs = {}
             monitor_remote_outputs = {}
-            duck_gain = self._ducking_envelope(dry)
+            if ndriver_active and self._ndriver is not None and hasattr(self._ndriver, "duck_config"):
+                self._native_duck_config()   # el duck lo calcula el C++ con los dry de este ciclo
+                duck_gain = 1.0
+            else:
+                duck_gain = self._ducking_envelope(dry)
             duck_sources = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "deck_3_Auxiliar", "relay")
             if not ndriver_active:
                 remote_blocks = {sid: wet.pop(sid) for sid in tuple(wet) if sid.startswith("remote:")}
@@ -2137,7 +2245,8 @@ class BroadcastMasterBus:
             for name in audio_config.output_routes:
                 if engine_out is not None and name in engine_out:
                     # El motor C++ compuso la salida entera (base, remoto, monitor, VST, volumen).
-                    self._queue_physical_output(name, engine_out[name])
+                    if name not in self._ndriver_out_attached:
+                        self._queue_physical_output(name, engine_out[name])
                     continue
                 if audio_config.output_device(name) == -2:
                     if name in monitor_remote_outputs:

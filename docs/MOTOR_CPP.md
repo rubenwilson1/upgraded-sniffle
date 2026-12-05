@@ -462,3 +462,42 @@ drain_frames; el recorte de desbordamiento sigue en submit_audio). Prueba:
 dos drivers alimentados por cola acoplada y por receiver_receive con los
 mismos trozos irregulares dan salida identica bit a bit durante 45 ciclos.
 Aun sin enganchar a main_app.
+
+### H11c — Salidas fisicas acopladas y shim enganchado
+
+srb_cyc_attach_output(h, dest, cola): tras componer el destino, el driver
+empuja el bloque a la NativeBusQueue el mismo; srb_cyc_output_drops devuelve
+(y reinicia) los descartes por cola llena, que el shim vuelca en
+_physical_queue_drops y _output_stats como antes. Prueba: 5 bloques en cola
+de 3 sin consumir, entran los 3 ultimos y se cuentan 2 descartes, FIFO.
+
+El shim ya usa todo lo acoplado: en _native_cycle_setup acopla las colas
+fisicas nativas; en _native_cycle_step acopla las colas nativas de fuentes
+(wet 0, dry 1, delay 2, reverb 3, none 4) y de receptores, con cementerio de
+colas reemplazadas (el driver puede seguir apuntando a una hasta el ciclo
+siguiente). La extraccion Python solo saca las de reserva (AudioChunkBuffer)
+y el reparto fisico no reencola lo que el driver ya entrego. El censo de
+fuentes sale de los almacenes, no de los bloques extraidos (las acopladas no
+aparecen ahi).
+
+### H11d — Duck dentro del driver
+
+La envolvente de duck (manual y por voz) la calcula el C++ con los bloques
+dry de ESTE ciclo, sin pasar por Python: srb_cyc_duck_config fija la config
+del ciclo (umbrales, suelos, tiempos, now), srb_cyc_duck_voice marca las
+fuentes de voz activas, y dentro de run se mide srb_voice_rms de cada dry y
+se avanza la misma maquina de estados srb_duck_control de mixer.cpp. El
+resultado es envolvente por muestra si la rampa varia o escalar
+min(manual, auto), exactamente como _ducking_envelope; eng_begin recibe el
+puntero del borrador y srb_eng_set_duck lo anula cuando toca escalar. La
+rampa vive en el driver: srb_cyc_duck_set_state la siembra al crear el
+driver y srb_cyc_duck_state la devuelve para sincronizar los campos Python
+(por si un ciclo cae al camino Python; ese ciclo iria con duck plano 1.0,
+degradacion aceptada y documentada). Pruebas: 40 ciclos con voz + recuperacion
+sin voz y 30 ciclos de duck manual, bit a bit contra duck_control de
+native_mixer; el estado interno coincide con la referencia a 12 decimales.
+
+Arreglo colateral: el borrador cycle_blocks reservaba para 2 capas por
+fuente pero una fuente puede tener bloque en las 5 capas; si se pasaba, la
+reubicacion del vector dejaba wet_ptrs colgando. Ahora reserva para kLayers
+por fuente mas holgura.

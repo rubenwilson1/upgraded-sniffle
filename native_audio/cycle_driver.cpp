@@ -65,6 +65,15 @@ extern "C" void srb_scale_float(float*, const float*, std::size_t, float);
 extern "C" void srb_scale_envelope(float*, const float*, const float*, std::size_t);
 extern "C" void srb_rm_destroy(void*);
 extern "C" std::size_t srb_queue_read(void*, float*, std::size_t);
+extern "C" int srb_bus_queue_push(void*, const float*);
+// Duck (mixer.cpp): estado opaco redeclarado con el mismo layout que DuckState.
+extern "C" float srb_voice_rms(const float* src, std::size_t frames);
+struct SrbDuckMirror { double manual_gain, auto_gain, voice_until; };
+extern "C" int srb_duck_control(float* envelope, std::size_t frames, double rate,
+                                SrbDuckMirror* state, double now, int voice_enabled,
+                                int voice, double hold_ms, double manual_floor,
+                                int manual_active, double manual_down, double manual_up,
+                                double auto_floor, double auto_down, double auto_up);
 extern "C" void* srb_eng_create(std::size_t);
 extern "C" void srb_eng_destroy(void*);
 extern "C" int srb_eng_add_source(void*, const char*, unsigned);
@@ -77,6 +86,7 @@ extern "C" void srb_eng_put_monitor(void*, int, const float*);
 extern "C" void srb_eng_set_hook(void*, int, SrbEngHook, void*);
 extern "C" void srb_eng_finalize(void*, int, int);
 extern "C" int srb_eng_pull(void*, int, float*, std::size_t);
+extern "C" void srb_eng_set_duck(void*, const float*, double);
 
 namespace {
 constexpr int kReceivers = 10;
@@ -102,6 +112,7 @@ struct CycDest {
     std::vector<std::pair<int, int>> routes;  // (slot de fuente, permitida)
     SrbEngHook hook = nullptr;
     void* hook_user = nullptr;
+    void* oq = nullptr;  // cola de salida fisica acoplada (H11c), prestada
 };
 
 struct CycleDriver {
@@ -113,6 +124,7 @@ struct CycleDriver {
     void* rm;
     std::vector<CycSource> sources;
     std::vector<CycDest> dests;
+    std::vector<unsigned long long> oq_drops;  // bloques descartados por cola llena, por destino
     SrbRmReceiverCfg rcfg[kReceivers] = {};
     std::deque<float> recv_buf[kReceivers];  // muestras L/R consecutivas (jitter, no bloques)
     void* raq[kReceivers] = {};              // cola nativa acoplada por receptor (H11b), prestada
@@ -135,8 +147,20 @@ struct CycleDriver {
     std::vector<std::vector<float>> route_acc, mon_acc;
     std::vector<float*> route_ptr, mon_ptr;
     std::vector<float> scratch;
+    // Duck interno (H11d): la config llega cada ciclo desde Python; la rampa vive aqui.
+    SrbDuckMirror duck{1.0, 1.0, 0.0};
+    bool duck_cfg_set = false;
+    double duck_now = 0.0;
+    int duck_voice_enabled = 0;
+    double duck_threshold = 0.0, duck_hold_ms = 0.0;
+    double duck_manual_floor = 1.0; int duck_manual_active = 0;
+    double duck_mdown = 0.0, duck_mup = 0.0;
+    double duck_auto_floor = 1.0, duck_adown = 0.0, duck_aup = 0.0;
+    std::vector<std::pair<int, int>> duck_voice_slots;  // (slot fuente, activo) del ciclo
+    std::vector<float> duck_env_buf;
 
     CycleDriver(std::size_t f, double r) : frames(f), rate(r) {
+        duck_env_buf.assign(f, 1.0f);
         rr = srb_rr_create();
         rm = srb_rm_create(f, 64);
         for (int i = 0; i < kReceivers; ++i) {
@@ -224,6 +248,7 @@ extern "C" SRB_EXPORT int srb_cyc_add_dest(void* h, const char* name, int kind, 
     t.encoder_mode = encoder_mode;
     d->dests.push_back(std::move(t));
     const int idx = static_cast<int>(d->dests.size()) - 1;
+    d->oq_drops.push_back(0);
     d->route_acc.emplace_back(d->frames * 2, 0.0f);
     d->mon_acc.emplace_back(d->frames * 2, 0.0f);
     d->route_ptr.push_back(d->route_acc.back().data());
@@ -236,6 +261,56 @@ extern "C" SRB_EXPORT int srb_cyc_dest_index(void* h, const char* name) {
     for (std::size_t i = 0; i < d->dests.size(); ++i)
         if (d->dests[i].name == name) return static_cast<int>(i);
     return -1;
+}
+extern "C" SRB_EXPORT void srb_cyc_duck_config(void* h, int voice_enabled, double threshold,
+                                               double hold_ms, double manual_floor,
+                                               int manual_active, double manual_down,
+                                               double manual_up, double auto_floor,
+                                               double auto_down, double auto_up, double now) {
+    auto* d = drv(h);
+    if (!d) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    d->duck_voice_enabled = voice_enabled; d->duck_threshold = threshold;
+    d->duck_hold_ms = hold_ms; d->duck_manual_floor = manual_floor;
+    d->duck_manual_active = manual_active; d->duck_mdown = manual_down; d->duck_mup = manual_up;
+    d->duck_auto_floor = auto_floor; d->duck_adown = auto_down; d->duck_aup = auto_up;
+    d->duck_now = now; d->duck_cfg_set = true;
+}
+extern "C" SRB_EXPORT void srb_cyc_duck_voice(void* h, int src, int active) {
+    auto* d = drv(h);
+    if (!d || src < 0 || src >= (int)d->sources.size()) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    d->duck_voice_slots.emplace_back(src, active);
+}
+extern "C" SRB_EXPORT void srb_cyc_duck_state(void* h, double* manual_gain, double* auto_gain,
+                                              double* voice_until) {
+    auto* d = drv(h);
+    if (!d) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    if (manual_gain) *manual_gain = d->duck.manual_gain;
+    if (auto_gain) *auto_gain = d->duck.auto_gain;
+    if (voice_until) *voice_until = d->duck.voice_until;
+}
+extern "C" SRB_EXPORT void srb_cyc_duck_set_state(void* h, double manual_gain, double auto_gain,
+                                                  double voice_until) {
+    auto* d = drv(h);
+    if (!d) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    d->duck.manual_gain = manual_gain; d->duck.auto_gain = auto_gain;
+    d->duck.voice_until = voice_until;
+}
+extern "C" SRB_EXPORT int srb_cyc_attach_output(void* h, int dest, void* queue) {
+    auto* d = drv(h);
+    if (!d || dest < 0 || dest >= (int)d->dests.size()) return 0;
+    d->dests[dest].oq = queue;
+    return 1;
+}
+extern "C" SRB_EXPORT unsigned long long srb_cyc_output_drops(void* h, int dest) {
+    auto* d = drv(h);
+    if (!d || dest < 0 || dest >= (int)d->dests.size()) return 0;
+    unsigned long long n = d->oq_drops[dest];
+    d->oq_drops[dest] = 0;
+    return n;
 }
 extern "C" SRB_EXPORT void srb_cyc_set_route(void* h, int dest, int src, int allowed) {
     auto* d = drv(h);
@@ -482,14 +557,22 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
         for (std::size_t s = 0; s < d->sources.size(); ++s)
             if (d->sources[s].id == event_source) { event_slot = slots[s]; break; }
     }
+    // Duck interno (H11d): con config activa el motor apunta al borrador
+    // duck_env_buf; su contenido se calcula tras la extraccion (bloques dry de
+    // ESTE ciclo, como _ducking_envelope) y antes de la mezcla del servidor y
+    // finalize, que es cuando se lee. Sin config se usan los parametros.
+    const bool duck_internal = d->duck_cfg_set;
+    const float* duck_env_use = duck_internal ? d->duck_env_buf.data() : duck_env;
+    double duck_scalar_use = duck_internal ? 1.0 : duck_scalar;
     srb_eng_begin(eng, tok_active, event_active, remote_program, mic_open, event_slot,
-                  pisador, previous_gain, toks_gain, duck_env, duck_scalar);
+                  pisador, previous_gain, toks_gain, duck_env_use, duck_scalar_use);
 
     // 4. Extraccion por fuente: un bloque por capa, en orden de alta de la fuente.
     // El motor guarda el PUNTERO hasta finalize: los bloques viven en cycle_blocks.
     std::vector<std::vector<float>> cycle_blocks;
-    cycle_blocks.reserve(d->sources.size() * 2 + d->server_sources.size());
+    cycle_blocks.reserve(d->sources.size() * kLayers + d->server_sources.size() + kReceivers);
     std::vector<const float*> wet_ptrs(d->sources.size(), nullptr);
+    std::vector<const float*> dry_ptrs(d->sources.size(), nullptr);
     for (int layer = 0; layer < kLayers; ++layer) {
         for (std::size_t s = 0; s < d->sources.size(); ++s) {
             std::vector<float> block;
@@ -508,9 +591,38 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
             if (!block.empty() && slots[s] >= 0) {
                 cycle_blocks.push_back(std::move(block));
                 if (layer == 0) wet_ptrs[s] = cycle_blocks.back().data();
+                if (layer == 1) dry_ptrs[s] = cycle_blocks.back().data();
                 srb_eng_put(eng, slots[s], layer, cycle_blocks.back().data());
             }
         }
+    }
+
+    // 4a-duck: con duck interno, calcula la envolvente/ganancia con los bloques
+    // dry extraidos y marca duck_env_use/duck_scalar_use como la produccion:
+    // envolvente si la rampa varia, si no escalar min(manual, auto); 1.0 = unidad.
+    if (duck_internal) {
+        int voice = 0;
+        {
+            std::lock_guard<std::mutex> lock(d->m);
+            if (d->duck_voice_enabled) {
+                for (const auto& vs : d->duck_voice_slots) {
+                    if (!vs.second) continue;
+                    const float* blk = (vs.first >= 0 && vs.first < (int)dry_ptrs.size())
+                                       ? dry_ptrs[vs.first] : nullptr;
+                    if (blk && srb_voice_rms(blk, frames) >= d->duck_threshold) { voice = 1; break; }
+                }
+            }
+            const int varies = srb_duck_control(d->duck_env_buf.data(), frames, d->rate, &d->duck,
+                                                d->duck_now, d->duck_voice_enabled, voice,
+                                                d->duck_hold_ms, d->duck_manual_floor,
+                                                d->duck_manual_active, d->duck_mdown, d->duck_mup,
+                                                d->duck_auto_floor, d->duck_adown, d->duck_aup);
+            if (varies) { duck_env_use = d->duck_env_buf.data(); duck_scalar_use = 1.0; }
+            else { duck_env_use = nullptr; duck_scalar_use = std::min(d->duck.manual_gain, d->duck.auto_gain); }
+            d->duck_voice_slots.clear();
+        }
+        if (!duck_env_use)
+            srb_eng_set_duck(eng, nullptr, duck_scalar_use);  // escalar: anula el puntero del borrador
     }
 
     // 4b. Mezcla del servidor: fuentes locales (wet, pre-escaladas por duck si
@@ -520,7 +632,7 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
         if (!d->server_enabled) {
             std::memset(server_out, 0, frames * 2 * sizeof(float));
         } else {
-            const int unity_duck = (!duck_env && duck_scalar == 1.0);
+            const int unity_duck = (!duck_env_use && duck_scalar_use == 1.0);
             std::vector<const float*> in;
             std::vector<std::vector<float>> scaled_store;
             for (const std::string& id : d->server_sources) {
@@ -529,8 +641,8 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
                     if ((d->sources[s].flags & 2u) && !unity_duck) {
                         scaled_store.emplace_back(frames * 2);
                         float* dst = scaled_store.back().data();
-                        if (duck_env) srb_scale_envelope(dst, wet_ptrs[s], duck_env, frames);
-                        else srb_scale_float(dst, wet_ptrs[s], frames * 2, static_cast<float>(duck_scalar));
+                        if (duck_env_use) srb_scale_envelope(dst, wet_ptrs[s], duck_env_use, frames);
+                        else srb_scale_float(dst, wet_ptrs[s], frames * 2, static_cast<float>(duck_scalar_use));
                         in.push_back(dst);
                     } else {
                         in.push_back(wet_ptrs[s]);
@@ -561,6 +673,8 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
     for (int t = 0; t < ndest; ++t) {
         if (srb_eng_pull(eng, ed[t], d->scratch.data(), frames)) {
             produced |= uint64_t(1) << t;
+            if (d->dests[t].oq)
+                d->oq_drops[t] += srb_bus_queue_push(d->dests[t].oq, d->scratch.data()) ? 1 : 0;
             if (out_ptrs && t < nout && out_ptrs[t])
                 std::memcpy(out_ptrs[t], d->scratch.data(), frames * 2 * sizeof(float));
         }

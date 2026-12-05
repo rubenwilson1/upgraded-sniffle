@@ -261,6 +261,13 @@ extern "C" SRB_EXPORT void srb_eng_set_route(void* h, int dest, int src, int all
     e->dests[dest].allowed[src] = allowed ? 1 : 0;
 }
 
+extern "C" SRB_EXPORT void srb_eng_set_duck(void* h, const float* env, double scalar) {
+    Engine* e = eng(h);
+    if (!e) return;
+    e->duck_env = env;
+    e->duck_scalar = (float)scalar;
+}
+
 extern "C" SRB_EXPORT void srb_eng_begin(void* h, int tok_active, int event_active, int remote_program,
                                          int mic_open, int event_src, double pisador_duck,
                                          double previous_gain, double toks_gain,
