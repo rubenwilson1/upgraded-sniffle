@@ -283,3 +283,12 @@ Leccion: srb_eng guarda PUNTEROS a los bloques hasta finalize; el driver
 conserva los bloques extraidos vivos todo el ciclo.
 Pendiente H6c: mezcla del servidor (srb_rm_server) dentro del driver;
 despues E/S de dispositivos (PortAudio).
+
+## Limpieza 2: 5 modulos Python muertos eliminados
+
+action_types.py, audio_devices.py, dtmf_generator.py, scheduler.py y
+stream_handler.py: ninguno lo importa nadie (grafo estatico desde main_app,
+todas las pruebas y los __main__ del bridge), sin referencias por cadena ni
+en spec/docs/workflows, y ninguna prueba de paridad los usa. El bridge se
+queda intacto: es un desplegable aparte con sus propias entradas y pruebas.
+Autorizado por Ruben ("todo lo que ya no necesites de python desazte de ello").
