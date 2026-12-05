@@ -149,3 +149,8 @@ Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisado
 - LICENCIA.txt (UTF-8 con BOM): términos propietarios adaptados del LICENSE del repo (permiso de instalar/usar; prohibido copiar, redistribuir, modificar, descompilar; "tal cual").
 - Estado: sin compilar; verificar en la próxima build que la página aparece en español antes de [Files].
 - Lo mismo aplicado a bridge_installer.iss (instalador del puente remoto).
+
+## Rendimiento y estabilidad dentro de Sistema (5 dic 2026)
+- La pestaña "Rendimiento y estabilidad" (perfil de rendimiento, búfer, prioridad multimedia) ya no es pestaña superior: pasa a ser subpestaña de "Sistema", tras "Opciones de inicio y actualización" y "Reproductores".
+- Qt: mover esa página al QTabWidget anidado de Sistema manteniendo el orden; sin cambios de foco ni de paradas de Tab.
+- Estado: compila y 23 tests OK; SIN PROBAR en Qt real/Windows/NVDA (requiere prueba de Rubén).
