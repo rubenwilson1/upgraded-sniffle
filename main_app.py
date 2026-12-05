@@ -6807,7 +6807,6 @@ class RadioAutomationMainWindow(QMainWindow):
     podcast_ready = Signal(object)
     remote_receiver_state = Signal(int, str)
     remote_sender_trust = Signal(object, str)
-    selfcheck_done = Signal(bool, str, str)
 
     def __init__(self):
         super().__init__()
@@ -12196,35 +12195,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self.list_tracks.setCurrentRow(row if 0 <= row < self.list_tracks.count() else 0)
             self._play_deck(1)
 
-    def _run_native_selfcheck(self):
-        """Autocomprobacion del motor C++ (SRB_NATIVE_SELFCHECK=1): corre en
-        segundo plano, escribe un informe y lo anuncia de forma accesible."""
-        def work():
-            try:
-                from native_selfcheck import run as _selfcheck_run
-                ok, informe = _selfcheck_run()
-            except Exception as exc:
-                ok = False
-                informe = f"Autocomprobacion del motor: {type(exc).__name__}: {exc}"
-            ruta = os.path.join(DATA_DIR, "autocomprobacion_motor.txt")
-            try:
-                with open(ruta, "w", encoding="utf-8") as fh:
-                    fh.write(informe + "\n")
-            except Exception:
-                ruta = ""
-            # El aviso va por señal: QTimer.singleShot desde este hilo sin
-            # bucle de eventos Qt nunca dispararia (ese era el fallo).
-            self.selfcheck_done.emit(ok, informe, ruta)
-        threading.Thread(target=work, daemon=True).start()
-
-    def _on_selfcheck_done(self, ok, informe, ruta):
-        mensaje = ("Autocomprobación del motor correcta." if ok
-                   else "Autocomprobación del motor con fallos.")
-        if ruta:
-            mensaje += f" Informe en {ruta}"
-        accessibility.announce_warning(mensaje, "voice", interrupt=True)
-        QMessageBox.information(self, "Autocomprobación del motor", informe)
-
     def _exit_application(self):
         self._force_application_exit = True
         try:
@@ -12338,6 +12308,28 @@ if __name__ == "__main__":
         sys.exit(1)
     accessibility_forms = AccessibleForms(app)
     app.installEventFilter(accessibility_forms)
+    if os.environ.get("SRB_NATIVE_SELFCHECK", "0") != "0":
+        # La autocomprobacion corre ANTES de crear la ventana y el motor de
+        # audio: trabaja sobre la misma DLL y no debe solaparse con un motor
+        # ya en marcha (eso rompia la sesion: los eventos fallaban despues).
+        try:
+            from native_selfcheck import run as _selfcheck_run
+            _sc_ok, _sc_informe = _selfcheck_run()
+        except Exception as exc:
+            _sc_ok = False
+            _sc_informe = f"Autocomprobacion del motor: {type(exc).__name__}: {exc}"
+        _sc_ruta = os.path.join(DATA_DIR, "autocomprobacion_motor.txt")
+        try:
+            with open(_sc_ruta, "w", encoding="utf-8") as fh:
+                fh.write(_sc_informe + "\n")
+        except Exception:
+            _sc_ruta = ""
+        _sc_mensaje = ("Autocomprobación del motor correcta." if _sc_ok
+                       else "Autocomprobación del motor con fallos.")
+        if _sc_ruta:
+            _sc_mensaje += f" Informe en {_sc_ruta}"
+        accessibility.announce_warning(_sc_mensaje, "voice", interrupt=True)
+        QMessageBox.information(None, "Autocomprobación del motor", _sc_informe)
     window = RadioAutomationMainWindow()
     if window.audio_engine.system_settings.get("start_minimized", False):
         window.showMinimized()
@@ -12346,9 +12338,6 @@ if __name__ == "__main__":
         window.activateWindow()
         window.deck_principal_list.setFocus(Qt.OtherFocusReason)
     QTimer.singleShot(0, window._autoplay_startup_playlist)
-    if os.environ.get("SRB_NATIVE_SELFCHECK", "0") != "0":
-        window.selfcheck_done.connect(window._on_selfcheck_done)
-        QTimer.singleShot(100, window._run_native_selfcheck)
     if getattr(window.audio_engine.master_bus, "_native_missing", False):
         accessibility.announce_warning(
             "Error: no se pudo cargar el motor de audio C++. El programa sigue con el respaldo antiguo. Avisa a soporte.",
