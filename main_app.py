@@ -34,6 +34,10 @@ try:
     from native_remote import NativeRemoteMix
 except Exception:
     NativeRemoteMix = None
+try:
+    from native_engine import NativeEngine
+except Exception:
+    NativeEngine = None
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
@@ -1297,6 +1301,7 @@ class BroadcastMasterBus:
         self._physical_queue_drops = {name: 0 for name in self._physical_queues}
         self._nbus = NativeBus.open(block_size, sample_rate, tuple(audio_config.output_routes)) if NativeBus is not None else None
         self._nremote = NativeRemoteMix.open(block_size, sample_rate) if NativeRemoteMix is not None else None
+        self._nengine = NativeEngine.open(block_size, sample_rate) if NativeEngine is not None else None
         if self._nbus is not None:
             logging.getLogger(__name__).info("Bus de programa nativo (C++) activo")
         self._physical_threads = [threading.Thread(target=self._physical_output_loop, args=(name,), daemon=True) for name in self._physical_queues]
@@ -1884,10 +1889,47 @@ class BroadcastMasterBus:
                         mix += gain_scratch
                 return mix
             encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True) for kind in ('mic', 'line') for i in range(1, INPUT_COUNT + 1)}
-            mix = mix_sources(wet, encoder_routes)
-            if self.vst_enabled:
-                mix = self.vst_chain.process(mix)
-            mix = clip_audio(mix)
+            engine_out = None
+            neng = getattr(self, "_nengine", None)
+            if neng is not None:
+                try:
+                    event_source = event_deck[0].source_id if event_active else None
+                    tok_excl = getattr(self, "hourly_tok_exclusive", None)
+                    tok_excl_active = tok_excl and tok_excl[0].is_playing and tok_excl[0]._play_token == tok_excl[1]
+                    engine_enc = []
+                    for enc in encoder_manager.encoders:
+                        if not enc.is_connected:
+                            continue
+                        chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
+                        if chain is not None:
+                            engine_enc.append((f"encoder:{enc.id}", True, 0, chain.process))
+                        else:
+                            engine_enc.append((f"encoder:{enc.id}", enc.processed, 1,
+                                               self.vst_chain.process if enc.processed and self.vst_enabled else None))
+                    engine_out = neng.cycle(
+                        wet, dry, encoder_routes,
+                        duck_sources=duck_sources, toks_music_sources=self.toks_music_sources,
+                        toks_intro_source=self.toks_intro_source,
+                        tok_active=tok_excl_active, event_active=event_active, event_source=event_source,
+                        pisador_duck=self.pisador_duck, previous_gain=previous_gain, toks_gain=toks_gain,
+                        duck_gain=duck_gain,
+                        remote_outputs=remote_outputs, monitor_remote_outputs=monitor_remote_outputs,
+                        record_active=bool(self.recorder and self.recorder.is_recording),
+                        record_hook=(self.vst_recording.process if (self.recorder and getattr(self.recorder, "use_vst", False)
+                                     and self.vst_enabled and self.vst_recording.has_active()) else None),
+                        master_hook=(self.vst_chain.process if self.vst_enabled else None),
+                        encoders=engine_enc)
+                except Exception:
+                    logging.getLogger(__name__).exception("Motor nativo: error al componer; vuelvo a Python")
+                    self._nengine = None
+                    engine_out = None
+            if engine_out is not None:
+                mix = engine_out["master"]
+            else:
+                mix = mix_sources(wet, encoder_routes)
+                if self.vst_enabled:
+                    mix = self.vst_chain.process(mix)
+                mix = clip_audio(mix)
             mic_open = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, INPUT_COUNT + 1))
             for name in audio_config.output_routes:
                 if audio_config.output_device(name) == -2:
@@ -1931,16 +1973,21 @@ class BroadcastMasterBus:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
                 try:
-                    record_mix = mix_sources(wet, destination="recording")
-                    if "recording" in remote_outputs and not event_active:
-                        if not native_mix_add(record_mix, remote_outputs["recording"], 1.0):
-                            record_mix += remote_outputs["recording"]
-                    if "recording" in monitor_remote_outputs:
-                        if not native_mix_add(record_mix, monitor_remote_outputs["recording"], 1.0):
-                            record_mix += monitor_remote_outputs["recording"]
-                    if self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
-                        record_mix = self.vst_recording.process(record_mix)
-                    self.recorder.write_audio(clip_audio(record_mix))
+                    if engine_out is not None:
+                        self.recorder.write_audio(engine_out["recording"])
+                        record_mix = None
+                    else:
+                        record_mix = mix_sources(wet, destination="recording")
+                    if record_mix is not None:
+                        if "recording" in remote_outputs and not event_active:
+                            if not native_mix_add(record_mix, remote_outputs["recording"], 1.0):
+                                record_mix += remote_outputs["recording"]
+                        if "recording" in monitor_remote_outputs:
+                            if not native_mix_add(record_mix, monitor_remote_outputs["recording"], 1.0):
+                                record_mix += monitor_remote_outputs["recording"]
+                        if self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
+                            record_mix = self.vst_recording.process(record_mix)
+                        self.recorder.write_audio(clip_audio(record_mix))
                 except Exception as exc:
                     logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     print(exc)
@@ -1948,11 +1995,16 @@ class BroadcastMasterBus:
                 connected = [enc for enc in encoder_manager.encoders if enc.is_connected]
                 if connected:
                     dry_mix = None
-                    if any(not enc.processed for enc in connected):
+                    if engine_out is not None:
+                        dry_mix = engine_out.get("dry_mix")
+                    elif any(not enc.processed for enc in connected):
                         dry_mix = mix_sources(dry, encoder_routes)
                         gain_clip_inplace(dry_mix, 1.0)
                     if self.vst_encoders or remote_outputs or monitor_remote_outputs:
                         for enc in connected:
+                            if engine_out is not None:
+                                enc.send_audio(engine_out[f"encoder:{enc.id}"])
+                                continue
                             base = mix_sources(wet if enc.processed else dry, encoder_routes, destination=f"encoder:{enc.id}")
                             event_deck = getattr(self, "scheduled_event_deck", None)
                             event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]

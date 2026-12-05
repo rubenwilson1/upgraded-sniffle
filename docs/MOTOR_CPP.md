@@ -212,3 +212,13 @@ Paridad: native_audio/test_engine.py (25 configuraciones x 6 ciclos aleatorios c
 referencia NumPy independiente del bucle, atol 1e-5; posiciones de gancho verificadas).
 Correcciones de fidelidad que salieron en la paridad: el maestro no recibe sumas remotas y
 su remote_here es el global; modo B tambien suma monitor y respeta el evento.
+
+## H5b enganche del motor de ciclo (5 dic)
+
+native_engine.py (NativeEngine) envuelve srb_eng_* y compone por ciclo la mezcla maestra,
+la de grabacion y las de cada codificador conectado (con sus dos ordenes VST). Enganchado
+en BroadcastMasterBus: si la biblioteca falta o algo falla (incluido un gancho VST), ese
+ciclo y los siguientes usan el bucle Python. Apagado: SRB_NATIVE_ENGINE=0. Los VST siguen
+en Python y entran como ganchos; las salidas fisicas siguen con el bus H2c (H5c las unira).
+Test: native_audio/test_native_engine.py (30 casos aleatorios contra referencia NumPy del
+tramo, atol 1e-5, mas prueba de reserva ante fallo de gancho).
