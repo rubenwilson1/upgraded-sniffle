@@ -1306,9 +1306,11 @@ class BroadcastMasterBus:
         self._nbus = NativeBus.open(block_size, sample_rate, tuple(audio_config.output_routes)) if NativeBus is not None else None
         self._nremote = NativeRemoteMix.open(block_size, sample_rate) if NativeRemoteMix is not None else None
         self._nengine = NativeEngine.open(block_size, sample_rate) if NativeEngine is not None else None
+        # Motor de ciclo C++ encendido por defecto (Ruben, 5 dic 2026); SRB_NATIVE_CYCLE=0 lo apaga.
+        # Si el driver falla en cualquier ciclo, el bucle vuelve solo a Python.
         self._ndriver = (NativeCycleDriver.open(block_size, sample_rate)
                          if NativeCycleDriver is not None
-                         and os.environ.get("SRB_NATIVE_CYCLE", "0") == "1" else None)
+                         and os.environ.get("SRB_NATIVE_CYCLE", "1") != "0" else None)
         self._ndriver_sig = None
         if self._ndriver is not None:
             logging.getLogger(__name__).info("Motor de ciclo C++ activo (experimental)")

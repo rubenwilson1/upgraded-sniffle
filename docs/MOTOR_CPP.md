@@ -325,8 +325,9 @@ Revision de lo que separa el driver de produccion (_mix_loop_impl):
   nativos: quien llama calcula y pasa la envolvente), grabadora y
   codificadores (srb_recording_*/NativeEncoderQueue ya nativos: consumen los
   destinos "recording" y "encoder:<id>" que produce el driver).
-- Enganche futuro (H8): shim en _mix_loop_impl detras de SRB_NATIVE_CYCLE=1
-  (apagado por defecto, reserva al bucle actual): extrae de las colas
+- Enganche (H8, ya hecho): shim en _mix_loop_impl con SRB_NATIVE_CYCLE
+  (encendido por defecto desde el 5 dic 2026, reserva al bucle actual):
+  extrae de las colas
   actuales, alimenta el driver, reparte salidas a las colas de reproduccion,
   grabadora y codificadores. Sin cambio de comportamiento por defecto.
 Paridad: test_cycle_driver.py ahora alimenta con trozos de tamano irregular
@@ -335,11 +336,13 @@ _pop_remote_frames: diferencia maxima ~2e-7.
 
 ## H8 — Enganche del ciclo completo (SRB_NATIVE_CYCLE)
 
-`main_app._mix_loop_impl` puede delegar el ciclo entero al driver C++
-(`native_audio/cycle_driver.cpp`, envoltorio `native_cycle.py`) activando la
-variable de entorno `SRB_NATIVE_CYCLE=1`. Por defecto esta APAGADO: sin la
-variable el bucle funciona exactamente como antes (Python con los enganches
-nativos anteriores: bus, remoto y motor por destinos).
+`main_app._mix_loop_impl` delega el ciclo entero al driver C++
+(`native_audio/cycle_driver.cpp`, envoltorio `native_cycle.py`). Esta
+ENCENDIDO por defecto (decision de Ruben, 5 dic 2026); la variable de entorno
+`SRB_NATIVE_CYCLE=0` lo apaga y devuelve el bucle a Python con los enganches
+nativos anteriores (bus, remoto y motor por destinos). Si el driver falla en
+cualquier punto de un ciclo, ese ciclo y los siguientes vuelven al bucle
+Python automaticamente.
 
 Con la variable activa, el driver ejecuta por ciclo: extraccion FIFO por
 fuente, receptores remotos con jitter a nivel de fotograma (150 ms de margen,
@@ -426,6 +429,7 @@ Revision del hilo escritor de grabacion y del Bridge para nuevas fases de port:
 Conclusion: la lista del port del motor (audio remoto, jitter, envio por
 destino, monitor, servidor, VST, grabacion, codificadores) esta completa en
 el lado DSP. El siguiente paso con valor real es compilar en Windows y
-probar SRB_NATIVE_CYCLE=1 con NVDA (cuando Ruben diga "compila"), y despues
+probar el motor de ciclo (encendido por defecto) con NVDA (cuando Ruben
+diga "compila"), y despues
 decidir si la orquestacion/IPC/interfaz que queda en Python merece fases
 propias.
