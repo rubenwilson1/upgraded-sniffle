@@ -160,3 +160,14 @@ Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisado
 - Destinos como índices 0..63 (máscaras uint64); quien llama mantiene la tabla nombre↔índice.
 - test_remote_mix.py: paridad contra referencia NumPy del bucle de main_app (ruteo+monitor 40 casos, servidor 30, jitter 30). OK en Linux. Los 2 errores de test_mixer.py son por falta de PyAV en el sandbox, preexistentes.
 - Aun NO enganchado al bucle (como H3a). Siguiente: H3c, enganchar H3a+H3b en native_bus con flag y vuelta a Python; luego VST/grabación/codificadores.
+
+## H3c enganche de la mezcla remota (diciembre 2026)
+
+native_remote.py (NativeRemoteMix) envuelve srb_rm_route/monitor/server y se crea en
+BroadcastMasterBus (SRB_NATIVE_REMOTE=0 lo desactiva). En el ciclo del motor, el ruteo
+por receptor, el monitor a destinos y la mezcla para el servidor van por C++ cuando la
+biblioteca esta; si falla una vez, ese ciclo y los siguientes usan el bucle Python.
+Jitter/lectura de red (remote_audio) sigue en Python. Orden de suma: destinos en orden
+de bit ascendente y receptores 0..9 (dict/set de Python puede variar): diferencias de
+redondeo ~1e-7. Test: native_audio/test_native_remote.py (paridad con el bucle Python
+sobre 30 casos aleatorios, atol 1e-5).

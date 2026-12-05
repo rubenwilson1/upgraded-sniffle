@@ -30,6 +30,10 @@ try:
     from native_bus import NativeBus
 except Exception:
     NativeBus = None
+try:
+    from native_remote import NativeRemoteMix
+except Exception:
+    NativeRemoteMix = None
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
@@ -1292,6 +1296,7 @@ class BroadcastMasterBus:
         }
         self._physical_queue_drops = {name: 0 for name in self._physical_queues}
         self._nbus = NativeBus.open(block_size, sample_rate, tuple(audio_config.output_routes)) if NativeBus is not None else None
+        self._nremote = NativeRemoteMix.open(block_size, sample_rate) if NativeRemoteMix is not None else None
         if self._nbus is not None:
             logging.getLogger(__name__).info("Bus de programa nativo (C++) activo")
         self._physical_threads = [threading.Thread(target=self._physical_output_loop, args=(name,), daemon=True) for name in self._physical_queues]
@@ -1708,6 +1713,7 @@ class BroadcastMasterBus:
                     if sid.startswith("remote:"):
                         store.pop(sid)
             remote_outputs = {}
+            prefade_blocks = dict(remote_blocks)
             automatic_destinations = {name for name in audio_config.output_routes if audio_config.output_device(name) != -2}
             automatic_destinations.update(f"encoder:{enc.id}" for enc in encoder_manager.encoders)
             if self.recorder and self.recorder.is_recording:
@@ -1749,40 +1755,55 @@ class BroadcastMasterBus:
             transition_now = time.monotonic()
             remote_toks_gain = self._toks_fade_gain(self.toks_fade_deadline, transition_now, self.toks_fade_duration)
             transitions = getattr(self, "remote_event_envelopes", {})
-            for sid, block in remote_blocks.items():
-                index = int(sid.split(":")[1])-1
-                routed_by_receiver[index] = self.remote_audio.route_received(index, block, automatic_destinations)
-                envelope = transitions.get(index)
-                gain = None
-                if envelope is not None and routed_by_receiver[index]:
-                    start, duration, entering = envelope
-                    gain = transition_envelope(self.block_size, transition_now - start, duration, self.sample_rate, entering)
-                    if gain is None:
-                        progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
-                        gain = (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
-                for destination, routed in routed_by_receiver[index].items():
-                    # route_received already gives each destination an owned buffer.
-                    if remote_toks_gain != 1.0:
-                        routed = scale_audio(routed, remote_toks_gain)
-                    if gain is not None:
-                        if destination in remote_outputs and native_mix_add(remote_outputs[destination], routed, gain):
-                            continue
-                        routed = scale_envelope(routed, gain)
-                    if destination in remote_outputs:
-                        if not native_mix_add(remote_outputs[destination], routed, 1.0):
-                            remote_outputs[destination] += routed
-                    else:
-                        remote_outputs[destination] = routed
             event_deck = getattr(self, "scheduled_event_deck", None)
             event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
-            for index, destination, block in monitor_candidates:
-                if not event_active and destination in routed_by_receiver.get(index, {}):
-                    continue
-                if destination in monitor_remote_outputs:
-                    if not native_mix_add(monitor_remote_outputs[destination], block, 1.0):
-                        monitor_remote_outputs[destination] += block
-                else:
-                    monitor_remote_outputs[destination] = block.copy()
+            native_remote = getattr(self, "_nremote", None)
+            native_done = False
+            if native_remote is not None:
+                try:
+                    remote_outputs, monitor_remote_outputs = native_remote.route_and_monitor(
+                        remote_blocks, prefade_blocks, self.remote_audio.receivers, automatic_destinations,
+                        remote_toks_gain, transitions, transition_now, tuple(self.remote_monitor_slots),
+                        event_active, self.sample_rate)
+                    native_done = True
+                except Exception:
+                    logging.getLogger(__name__).exception("Mezcla remota nativa: error; vuelvo a Python")
+                    self._nremote = None
+                    remote_outputs = {}
+                    monitor_remote_outputs = {}
+            if not native_done:
+                for sid, block in remote_blocks.items():
+                    index = int(sid.split(":")[1])-1
+                    routed_by_receiver[index] = self.remote_audio.route_received(index, block, automatic_destinations)
+                    envelope = transitions.get(index)
+                    gain = None
+                    if envelope is not None and routed_by_receiver[index]:
+                        start, duration, entering = envelope
+                        gain = transition_envelope(self.block_size, transition_now - start, duration, self.sample_rate, entering)
+                        if gain is None:
+                            progress = np.clip((transition_now - start + np.arange(self.block_size) / self.sample_rate) / max(duration, 0.000001), 0.0, 1.0)
+                            gain = (progress if entering else 1.0 - progress).astype(np.float32)[:, None]
+                    for destination, routed in routed_by_receiver[index].items():
+                        # route_received already gives each destination an owned buffer.
+                        if remote_toks_gain != 1.0:
+                            routed = scale_audio(routed, remote_toks_gain)
+                        if gain is not None:
+                            if destination in remote_outputs and native_mix_add(remote_outputs[destination], routed, gain):
+                                continue
+                            routed = scale_envelope(routed, gain)
+                        if destination in remote_outputs:
+                            if not native_mix_add(remote_outputs[destination], routed, 1.0):
+                                remote_outputs[destination] += routed
+                        else:
+                            remote_outputs[destination] = routed
+                for index, destination, block in monitor_candidates:
+                    if not event_active and destination in routed_by_receiver.get(index, {}):
+                        continue
+                    if destination in monitor_remote_outputs:
+                        if not native_mix_add(monitor_remote_outputs[destination], block, 1.0):
+                            monitor_remote_outputs[destination] += block
+                    else:
+                        monitor_remote_outputs[destination] = block.copy()
             duck_gain = self._ducking_envelope(dry)
             duck_sources = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "deck_3_Auxiliar", "relay")
             # Monitoring is independent of programme switching.
@@ -1798,7 +1819,16 @@ class BroadcastMasterBus:
                         else:
                             server_sources[sid] = block
                     server_sources.update(remote_blocks)
-                    send = self.remote_audio.mix_for_server(server_sources, self.block_size)
+                    send = None
+                    if native_remote is not None:
+                        try:
+                            send = native_remote.server(server_sources, self.remote_audio)
+                        except Exception:
+                            logging.getLogger(__name__).exception("Mezcla de servidor nativa: error; vuelvo a Python")
+                            self._nremote = None
+                            send = None
+                    if send is None:
+                        send = self.remote_audio.mix_for_server(server_sources, self.block_size)
                     if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
                         send = clip_audio(self.vst_remote_server.process(send))
                     if isinstance(self.remote_send_queue, NativeBusQueue):
