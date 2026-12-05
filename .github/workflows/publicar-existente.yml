@@ -16,7 +16,7 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '15924522349'
+          artifact-ids: '15924576853'
           run-id: '47499822072'
           github-token: ${{ github.token }}
           path: setup
