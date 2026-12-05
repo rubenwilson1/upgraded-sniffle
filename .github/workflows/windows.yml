@@ -236,6 +236,8 @@ jobs:
           $exe = "native-audio-build/Release/srb_shell.exe"
           if (!(Test-Path $exe)) { throw "srb_shell.exe no se compiló (Qt6 no encontrado)" }
           Copy-Item $exe "$dist/"
+          Copy-Item srb_audio.dll "$dist/"
+          if (!(Test-Path "$dist\srb_audio.dll")) { throw "srb_audio.dll no copiada junto a srb_shell.exe" }
           $qtDir = (Get-ChildItem C:\Qt -Directory | Select-Object -First 1).FullName + "\msvc2022_64"
           & "$qtDir\bin\windeployqt.exe" --release --no-translations "$dist\srb_shell.exe"
           if ($LASTEXITCODE -ne 0) { throw 'windeployqt falló' }
