@@ -12308,10 +12308,14 @@ if __name__ == "__main__":
         sys.exit(1)
     accessibility_forms = AccessibleForms(app)
     app.installEventFilter(accessibility_forms)
-    if os.environ.get("SRB_NATIVE_SELFCHECK", "0") != "0":
+    if "--selfcheck" in sys.argv:
+        # Solo por argumento explicito: una variable de entorno podia llegar
+        # heredada de otro proceso (p. ej. el instalador de una actualizacion)
+        # y mostrar el diagnostico en un arranque normal.
         # La autocomprobacion corre ANTES de crear la ventana y el motor de
         # audio: trabaja sobre la misma DLL y no debe solaparse con un motor
         # ya en marcha (eso rompia la sesion: los eventos fallaban despues).
+        sys.argv.remove("--selfcheck")
         try:
             from native_selfcheck import run as _selfcheck_run
             _sc_ok, _sc_informe = _selfcheck_run()

@@ -1,11 +1,11 @@
-"""Autocomprobacion del motor C++ (SRB_NATIVE_SELFCHECK).
+"""Autocomprobacion del motor C++ (argumento --selfcheck).
 
 Recorre la cadena nativa completa con audio sintetico y compara contra las
 referencias: mezcla esperada en NumPy, duck_control, y el comportamiento de
 colas y bomba ya validado en las suites. Pensada para correr en el equipo del
 usuario: da una prueba numerica de que la biblioteca nativa funciona en su
 maquina sin depender del oido. Uso: python native_selfcheck.py (o el gancho
-de arranque de la app con SRB_NATIVE_SELFCHECK=1).
+de arranque de la app con el argumento --selfcheck).
 """
 import sys
 import time
