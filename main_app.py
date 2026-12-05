@@ -6808,6 +6808,7 @@ class RadioAutomationMainWindow(QMainWindow):
     podcast_ready = Signal(object)
     remote_receiver_state = Signal(int, str)
     remote_sender_trust = Signal(object, str)
+    selfcheck_done = Signal(bool, str, str)
 
     def __init__(self):
         super().__init__()
@@ -12212,15 +12213,18 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                     fh.write(informe + "\n")
             except Exception:
                 ruta = ""
-            def avisar():
-                mensaje = ("Autocomprobación del motor correcta." if ok
-                           else "Autocomprobación del motor con fallos.")
-                if ruta:
-                    mensaje += f" Informe en {ruta}"
-                accessibility.announce_warning(mensaje, "voice", interrupt=True)
-                QMessageBox.information(self, "Autocomprobación del motor", informe)
-            QTimer.singleShot(0, avisar)
+            # El aviso va por señal: QTimer.singleShot desde este hilo sin
+            # bucle de eventos Qt nunca dispararia (ese era el fallo).
+            self.selfcheck_done.emit(ok, informe, ruta)
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_selfcheck_done(self, ok, informe, ruta):
+        mensaje = ("Autocomprobación del motor correcta." if ok
+                   else "Autocomprobación del motor con fallos.")
+        if ruta:
+            mensaje += f" Informe en {ruta}"
+        accessibility.announce_warning(mensaje, "voice", interrupt=True)
+        QMessageBox.information(self, "Autocomprobación del motor", informe)
 
     def _exit_application(self):
         self._force_application_exit = True
@@ -12344,6 +12348,7 @@ if __name__ == "__main__":
         window.deck_principal_list.setFocus(Qt.OtherFocusReason)
     QTimer.singleShot(0, window._autoplay_startup_playlist)
     if os.environ.get("SRB_NATIVE_SELFCHECK", "0") != "0":
+        window.selfcheck_done.connect(window._on_selfcheck_done)
         QTimer.singleShot(100, window._run_native_selfcheck)
     if getattr(window.audio_engine.master_bus, "_native_missing", False):
         accessibility.announce_warning(
