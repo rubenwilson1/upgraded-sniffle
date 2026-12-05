@@ -42,7 +42,7 @@ try:
     from native_cycle import NativeCycleDriver, KIND_MASTER, KIND_RECORD, KIND_ENCODER, KIND_PHYSICAL
 except Exception:
     NativeCycleDriver = None
-from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
+from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, NativePipe, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1319,6 +1319,8 @@ class BroadcastMasterBus:
         self._ndriver_drain_threads = {}  # nombre de destino -> hilo de drenaje
         self._ndriver_drain_encoders = {} # nombre de destino -> codificador
         self._npump = os.environ.get("SRB_NATIVE_PUMP", "0") != "0"  # bomba nativa (H12), apagada por defecto
+        self._ndevice = os.environ.get("SRB_NATIVE_DEVICE", "0") != "0"  # E/S nativa (fase c2), apagada por defecto
+        self._output_pipes = {}       # nombre de salida -> NativePipe (None si fallo al crearlo)
         self._npump_broken = False    # un fallo de la bomba la apaga para la sesion
         self._npumped_driver = None   # driver sobre el que corre la bomba
         self._npump_silence = {}      # ultimo estado de silencio por receptor (avisos)
@@ -1521,6 +1523,15 @@ class BroadcastMasterBus:
         q = self._physical_queues[name]
         try:
             while not self._stop_event.is_set():
+                if self._output_pipes.get(name):
+                    # El hilo C++ reenvia los bloques de la cola de bus a la
+                    # de reproduccion; aqui solo vigilamos la reconfiguracion.
+                    try:
+                        self._output(name, None)
+                    except Exception:
+                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    time.sleep(0.1)
+                    continue
                 try:
                     mix = q.get(timeout=0.1)
                 except queue.Empty:
@@ -1531,6 +1542,12 @@ class BroadcastMasterBus:
                     logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                     print(f"Salida física {name}: {exc}")
         finally:
+            pipe = self._output_pipes.pop(name, None)
+            if pipe:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
             existing = self._outputs.pop(name, None)
             if existing:
                 try:
@@ -1548,6 +1565,12 @@ class BroadcastMasterBus:
         existing = self._outputs.get(name)
         buffer_ms = audio_config.audio_buffer_ms
         if existing and (existing[0] != device or device == -2 or self._output_buffer_settings.get(name) != buffer_ms):
+            pipe = self._output_pipes.pop(name, None)
+            if pipe:
+                try:
+                    pipe.close()  # antes de soltar la cola de reproduccion
+                except Exception:
+                    pass
             try:
                 existing[1].close()
                 if isinstance(existing[2], NativePlaybackQueue):
@@ -1632,12 +1655,24 @@ class BroadcastMasterBus:
                 return
         if isinstance(existing[2], NativePlaybackQueue):
             existing[2].update_stats(self._output_stats[name])
-        if mix is None:
-            return
-        try:
-            existing[2].put_nowait(mix)
-        except queue.Full:
-            self._output_stats[name]['overflow'] += 1
+        if mix is not None:
+            try:
+                existing[2].put_nowait(mix)
+            except queue.Full:
+                self._output_stats[name]['overflow'] += 1
+        pipe = self._output_pipes.get(name)
+        if pipe:
+            self._output_stats[name]['overflow'] += pipe.take_overflow()
+        elif (self._ndevice and name not in self._output_pipes
+                and isinstance(self._physical_queues.get(name), NativeBusQueue)
+                and isinstance(existing[2], NativePlaybackQueue)):
+            # El bloque actual ya se empujo arriba: el pipe solo toma los
+            # siguientes, asi se conserva el orden.
+            try:
+                self._output_pipes[name] = NativePipe(self._physical_queues[name], existing[2])
+            except Exception:
+                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                self._output_pipes[name] = None  # seguir con el bucle Python
 
     @staticmethod
     def _duck_ramp(current, target, down_ms, up_ms, frames, rate, floor=0.0):
