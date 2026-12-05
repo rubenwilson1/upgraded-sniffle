@@ -47,6 +47,18 @@ struct SrbStampC {
     int32_t ymd;
 };
 
+// Reglas de exclusión (toks horarios, anuncio de la hora):
+//   enabled y weekday en days y
+//   ([h, m] en schedules si la regla trae "schedules";
+//    si no, h en hours y m en minutes)
+// Listas aplanadas: offsets y conteos por regla sobre arrays compartidos.
+inline bool list_has(const int32_t* values, int32_t count, int32_t x) {
+    for (int32_t i = 0; i < count; ++i) {
+        if (values[i] == x) return true;
+    }
+    return false;
+}
+
 inline uint64_t date_key(int32_t event_index, int32_t ymd) {
     return (static_cast<uint64_t>(static_cast<uint32_t>(event_index)) << 32)
          | static_cast<uint32_t>(ymd);
@@ -106,5 +118,46 @@ extern "C" SRB_EXPORT int32_t srb_events_due(
         }
     }
     if (found > out_capacity) return -1 - found;  // faltan huecos: -(1+necesarios)
+    return found;
+}
+
+extern "C" SRB_EXPORT int32_t srb_rules_match(
+    const uint8_t* enabled, const uint8_t* days_mask, const uint8_t* has_sched,
+    const int32_t* sched_off, const int32_t* sched_cnt,
+    const int32_t* hours_off, const int32_t* hours_cnt,
+    const int32_t* mins_off, const int32_t* mins_cnt,
+    int32_t n_rules,
+    const int32_t* sched_pairs, const int32_t* hours, const int32_t* mins,
+    int32_t hour, int32_t minute, int32_t weekday,
+    int32_t* out_indices, int32_t out_capacity) {
+    if (!enabled || !days_mask || !has_sched || !sched_off || !sched_cnt
+            || !hours_off || !hours_cnt || !mins_off || !mins_cnt
+            || n_rules < 0 || !sched_pairs || !hours || !mins
+            || !out_indices || out_capacity < 0 || weekday < 0 || weekday > 6) {
+        return -1;
+    }
+    int32_t found = 0;
+    for (int32_t r = 0; r < n_rules; ++r) {
+        if (!enabled[r] || !(days_mask[r] & (1u << weekday))) continue;
+        bool hit;
+        if (has_sched[r]) {
+            hit = false;
+            const int32_t* pairs = sched_pairs + sched_off[r] * 2;
+            for (int32_t i = 0; i < sched_cnt[r]; ++i) {
+                if (pairs[i * 2] == hour && pairs[i * 2 + 1] == minute) {
+                    hit = true;
+                    break;
+                }
+            }
+        } else {
+            hit = list_has(hours + hours_off[r], hours_cnt[r], hour)
+               && list_has(mins + mins_off[r], mins_cnt[r], minute);
+        }
+        if (hit) {
+            if (found < out_capacity) out_indices[found] = r;
+            ++found;
+        }
+    }
+    if (found > out_capacity) return -1 - found;
     return found;
 }

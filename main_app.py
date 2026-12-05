@@ -9203,7 +9203,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # independently of the GUI clock tick at second 50.
         toks_due = (now.minute == 29 and toks["half"]) or (now.minute == 59 and toks["hour"])
         if toks_due and now.second < 55 and toks.get("fade_stop", False):
-            rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and ([now.hour, now.minute] in rule["schedules"] if "schedules" in rule else now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59]))]
+            rules = native_scheduler.rules_match(toks.get("exclusions", []), now.hour, now.minute, now.weekday(), (29, 59))
             if not self._event_lock and os.path.isfile(toks["file"]) and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
                 bus.toks_music_sources = frozenset(deck.source_id for deck in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias))
                 bus.toks_intro_source = self.audio_engine.player_intro.source_id
@@ -9226,7 +9226,7 @@ class RadioAutomationMainWindow(QMainWindow):
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
         if any(stamp.second == 55 and ((stamp.minute == 29 and toks["half"]) or (stamp.minute == 59 and toks["hour"])) for stamp in due_seconds):
-            matching_rules = [rule for rule in toks.get("exclusions", []) if rule.get("enabled", True) and now.weekday() in rule.get("days", []) and ([now.hour, now.minute] in rule["schedules"] if "schedules" in rule else now.hour in rule.get("hours", []) and now.minute in rule.get("minutes", [29, 59]))]
+            matching_rules = native_scheduler.rules_match(toks.get("exclusions", []), now.hour, now.minute, now.weekday(), (29, 59))
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
             if not disabled and (overlay or not self._event_lock) and os.path.isfile(toks["file"]):
@@ -9256,7 +9256,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
 
         time_ann_started = False
-        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not any(rule.get('enabled', True) and now.weekday() in rule.get('days', []) and ([now.hour, now.minute] in rule['schedules'] if 'schedules' in rule else now.hour in rule.get('hours', []) and now.minute in rule.get('minutes', range(60))) for rule in self.audio_engine.automatic_time_exclusions) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
+        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not native_scheduler.rules_match(self.audio_engine.automatic_time_exclusions, now.hour, now.minute, now.weekday(), range(60)) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             tok = getattr(self, "_hourly_tok_playback", None)
             if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
                 self._deferred_hourly_announcement = tok

@@ -155,3 +155,78 @@ class DueEventsFuzzTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RulesMatchTests(unittest.TestCase):
+    def check(self, rules, h, m, w, default=(29, 59)):
+        got = native_scheduler.rules_match(rules, h, m, w, default)
+        want = native_scheduler._rules_match_py(rules, h, m, w, default)
+        self.assertEqual(got, want)
+        return got
+
+    def test_schedules_pair(self):
+        rules = [{"enabled": True, "days": [0, 1, 2], "schedules": [[9, 30], [12, 0]]}]
+        self.assertEqual(len(self.check(rules, 9, 30, 1)), 1)
+        self.assertEqual(self.check(rules, 9, 31, 1), [])
+        self.assertEqual(self.check(rules, 9, 30, 3), [])  # día no cubierto
+
+    def test_hours_minutes_default(self):
+        rules = [{"enabled": True, "days": range(7), "hours": [12]}]
+        self.assertEqual(len(self.check(rules, 12, 29, 0)), 1)
+        self.assertEqual(len(self.check(rules, 12, 59, 6)), 1)
+        self.assertEqual(self.check(rules, 12, 30, 0), [])
+        self.assertEqual(self.check(rules, 13, 29, 0), [])
+
+    def test_explicit_minutes(self):
+        rules = [{"enabled": True, "days": range(7), "hours": [8], "minutes": [15]}]
+        self.assertEqual(len(self.check(rules, 8, 15, 2)), 1)
+        self.assertEqual(self.check(rules, 8, 29, 2), [])
+
+    def test_disabled_skipped(self):
+        rules = [{"enabled": False, "days": range(7), "schedules": [[9, 30]]}]
+        self.assertEqual(self.check(rules, 9, 30, 0), [])
+
+    def test_empty_schedules_matches_nothing(self):
+        rules = [{"enabled": True, "days": range(7), "schedules": []}]
+        self.assertEqual(self.check(rules, 9, 30, 0), [])
+
+    def test_schedules_key_wins_over_hours(self):
+        rules = [{"enabled": True, "days": range(7), "schedules": [[10, 0]],
+                  "hours": [9], "minutes": [30]}]
+        self.assertEqual(self.check(rules, 9, 30, 0), [])
+        self.assertEqual(len(self.check(rules, 10, 0, 0)), 1)
+
+    def test_time_announcement_default_range60(self):
+        rules = [{"days": range(7), "hours": [14]}]
+        # Con el por defecto del anuncio horario, todo minuto vale.
+        self.assertEqual(len(self.check(rules, 14, 7, 3, default=range(60))), 1)
+
+    def test_float_equality_like_python(self):
+        rules = [{"days": range(7), "schedules": [[9.0, 30]]}]
+        self.assertEqual(len(self.check(rules, 9, 30, 0)), 1)
+        rules2 = [{"days": range(7), "hours": [9.5]}]
+        self.assertEqual(self.check(rules2, 9, 29, 0), [])
+
+    def test_fuzz_parity(self):
+        rng = random.Random(777)
+        for trial in range(400):
+            rules = []
+            for _ in range(rng.randrange(0, 6)):
+                rule = {}
+                if rng.random() < 0.8:
+                    rule["enabled"] = rng.random() < 0.8
+                rule["days"] = sorted(rng.sample(range(7), rng.randrange(0, 8)))
+                if rng.random() < 0.5:
+                    rule["schedules"] = [[rng.randrange(24), rng.randrange(60)]
+                                         for _ in range(rng.randrange(0, 4))]
+                else:
+                    if rng.random() < 0.8:
+                        rule["hours"] = [rng.randrange(24) for _ in range(rng.randrange(0, 3))]
+                    if rng.random() < 0.6:
+                        rule["minutes"] = [rng.randrange(60) for _ in range(rng.randrange(0, 3))]
+                rules.append(rule)
+            h, m, w = rng.randrange(24), rng.randrange(60), rng.randrange(7)
+            default = rng.choice([(29, 59), range(60)])
+            self.assertEqual(native_scheduler.rules_match(rules, h, m, w, default),
+                             native_scheduler._rules_match_py(rules, h, m, w, default),
+                             f"trial {trial}: {rules} {h}:{m} w{w}")

@@ -41,6 +41,15 @@ def _prepare():
             ctypes.c_void_p, ctypes.c_int32,
             ctypes.POINTER(ctypes.c_int32), ctypes.c_int32]
         _lib.srb_events_due.restype = ctypes.c_int32
+        _lib.srb_rules_match.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int32,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+            ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+            ctypes.c_void_p, ctypes.c_int32]
+        _lib.srb_rules_match.restype = ctypes.c_int32
         return True
     except AttributeError:
         return False
@@ -130,3 +139,94 @@ def due_events(events, second_key, previous_second=None):
     if rc < 0:  # defensivo: ante cualquier inconsistencia, la regla de siempre
         return _due_events_py(events, second_key, due_seconds)
     return [events[out[i]] for i in range(rc)]
+
+
+def _rules_match_py(rules, hour, minute, weekday, default_minutes):
+    """La regla original, tal cual aparece en los bucles de toks y de hora."""
+    return [
+        rule for rule in rules
+        if rule.get("enabled", True) and weekday in rule.get("days", []) and (
+            [hour, minute] in rule["schedules"] if "schedules" in rule
+            else hour in rule.get("hours", []) and minute in rule.get("minutes", default_minutes))
+    ]
+
+
+def _as_int(value):
+    """int exacto si value es numérico entero (9, 9.0, True); None si no.
+    Replica la igualdad de Python: 9 == 9.0 == True es 1, pero 9 != "9" y
+    9 != 9.5."""
+    if isinstance(value, (int, float)) and not isinstance(value, complex):
+        try:
+            as_int = int(value)
+        except (OverflowError, ValueError):
+            return None
+        if value == as_int:
+            return as_int
+    return None
+
+
+def rules_match(rules, hour, minute, weekday, default_minutes=(29, 59)):
+    """Reglas de exclusión que coinciden con hour:minute en weekday.
+
+    Misma regla de siempre: activadas, día en days, y par [h, m] en
+    "schedules" si la regla lo trae; si no, h en hours y m en minutes
+    (con el por defecto del sitio llamador)."""
+    if not HAS_NATIVE or not rules:
+        return _rules_match_py(rules, hour, minute, weekday, default_minutes)
+    n = len(rules)
+    enabled = (ctypes.c_uint8 * n)()
+    days_mask = (ctypes.c_uint8 * n)()
+    has_sched = (ctypes.c_uint8 * n)()
+    sched_off = (ctypes.c_int32 * n)()
+    sched_cnt = (ctypes.c_int32 * n)()
+    hours_off = (ctypes.c_int32 * n)()
+    hours_cnt = (ctypes.c_int32 * n)()
+    mins_off = (ctypes.c_int32 * n)()
+    mins_cnt = (ctypes.c_int32 * n)()
+    sched_pairs, hours, mins = [], [], []
+    for i, rule in enumerate(rules):
+        if rule.get("enabled", True):
+            enabled[i] = 1
+        mask = 0
+        for day in rule.get("days", ()):
+            if isinstance(day, int) and 0 <= day <= 6:
+                mask |= 1 << day
+        days_mask[i] = mask
+        if "schedules" in rule:
+            has_sched[i] = 1
+            sched_off[i] = len(sched_pairs) // 2
+            count = 0
+            for pair in rule.get("schedules") or ():
+                if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                    continue  # en el original jamás iguala a [h, m]
+                h, m = _as_int(pair[0]), _as_int(pair[1])
+                if h is None or m is None:
+                    continue
+                sched_pairs += [h, m]
+                count += 1
+            sched_cnt[i] = count
+        else:
+            hours_off[i] = len(hours)
+            for v in rule.get("hours", ()):
+                v = _as_int(v)
+                if v is not None:
+                    hours.append(v)
+            hours_cnt[i] = len(hours) - hours_off[i]
+            mins_off[i] = len(mins)
+            for v in rule.get("minutes", default_minutes):
+                v = _as_int(v)
+                if v is not None:
+                    mins.append(v)
+            mins_cnt[i] = len(mins) - mins_off[i]
+    sched_arr = (ctypes.c_int32 * len(sched_pairs))(*sched_pairs) if sched_pairs else (ctypes.c_int32 * 1)()
+    hours_arr = (ctypes.c_int32 * len(hours))(*hours) if hours else (ctypes.c_int32 * 1)()
+    mins_arr = (ctypes.c_int32 * len(mins))(*mins) if mins else (ctypes.c_int32 * 1)()
+    out = (ctypes.c_int32 * n)()
+    rc = _lib.srb_rules_match(
+        enabled, days_mask, has_sched, sched_off, sched_cnt,
+        hours_off, hours_cnt, mins_off, mins_cnt, n,
+        sched_arr, hours_arr, mins_arr,
+        int(hour), int(minute), int(weekday), out, n)
+    if rc < 0:  # defensivo
+        return _rules_match_py(rules, hour, minute, weekday, default_minutes)
+    return [rules[out[i]] for i in range(rc)]
