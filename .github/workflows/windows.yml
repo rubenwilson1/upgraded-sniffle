@@ -102,7 +102,8 @@ jobs:
       - name: Compilar mezclador nativo x64
         shell: pwsh
         run: |
-          cmake -S native_audio -B native-audio-build -A x64
+          $qtPrefix = python -c "import PySide6, os; print(os.path.dirname(PySide6.__file__))"
+          cmake -S native_audio -B native-audio-build -A x64 -DCMAKE_PREFIX_PATH="$qtPrefix"
           if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
           cmake --build native-audio-build --config Release
           if ($LASTEXITCODE -ne 0) { throw 'Compilación audio' }
@@ -211,6 +212,25 @@ jobs:
           foreach ($bits in 32,64) {
             if (!(Test-Path "dist/ServiciosRadioBroadcaster/VSTBridge$bits.exe")) { throw "Falta puente $bits" }
           }
+      - name: Incorporar esqueleto de la nueva interfaz C++
+        shell: pwsh
+        run: |
+          $dist = "dist/ServiciosRadioBroadcaster"
+          $exe = "native-audio-build/Release/srb_shell.exe"
+          if (!(Test-Path $exe)) { throw "srb_shell.exe no se compiló (Qt6 no encontrado)" }
+          Copy-Item $exe "$dist/"
+          $qt = "$dist/PySide6"
+          foreach ($dll in "Qt6Core.dll","Qt6Gui.dll","Qt6Widgets.dll") {
+            if (!(Test-Path "$qt/$dll")) { throw "Falta $dll en el paquete PySide6" }
+            Copy-Item "$qt/$dll" "$dist/"
+          }
+          New-Item -ItemType Directory -Force "$dist/platforms" | Out-Null
+          Copy-Item "$qt/plugins/platforms/qwindows.dll" "$dist/platforms/"
+          New-Item -ItemType Directory -Force "$dist/styles" | Out-Null
+          if (Test-Path "$qt/plugins/styles/qmodernvistastyle.dll") {
+            Copy-Item "$qt/plugins/styles/qmodernvistastyle.dll" "$dist/styles/"
+          }
+          if ((Get-Item "$dist/srb_shell.exe").Length -lt 100KB) { throw "srb_shell.exe sospechoso" }
       - name: Generar historial de cambios
         shell: pwsh
         run: |
