@@ -1,0 +1,398 @@
+// Motor del ciclo completo (H6b): un solo artefacto C++ que ejecuta el ciclo
+// entero desde las colas: extraccion por fuente (ausencia si la cola esta
+// vacia), estado de receptores (silencio y fundidos via srb_rr), ruteo y
+// monitor remotos (srb_rm) y composicion de destinos (srb_eng). Sin E/S ni
+// reloj y SIN enganchar a produccion: lo valida test_cycle_driver.py contra la
+// cadena NativeRemoteMix + NativeEngine, a su vez validada contra el bucle
+// Python en el soak H6a. Los VST siguen fuera, como ganchos por destino.
+// Mezcla del servidor (srb_rm_server) y la E/S de dispositivos quedan para
+// fases siguientes.
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#define SRB_EXPORT __declspec(dllexport)
+#else
+#define SRB_EXPORT __attribute__((visibility("default")))
+#endif
+
+// Piezas ya existentes en la biblioteca (ABI extern "C").
+typedef void (*SrbEngHook)(void* user, float* stereo, std::size_t frames);
+extern "C" void* srb_rr_create();
+extern "C" void srb_rr_destroy(void*);
+extern "C" void srb_rr_config(void*, int, int, int, int, double, int, double, double, double, double);
+extern "C" void srb_rr_reset(void*, int);
+extern "C" int srb_rr_advance_missing(void*, int, std::size_t, double);
+extern "C" int srb_rr_detect_silence(void*, int, const float*, std::size_t, double);
+extern "C" void srb_rr_apply_fade(void*, int, const float*, float*, std::size_t, double, int);
+// Identica a la de remote_mix.cpp (ABI).
+struct SrbRmReceiverCfg {
+    int32_t enabled;
+    int32_t muted;
+    int32_t automatic_active;
+    double volume;
+    uint64_t monitor_mask;
+    int32_t has_envelope;
+    double env_elapsed;
+    double env_duration;
+    int32_t env_entering;
+};
+
+extern "C" void* srb_rm_create(std::size_t, int);
+extern "C" void srb_rm_route(void*, const SrbRmReceiverCfg*, int, const float* const*, uint64_t,
+                             double, double, uint64_t*, float* const*, int);
+extern "C" void srb_rm_monitor(void*, const SrbRmReceiverCfg*, const float* const*, const int*,
+                               int, const uint64_t*, int, float* const*, int);
+extern "C" void srb_rm_destroy(void*);
+extern "C" void* srb_eng_create(std::size_t);
+extern "C" void srb_eng_destroy(void*);
+extern "C" int srb_eng_add_source(void*, const char*, unsigned);
+extern "C" int srb_eng_add_dest(void*, const char*, int, double, int, int, int, int, int);
+extern "C" void srb_eng_set_route(void*, int, int, int);
+extern "C" void srb_eng_begin(void*, int, int, int, int, int, double, double, double, const float*, double);
+extern "C" void srb_eng_put(void*, int, int, const float*);
+extern "C" void srb_eng_put_remote(void*, int, const float*);
+extern "C" void srb_eng_put_monitor(void*, int, const float*);
+extern "C" void srb_eng_set_hook(void*, int, SrbEngHook, void*);
+extern "C" void srb_eng_finalize(void*, int, int);
+extern "C" int srb_eng_pull(void*, int, float*, std::size_t);
+
+namespace {
+constexpr int kReceivers = 10;
+constexpr int kLayers = 5;  // 0 wet, 1 dry, 2 var delay, 3 var reverb, 4 var none
+
+struct CycSource {
+    std::string id;
+    unsigned flags = 0;
+    std::deque<std::vector<float>> q[kLayers];
+};
+
+struct CycDest {
+    std::string name;
+    int kind = 0;  // 0 fisica, 1 maestra, 2 grabacion, 3 codificador
+    double volume = 1.0;
+    int mute_on_mic = 0, preview = 0, variant = 0, minus2 = 0, routes_null = 1;
+    int encoder_mode = 0;
+    std::vector<std::pair<int, int>> routes;  // (slot de fuente, permitida)
+    SrbEngHook hook = nullptr;
+    void* hook_user = nullptr;
+};
+
+struct CycleDriver {
+    std::size_t frames;
+    double rate;
+    std::mutex m;
+    void* rr;
+    void* rm;
+    std::vector<CycSource> sources;
+    std::vector<CycDest> dests;
+    SrbRmReceiverCfg rcfg[kReceivers] = {};
+    std::deque<std::vector<float>> recv_q[kReceivers];
+    // Borrador del ciclo (solo lo toca srb_cyc_run).
+    std::vector<float> fade[kReceivers];
+    std::vector<float> prefade[kReceivers];
+    bool has_prefade[kReceivers] = {};
+    bool has_block[kReceivers] = {};
+    std::vector<const float*> blocks;
+    std::vector<const float*> prefade_ptr;
+    std::vector<uint64_t> masks;
+    std::vector<std::vector<float>> route_acc, mon_acc;
+    std::vector<float*> route_ptr, mon_ptr;
+    std::vector<float> scratch;
+
+    CycleDriver(std::size_t f, double r) : frames(f), rate(r) {
+        rr = srb_rr_create();
+        rm = srb_rm_create(f, 64);
+        for (int i = 0; i < kReceivers; ++i) fade[i].assign(f * 2, 0.0f);
+        blocks.assign(kReceivers, nullptr);
+        prefade_ptr.assign(kReceivers, nullptr);
+        masks.assign(kReceivers, 0);
+        scratch.assign(f * 2, 0.0f);
+    }
+    ~CycleDriver() {
+        if (rr) srb_rr_destroy(rr);
+        if (rm) srb_rm_destroy(rm);
+    }
+};
+
+CycleDriver* drv(void* h) { return static_cast<CycleDriver*>(h); }
+}  // namespace
+
+extern "C" SRB_EXPORT int srb_cyc_abi() { return 1; }
+
+extern "C" SRB_EXPORT void* srb_cyc_create(std::size_t frames, double rate) {
+    if (!frames || rate <= 0) return nullptr;
+    auto* d = new (std::nothrow) CycleDriver(frames, rate);
+    if (d && (!d->rr || !d->rm)) { delete d; return nullptr; }
+    return d;
+}
+extern "C" SRB_EXPORT void srb_cyc_destroy(void* h) { delete drv(h); }
+
+extern "C" SRB_EXPORT int srb_cyc_add_source(void* h, const char* id, unsigned flags) {
+    auto* d = drv(h);
+    if (!d || !id) return -1;
+    std::lock_guard<std::mutex> lock(d->m);
+    CycSource s; s.id = id; s.flags = flags;
+    d->sources.push_back(std::move(s));
+    return static_cast<int>(d->sources.size()) - 1;
+}
+extern "C" SRB_EXPORT void srb_cyc_set_source_flags(void* h, int src, unsigned flags) {
+    auto* d = drv(h);
+    if (!d || src < 0 || src >= (int)d->sources.size()) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    d->sources[src].flags = flags;
+}
+extern "C" SRB_EXPORT int srb_cyc_submit(void* h, int src, int layer, const float* block) {
+    auto* d = drv(h);
+    if (!d || !block || src < 0 || src >= (int)d->sources.size() || layer < 0 || layer >= kLayers) return 0;
+    std::vector<float> copy(block, block + d->frames * 2);
+    std::lock_guard<std::mutex> lock(d->m);
+    d->sources[src].q[layer].push_back(std::move(copy));
+    return 1;
+}
+extern "C" SRB_EXPORT void srb_cyc_clear_source(void* h, int src) {
+    auto* d = drv(h);
+    if (!d || src < 0 || src >= (int)d->sources.size()) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    for (int l = 0; l < kLayers; ++l) d->sources[src].q[l].clear();
+}
+extern "C" SRB_EXPORT std::size_t srb_cyc_source_queued(void* h, int src, int layer) {
+    auto* d = drv(h);
+    if (!d || src < 0 || src >= (int)d->sources.size() || layer < 0 || layer >= kLayers) return 0;
+    std::lock_guard<std::mutex> lock(d->m);
+    return d->sources[src].q[layer].size();
+}
+
+extern "C" SRB_EXPORT int srb_cyc_add_dest(void* h, const char* name, int kind, double volume,
+                                           int mute_on_mic, int preview, int variant, int minus2,
+                                           int routes_null, int encoder_mode) {
+    auto* d = drv(h);
+    if (!d || !name || d->dests.size() >= 64) return -1;
+    CycDest t; t.name = name; t.kind = kind; t.volume = volume; t.mute_on_mic = mute_on_mic;
+    t.preview = preview; t.variant = variant; t.minus2 = minus2; t.routes_null = routes_null;
+    t.encoder_mode = encoder_mode;
+    d->dests.push_back(std::move(t));
+    const int idx = static_cast<int>(d->dests.size()) - 1;
+    d->route_acc.emplace_back(d->frames * 2, 0.0f);
+    d->mon_acc.emplace_back(d->frames * 2, 0.0f);
+    d->route_ptr.push_back(d->route_acc.back().data());
+    d->mon_ptr.push_back(d->mon_acc.back().data());
+    return idx;
+}
+extern "C" SRB_EXPORT int srb_cyc_dest_index(void* h, const char* name) {
+    auto* d = drv(h);
+    if (!d || !name) return -1;
+    for (std::size_t i = 0; i < d->dests.size(); ++i)
+        if (d->dests[i].name == name) return static_cast<int>(i);
+    return -1;
+}
+extern "C" SRB_EXPORT void srb_cyc_set_route(void* h, int dest, int src, int allowed) {
+    auto* d = drv(h);
+    if (!d || dest < 0 || dest >= (int)d->dests.size() || src < 0 || src >= (int)d->sources.size()) return;
+    d->dests[dest].routes.emplace_back(src, allowed);
+}
+extern "C" SRB_EXPORT void srb_cyc_set_hook(void* h, int dest, SrbEngHook fn, void* user) {
+    auto* d = drv(h);
+    if (!d || dest < 0 || dest >= (int)d->dests.size()) return;
+    d->dests[dest].hook = fn; d->dests[dest].hook_user = user;
+}
+
+extern "C" SRB_EXPORT void srb_cyc_receiver_config(void* h, int i, int enabled, int muted,
+                                                   int automatic_active, double volume,
+                                                   uint64_t monitor_mask, int silence_enabled,
+                                                   double silence_db, double silence_seconds,
+                                                   double fade_in, double fade_out) {
+    auto* d = drv(h);
+    if (!d || i < 0 || i >= kReceivers) return;
+    {
+        std::lock_guard<std::mutex> lock(d->m);
+        SrbRmReceiverCfg& c = d->rcfg[i];
+        c.enabled = enabled; c.muted = muted; c.automatic_active = automatic_active;
+        c.volume = volume; c.monitor_mask = monitor_mask;
+        c.has_envelope = 0; c.env_elapsed = 0; c.env_duration = 0; c.env_entering = 0;
+    }
+    srb_rr_config(d->rr, i, enabled, muted, automatic_active, volume, silence_enabled,
+                  silence_db, silence_seconds, fade_in, fade_out);
+}
+extern "C" SRB_EXPORT void srb_cyc_receiver_reset(void* h, int i) {
+    auto* d = drv(h);
+    if (!d || i < 0 || i >= kReceivers) return;
+    srb_rr_reset(d->rr, i);
+}
+extern "C" SRB_EXPORT int srb_cyc_receiver_receive(void* h, int i, const float* raw) {
+    auto* d = drv(h);
+    if (!d || !raw || i < 0 || i >= kReceivers) return 0;
+    std::vector<float> copy(raw, raw + d->frames * 2);
+    std::lock_guard<std::mutex> lock(d->m);
+    d->recv_q[i].push_back(std::move(copy));
+    return 1;
+}
+extern "C" SRB_EXPORT std::size_t srb_cyc_receiver_queued(void* h, int i) {
+    auto* d = drv(h);
+    if (!d || i < 0 || i >= kReceivers) return 0;
+    std::lock_guard<std::mutex> lock(d->m);
+    return d->recv_q[i].size();
+}
+
+// Ejecuta un ciclo entero. Devuelve la mascara de destinos con bloque producido
+// (una salida -2 sin monitor no produce, como en el bucle). out_ptrs[d] recibe
+// el bloque del destino d cuando el bit d esta activo (puede ser nulo para
+// omitir la copia).
+extern "C" SRB_EXPORT uint64_t srb_cyc_run(
+    void* h, int tok_active, int event_active, const char* event_source, int mic_open,
+    double pisador, double previous_gain, double toks_gain,
+    const float* duck_env, double duck_scalar,
+    uint64_t auto_mask,
+    const int* has_env, const double* env_elapsed, const double* env_duration,
+    const int* env_entering, const int* slot_order, int nslots,
+    float* const* out_ptrs, int nout) {
+    auto* d = drv(h);
+    if (!d) return 0;
+    const std::size_t frames = d->frames;
+    const int ndest = static_cast<int>(d->dests.size());
+
+    // 1. Extraccion remota: un bloque por receptor o avance de hueco.
+    for (int i = 0; i < kReceivers; ++i) {
+        d->has_block[i] = false; d->has_prefade[i] = false;
+        d->blocks[i] = nullptr; d->prefade_ptr[i] = nullptr;
+        SrbRmReceiverCfg c;
+        {
+            std::lock_guard<std::mutex> lock(d->m);
+            c = d->rcfg[i];
+            if (has_env) {
+                c.has_envelope = has_env[i];
+                c.env_elapsed = env_elapsed ? env_elapsed[i] : 0.0;
+                c.env_duration = env_duration ? env_duration[i] : 0.0;
+                c.env_entering = env_entering ? env_entering[i] : 0;
+                d->rcfg[i].has_envelope = c.has_envelope;
+                d->rcfg[i].env_elapsed = c.env_elapsed;
+                d->rcfg[i].env_duration = c.env_duration;
+                d->rcfg[i].env_entering = c.env_entering;
+            }
+        }
+        if (!c.enabled) continue;  // como el bucle: ni cola ni estado
+        std::vector<float> raw;
+        {
+            std::lock_guard<std::mutex> lock(d->m);
+            if (!d->recv_q[i].empty()) {
+                raw = std::move(d->recv_q[i].front());
+                d->recv_q[i].pop_front();
+            }
+        }
+        if (raw.empty()) {
+            srb_rr_advance_missing(d->rr, i, frames, d->rate);
+            continue;
+        }
+        d->prefade[i] = std::move(raw);
+        d->has_prefade[i] = true;
+        d->prefade_ptr[i] = d->prefade[i].data();
+        srb_rr_detect_silence(d->rr, i, d->prefade[i].data(), frames, d->rate);
+        srb_rr_apply_fade(d->rr, i, d->prefade[i].data(), d->fade[i].data(), frames, d->rate, 1);
+        d->has_block[i] = true;
+        d->blocks[i] = d->fade[i].data();
+    }
+
+    // 2. Ruteo y monitor remotos a los acumuladores por destino.
+    for (int t = 0; t < ndest; ++t) {
+        std::memset(d->route_acc[t].data(), 0, frames * 2 * sizeof(float));
+        std::memset(d->mon_acc[t].data(), 0, frames * 2 * sizeof(float));
+    }
+    srb_rm_route(d->rm, d->rcfg, kReceivers, d->blocks.data(), auto_mask, toks_gain, d->rate,
+                 d->masks.data(), d->route_ptr.data(), ndest);
+    int slots_buf[kReceivers];
+    if (!slot_order || nslots <= 0) {
+        for (int i = 0; i < kReceivers; ++i) slots_buf[i] = i;
+        slot_order = slots_buf; nslots = kReceivers;
+    }
+    srb_rm_monitor(d->rm, d->rcfg, d->prefade_ptr.data(), slot_order, nslots, d->masks.data(),
+                   event_active, d->mon_ptr.data(), ndest);
+
+    // Que destinos reciben remoto / monitor (misma regla que la envolvente Python).
+    std::vector<unsigned char> has_remote(ndest, 0), has_monitor(ndest, 0);
+    int remote_program = 0;
+    for (int i = 0; i < kReceivers; ++i) {
+        uint64_t m = d->masks[i];
+        if (m) remote_program = 1;
+        for (int t = 0; t < ndest && t < 64; ++t)
+            if (m & (uint64_t(1) << t)) has_remote[t] = 1;
+    }
+    for (int k = 0; k < nslots; ++k) {
+        const int i = slot_order[k];
+        if (i < 0 || i >= kReceivers || !d->has_prefade[i]) continue;
+        const SrbRmReceiverCfg& c = d->rcfg[i];
+        if (!c.enabled) continue;
+        for (int t = 0; t < ndest && t < 64; ++t) {
+            if (!(c.monitor_mask & (uint64_t(1) << t))) continue;
+            if (!event_active && (d->masks[i] & (uint64_t(1) << t))) continue;
+            has_monitor[t] = 1;
+        }
+    }
+
+    // 3. Composicion de destinos con el motor (uno nuevo por ciclo, como la envolvente).
+    void* eng = srb_eng_create(frames);
+    if (!eng) return 0;
+    std::vector<int> slots(d->sources.size(), -1);
+    for (std::size_t s = 0; s < d->sources.size(); ++s)
+        slots[s] = srb_eng_add_source(eng, d->sources[s].id.c_str(), d->sources[s].flags);
+    std::vector<int> ed(ndest, -1);
+    for (int t = 0; t < ndest; ++t) {
+        const CycDest& dst = d->dests[t];
+        ed[t] = srb_eng_add_dest(eng, dst.name.c_str(), dst.kind, dst.volume, dst.mute_on_mic,
+                                 dst.preview, dst.variant, dst.minus2, dst.routes_null);
+        for (const auto& r : dst.routes)
+            if (r.first >= 0 && r.first < (int)slots.size() && slots[r.first] >= 0)
+                srb_eng_set_route(eng, ed[t], slots[r.first], r.second);
+    }
+    int event_slot = -1;
+    if (event_source) {
+        for (std::size_t s = 0; s < d->sources.size(); ++s)
+            if (d->sources[s].id == event_source) { event_slot = slots[s]; break; }
+    }
+    srb_eng_begin(eng, tok_active, event_active, remote_program, mic_open, event_slot,
+                  pisador, previous_gain, toks_gain, duck_env, duck_scalar);
+
+    // 4. Extraccion por fuente: un bloque por capa, en orden de alta de la fuente.
+    // El motor guarda el PUNTERO hasta finalize: los bloques viven en cycle_blocks.
+    std::vector<std::vector<float>> cycle_blocks;
+    cycle_blocks.reserve(d->sources.size() * 2);
+    for (int layer = 0; layer < kLayers; ++layer) {
+        for (std::size_t s = 0; s < d->sources.size(); ++s) {
+            std::vector<float> block;
+            {
+                std::lock_guard<std::mutex> lock(d->m);
+                auto& q = d->sources[s].q[layer];
+                if (!q.empty()) { block = std::move(q.front()); q.pop_front(); }
+            }
+            if (!block.empty() && slots[s] >= 0) {
+                cycle_blocks.push_back(std::move(block));
+                srb_eng_put(eng, slots[s], layer, cycle_blocks.back().data());
+            }
+        }
+    }
+    for (int t = 0; t < ndest; ++t) {
+        if (has_remote[t]) srb_eng_put_remote(eng, ed[t], d->route_acc[t].data());
+        if (has_monitor[t]) srb_eng_put_monitor(eng, ed[t], d->mon_acc[t].data());
+        if (d->dests[t].hook) srb_eng_set_hook(eng, ed[t], d->dests[t].hook, d->dests[t].hook_user);
+    }
+    for (int t = 0; t < ndest; ++t)
+        srb_eng_finalize(eng, ed[t], d->dests[t].kind == 3 ? d->dests[t].encoder_mode : 0);
+
+    // 5. Recogida.
+    uint64_t produced = 0;
+    for (int t = 0; t < ndest; ++t) {
+        if (srb_eng_pull(eng, ed[t], d->scratch.data(), frames)) {
+            produced |= uint64_t(1) << t;
+            if (out_ptrs && t < nout && out_ptrs[t])
+                std::memcpy(out_ptrs[t], d->scratch.data(), frames * 2 * sizeof(float));
+        }
+    }
+    srb_eng_destroy(eng);
+    return produced;
+}

@@ -1,0 +1,222 @@
+"""Motor del ciclo completo en C++ (H6b): colas + receptores + remoto + destinos
+en un solo artefacto nativo. SIN enganchar a produccion: lo valida
+native_audio/test_cycle_driver.py contra la cadena NativeRemoteMix + NativeEngine.
+Los VST siguen en Python y entran como ganchos por destino."""
+import ctypes
+import os
+import sys
+from pathlib import Path
+import numpy as np
+
+_F = ctypes.POINTER(ctypes.c_float)
+_SZ = ctypes.c_size_t
+_D = ctypes.c_double
+_I = ctypes.c_int
+_U = ctypes.c_uint
+_U64 = ctypes.c_uint64
+_HOOK = ctypes.CFUNCTYPE(None, ctypes.c_void_p, _F, _SZ)
+
+_SIG = {
+    "srb_cyc_abi": (_I, []),
+    "srb_cyc_create": (ctypes.c_void_p, [_SZ, _D]),
+    "srb_cyc_destroy": (None, [ctypes.c_void_p]),
+    "srb_cyc_add_source": (_I, [ctypes.c_void_p, ctypes.c_char_p, _U]),
+    "srb_cyc_set_source_flags": (None, [ctypes.c_void_p, _I, _U]),
+    "srb_cyc_submit": (_I, [ctypes.c_void_p, _I, _I, _F]),
+    "srb_cyc_clear_source": (None, [ctypes.c_void_p, _I]),
+    "srb_cyc_source_queued": (_SZ, [ctypes.c_void_p, _I, _I]),
+    "srb_cyc_add_dest": (_I, [ctypes.c_void_p, ctypes.c_char_p, _I, _D, _I, _I, _I, _I, _I, _I]),
+    "srb_cyc_dest_index": (_I, [ctypes.c_void_p, ctypes.c_char_p]),
+    "srb_cyc_set_route": (None, [ctypes.c_void_p, _I, _I, _I]),
+    "srb_cyc_set_hook": (None, [ctypes.c_void_p, _I, _HOOK, ctypes.c_void_p]),
+    "srb_cyc_receiver_config": (None, [ctypes.c_void_p, _I, _I, _I, _I, _D, _U64, _I, _D, _D, _D, _D]),
+    "srb_cyc_receiver_reset": (None, [ctypes.c_void_p, _I]),
+    "srb_cyc_receiver_receive": (_I, [ctypes.c_void_p, _I, _F]),
+    "srb_cyc_receiver_queued": (_SZ, [ctypes.c_void_p, _I]),
+    "srb_cyc_run": (_U64, [ctypes.c_void_p, _I, _I, ctypes.c_char_p, _I, _D, _D, _D, _F, _D,
+                           _U64, ctypes.POINTER(_I), ctypes.POINTER(_D), ctypes.POINTER(_D),
+                           ctypes.POINTER(_I), ctypes.POINTER(_I), _I,
+                           ctypes.POINTER(_F), _I]),
+}
+
+RECEIVER_COUNT = 10
+KIND_PHYSICAL, KIND_MASTER, KIND_RECORD, KIND_ENCODER = 0, 1, 2, 3
+
+
+def _load():
+    if os.environ.get("SRB_NATIVE_AUDIO", "1") == "0" or os.environ.get("SRB_NATIVE_CYCLE", "1") == "0":
+        return None
+    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    name = "srb_audio.dll" if sys.platform == "win32" else "libsrb_audio.dylib" if sys.platform == "darwin" else "libsrb_audio.so"
+    for path in (root / name, root / "native_audio" / name):
+        try:
+            lib = ctypes.CDLL(str(path))
+            for fn, (res, args) in _SIG.items():
+                f = getattr(lib, fn)
+                f.restype, f.argtypes = res, args
+            if lib.srb_cyc_abi() != 1:
+                continue
+            return lib
+        except (OSError, AttributeError):
+            continue
+    return None
+
+
+class NativeCycleDriver:
+    """Un ciclo nativo entero por bloque: extrae de las colas, mezcla y compone."""
+
+    @classmethod
+    def open(cls, block, rate):
+        lib = _load()
+        if lib is None:
+            return None
+        try:
+            return cls(lib, block, rate)
+        except Exception:
+            return None
+
+    def __init__(self, lib, block, rate):
+        self._l, self.block, self.rate = lib, block, rate
+        self._h = lib.srb_cyc_create(block, float(rate))
+        if not self._h:
+            raise RuntimeError("no se pudo crear el motor de ciclo nativo")
+        self._sources = {}
+        self._dests = {}
+        self._cbs = []
+        self._hook_failed = False
+        self._duck_env_ref = None
+
+    def close(self):
+        h, self._h = self._h, None
+        if h:
+            self._l.srb_cyc_destroy(h)
+
+    def add_source(self, sid, flags=0):
+        if sid in self._sources:
+            return self._sources[sid]
+        slot = self._l.srb_cyc_add_source(self._h, sid.encode("utf-8"), flags)
+        if slot < 0:
+            raise RuntimeError(f"no se pudo dar de alta la fuente {sid}")
+        self._sources[sid] = slot
+        return slot
+
+    def set_source_flags(self, sid, flags):
+        self._l.srb_cyc_set_source_flags(self._h, self._sources[sid], flags)
+
+    def submit(self, sid, block, layer=0):
+        data = np.require(block, dtype=np.float32, requirements=["C", "A"])
+        if data.shape != (self.block, 2):
+            raise ValueError("bloque con forma distinta")
+        if not self._l.srb_cyc_submit(self._h, self._sources[sid], layer, data.ctypes.data_as(_F)):
+            raise RuntimeError(f"no se pudo encolar {sid}")
+        self._keep = data
+
+    def queued(self, sid, layer=0):
+        return self._l.srb_cyc_source_queued(self._h, self._sources[sid], layer)
+
+    def add_dest(self, name, kind, volume=1.0, mute_on_mic=False, preview=False, variant=0,
+                 minus2=False, routes=None, encoder_mode=0):
+        if name in self._dests:
+            return self._dests[name]
+        idx = self._l.srb_cyc_add_dest(self._h, name.encode("utf-8"), kind, float(volume),
+                                       int(bool(mute_on_mic)), int(bool(preview)), int(variant),
+                                       int(bool(minus2)), 1 if routes is None else 0,
+                                       int(encoder_mode))
+        if idx < 0:
+            raise RuntimeError(f"no se pudo dar de alta el destino {name}")
+        self._dests[name] = idx
+        if routes is not None:
+            for sid, allowed in routes.items():
+                self._l.srb_cyc_set_route(self._h, idx, self._sources[sid], 1 if allowed else 0)
+        return idx
+
+    def dest_index(self, name):
+        return self._dests[name]
+
+    def mask_of(self, names):
+        mask = 0
+        for name in names:
+            mask |= 1 << self._dests[name]
+        return mask
+
+    def _make_hook(self, fn):
+        def tramp(user, data, frames):
+            try:
+                view = np.ctypeslib.as_array(data, shape=(int(frames), 2))
+                out = fn(view.copy())
+                out = np.require(out, dtype=np.float32, requirements=["C"])
+                if out.shape != view.shape:
+                    raise ValueError("VST devolvió una forma distinta")
+                view[:] = out
+            except Exception:
+                self._hook_failed = True
+                try:
+                    np.ctypeslib.as_array(data, shape=(int(frames) * 2,))[:] = 0
+                except Exception:
+                    pass
+        cb = _HOOK(tramp)
+        self._cbs.append(cb)
+        return cb
+
+    def set_hook(self, name, fn):
+        cb = self._make_hook(fn)
+        self._l.srb_cyc_set_hook(self._h, self._dests[name], cb, None)
+
+    def receiver_config(self, i, receiver, monitor_names=()):
+        monitor_mask = self.mask_of(monitor_names)
+        self._l.srb_cyc_receiver_config(
+            self._h, i, int(bool(receiver.enabled)), int(bool(receiver.muted)),
+            int(bool(receiver.automatic_active)), float(receiver.volume), monitor_mask,
+            int(bool(receiver.silence_enabled)), float(receiver.silence_db),
+            float(receiver.silence_seconds), float(receiver.fade_in), float(receiver.fade_out))
+
+    def receiver_receive(self, i, block):
+        data = np.require(block, dtype=np.float32, requirements=["C", "A"])
+        if data.shape != (self.block, 2):
+            raise ValueError("bloque remoto con forma distinta")
+        if not self._l.srb_cyc_receiver_receive(self._h, i, data.ctypes.data_as(_F)):
+            raise RuntimeError("no se pudo encolar el bloque remoto")
+        self._keep = data
+
+    def run(self, *, tok_active=False, event_active=False, event_source=None, mic_open=False,
+            pisador_duck=1.0, previous_gain=1.0, toks_gain=1.0, duck_gain=1.0,
+            auto_mask=0, transitions=None, slot_order=range(RECEIVER_COUNT)):
+        """Ejecuta un ciclo y devuelve {nombre: bloque} de los destinos producidos."""
+        self._hook_failed = False
+        duck_env = None
+        duck_scalar = 1.0
+        if isinstance(duck_gain, np.ndarray):
+            env = np.require(duck_gain, dtype=np.float32, requirements=["C", "A"]).reshape(-1)
+            if len(env) != self.block:
+                raise ValueError("envolvente de ducking con longitud distinta")
+            duck_env = env.ctypes.data_as(_F)
+            self._duck_env_ref = env
+        else:
+            duck_scalar = float(duck_gain)
+        has_env = (_I * RECEIVER_COUNT)()
+        env_elapsed = (_D * RECEIVER_COUNT)()
+        env_duration = (_D * RECEIVER_COUNT)()
+        env_entering = (_I * RECEIVER_COUNT)()
+        if transitions:
+            now = transitions.get("now", 0.0)
+            for i, env in transitions.items():
+                if i == "now":
+                    continue
+                start, duration, entering = env
+                has_env[i] = 1
+                env_elapsed[i] = max(0.0, now - start)
+                env_duration[i] = float(duration)
+                env_entering[i] = int(bool(entering))
+        slots = list(slot_order)
+        slot_arr = (_I * max(1, len(slots)))(*slots)
+        outs = [np.zeros((self.block, 2), dtype=np.float32) for _ in self._dests]
+        out_ptr = (_F * len(self._dests))(*[a.ctypes.data_as(_F) for a in outs]) if outs else None
+        mask = self._l.srb_cyc_run(
+            self._h, int(bool(tok_active)), int(bool(event_active)),
+            event_source.encode("utf-8") if event_source else None, int(bool(mic_open)),
+            float(pisador_duck), float(previous_gain), float(toks_gain), duck_env, duck_scalar,
+            auto_mask, has_env, env_elapsed, env_duration, env_entering,
+            slot_arr, len(slots), out_ptr, len(self._dests))
+        if self._hook_failed:
+            raise RuntimeError("un gancho VST falló durante el ciclo nativo")
+        return {name: outs[idx].copy() for name, idx in self._dests.items() if mask & (1 << idx)}

@@ -1,0 +1,174 @@
+"""H6b: el motor de ciclo completo en C++ (NativeCycleDriver: colas + receptores +
+remoto + destinos) contra la cadena ya validada NativeRemoteMix + NativeEngine,
+y comportamiento de colas (FIFO, ausencia de bloque)."""
+import os, sys, time, unittest
+import numpy as np
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, ROOT)
+from remote_audio import RemoteAudioRouter
+from native_remote import NativeRemoteMix
+from native_engine import NativeEngine
+from native_cycle import NativeCycleDriver, KIND_MASTER, KIND_RECORD, KIND_ENCODER, KIND_PHYSICAL
+from native_audio.test_cycle_soak import python_remote_cycle
+
+FRAMES, RATE = 512, 48000
+DUCK_SOURCES = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "deck_3_Auxiliar", "relay")
+SIDS = ["deck_1_Principal", "deck_3_Auxiliar", "mic_1", "line_1", "relay", "hora"]
+ENCODERS = ["encoder:1", "encoder:2"]
+ENCODER_ROUTES = {"mic_1": True, "line_1": True}
+OUT_ROUTES = {"mic_1": True, "line_1": True, "deck_1_Principal": True,
+              "deck_3_Auxiliar": True, "relay": True, "hora": True}
+
+
+def _flags(sid, toks_music):
+    return NativeEngine._flags(sid, DUCK_SOURCES, toks_music, None)
+
+
+def _setup_driver(drv, toks_music):
+    for sid in SIDS:
+        drv.add_source(sid, _flags(sid, toks_music))
+    drv.add_dest("master", KIND_MASTER, routes=ENCODER_ROUTES)
+    drv.add_dest("recording", KIND_RECORD)
+    for n in ENCODERS:
+        drv.add_dest(n, KIND_ENCODER, routes=ENCODER_ROUTES, encoder_mode=1)
+    drv.add_dest("principal", KIND_PHYSICAL, volume=0.8, routes=OUT_ROUTES)
+    drv.add_dest("monitor", KIND_PHYSICAL, volume=0.6, mute_on_mic=True, preview=True)
+
+
+def _reference_cycle(eng, wet, dry, ro_ref, mo_ref, toks_music, tok_active, event_active,
+                     pisador, toks_gain, duck, mic_open):
+    outputs = [("principal", 0.8, False, False, 0, False, dict(OUT_ROUTES), None),
+               ("monitor", 0.6, True, True, 0, False, None, None)]
+    encoders = [(n, True, 1, None) for n in ENCODERS]
+    return eng.cycle(wet, dry, ENCODER_ROUTES,
+                     duck_sources=DUCK_SOURCES, toks_music_sources=toks_music,
+                     toks_intro_source=None, tok_active=tok_active, event_active=event_active,
+                     event_source="deck_1_Principal" if event_active else None,
+                     pisador_duck=pisador, previous_gain=1.0, toks_gain=toks_gain,
+                     duck_gain=duck, remote_outputs=ro_ref, monitor_remote_outputs=mo_ref,
+                     record_active=True, record_hook=None, master_hook=None,
+                     encoders=encoders, outputs=outputs, mic_open=mic_open)
+
+
+class CycleDriverTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.drv = NativeCycleDriver.open(FRAMES, RATE)
+        cls.nrm = NativeRemoteMix.open(FRAMES, RATE)
+        cls.eng = NativeEngine.open(FRAMES, RATE)
+        if cls.drv is None or cls.nrm is None or cls.eng is None:
+            raise unittest.SkipTest("sin biblioteca nativa")
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.drv:
+            cls.drv.close()
+        if cls.nrm:
+            cls.nrm.close()
+
+    def test_fifo_y_ausencia(self):
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        eng = NativeEngine.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("master", KIND_MASTER)
+        a = np.full((FRAMES, 2), 0.11, dtype=np.float32)
+        b = np.full((FRAMES, 2), -0.07, dtype=np.float32)
+        drv.submit(sid, a)
+        drv.submit(sid, b)  # dos bloques encolados: deben salir en orden
+        self.assertEqual(drv.queued(sid), 2)
+        for esperado in (a, b, None):
+            got = drv.run()
+            wet = {} if esperado is None else {sid: esperado}
+            ref = eng.cycle(wet, {}, {}, duck_sources=(), toks_music_sources=set(),
+                            toks_intro_source=None, tok_active=False, event_active=False,
+                            event_source=None, pisador_duck=1.0, previous_gain=1.0, toks_gain=1.0,
+                            duck_gain=1.0, remote_outputs={}, monitor_remote_outputs={},
+                            record_active=False, record_hook=None, master_hook=None,
+                            encoders=[], mic_open=False)
+            np.testing.assert_allclose(got["master"], ref["master"], atol=1e-6)
+        self.assertEqual(drv.queued(sid), 0)
+        drv.close()
+
+    def test_parity_larga(self):
+        drv, nrm, eng = self.drv, self.nrm, self.eng
+        toks_music = {"deck_1_Principal", "deck_3_Auxiliar"}
+        _setup_driver(drv, toks_music)
+        rng = np.random.default_rng(20261206)
+        router = RemoteAudioRouter()
+        out_names = ["principal", "monitor"]
+        transitions = {}
+        cycles, max_diff = 300, 0.0
+        for cycle in range(cycles):
+            if cycle % 50 == 3:
+                i = int(rng.integers(0, 10))
+                r = router.receivers[i]
+                r.enabled = bool(rng.random() < .7)
+                r.muted = bool(rng.random() < .3)
+                r.manual_active = not r.muted
+                r.automatic_active = bool(rng.random() < .7)
+                r.volume = float(rng.uniform(0, 1.3))
+                r.monitor_destinations = {o for o in out_names + ENCODERS + ["recording"]
+                                          if rng.random() < .4}
+            if cycle % 120 == 40:
+                i = int(rng.integers(0, 10))
+                transitions[i] = (time.monotonic(), float(rng.uniform(.02, .2)), bool(rng.random() < .5))
+            transitions = {i: t for i, t in transitions.items()
+                           if time.monotonic() - t[0] < t[1] * 2}
+            event_active = cycle % 200 in range(60, 90)
+            tok_active = cycle % 300 in range(100, 140)
+            toks_gain = 0.4 if cycle % 300 in range(100, 160) else 1.0
+            pisador = 0.35 if cycle % 400 in range(200, 230) else 1.0
+            mic_open = cycle % 7 == 0
+            duck = (rng.uniform(.2, 1, (FRAMES, 1)).astype(np.float32)
+                    if cycle % 3 == 0 else (0.5 if cycle % 3 == 1 else 1.0))
+            # Config de receptores: misma en el router de referencia y en el driver.
+            for i in range(10):
+                drv.receiver_config(i, router.receivers[i], router.receivers[i].monitor_destinations)
+            # Bloques remotos: mismo guion en ambos caminos.
+            remote_blocks, prefade = {}, {}
+            for i in range(10):
+                if not router.receivers[i].enabled:
+                    continue
+                if rng.random() < .15:
+                    router.advance_missing_audio(i, FRAMES, RATE)
+                    continue
+                raw = rng.standard_normal((FRAMES, 2)).astype(np.float32) * rng.uniform(0, .4)
+                prefade[f"remote:{i+1}"] = raw
+                router.detect_silence(i, raw, RATE)
+                remote_blocks[f"remote:{i+1}"] = router.apply_fade(i, raw, RATE)
+                drv.receiver_receive(i, raw)
+            # Fuentes locales: alguna ausente de vez en cuando.
+            wet, dry = {}, {}
+            for sid in SIDS:
+                if rng.random() < .1:
+                    continue
+                wet[sid] = rng.standard_normal((FRAMES, 2)).astype(np.float32) * .3
+                dry[sid] = rng.standard_normal((FRAMES, 2)).astype(np.float32) * .3
+                drv.submit(sid, wet[sid], 0)
+                drv.submit(sid, dry[sid], 1)
+            automatic = set(out_names) | set(ENCODERS) | {"recording"}
+            now = time.monotonic()
+            slot_order = tuple(range(10))
+            # Cadena de referencia (validada en el soak H6a).
+            ro_ref, mo_ref = nrm.route_and_monitor(dict(remote_blocks), prefade, router.receivers,
+                                                   automatic, toks_gain, transitions, now,
+                                                   slot_order, event_active, RATE)
+            ref = _reference_cycle(eng, wet, dry, ro_ref, mo_ref, toks_music, tok_active,
+                                   event_active, pisador, toks_gain, duck, mic_open)
+            # Motor de ciclo completo.
+            got = drv.run(tok_active=tok_active, event_active=event_active,
+                          event_source="deck_1_Principal" if event_active else None,
+                          mic_open=mic_open, pisador_duck=pisador, toks_gain=toks_gain,
+                          duck_gain=duck, auto_mask=drv.mask_of(automatic),
+                          transitions={**transitions, "now": now}, slot_order=slot_order)
+            self.assertEqual(set(ref), set(got), f"ciclo {cycle}: destinos distintos")
+            for k in ref:
+                d = float(np.abs(ref[k] - got[k]).max())
+                max_diff = max(max_diff, d)
+                self.assertLess(d, 1e-5, f"ciclo {cycle} destino {k}")
+        print(f"\n[driver] {cycles} ciclos, diferencia maxima: {max_diff:.3e}")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -266,3 +266,20 @@ Pendiente H6b: motor de ciclo en C++ consumiendo colas reales.
 Modulo muerto (ningun import; los efectos DSP en vivo vienen de effects y
 sus kernels nativos srb_fx_*). Borrado con autorizacion expresa de Ruben,
 aplicado en arreglos-acumulado y fusionado a motor-cpp.
+
+## H6b: motor de ciclo completo en C++ (sin enganchar)
+
+`native_audio/cycle_driver.cpp` + envolvente `native_cycle.py`: un solo
+artefacto C++ ejecuta el ciclo entero DESDE LAS COLAS: extraccion por fuente
+(ausencia si la cola esta vacia, orden FIFO), estado de receptores (silencio
+y fundidos via srb_rr), ruteo y monitor remotos (srb_rm) y composicion de
+todos los destinos (srb_eng). Sin E/S ni reloj; los VST siguen como ganchos
+externos. NO esta enganchado a produccion.
+`native_audio/test_cycle_driver.py`: 300 ciclos con el mundo evolucionando
+(receptores, eventos, ducking, fuentes ausentes) contra la cadena
+NativeRemoteMix + NativeEngine: diferencia maxima 0.0 (bit a bit, mismas
+piezas). Ademas prueba de colas: FIFO y fuente ausente.
+Leccion: srb_eng guarda PUNTEROS a los bloques hasta finalize; el driver
+conserva los bloques extraidos vivos todo el ciclo.
+Pendiente H6c: mezcla del servidor (srb_rm_server) dentro del driver;
+despues E/S de dispositivos (PortAudio).
