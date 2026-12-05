@@ -222,3 +222,13 @@ ciclo y los siguientes usan el bucle Python. Apagado: SRB_NATIVE_ENGINE=0. Los V
 en Python y entran como ganchos; las salidas fisicas siguen con el bus H2c (H5c las unira).
 Test: native_audio/test_native_engine.py (30 casos aleatorios contra referencia NumPy del
 tramo, atol 1e-5, mas prueba de reserva ante fallo de gancho).
+
+## H5c salidas fisicas en el motor (5 dic)
+
+NativeEngine.cycle acepta ahora salidas fisicas (volumen, mute con micro abierto, salidas
+-2 solo-monitor, variantes delay/reverb/none con sustitucion de bloques, preview, rutas por
+salida, gancho VST por salida) y el bucle las usa cuando el motor esta disponible; el bus
+H2c queda de respaldo junto al camino Python. engine.cpp: capas 0..4 (wet, dry, delay,
+reverb, none) y modo de variante 4. Correcciones que salieron en la paridad: regla de ruta
+por defecto para fuentes registradas despues de crear el destino, y mic_open llega al motor.
+Test ampliado: native_audio/test_native_engine.py cubre salidas fisicas (30 casos, atol 1e-5).

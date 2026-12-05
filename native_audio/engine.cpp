@@ -32,17 +32,17 @@ enum SrcFlag : unsigned {
 };
 
 enum DestKind : int { kDestPhysical = 0, kDestMaster = 1, kDestRecord = 2, kDestEncoder = 3 };
-enum VariantMode : int { kVarWet = 0, kVarDry = 1, kVarMergeDelay = 2, kVarMergeReverb = 3 };
+enum VariantMode : int { kVarWet = 0, kVarDry = 1, kVarMergeDelay = 2, kVarMergeReverb = 3, kVarMergeNone = 4 };
 
-constexpr int kLayers = 4;  // 0 wet, 1 dry, 2 var delay, 3 var reverb
+constexpr int kLayers = 5;  // 0 wet, 1 dry, 2 var delay, 3 var reverb, 4 var none
 
 typedef void (*SrbEngHook)(void* user, float* stereo, std::size_t frames);
 
 struct Source {
     std::string id;
     unsigned flags = 0;
-    const float* layer[kLayers] = {nullptr, nullptr, nullptr, nullptr};
-    int order[kLayers] = {-1, -1, -1, -1};  // orden de insercion por capa en el ciclo
+    const float* layer[kLayers] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    int order[kLayers] = {-1, -1, -1, -1, -1};  // orden de insercion por capa en el ciclo
     // Ganancia del ciclo (cache; se calcula perezosa en compute)
     int gain_valid = 0;
     float gain_scalar = 1.0f;
@@ -77,7 +77,7 @@ struct Engine {
     float pisador_duck = 1.0f, previous_gain = 1.0f, toks_gain = 1.0f;
     const float* duck_env = nullptr;  // frames valores, o nulo
     float duck_scalar = 1.0f;
-    int put_counter[kLayers] = {0, 0, 0, 0};
+    int put_counter[kLayers] = {0, 0, 0, 0, 0};
 };
 
 void mix_add_scalar(float* dst, const float* src, std::size_t samples, float gain) {
@@ -124,7 +124,8 @@ void source_gain(Engine& e, Source& s) {
 int route_allows(Engine& e, Dest& d, std::size_t si) {
     const Source& s = e.sources[si];
     if (d.routes_null) return 1;
-    const unsigned char rule = d.allowed[si];
+    // Fuentes registradas tras crear el destino: regla por defecto.
+    const unsigned char rule = si < d.allowed.size() ? d.allowed[si] : (unsigned char)2;
     if (rule == 0) return 0;
     if (rule == 1) return 1;
     return (s.flags & kSrcHw) ? 0 : 1;  // defecto: hardware denegado, resto permitido
@@ -141,7 +142,7 @@ void compute_base(Engine& e, Dest& d) {
     const int variant = d.variant;
     // Orden de insercion del ciclo; en modo mezcla, la variante sustituye al bloque wet.
     const int base_layer = variant == kVarDry ? 1 : 0;
-    const int var_layer = variant == kVarMergeDelay ? 2 : (variant == kVarMergeReverb ? 3 : -1);
+    const int var_layer = variant == kVarMergeDelay ? 2 : (variant == kVarMergeReverb ? 3 : (variant == kVarMergeNone ? 4 : -1));
     std::vector<int> order;
     for (std::size_t si = 0; si < e.sources.size(); ++si) {
         if (e.sources[si].layer[base_layer]) order.push_back((int)si);

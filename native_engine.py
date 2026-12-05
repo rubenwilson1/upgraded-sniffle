@@ -112,9 +112,12 @@ class NativeEngine:
     def cycle(self, wet, dry, encoder_routes, *, duck_sources, toks_music_sources, toks_intro_source,
               tok_active, event_active, event_source, pisador_duck, previous_gain, toks_gain, duck_gain,
               remote_outputs, monitor_remote_outputs, record_active, record_hook, master_hook,
-              encoders):
-        """Devuelve {"master": arr, "dry": arr|None, "recording": arr|None, "encoder:<id>": arr}.
-        encoders: lista de (nombre_destino, processed, mode, hook) con mode 0=A / 1=B."""
+              encoders, outputs=(), variants=None, mic_open=False):
+        """Devuelve {"master": arr, "dry": arr|None, "recording": arr|None, "encoder:<id>": arr,
+        "<salida>": arr}. encoders: (nombre, processed, mode 0=A/1=B, hook).
+        outputs: (nombre, volumen 0..1, mute_on_mic, preview, variant_mode, device_minus2, rutas, hook);
+        variant_mode: 0=wet, 1=dry, 2=wet+delay, 3=wet+reverb, 4=wet+none. variants: dict con las
+        capas "delay", "reverb" y "none". Una salida -2 sin monitor no aparece en el resultado."""
         self._hook_failed = False
         self._cbs = []
         eng = self._l.srb_eng_create(self.block)
@@ -146,6 +149,17 @@ class NativeEngine:
                 add_dest("recording", _KIND["recording"], 0, None)
             for name, processed, _, _ in encoders:
                 add_dest(name, _KIND["encoder"], 0 if processed else 1, encoder_routes)
+            out_names = []
+            for name, volume, mute, preview, variant_mode, minus2, routes, hook in outputs:
+                d = self._l.srb_eng_add_dest(eng, name.encode("utf-8"), 0, float(volume), int(bool(mute)),
+                                             int(bool(preview)), int(variant_mode), int(bool(minus2)),
+                                             1 if routes is None else 0)
+                if routes is not None:
+                    for sid, allowed in routes.items():
+                        if sid in slots:
+                            self._l.srb_eng_set_route(eng, d, slots[sid], 1 if allowed else 0)
+                dests[name] = d
+                out_names.append((name, hook))
 
             duck_env = None
             duck_scalar = 1.0
@@ -158,11 +172,18 @@ class NativeEngine:
             else:
                 duck_scalar = float(duck_gain)
             self._l.srb_eng_begin(eng, int(bool(tok_active)), int(bool(event_active)),
-                                  int(bool(remote_outputs)), 0, slots.get(event_source, -1),
+                                  int(bool(remote_outputs)), int(bool(mic_open)), slots.get(event_source, -1),
                                   float(pisador_duck), float(previous_gain), float(toks_gain),
                                   duck_env, duck_scalar)
-            for layer, store in ((0, wet), (1, dry)):
+            layers = [(0, wet), (1, dry)]
+            if variants:
+                layers += [(2, variants.get("delay") or {}), (3, variants.get("reverb") or {}),
+                           (4, variants.get("none") or {})]
+            for layer, store in layers:
                 for sid, block in store.items():
+                    if sid not in slots:
+                        slots[sid] = self._l.srb_eng_add_source(eng, sid.encode("utf-8"),
+                            self._flags(sid, duck_sources, toks_music_sources, toks_intro_source))
                     data = np.require(block, dtype=np.float32, requirements=["C", "A"])
                     if data.shape != (self.block, 2):
                         raise ValueError("bloque con forma distinta")
@@ -183,6 +204,9 @@ class NativeEngine:
             for name, _, mode, hook in encoders:
                 if hook is not None:
                     self._l.srb_eng_set_hook(eng, dests[name], self._make_hook(hook), None)
+            for name, hook in out_names:
+                if hook is not None:
+                    self._l.srb_eng_set_hook(eng, dests[name], self._make_hook(hook), None)
             self._l.srb_eng_finalize(eng, dests["master"], 0)
             if want_dry:
                 self._l.srb_eng_finalize(eng, dests["dry_mix"], 0)
@@ -190,6 +214,8 @@ class NativeEngine:
                 self._l.srb_eng_finalize(eng, dests["recording"], 0)
             for name, _, mode, _ in encoders:
                 self._l.srb_eng_finalize(eng, dests[name], mode)
+            for name, _ in out_names:
+                self._l.srb_eng_finalize(eng, dests[name], 0)
 
             out = {}
             scratch = np.empty((self.block, 2), dtype=np.float32)
@@ -199,6 +225,9 @@ class NativeEngine:
                 if not self._l.srb_eng_pull(eng, dests[name], scratch.ctypes.data_as(_F), self.block):
                     raise RuntimeError(f"destino sin bloque: {name}")
                 out[name] = scratch.copy()
+            for name, _ in out_names:
+                if self._l.srb_eng_pull(eng, dests[name], scratch.ctypes.data_as(_F), self.block):
+                    out[name] = scratch.copy()  # una salida -2 sin monitor queda fuera, como en el bucle
             if self._hook_failed:
                 raise RuntimeError("un gancho VST falló durante el ciclo nativo")
             return out

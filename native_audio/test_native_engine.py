@@ -10,11 +10,34 @@ FRAMES, RATE = 512, 48000
 
 def python_reference(wet, dry, encoder_routes, duck_sources, toks_music, toks_intro,
                      tok_active, event_active, event_source, pisador, previous, toks, duck,
-                     remote_out, monitor_out, record_active, record_hook, master_hook, encoders):
-    sids = list(dict.fromkeys(list(wet) + list(dry)))
+                     remote_out, monitor_out, record_active, record_hook, master_hook, encoders,
+                     outputs=(), variants=None, mic_open=False):
+    sids = list(dict.fromkeys(list(wet) + list(dry) + [s for store in (variants or {}).values() for s in store]))
     ref = Ref(sids, duck_sources, toks_music, toks_intro)
     gains = ref.gains(pisador, previous, toks, duck)
     out = {}
+    variants = variants or {}
+    for name, volume, mute, preview, vmode, minus2, routes, hook in outputs:
+        if minus2:
+            if name in monitor_out:
+                out[name] = clip(monitor_out[name].astype(np.float64), volume)
+            continue
+        if vmode == 1:
+            view = dry
+        elif vmode == 0:
+            view = wet
+        else:
+            layer = {2: "delay", 3: "reverb", 4: "none"}[vmode]
+            view = {**wet, **variants.get(layer, {})}
+        b = ref.base(view, routes, gains, tok_active, preview, name in remote_out, event_source)
+        if name in remote_out and not event_active:
+            b = b + remote_out[name]
+        if name in monitor_out:
+            b = b + monitor_out[name]
+        if hook is not None:
+            b = np.asarray(hook(b.copy()))
+        g = 0.0 if (mic_open and mute) else volume
+        out[name] = clip(b, g)
     base = ref.base(wet, encoder_routes, gains, tok_active, False, bool(remote_out), event_source)
     if master_hook is not None:
         base = np.asarray(master_hook(base.copy()))
@@ -86,7 +109,27 @@ class HookParity(unittest.TestCase):
                     mode = 0 if (processed and rng.random() < .5) else 1
                     h = (hook if mode == 0 else hook2) if processed else None
                     encoders.append((n, processed, mode, h))
-            kw = dict(duck_sources=duck_sources, toks_music_sources=toks_music, toks_intro_source=toks_intro,
+            variants = {}
+            for layer in ("delay", "reverb", "none"):
+                if rng.random() < .7:
+                    variants[layer] = {s: rng.standard_normal((FRAMES, 2)).astype(np.float32) * .3
+                                       for s in sids if rng.random() < .6}
+            out_names = ["principal", "monitor", "aux1"]
+            remote_out.update({n: rng.standard_normal((FRAMES, 2)).astype(np.float32) * .2
+                               for n in out_names if rng.random() < .5})
+            monitor_out.update({n: rng.standard_normal((FRAMES, 2)).astype(np.float32) * .2
+                                for n in out_names if rng.random() < .5})
+            outputs = []
+            for n in out_names:
+                vmode = int(rng.integers(0, 5))
+                minus2 = n == "aux1" and rng.random() < .5
+                outputs.append((n, float(rng.uniform(0, 1)), bool(rng.random() < .5),
+                                n == "monitor", vmode, minus2,
+                                {s: bool(rng.random() < .7) for s in sids if rng.random() < .7},
+                                hook if rng.random() < .4 and not minus2 else None))
+            mic_open = bool(rng.random() < .4)
+            kw = dict(outputs=outputs, variants=variants, mic_open=mic_open,
+                      duck_sources=duck_sources, toks_music_sources=toks_music, toks_intro_source=toks_intro,
                       tok_active=bool(rng.random() < .3), event_active=bool(rng.random() < .3),
                       event_source=(rng.choice(sids) if rng.random() < .4 else None),
                       pisador_duck=float(rng.uniform(.2, 1)), previous_gain=float(rng.uniform(.2, 1)),
@@ -103,7 +146,8 @@ class HookParity(unittest.TestCase):
                                    kw["tok_active"], kw["event_active"], kw["event_source"],
                                    kw["pisador_duck"], kw["previous_gain"], kw["toks_gain"], kw["duck_gain"],
                                    remote_out, monitor_out, record_active, kw["record_hook"],
-                                   kw["master_hook"], encoders)
+                                   kw["master_hook"], encoders, outputs=outputs, variants=variants,
+                                   mic_open=mic_open)
             self.assertEqual(set(got), set(exp), f"claves {case}: {set(got)} vs {set(exp)}")
             for k in exp:
                 np.testing.assert_allclose(got[k], exp[k], atol=1e-5, err_msg=f"{case}/{k}")

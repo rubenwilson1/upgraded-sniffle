@@ -1906,6 +1906,19 @@ class BroadcastMasterBus:
                         else:
                             engine_enc.append((f"encoder:{enc.id}", enc.processed, 1,
                                                self.vst_chain.process if enc.processed and self.vst_enabled else None))
+                    mic_open_now = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, INPUT_COUNT + 1))
+                    engine_outputs = []
+                    for name in audio_config.output_routes:
+                        device = audio_config.output_device(name)
+                        effects = audio_config.output_effects[name]
+                        processed = audio_config.output_processed[name]
+                        key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
+                        vmode = 1 if not processed else (0 if key == "both" else {"delay": 2, "reverb": 3, "none": 4}[key])
+                        hook = self.vst_outputs[name].process if (self.vst_enabled and effects.get("vst", False) and device != -2) else None
+                        engine_outputs.append((name, audio_config.output_volumes[name] / 100.0,
+                                               audio_config.mute_on_mic.get(name, False),
+                                               name.startswith("monitor"), vmode, device == -2,
+                                               audio_config.output_routes[name], hook))
                     engine_out = neng.cycle(
                         wet, dry, encoder_routes,
                         duck_sources=duck_sources, toks_music_sources=self.toks_music_sources,
@@ -1918,7 +1931,8 @@ class BroadcastMasterBus:
                         record_hook=(self.vst_recording.process if (self.recorder and getattr(self.recorder, "use_vst", False)
                                      and self.vst_enabled and self.vst_recording.has_active()) else None),
                         master_hook=(self.vst_chain.process if self.vst_enabled else None),
-                        encoders=engine_enc)
+                        encoders=engine_enc,
+                        outputs=engine_outputs, variants=variants, mic_open=mic_open_now)
                 except Exception:
                     logging.getLogger(__name__).exception("Motor nativo: error al componer; vuelvo a Python")
                     self._nengine = None
@@ -1932,6 +1946,10 @@ class BroadcastMasterBus:
                 mix = clip_audio(mix)
             mic_open = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, INPUT_COUNT + 1))
             for name in audio_config.output_routes:
+                if engine_out is not None and name in engine_out:
+                    # El motor C++ compuso la salida entera (base, remoto, monitor, VST, volumen).
+                    self._queue_physical_output(name, engine_out[name])
+                    continue
                 if audio_config.output_device(name) == -2:
                     if name in monitor_remote_outputs:
                         output = monitor_remote_outputs[name].copy()
