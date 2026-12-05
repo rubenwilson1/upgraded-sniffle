@@ -260,8 +260,12 @@ jobs:
           } | ConvertTo-Json -Depth 6
           Set-Content -Path "$dist\selftest_config.json" -Value $fixture -Encoding utf8
           Push-Location $dist
-          & .\srb_shell.exe --selftest selftest_config.json
-          $code = $LASTEXITCODE
+          Get-ChildItem . | Select-Object -First 40 | ForEach-Object { Write-Host "DIST: $($_.Name)" }
+          Write-Host "srb_audio.dll presente: $(Test-Path .\srb_audio.dll)"
+          $p = Start-Process -FilePath ".\srb_shell.exe" -ArgumentList '--selftest','selftest_config.json' -Wait -PassThru -NoNewWindow
+          $code = $p.ExitCode
+          Write-Host "SELFTEST_EXIT=$code"
+          if (Test-Path .\srb_shell_selftest_result.txt) { Write-Host (Get-Content .\srb_shell_selftest_result.txt -Raw) } else { Write-Host "SIN ARCHIVO DE RESULTADO" }
           Pop-Location
           if ($code -ne 0) { throw "srb_shell --selftest fallo con codigo $code" }
           $result = Get-Content "$dist\srb_shell_selftest_result.txt" -Raw
