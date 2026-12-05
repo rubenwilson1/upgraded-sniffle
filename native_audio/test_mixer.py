@@ -1292,7 +1292,9 @@ class NativeMixerTests(unittest.TestCase):
                 timeline = native_mixer.DeckTimeline(1000, 1000, False, 0, threading.Event())
                 paced = native_mixer.DeckTimeline(1000, 10000, True, 0, threading.Event())
                 reserved = native_mixer.DeckTimeline(1000, 1000, True, .14, threading.Event())
-            self.assertEqual(bool(timeline.handle), platform == "win32")
+            # La línea de tiempo nativa ya no está limitada a Windows: existe
+            # siempre que la biblioteca nativa esté disponible.
+            self.assertEqual(bool(timeline.handle), native_mixer._lib is not None)
             self.assertEqual(timeline.advance(450, 5, True), (450, False))
             self.assertEqual(timeline.advance(50, 5, True), (500, True))
             self.assertEqual(timeline.advance(500, .1, True), (1000, False))
@@ -1315,6 +1317,38 @@ class NativeMixerTests(unittest.TestCase):
             worker.join(1)
             self.assertEqual(output, [None])
             self.assertFalse(paced.finish())
+
+    def test_deck_timeline_seek_matches_python_fallback(self):
+        import threading
+        from unittest.mock import patch
+
+        scenarios = (
+            # (total, pos, seeks, esperado o None)
+            (10000, 1000, [2.0], 3000),                    # adelante simple
+            (10000, 1000, [-5.0], 0),                      # nunca antes de 0
+            (10000, 8000, [5.0], 8999),                    # a 1 s del final (pista > 3 s)
+            (10000, 5000, [3.0, -1.5], 6500),              # se acumulan
+            (2500, 1000, [10.0], 2499),                    # pista <= 3 s: sin guarda
+            (10000, 500, [0.0009], 500),                   # trunca a trama 0 tras acotar
+            (10000, 1000, [0.0], None),                    # cero acumulado: sin seek
+        )
+        for platform in ("win32", "linux"):
+            with patch.object(native_mixer.sys, "platform", platform):
+                for total, pos, seeks, expected in scenarios:
+                    timeline = native_mixer.DeckTimeline(1000, total, False, 0, threading.Event())
+                    for seconds in seeks:
+                        timeline.request_seek(seconds)
+                    self.assertEqual(timeline.poll_seek(pos), expected, (platform, total, pos, seeks))
+                    self.assertIsNone(timeline.poll_seek(pos), "el seek se consume una vez")
+        # El respaldo Python debe dar exactamente los mismos destinos
+        with patch.object(native_mixer, "_lib", None):
+            for total, pos, seeks, expected in scenarios:
+                timeline = native_mixer.DeckTimeline(1000, total, False, 0, threading.Event())
+                self.assertIsNone(timeline.handle)
+                for seconds in seeks:
+                    timeline.request_seek(seconds)
+                self.assertEqual(timeline.poll_seek(pos), expected, ("fallback", total, pos, seeks))
+                self.assertIsNone(timeline.poll_seek(pos), "el seek se consume una vez")
 
     def test_native_deck_preserves_ducking_and_fades_across_blocks(self):
         from unittest.mock import patch

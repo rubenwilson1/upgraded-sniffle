@@ -577,14 +577,13 @@ class AudioPlayerDeck:
         self.position_seconds = 0.0
         self.duration_seconds = 0.0
         self.fade_parameters = (0.0, 0.0, 0.0)
-        self._pending_seek = 0.0
 
     def seek_relative(self, seconds: float) -> bool:
         """Pide adelantar (+) o retroceder (-) dentro de la pista que suena. Lo aplica el bucle de audio."""
         with self._stream_lock:
             if not self.is_playing or self._timeline is None or self.duration_seconds <= 0:
                 return False
-            self._pending_seek += float(seconds)
+            self._timeline.request_seek(seconds)
             return True
 
     def _stop_locked(self):
@@ -628,7 +627,6 @@ class AudioPlayerDeck:
             self.current_track = file_path
             self.position_seconds = 0.0
             self.duration_seconds = 0.0
-            self._pending_seek = 0.0
             my_token = self._play_token
 
         def _run():
@@ -836,22 +834,19 @@ class AudioPlayerDeck:
                 duck_factor = 1.0
 
                 while pos < total_frames and my_token == self._play_token and not stop_requested.is_set():
+                    # Seeks: la línea de tiempo (nativa) acumula y acota el destino;
+                    # el cerrojo cubre la consulta y el recambio para no perder seeks.
                     with self._stream_lock:
-                        seek_sec, self._pending_seek = self._pending_seek, 0.0
-                    if seek_sec:
-                        # Límites seguros: nunca antes de 0 ni a menos de 1 s del final (si la pista lo permite).
-                        end_guard = int(samplerate) if total_frames > 3 * samplerate else 0
-                        target = int(min(max(0, pos + seek_sec * samplerate), max(0, total_frames - end_guard - 1)))
-                        if target != pos:
+                        target = timeline.poll_seek(pos)
+                        if target is not None and target != pos:
                             if file_stream is not None and track_reader is None and stream_resampler is None:
                                 file_stream.seek(first_frame + target)
                             base = target
                             pos = target
                             new_timeline = DeckTimeline(samplerate, total_frames - base, local_stream is None, reserve, stop_requested)
-                            with self._stream_lock:
-                                if my_token != self._play_token or stop_requested.is_set():
-                                    break
-                                self._timeline = new_timeline
+                            if my_token != self._play_token or stop_requested.is_set():
+                                break
+                            self._timeline = new_timeline
                             timeline = new_timeline
                             self.position_seconds = pos / samplerate
                     if self.deck_num != 92 and engine and engine.is_ducking_needed() and send_to_broadcast:

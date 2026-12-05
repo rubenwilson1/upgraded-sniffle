@@ -2880,13 +2880,15 @@ class DeckTimeline:
 
     def __init__(self, rate, total, paced, reserve, stop_event):
         self.handle = None
-        self.lib = _lib if sys.platform == "win32" else None
+        self.lib = _lib
         if self.lib is not None:
             p, z, d, i = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_int
             try:
                 for name, args, restype in (
                     ("create", [d, z, i, d], p), ("destroy", [p], None), ("stop", [p], None),
                     ("advance", [p, z, d, i, ctypes.POINTER(z)], i), ("finish", [p], i),
+                    ("request_seek", [p, d], None),
+                    ("poll_seek", [p, z, ctypes.POINTER(ctypes.c_int64)], i),
                 ):
                     fn = getattr(self.lib, "srb_deck_timeline_" + name)
                     if not getattr(fn, "_srb_signature_ready", False):
@@ -2894,7 +2896,7 @@ class DeckTimeline:
                         fn._srb_signature_ready = True
                 self.handle = self.lib.srb_deck_timeline_create(rate, total, paced, reserve)
             except AttributeError:
-                pass
+                self.handle = None
         self._stop = stop_event
         self._rate = rate
         self._total = total
@@ -2903,6 +2905,31 @@ class DeckTimeline:
         self._deadline = time.perf_counter() - reserve
         self._position = 0
         self._transition_sent = False
+        self._seek_lock = threading.Lock()
+        self._pending_seek = 0.0
+
+    def request_seek(self, seconds):
+        """Acumula un adelanto (+) o retroceso (-) en segundos; lo aplica el bucle."""
+        if self.handle:
+            self.lib.srb_deck_timeline_request_seek(self.handle, float(seconds))
+            return
+        with self._seek_lock:
+            self._pending_seek += float(seconds)
+
+    def poll_seek(self, pos):
+        """Devuelve el destino de seek acotado en tramas, o None si no hay pendiente.
+        Nunca antes de 0 ni a menos de 1 s del final cuando la pista supera 3 s."""
+        if self.handle:
+            target = ctypes.c_int64()
+            if self.lib.srb_deck_timeline_poll_seek(self.handle, pos, ctypes.byref(target)):
+                return target.value
+            return None
+        with self._seek_lock:
+            seek_sec, self._pending_seek = self._pending_seek, 0.0
+        if not seek_sec:
+            return None
+        end_guard = int(self._rate) if self._total > 3 * self._rate else 0
+        return int(min(max(0, pos + seek_sec * self._rate), max(0, self._total - end_guard - 1)))
 
     def __del__(self):
         if self.handle:

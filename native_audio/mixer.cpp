@@ -2134,6 +2134,7 @@ struct DeckTimeline {
     double rate, reserve;
     std::size_t total, position = 0;
     bool paced, cancelled = false, transition_sent = false;
+    double pending_seek = 0.0;
     std::chrono::time_point<Clock, Seconds> deadline;
     std::mutex mutex;
     std::condition_variable changed;
@@ -2180,6 +2181,29 @@ SRB_EXPORT int srb_deck_timeline_advance(void* p, std::size_t frames, double ove
     if (!can_signal || deck.transition_sent || overlap <= 0 ||
         remaining > (overlap + deck.reserve) * deck.rate) return 0;
     deck.transition_sent = true;
+    return 1;
+}
+
+// Acumula un seek relativo (segundos) desde el hilo de interfaz; lo consume el bucle.
+SRB_EXPORT void srb_deck_timeline_request_seek(void* p, double seconds) {
+    auto& deck = *static_cast<DeckTimeline*>(p);
+    if (!std::isfinite(seconds)) return;
+    const std::lock_guard<std::mutex> lock(deck.mutex);
+    deck.pending_seek += seconds;
+}
+
+// Devuelve 1 si hay seek pendiente y escribe el destino ya acotado: nunca antes
+// de 0 ni a menos de 1 s del final cuando la pista supera 3 s (regla del bucle).
+SRB_EXPORT int srb_deck_timeline_poll_seek(void* p, std::size_t pos, long long* target) {
+    auto& deck = *static_cast<DeckTimeline*>(p);
+    const std::lock_guard<std::mutex> lock(deck.mutex);
+    const double seek = deck.pending_seek;
+    deck.pending_seek = 0.0;
+    if (seek == 0.0) return 0;
+    const double guard = deck.total > 3 * deck.rate ? std::trunc(deck.rate) : 0.0;
+    const double last = std::max(0.0, static_cast<double>(deck.total) - guard - 1.0);
+    const double clamped = std::min(std::max(0.0, static_cast<double>(pos) + seek * deck.rate), last);
+    *target = static_cast<long long>(clamped);
     return 1;
 }
 
