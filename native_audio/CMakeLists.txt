@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(srb_audio LANGUAGES CXX)
 find_package(Threads REQUIRED)
-add_library(srb_audio SHARED mixer.cpp bus.cpp remote_router.cpp remote_mix.cpp engine.cpp cycle_driver.cpp bridge.cpp bridge_http.cpp media_probe.cpp)
+add_library(srb_audio SHARED mixer.cpp bus.cpp remote_router.cpp remote_mix.cpp engine.cpp cycle_driver.cpp bridge.cpp bridge_http.cpp media_probe.cpp vst_orchestrator.cpp)
 target_link_libraries(srb_audio PRIVATE Threads::Threads)
 if(WIN32)
     target_link_libraries(srb_audio PRIVATE ws2_32)

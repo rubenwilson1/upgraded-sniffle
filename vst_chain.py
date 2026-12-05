@@ -7,11 +7,15 @@ import time
 import numpy as np
 from vst_bridge import VSTBridge, bridge_path
 from native_mixer import peak_level, scale_audio, vst_output
+import native_vst
 
 class VSTChain:
     def __init__(self):
         self._lock = threading.Lock()
         self._bridges = ()
+        self._nchain = native_vst.create_chain()  # None = camino Python
+        self._ngains = None
+        self._nseen_failed = 0
         self.errors = []
         self.input_db = 0.0
         self.output_db = 0.0
@@ -74,6 +78,7 @@ class VSTChain:
         with self._lock:
             old, self._bridges = self._bridges, tuple(new)
             self.errors = errors
+        self._rebuild_native()
         for bridge in old:
             bridge.close()
         return errors
@@ -106,7 +111,11 @@ class VSTChain:
                         if bridge not in self._bridges:
                             fresh.close()
                             return
+                        index = self._bridges.index(bridge)
                         self._bridges = tuple(fresh if b is bridge else b for b in self._bridges)
+                    if self._nchain is not None and getattr(fresh, "_nb", None) is not None:
+                        native_vst.chain_replace(self._nchain, index, fresh._nb)
+                        self._nseen_failed &= ~(1 << index)
                     log.warning("VST %s reiniciado", bridge.plugin)
                     return
                 except Exception as exc:
@@ -146,9 +155,48 @@ class VSTChain:
                 except Exception as exc:
                     logging.getLogger(__name__).warning("VST %s: no se pudo aplicar el parámetro %s: %s", bridge.plugin, index, exc)
 
+    def _rebuild_native(self):
+        """Refleja la tupla de puentes en la cadena nativa. Si alguno no tiene
+        puente nativo, la cadena queda vacía y process() usa el camino Python."""
+        nc = self._nchain
+        if nc is None:
+            return
+        native_vst.chain_clear(nc)
+        with self._lock:
+            bridges = self._bridges
+        for bridge in bridges:
+            nb = getattr(bridge, "_nb", None)
+            if nb is None:
+                native_vst.chain_clear(nc)
+                return
+            native_vst.chain_add(nc, nb)
+        self._ngains = None
+        self._nseen_failed = 0
+
     def process(self, audio):
         with self._lock:
             bridges = self._bridges
+        if self._nchain is not None and bridges and all(
+                getattr(b, "_nb", None) is not None for b in bridges):
+            # Camino nativo: cadena completa en C++ (ganancias, puentes, techo).
+            block = np.array(audio, dtype=np.float32, order="C")  # copia: el C++ edita en el sitio
+            if block.ndim != 2 or block.shape[1] != 2 or not 0 < len(block) <= 8192:
+                return audio
+            gains = (self.input_db, self.output_db, self.protect_peaks)
+            if gains != self._ngains:
+                native_vst.chain_set_gains(self._nchain, *gains)
+                self._ngains = gains
+            processed = native_vst.chain_process(self._nchain, block)
+            if processed:
+                in_peak, out_peak, _, _ = native_vst.chain_peaks(self._nchain)
+                self._measure(in_peak, out_peak)
+            mask = native_vst.chain_failed_mask(self._nchain)
+            new = mask & ~self._nseen_failed
+            self._nseen_failed = mask
+            for i, bridge in enumerate(bridges):
+                if new & (1 << i):
+                    self._restart_async(bridge)
+            return block
         if not any(not b.failed for b in bridges):
             return audio
         original = audio
@@ -167,6 +215,9 @@ class VSTChain:
         return output
 
     def close(self):
+        nc, self._nchain = self._nchain, None
+        if nc is not None:
+            native_vst.destroy_chain(nc)  # no toca los puentes: se cierran abajo
         with self._lock:
             old, self._bridges = self._bridges, ()
         for bridge in old:

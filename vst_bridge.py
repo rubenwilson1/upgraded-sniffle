@@ -9,6 +9,7 @@ import queue
 import logging
 import numpy as np
 from native_mixer import vst_pipe_exchange
+import native_vst
 
 HEADER = struct.Struct("<4sII")
 MAX_FRAMES = 8192
@@ -22,7 +23,8 @@ class VSTBridge:
         self.process = None
         self.requests = queue.Queue(maxsize=1)
         self.responses = queue.Queue(maxsize=1)
-        self.failed = False
+        self._failed = False
+        self._nb = None  # puente nativo (hilo trabajador y colas en C++); None = camino Python
         self.last_error = ""
         self.lock = threading.Lock()
         self.pending = False
@@ -30,6 +32,17 @@ class VSTBridge:
         self.stderr_tail = []
         self.last_detail = ""
         self.params_supported = False
+
+    @property
+    def failed(self):
+        if self._failed:
+            return True
+        nb = self._nb
+        return nb is not None and native_vst.bridge_failed(nb)
+
+    @failed.setter
+    def failed(self, value):
+        self._failed = bool(value)
 
     def start(self):
         if self.process is not None:
@@ -39,7 +52,9 @@ class VSTBridge:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, bufsize=0,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        threading.Thread(target=self._worker, daemon=True).start()
+        self._nb = native_vst.open_bridge(self.process)
+        if self._nb is None:
+            threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._read_stderr, daemon=True).start()
 
     def _read_stderr(self):
@@ -123,6 +138,13 @@ class VSTBridge:
             return None
         if self.failed or self.process is None or self.process.poll() is not None:
             return None
+        if self._nb is not None:
+            result = native_vst.bridge_param(self._nb, cmd, index,
+                                             value if value is not None else 0.0, timeout)
+            if result is None:
+                return None
+            status, data = result
+            return data if status == 0 else None
         payload = HEADER.pack(b"VPR1", cmd, index) + (struct.pack("<f", float(value)) if cmd == 2 else b"")
         with self.lock:
             if self.pending:
@@ -221,6 +243,22 @@ class VSTBridge:
             self.last_error = "El proceso del puente terminó" + (f" con código {code}" if code is not None else " sin iniciarse")
             self.close()
             return audio
+        if self._nb is not None:
+            # Camino nativo: el trabajador, las colas y el timeout viven en C++.
+            # Copia propia: el C++ trabaja sobre el bloque en el sitio.
+            block = np.array(audio, dtype="<f4", order="C")
+            if block.ndim != 2 or block.shape[1] != 2 or not 0 < len(block) <= MAX_FRAMES:
+                return audio
+            if native_vst.bridge_process(self._nb, block, self.timeout):
+                self.missed = 0
+                return block
+            self.missed = native_vst.bridge_missed(self._nb)
+            if self.failed:
+                detail = native_vst.bridge_last_error(self._nb)
+                if detail:
+                    self.last_error = detail
+                self.close()
+            return audio
         block = np.ascontiguousarray(audio, dtype="<f4")
         if block.ndim != 2 or block.shape[1] != 2 or not 0 < len(block) <= MAX_FRAMES:
             return audio
@@ -275,6 +313,10 @@ class VSTBridge:
             except OSError:
                 logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                 pass
+        nb, self._nb = self._nb, None
+        if nb is not None:
+            # Tras matar el host: el trabajador nativo sale de la E/S y se une.
+            native_vst.close_bridge(nb)
 
 def bridge_path(base, bits):
     if bits not in (32, 64):
