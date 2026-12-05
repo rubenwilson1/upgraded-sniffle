@@ -3,8 +3,8 @@ falsos por socket local y un ffmpeg de mentira (proceso eco), contra la clase
 Encoder real de stream_encoder.py. Cubre handshake SOURCE/Icecast (petición,
 códigos de aceptación y rechazo), el saludo Shoutcast v1 (contraseña, OK2,
 cabeceras icy), el envío de audio de punta a punta, el corte del servidor en
-caliente y el cierre limpio. En Windows el handshake y el envío usan los
-caminos nativos; en Linux los de Python: ambos hablan el mismo protocolo."""
+caliente y el cierre limpio. Cada escenario se ejecuta dos veces: con la
+sesión nativa de encoder_session.cpp y con el camino Python de respaldo."""
 import base64
 import os
 import socket
@@ -67,6 +67,7 @@ def _stub_pyside6():
 _stub_pyside6()
 sys.path.insert(0, __file__.rsplit("/", 2)[0])
 
+import native_encoder  # noqa: E402
 import stream_encoder  # noqa: E402
 from stream_encoder import Encoder  # noqa: E402
 
@@ -95,24 +96,29 @@ def no_peak_monitor(encoder):
 
 
 class FakeServer:
-    """Servidor TCP mínimo: un cliente, protocolo configurable, guarda lo
-    recibido. mode='icecast' espera SOURCE y responde con una línea de estado;
+    """Servidor TCP mínimo: el primer cliente es la emisión (protocolo
+    configurable, guarda lo recibido) y los siguientes son peticiones HTTP de
+    metadatos, que quedan registradas y reciben un 200.
+    mode='icecast' espera SOURCE y responde con una línea de estado;
     mode='shoutcast' lee la contraseña y responde OK2 o error."""
 
-    def __init__(self, mode="icecast", status="HTTP/1.0 200 OK", password="secreto"):
+    def __init__(self, mode="icecast", status="HTTP/1.0 200 OK", password="secreto", only_http=False):
         self.mode = mode
         self.status = status
         self.password = password
         self.request = b""
         self.headers = b""
         self.stream = bytearray()
+        self.metadata_requests = []
+        self.only_http = only_http
         self.client = None
         self.error = None
         self._close_client = threading.Event()
+        self._meta_lock = threading.Lock()
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._srv.bind(("127.0.0.1", 0))
-        self._srv.listen(1)
+        self._srv.listen(4)
         self.port = self._srv.getsockname()[1]
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -126,11 +132,8 @@ class FakeServer:
             data.extend(part)
         return bytes(data)
 
-    def _run(self):
+    def _serve_stream(self, conn):
         try:
-            conn, _ = self._srv.accept()
-            conn.settimeout(10.0)
-            self.client = conn
             if self.mode == "icecast":
                 self.request = self._read_until(conn, b"\r\n\r\n")
                 conn.sendall(self.status.encode("latin1") + b"\r\n\r\n")
@@ -152,6 +155,8 @@ class FakeServer:
                     part = conn.recv(4096)
                 except socket.timeout:
                     continue
+                except ConnectionResetError:
+                    break  # el cliente cerró en caliente: fin normal del stream
                 if not part:
                     break
                 self.stream.extend(part)
@@ -159,9 +164,39 @@ class FakeServer:
             self.error = exc
         finally:
             try:
-                self.client.close()
+                conn.close()
             except Exception:
                 pass
+
+    def _serve_http(self, conn):
+        try:
+            request = self._read_until(conn, b"\r\n\r\n")
+            with self._meta_lock:
+                self.metadata_requests.append(request)
+            conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+        except Exception as exc:
+            self.error = exc
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _run(self):
+        first = True
+        while True:
+            try:
+                conn, _ = self._srv.accept()
+            except OSError:
+                return
+            conn.settimeout(10.0)
+            if first and not self.only_http:
+                self.client = conn
+                target = self._serve_stream
+            else:
+                target = self._serve_http
+            first = False
+            threading.Thread(target=target, args=(conn,), daemon=True).start()
 
     def close_client(self):
         self._close_client.set()
@@ -173,6 +208,10 @@ class FakeServer:
 
     def stop(self):
         self.close_client()
+        try:
+            self._srv.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self._srv.close()
         self._thread.join(timeout=3)
 
@@ -181,6 +220,15 @@ class FakeServer:
         while time.monotonic() < deadline:
             if len(self.stream) >= count:
                 return True
+            time.sleep(0.02)
+        return False
+
+    def wait_metadata(self, count=1, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._meta_lock:
+                if len(self.metadata_requests) >= count:
+                    return True
             time.sleep(0.02)
         return False
 
@@ -204,8 +252,19 @@ def wait_for(predicate, timeout=10.0):
     return False
 
 
-class EncoderStreamTests(unittest.TestCase):
+class EncoderStreamScenarios:
+    """Escenarios compartidos; las subclases eligen sesión nativa o respaldo."""
+    force_fallback = False
+
+    def setUp(self):
+        self._restore_native = None
+        if self.force_fallback and native_encoder.HAS_NATIVE:
+            self._restore_native = native_encoder.HAS_NATIVE
+            native_encoder.HAS_NATIVE = False
+
     def tearDown(self):
+        if self._restore_native is not None:
+            native_encoder.HAS_NATIVE = self._restore_native
         enc = getattr(self, "enc", None)
         if enc is not None:
             enc.disconnect(manual=True)
@@ -266,6 +325,7 @@ class EncoderStreamTests(unittest.TestCase):
                                 password="secreto", name="Radio Prueba", bitrate=64)
         ok, msg = self.enc.connect()
         self.assertTrue(ok, msg)
+        self.assertTrue(wait_for(lambda: bool(self.srv.headers), 5))
         self.assertEqual(self.srv.request.strip().decode("latin1"), "secreto")
         headers = self.srv.headers.decode("latin1")
         self.assertIn("icy-name:Radio Prueba", headers)
@@ -310,6 +370,7 @@ class EncoderStreamTests(unittest.TestCase):
         self.enc.send_audio(np.zeros((128, 2), dtype=np.float32))
         self.enc.disconnect(manual=True)
         self.assertIsNone(self.enc._socket)
+        self.assertIsNone(self.enc._session)
         self.assertIsNone(self.enc._ffmpeg_proc)
         self.assertIsNone(self.enc._feeder_thread)
         self.assertIsNone(self.enc._sender_thread)
@@ -320,6 +381,16 @@ class EncoderStreamTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertFalse(self.enc.is_connected)
         self.enc = None
+
+
+class EncoderStreamNativeTests(EncoderStreamScenarios, unittest.TestCase):
+    """Con la sesión nativa de encoder_session.cpp."""
+    force_fallback = False
+
+
+class EncoderStreamFallbackTests(EncoderStreamScenarios, unittest.TestCase):
+    """Con el camino Python de respaldo."""
+    force_fallback = True
 
 
 if __name__ == "__main__":

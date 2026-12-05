@@ -15,6 +15,7 @@ import urllib.request
 import urllib.parse
 import numpy as np
 from native_mixer import EncoderReconnectLoop, NativeEncoderQueue, send_encoded_stream, stop_ffmpeg, encoder_handshake, encode_broadcast_pcm16le, pcm16le, encoder_meter, scale_audio
+import native_encoder
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
@@ -124,6 +125,7 @@ class Encoder:
         self.last_error = ""
         self._manual_disconnect = False
         self._socket = None
+        self._session = None
         self._ffmpeg_proc = None
         self._pcm_queue = None
         self._stop_event = threading.Event()
@@ -362,6 +364,10 @@ class Encoder:
                 monitor_block(address=address, size=size)
                 return True
 
+            session = self._session
+            if session is not None:
+                session.pump(proc.stdout, observe)
+                return
             if send_encoded_stream(proc.stdout, sock, observe):
                 return
             fd = proc.stdout.fileno()
@@ -402,91 +408,14 @@ class Encoder:
                         logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
                         pass
 
-                self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                self._socket.settimeout(5.0)
-                self._socket.connect((self.host, self.port))
-
                 content_type = "audio/mpeg" if self.codec == "MP3" else "audio/aacp"
-
-                if self.server_type in ("Servidor Integrado", "Icecast Externo"):
-                    if self.server_type == "Servidor Integrado":
-                        auth_str = "source:local"
-                    else:
-                        auth_str = f"{self.user}:{self.password}"
-                    auth_b64 = base64.b64encode(auth_str.encode("utf-8")).decode("utf-8")
-                    mount_path = self.mount if str(self.mount).startswith("/") else f"/{self.mount}"
-                    headers = (
-                        f"SOURCE {mount_path} HTTP/1.0\r\n"
-                        f"Authorization: Basic {auth_b64}\r\n"
-                        f"User-Agent: RadioBroadcaster/1.0\r\n"
-                        f"Content-Type: {content_type}\r\n"
-                        f"ice-name: {self.name}\r\n"
-                        f"ice-bitrate: {self.bitrate}\r\n"
-                        f"ice-audio-info: bitrate={self.bitrate};samplerate={self.sample_rate};channels={self.channels}\r\n"
-                        f"ice-public: 1\r\n\r\n"
-                    )
-                    request = headers.encode("latin1")
-                    code = encoder_handshake(self._socket, request)
-                    if code is None:
-                        self._socket.sendall(request)
-                        response = bytearray()
-                        while b"\n" not in response and len(response) < 8192:
-                            part = self._socket.recv(min(1024, 8192 - len(response)))
-                            if not part:
-                                break
-                            response.extend(part)
-                        status = bytes(response).split(b"\n", 1)[0].decode("latin1").strip()
-                        fields = status.split()
-                        code = int(fields[1]) if (len(fields) >= 2 and fields[0].startswith(("HTTP/", "ICE/"))
-                            and len(fields[1]) == 3 and fields[1].isascii() and fields[1].isdigit()) else -1
-                    if code < 0:
-                        code = None
-                    if code != 200:
-                        self.disconnect(manual=False)
-                        reasons = {
-                            400: "Solicitud o formato de emisión no aceptado",
-                            401: "Autenticación incorrecta: revisa usuario y contraseña de emisión",
-                            403: "Emisión prohibida: revisa permisos, punto de montaje ocupado o límites de fuentes",
-                            404: "Ruta o punto de montaje no encontrado",
-                            405: "El servidor no admite el método SOURCE",
-                            409: "Conflicto en el punto de montaje",
-                            415: "Formato de audio no admitido",
-                            501: "Método SOURCE no implementado por el servidor",
-                            503: "Servidor no disponible o límite de fuentes alcanzado",
-                        }
-                        reason = reasons.get(code, "Respuesta HTTP no válida o vacía" if code is None else "Solicitud rechazada")
-                        self.last_error = f"Servidor rechazó la conexión ({code if code is not None else 'sin código'}): {reason}"
-                        logging.getLogger(__name__).error("Conexión %s rechazada: código %s; %s", self.server_type, code, reason)
+                if native_encoder.HAS_NATIVE:
+                    if not self._native_connect(content_type):
                         return False, self.last_error
                 else:
-                    # Shoutcast v1
-                    request = f"{self.password}\r\n".encode("latin1")
-                    code = encoder_handshake(self._socket, request, shoutcast=True)
-                    if code is None:
-                        self._socket.sendall(request)
-                        response = bytearray()
-                        while b"OK2" not in response and b"\n" not in response and len(response) < 8192:
-                            part = self._socket.recv(min(1024, 8192 - len(response)))
-                            if not part:
-                                break
-                            response.extend(part)
-                        accepted = b"OK2" in response.split(b"\n", 1)[0]
-                    else:
-                        accepted = code == 200
-                    if not accepted:
-                        self.disconnect(manual=False)
-                        self.last_error = "Contraseña rechazada por servidor Shoutcast"
-                        logging.getLogger(__name__).error("Autenticación Shoutcast rechazada")
-                        return False, self.last_error
-
-                    icy_headers = (
-                        f"icy-name:{self.name}\r\n"
-                        f"icy-genre:Various\r\n"
-                        f"icy-pub:1\r\n"
-                        f"icy-br:{self.bitrate}\r\n"
-                        f"content-type:{content_type}\r\n\r\n"
-                    )
-                    self._socket.sendall(icy_headers.encode("latin1"))
+                    ok, message = self._connect_socket_python(content_type)
+                    if not ok:
+                        return False, message
 
                 # Iniciar codificador FFmpeg y los hilos asíncronos
                 try:
@@ -496,7 +425,8 @@ class Encoder:
                     self.last_error = "No se encontró 'ffmpeg' en el sistema para codificar a MP3/AAC+."
                     return False, self.last_error
 
-                self._socket.settimeout(10.0)
+                if self._socket is not None:
+                    self._socket.settimeout(10.0)
                 pending = None
                 if sys.platform == "win32":
                     try:
@@ -527,6 +457,133 @@ class Encoder:
                 logging.getLogger(__name__).error("Fallo de encoder %s: %s (errno=%s)", self.server_type, type(e).__name__, getattr(e, "errno", None))
                 return False, str(e)
 
+    def _rejection_message(self, code):
+        if self.server_type == "Shoutcast v1":
+            return "Contraseña rechazada por servidor Shoutcast"
+        reasons = {
+            400: "Solicitud o formato de emisión no aceptado",
+            401: "Autenticación incorrecta: revisa usuario y contraseña de emisión",
+            403: "Emisión prohibida: revisa permisos, punto de montaje ocupado o límites de fuentes",
+            404: "Ruta o punto de montaje no encontrado",
+            405: "El servidor no admite el método SOURCE",
+            409: "Conflicto en el punto de montaje",
+            415: "Formato de audio no admitido",
+            501: "Método SOURCE no implementado por el servidor",
+            503: "Servidor no disponible o límite de fuentes alcanzado",
+        }
+        reason = reasons.get(code, "Respuesta HTTP no válida o vacía" if code is None else "Solicitud rechazada")
+        return f"Servidor rechazó la conexión ({code if code is not None else 'sin código'}): {reason}"
+
+    def _native_connect(self, content_type):
+        mount_path = self.mount if str(self.mount).startswith("/") else f"/{self.mount}"
+        if self.server_type == "Servidor Integrado":
+            auth_user, auth_password = "source", "local"
+        else:
+            auth_user, auth_password = self.user, self.password
+        session = native_encoder.NativeSession(self.server_type == "Shoutcast v1")
+        ok, code, error_text = session.open(
+            host=self.host, port=self.port, user=auth_user, password=auth_password,
+            mount=mount_path, name=self.name, content_type=content_type,
+            bitrate=self.bitrate, sample_rate=self.sample_rate, channels=self.channels)
+        if ok:
+            self._session = session
+            return True
+        self.disconnect(manual=False)
+        if error_text:
+            self.last_error = error_text
+            logging.getLogger(__name__).error("Fallo de encoder %s: %s", self.server_type, error_text)
+        else:
+            self.last_error = self._rejection_message(code)
+            logging.getLogger(__name__).error("Conexión %s rechazada: código %s", self.server_type, code)
+        return False
+
+    def _connect_socket_python(self, content_type):
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._socket.settimeout(5.0)
+        self._socket.connect((self.host, self.port))
+
+        if self.server_type in ("Servidor Integrado", "Icecast Externo"):
+            if self.server_type == "Servidor Integrado":
+                auth_str = "source:local"
+            else:
+                auth_str = f"{self.user}:{self.password}"
+            auth_b64 = base64.b64encode(auth_str.encode("utf-8")).decode("utf-8")
+            mount_path = self.mount if str(self.mount).startswith("/") else f"/{self.mount}"
+            headers = (
+                f"SOURCE {mount_path} HTTP/1.0\r\n"
+                f"Authorization: Basic {auth_b64}\r\n"
+                f"User-Agent: RadioBroadcaster/1.0\r\n"
+                f"Content-Type: {content_type}\r\n"
+                f"ice-name: {self.name}\r\n"
+                f"ice-bitrate: {self.bitrate}\r\n"
+                f"ice-audio-info: bitrate={self.bitrate};samplerate={self.sample_rate};channels={self.channels}\r\n"
+                f"ice-public: 1\r\n\r\n"
+            )
+            request = headers.encode("latin1")
+            code = encoder_handshake(self._socket, request)
+            if code is None:
+                self._socket.sendall(request)
+                response = bytearray()
+                while b"\n" not in response and len(response) < 8192:
+                    part = self._socket.recv(min(1024, 8192 - len(response)))
+                    if not part:
+                        break
+                    response.extend(part)
+                status = bytes(response).split(b"\n", 1)[0].decode("latin1").strip()
+                fields = status.split()
+                code = int(fields[1]) if (len(fields) >= 2 and fields[0].startswith(("HTTP/", "ICE/"))
+                    and len(fields[1]) == 3 and fields[1].isascii() and fields[1].isdigit()) else -1
+            if code < 0:
+                code = None
+            if code != 200:
+                self.disconnect(manual=False)
+                reasons = {
+                    400: "Solicitud o formato de emisión no aceptado",
+                    401: "Autenticación incorrecta: revisa usuario y contraseña de emisión",
+                    403: "Emisión prohibida: revisa permisos, punto de montaje ocupado o límites de fuentes",
+                    404: "Ruta o punto de montaje no encontrado",
+                    405: "El servidor no admite el método SOURCE",
+                    409: "Conflicto en el punto de montaje",
+                    415: "Formato de audio no admitido",
+                    501: "Método SOURCE no implementado por el servidor",
+                    503: "Servidor no disponible o límite de fuentes alcanzado",
+                }
+                reason = reasons.get(code, "Respuesta HTTP no válida o vacía" if code is None else "Solicitud rechazada")
+                self.last_error = f"Servidor rechazó la conexión ({code if code is not None else 'sin código'}): {reason}"
+                logging.getLogger(__name__).error("Conexión %s rechazada: código %s; %s", self.server_type, code, reason)
+                return False, self.last_error
+        else:
+            # Shoutcast v1
+            request = f"{self.password}\r\n".encode("latin1")
+            code = encoder_handshake(self._socket, request, shoutcast=True)
+            if code is None:
+                self._socket.sendall(request)
+                response = bytearray()
+                while b"OK2" not in response and b"\n" not in response and len(response) < 8192:
+                    part = self._socket.recv(min(1024, 8192 - len(response)))
+                    if not part:
+                        break
+                    response.extend(part)
+                accepted = b"OK2" in response.split(b"\n", 1)[0]
+            else:
+                accepted = code == 200
+            if not accepted:
+                self.disconnect(manual=False)
+                self.last_error = "Contraseña rechazada por servidor Shoutcast"
+                logging.getLogger(__name__).error("Autenticación Shoutcast rechazada")
+                return False, self.last_error
+
+            icy_headers = (
+                f"icy-name:{self.name}\r\n"
+                f"icy-genre:Various\r\n"
+                f"icy-pub:1\r\n"
+                f"icy-br:{self.bitrate}\r\n"
+                f"content-type:{content_type}\r\n\r\n"
+            )
+            self._socket.sendall(icy_headers.encode("latin1"))
+
+        return True, ""
+
     def reset_peaks(self):
         self.peak_levels = (0.0, 0.0, 0.0, 0)
         self.decoded_peak_levels = (0.0, 0.0, 0.0, 0)
@@ -538,7 +595,7 @@ class Encoder:
         self.peak_time = time.monotonic()
 
     def send_audio(self, audio_chunk, sample_rate=None):
-        if not self.is_connected or self._socket is None or self._stop_event.is_set():
+        if not self.is_connected or (self._socket is None and self._session is None) or self._stop_event.is_set():
             return
         if audio_chunk is None:
             return
@@ -557,7 +614,7 @@ class Encoder:
 
     def send_pcm(self, pcm_data):
         pending = self._pcm_queue
-        if pending is None or not self.is_connected or self._socket is None or self._stop_event.is_set():
+        if pending is None or not self.is_connected or (self._socket is None and self._session is None) or self._stop_event.is_set():
             return
         try:
             if isinstance(pending, NativeEncoderQueue):
@@ -605,6 +662,10 @@ class Encoder:
                 except queue.Full:
                     pass
 
+            session = self._session
+            self._session = None
+            if session is not None:
+                session.close()
             with self._lock:
                 sock = self._socket
                 self._socket = None
@@ -755,6 +816,13 @@ class EncoderManager:
                     if enc.server_type == "Servidor Integrado":
                         from server import integrated_server
                         integrated_server.update_metadata(enc, title)
+                        continue
+                    if enc.server_type in ("Icecast Externo", "Shoutcast v1") and native_encoder.HAS_NATIVE:
+                        if not native_encoder.metadata_update(
+                                enc.server_type == "Shoutcast v1",
+                                host=enc.host, port=enc.port, user=enc.user,
+                                password=enc.password, mount=enc.mount, title=title):
+                            print(f"No se pudieron actualizar los metadatos del encoder {enc.name}")
                         continue
                     if enc.server_type == "Icecast Externo":
                         query = urllib.parse.urlencode({"mount":enc.mount,"mode":"updinfo","song":title})
