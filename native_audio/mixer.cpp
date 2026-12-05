@@ -90,6 +90,9 @@ extern "C" SRB_EXPORT void srb_resample_stereo(float* dst, const float* src, std
 #include <mutex>
 #include <chrono>
 #include <condition_variable>
+#include <thread>
+#include <atomic>
+#include <new>
 #include <vector>
 #include <cstring>
 struct ReconnectLoop {
@@ -3042,4 +3045,50 @@ extern "C" SRB_EXPORT void srb_encoder_pcm16le_f64(unsigned char* dst, const dou
         write_pcm16le(dst + 4*i, static_cast<float>(src[i*channels]) / divisor);
         write_pcm16le(dst + 4*i+2, static_cast<float>(src[i*channels+right]) / divisor);
     }
+}
+
+// Reenvio bus -> reproduccion sin pasar por Python (fase c1).
+// Replica el comportamiento de put_nowait: si no cabe, el bloque se descarta
+// y se contabiliza overflow. El hilo muere en destroy (take despierta a los
+// 100 ms como mucho).
+struct PipeForwarder {
+    void* bus;
+    void* playback;
+    std::size_t frames;
+    std::atomic<int> stop;
+    std::atomic<unsigned long long> overflow;
+    std::thread th;
+    PipeForwarder(void* b, void* p, std::size_t f)
+        : bus(b), playback(p), frames(f), stop(0), overflow(0) {}
+};
+
+static void pipe_main(PipeForwarder* p) {
+    std::vector<float> buf(p->frames * 2);
+    while (!p->stop.load(std::memory_order_relaxed)) {
+        if (!srb_bus_queue_take(p->bus, buf.data(), 100)) continue;
+        if (!srb_portaudio_output_push(p->playback, buf.data(), p->frames))
+            p->overflow.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+extern "C" SRB_EXPORT void* srb_pipe_create(void* bus, void* playback, std::size_t frames) {
+    if (bus == NULL || playback == NULL || frames == 0) return NULL;
+    PipeForwarder* p = new (std::nothrow) PipeForwarder(bus, playback, frames);
+    if (p == NULL) return NULL;
+    try { p->th = std::thread(pipe_main, p); }
+    catch (...) { delete p; return NULL; }
+    return p;
+}
+
+extern "C" SRB_EXPORT unsigned long long srb_pipe_take_overflow(void* p_) {
+    PipeForwarder* p = (PipeForwarder*)p_;
+    return p ? p->overflow.exchange(0, std::memory_order_relaxed) : 0;
+}
+
+extern "C" SRB_EXPORT void srb_pipe_destroy(void* p_) {
+    PipeForwarder* p = (PipeForwarder*)p_;
+    if (!p) return;
+    p->stop.store(1, std::memory_order_relaxed);
+    if (p->th.joinable()) p->th.join();
+    delete p;
 }

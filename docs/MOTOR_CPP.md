@@ -658,3 +658,6 @@ excepcion como siempre, pero nadie lee la bandera en modo bomba).
 
 Sin verificar en Windows, NVDA ni audio real: el shim esta verificado por
 inspeccion y ast.parse; la maquinaria, por las pruebas nativas.
+
+## Fase c1: reenvio bus -> reproduccion nativo
+srb_pipe_create/take_overflow/destroy (mixer.cpp): un hilo C++ mueve bloques de una NativeBusQueue a una NativePlaybackQueue, con el mismo comportamiento que put_nowait (descarta y cuenta overflow si no cabe). Quita el ultimo Python por bloque del camino de salida: antes el bucle fisico leia de la cola de bus y empujaba a la cola de reproduccion; ahora puede hacerlo el hilo C++ (el cableado en main_app.py queda para el siguiente paso). Prestamo de handles: cerrar el pipe antes que las colas. Probado: orden de bloques, descarte+overflow con cola llena, destroy sin cuelgue con take bloqueado, rechazo de objetos ajenos (4 pruebas nuevas).

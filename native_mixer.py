@@ -1187,6 +1187,53 @@ class NativePlaybackQueue:
         stats["driver"] += self._driver.value
 
 
+class NativePipe:
+    """Reenvia bloques de una NativeBusQueue a una NativePlaybackQueue en C++.
+
+    El hilo C++ toma bloques de la cola de bus y los empuja a la cola de
+    reproduccion; si esta llena, descarta el bloque y cuenta overflow,
+    igual que put_nowait en el bucle fisico de Python.
+    El pipe toma prestados los handles: hay que cerrarlo (close) ANTES de
+    destruir cualquiera de las dos colas.
+    """
+
+    def __init__(self, bus, playback):
+        if (_lib is None or not isinstance(bus, NativeBusQueue)
+                or not isinstance(playback, NativePlaybackQueue)):
+            raise RuntimeError("Native pipe unavailable")
+        p, z, ull = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulonglong
+        for name, args, restype in (
+            ("create", [p, p, z], p),
+            ("take_overflow", [p], ull),
+            ("destroy", [p], None),
+        ):
+            fn = getattr(_lib, "srb_pipe_" + name)
+            if not getattr(fn, "_srb_signature_ready", False):
+                fn.argtypes, fn.restype = args, restype
+                fn._srb_signature_ready = True
+        self.lib = _lib
+        self.handle = _lib.srb_pipe_create(bus.handle, playback.handle, z(bus.frames))
+        if not self.handle:
+            raise MemoryError("Native pipe")
+
+    def take_overflow(self):
+        if not getattr(self, "handle", None):
+            return 0
+        return self.lib.srb_pipe_take_overflow(self.handle)
+
+    def close(self):
+        handle = getattr(self, "handle", None)
+        if handle:
+            self.handle = None
+            self.lib.srb_pipe_destroy(handle)
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
 def transition_envelope(frames, elapsed, duration, rate, entering):
     if _lib is None or not hasattr(_lib, "srb_transition"):
         return None
