@@ -2,8 +2,11 @@ import os
 import sys
 import struct
 import ctypes
+import logging
 import threading
 import collections
+
+logging.getLogger("accessibility").setLevel(logging.INFO)
 
 
 class AccessibilityManager:
@@ -120,8 +123,9 @@ class AccessibilityManager:
                         self._nvda.nvdaController_cancelSpeech()
                     if self._nvda.nvdaController_speakText(text) == 0:
                         continue
+                    logging.getLogger("accessibility").warning("nvda_worker: speakText devolvio error; vuelvo a sincrono")
             except Exception:
-                pass
+                logging.getLogger("accessibility").exception("nvda_worker: excepcion")
             # NVDA ya no responde: los próximos avisos vuelven a la ruta síncrona con lectores de respaldo.
             self._nvda_async_ok = False
 
@@ -143,6 +147,7 @@ class AccessibilityManager:
         if not text:
             return
         if self._nvda and self._nvda_async_ok:
+            logging.getLogger("accessibility").info("speak_player via nvda_async: %.60s", text)
             self._enqueue_nvda(text, interrupt)
             return
 
@@ -155,8 +160,11 @@ class AccessibilityManager:
                     res = self._nvda.nvdaController_speakText(text)
                     if res == 0:
                         self._nvda_async_ok = True
+                        logging.getLogger("accessibility").info("speak_player via nvda: %.60s", text)
                         return
+                    logging.getLogger("accessibility").info("speak_player: nvda speakText devolvio %s", res)
             except Exception:
+                logging.getLogger("accessibility").exception("speak_player: fallo nvda")
                 pass
 
         # 2. JAWS solo si realmente está abierto en pantalla
@@ -175,6 +183,7 @@ class AccessibilityManager:
                     identity = (type(out).__module__ + "." + type(out).__name__).lower()
                     if not any(name in identity for name in ("sapi", "speechd", "speechdispatcher", "espeak")):
                         out.speak(text, interrupt=interrupt)
+                        logging.getLogger("accessibility").info("speak_player via ao2 (%s): %.60s", identity, text)
                         return
             except Exception:
                 pass
@@ -187,10 +196,13 @@ class AccessibilityManager:
             try:
                 flags = 1 | (2 if interrupt else 0)
                 self._sapi.Speak(text, flags)
+                logging.getLogger("accessibility").info("speak_player via sapi: %.60s", text)
                 return
             except Exception:
+                logging.getLogger("accessibility").exception("speak_player: fallo sapi")
                 pass
 
+        logging.getLogger("accessibility").warning("speak_player SIN SALIDA: %.60s", text)
         print(f"[ACCESSIBILITY]: {text}")
 
     def play_warning_beep(self, volume=50):
