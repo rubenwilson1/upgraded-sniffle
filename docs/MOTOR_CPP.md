@@ -232,3 +232,20 @@ H2c queda de respaldo junto al camino Python. engine.cpp: capas 0..4 (wet, dry, 
 reverb, none) y modo de variante 4. Correcciones que salieron en la paridad: regla de ruta
 por defecto para fuentes registradas despues de crear el destino, y mic_open llega al motor.
 Test ampliado: native_audio/test_native_engine.py cubre salidas fisicas (30 casos, atol 1e-5).
+
+## H5d evaluacion: extraccion de fuentes en C++ (5 dic) — NO se hace
+
+Tras H5b/H5c, la numerica del ciclo ya es toda nativa (bus, remoto, motor de destinos,
+ducking, pisador, toks, jitter, opus, bridge, streaming). Lo que queda en Python en el bucle
+es pegamento barato: pops de colas (nativas), consultas de estado, callbacks de silencio y
+diagnostico. Mover la extraccion a C++ ahora: ganancia pequeña, riesgo real (manejos de cola
+compartidos, interaccion con el jitter remoto, locks y callbacks de NVDA). DECISION: no.
+
+## H6: el ciclo completo como artefacto C++ validado (siguiente)
+- Construir un "motor" C++ que ejecute el ciclo entero desde las colas (reloj, extraccion,
+  remoto, destinos, servidor, grabadora, codificadores) SIN enganchar a produccion.
+- Validarlo con un simulador: mismas entradas guionizadas alimentan el bucle Python y el
+  motor C++; comparar todas las salidas ciclo a ciclo en tiradas largas (miles de ciclos,
+  silencios, huecos de jitter, eventos, ducking, VST simulados).
+- Enganchar a produccion solo cuando la paridad larga sea solida, detras de flag, como H2c.
+- Despues: E/S de dispositivos (PortAudio) y la app Qt segun el plan de UI.
