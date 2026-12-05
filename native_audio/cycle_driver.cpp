@@ -161,6 +161,8 @@ struct CycleDriver {
     std::vector<CycDest> dests;
     std::vector<unsigned long long> oq_drops;  // bloques descartados por cola llena, por destino
     void* server_q = nullptr;                // cola del envio al servidor (H12), prestada
+    SrbEngHook server_hook = nullptr;        // gancho VST del envio al servidor, prestado
+    void* server_hook_user = nullptr;
     SrbRmReceiverCfg rcfg[kReceivers] = {};
     std::deque<float> recv_buf[kReceivers];  // muestras L/R consecutivas (jitter, no bloques)
     void* raq[kReceivers] = {};              // cola nativa acoplada por receptor (H11b), prestada
@@ -379,6 +381,11 @@ extern "C" SRB_EXPORT void srb_cyc_set_hook(void* h, int dest, SrbEngHook fn, vo
     auto* d = drv(h);
     if (!d || dest < 0 || dest >= (int)d->dests.size()) return;
     d->dests[dest].hook = fn; d->dests[dest].hook_user = user;
+}
+extern "C" SRB_EXPORT void srb_cyc_set_server_hook(void* h, SrbEngHook fn, void* user) {
+    auto* d = drv(h);
+    if (!d) return;
+    d->server_hook = fn; d->server_hook_user = user;
 }
 
 extern "C" SRB_EXPORT void srb_cyc_receiver_config(void* h, int i, int enabled, int muted,
@@ -725,6 +732,9 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
             srb_rm_server(server_dst, in.empty() ? nullptr : in.data(), nullptr, nullptr,
                           static_cast<int>(in.size()), frames);
         }
+        // Gancho VST del envio: transforma la mezcla del servidor en el sitio,
+        // antes de entregarla (cola en modo bomba o borrador en modo directo).
+        if (d->server_hook) d->server_hook(d->server_hook_user, server_dst, frames);
         if (d->server_q) srb_bus_queue_push(d->server_q, server_dst);
     }
     for (int t = 0; t < ndest; ++t) {

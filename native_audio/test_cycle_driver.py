@@ -414,6 +414,57 @@ class CycleDriverTest(unittest.TestCase):
         np.testing.assert_allclose(q.get(timeout=1.0), 0.5, atol=1e-6)
         drv.close()
 
+    def test_gancho_servidor(self):
+        """El gancho VST del envío al servidor transforma la mezcla antes de la
+        cola; retirado sale intacta; uno que lanza avisa en run()."""
+        from native_mixer import NativeBusQueue, _lib as mixer_lib
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("master", KIND_MASTER)
+        drv.server_config(True, [sid], [])
+        q = NativeBusQueue(mixer_lib, FRAMES, 4)
+        drv.attach_server(q)
+        drv.set_server_hook(lambda b: b * 0.5)
+        drv.submit(sid, np.full((FRAMES, 2), 0.5, dtype=np.float32))
+        drv.run()
+        np.testing.assert_allclose(q.get(timeout=1.0), 0.25, atol=1e-6)
+        # Retirado el gancho, la mezcla sale intacta.
+        drv.set_server_hook(None)
+        drv.submit(sid, np.full((FRAMES, 2), 0.5, dtype=np.float32))
+        drv.run()
+        np.testing.assert_allclose(q.get(timeout=1.0), 0.5, atol=1e-6)
+        # Un gancho que lanza: run() avisa como con los ganchos de destino.
+        def roto(b):
+            raise ValueError("plugin caido")
+        drv.set_server_hook(roto)
+        drv.submit(sid, np.full((FRAMES, 2), 0.5, dtype=np.float32))
+        with self.assertRaises(RuntimeError):
+            drv.run()
+        drv.close()
+
+    def test_bomba_gancho_servidor(self):
+        """Con la bomba en marcha, el gancho VST del servidor se aplica en el
+        hilo C++ y la mezcla procesada llega a la cola de envío."""
+        from native_mixer import NativeBusQueue, _lib as mixer_lib
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("master", KIND_MASTER)
+        drv.server_config(True, [sid], [])
+        q = NativeBusQueue(mixer_lib, FRAMES, 8)
+        drv.attach_server(q)
+        drv.set_server_hook(lambda b: b * 0.5)
+        for _ in range(200):  # ~2 s de audio: margen para máquinas lentas
+            drv.submit(sid, np.full((FRAMES, 2), 0.4, dtype=np.float32))
+        drv.set_params()
+        self.assertTrue(drv.pump_start())
+        try:
+            np.testing.assert_allclose(q.get(timeout=5.0), 0.2, atol=1e-6)
+        finally:
+            drv.pump_stop()
+        drv.close()
+
     def test_bomba_cierra_sin_parar(self):
         """H12: destruir el driver con la bomba encendida no cuelga ni rompe."""
         drv = NativeCycleDriver.open(FRAMES, RATE)

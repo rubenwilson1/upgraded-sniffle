@@ -33,6 +33,7 @@ _SIG = {
     "srb_cyc_output_drops": (ctypes.c_ulonglong, [ctypes.c_void_p, _I]),
     "srb_cyc_set_route": (None, [ctypes.c_void_p, _I, _I, _I]),
     "srb_cyc_set_hook": (None, [ctypes.c_void_p, _I, _HOOK, ctypes.c_void_p]),
+    "srb_cyc_set_server_hook": (None, [ctypes.c_void_p, _HOOK, ctypes.c_void_p]),
     "srb_cyc_attach_receiver": (_I, [ctypes.c_void_p, _I, ctypes.c_void_p]),
     "srb_cyc_receiver_config": (None, [ctypes.c_void_p, _I, _I, _I, _I, _D, _U64, _I, _D, _D, _D, _D]),
     "srb_cyc_receiver_reset": (None, [ctypes.c_void_p, _I]),
@@ -259,6 +260,15 @@ class NativeCycleDriver:
     def set_hook(self, name, fn):
         cb = self._make_hook(fn)
         self._l.srb_cyc_set_hook(self._h, self._dests[name], cb, None)
+
+    def set_server_hook(self, fn):
+        """Gancho VST del envío al servidor (modo bomba): fn(bloque (frames,2))
+        devuelve el bloque procesado; None retira el gancho."""
+        if fn is None:
+            self._l.srb_cyc_set_server_hook(self._h, _HOOK(), None)
+            return
+        cb = self._make_hook(fn)
+        self._l.srb_cyc_set_server_hook(self._h, cb, None)
 
     def server_config(self, enabled, source_ids=(), remote_indices=()):
         """remote_indices: indices de receptor (0..9) seleccionados (remote:i+1)."""

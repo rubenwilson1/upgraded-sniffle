@@ -1904,6 +1904,12 @@ class BroadcastMasterBus:
         drv = self._npumped_driver
         self._npumped_driver = None
         if drv is not None:
+            if getattr(drv, "_server_hook_on", False):
+                try:
+                    drv.set_server_hook(None)
+                except Exception:
+                    pass
+                drv._server_hook_on = False
             try:
                 drv.pump_stop()
             except Exception:
@@ -1911,12 +1917,29 @@ class BroadcastMasterBus:
         self._duck_voice_until = 0.0  # la epoca de la bomba no sirve fuera
         self._npump_silence = {}
 
+    def _vst_server_chain(self, block):
+        """Cadena VST del envío al servidor como gancho del motor nativo (bomba)."""
+        return clip_audio(self.vst_remote_server.process(block))
+
     def _native_pump_sync(self, wet, dry, variants, remote_raw, duck_sources,
                           toks_gain, previous_gain):
         """Modo bomba (H12): el driver corre solo con su reloj; Python solo
         sincroniza config, alimenta los buffers de reserva y mantiene avisos."""
         self._native_cycle_setup()
         drv = self._ndriver
+        # VST del envío al servidor: con la bomba en marcha lo aplica el propio
+        # motor C++ como gancho; sin VST activo se retira para no pagar el salto
+        # a Python por bloque. Si un gancho falló en caliente, fuera de la bomba.
+        server_vst = (getattr(self, "remote_server_use_vst", False) and self.vst_enabled
+                      and self.vst_remote_server.has_active())
+        if server_vst and not getattr(drv, "_server_hook_on", False):
+            drv.set_server_hook(self._vst_server_chain)
+            drv._server_hook_on = True
+        elif not server_vst and getattr(drv, "_server_hook_on", False):
+            drv.set_server_hook(None)
+            drv._server_hook_on = False
+        if drv._hook_failed:
+            raise RuntimeError("un gancho VST falló durante la bomba nativa")
         self._native_cycle_feed(drv, wet, dry, variants, remote_raw, duck_sources)
         self._native_duck_config()
         event_deck = getattr(self, "scheduled_event_deck", None)
@@ -2196,11 +2219,8 @@ class BroadcastMasterBus:
                     native_blocks = {}
             remote_outputs = {}
             monitor_remote_outputs = {}
-            server_vst = (getattr(self, "remote_server_use_vst", False) and self.vst_enabled
-                          and self.vst_remote_server.has_active())
             pump_active = (ndriver_active and self._npump and not self._npump_broken
-                           and isinstance(self.remote_send_queue, NativeBusQueue)
-                           and not server_vst)
+                           and isinstance(self.remote_send_queue, NativeBusQueue))
             if not pump_active and self._npumped_driver is not None:
                 self._native_pump_off()
             if ndriver_active and self._ndriver is not None and hasattr(self._ndriver, "duck_config"):
