@@ -99,19 +99,19 @@ jobs:
           }
           & .\ffmpeg.exe -version
           if ($LASTEXITCODE -ne 0) { throw 'FFmpeg inválido' }
-      - name: Cache Qt 6.8 MSVC
+      - name: Cache Qt 6 MSVC
         uses: actions/cache@v4
         with:
           path: C:\Qt
-          key: qt-6.8-win64_msvc2022_64-v1
-      - name: Instalar Qt 6.8 MSVC (sin caché)
+          key: qt6-latest-win64_msvc2022_64-v1
+      - name: Instalar Qt 6 MSVC (sin caché)
         shell: pwsh
         run: |
           if (!(Test-Path "C:\Qt")) {
             python -m pip install aqtinstall
             if ($LASTEXITCODE -ne 0) { throw 'pip aqtinstall' }
-            $qtver = python -m aqt list-qt windows desktop --latest-version 6.8
-            if ($LASTEXITCODE -ne 0 -or !$qtver) { throw 'aqt no resolvió Qt 6.8' }
+            $qtver = python -m aqt list-qt windows desktop --latest-version
+            if ($LASTEXITCODE -ne 0 -or !$qtver) { throw 'aqt no resolvió la versión de Qt' }
             python -m aqt install-qt windows desktop $qtver win64_msvc2022_64 -O C:\Qt --archives qtbase
             if ($LASTEXITCODE -ne 0) { throw 'aqt install-qt' }
           }
