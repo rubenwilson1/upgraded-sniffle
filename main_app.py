@@ -1318,10 +1318,11 @@ class BroadcastMasterBus:
         self._ndriver_drain_queues = {}   # nombre de destino -> NativeBusQueue
         self._ndriver_drain_threads = {}  # nombre de destino -> hilo de drenaje
         self._ndriver_drain_encoders = {} # nombre de destino -> codificador
-        self._npump = os.environ.get("SRB_NATIVE_PUMP", "0") != "0"  # bomba nativa (H12), apagada por defecto
-        self._ndevice = os.environ.get("SRB_NATIVE_DEVICE", "0") != "0"  # E/S nativa (fase c2), apagada por defecto
+        self._npump = os.environ.get("SRB_NATIVE_PUMP", "1") != "0"  # bomba nativa (H12), encendida por defecto; =0 la apaga
+        self._ndevice = os.environ.get("SRB_NATIVE_DEVICE", "1") != "0"  # E/S nativa (fase c2), encendida por defecto; =0 la apaga
         self._output_pipes = {}       # nombre de salida -> NativePipe (None si fallo al crearlo)
         self._npump_broken = False    # un fallo de la bomba la apaga para la sesion
+        self._native_missing = self._ndriver is None  # motor C++ no disponible: avisar fuerte al arrancar
         self._npumped_driver = None   # driver sobre el que corre la bomba
         self._npump_silence = {}      # ultimo estado de silencio por receptor (avisos)
         if self._ndriver is not None:
@@ -12344,5 +12345,13 @@ if __name__ == "__main__":
     QTimer.singleShot(0, window._autoplay_startup_playlist)
     if os.environ.get("SRB_NATIVE_SELFCHECK", "0") != "0":
         QTimer.singleShot(100, window._run_native_selfcheck)
+    if getattr(window.audio_engine.master_bus, "_native_missing", False):
+        accessibility.announce_warning(
+            "Error: no se pudo cargar el motor de audio C++. El programa sigue con el respaldo antiguo. Avisa a soporte.",
+            "voice", interrupt=True)
+        QMessageBox.critical(
+            None, "Motor C++",
+            "No se pudo cargar el motor de audio C++ (libsrb_audio).\n"
+            "El programa seguirá con el respaldo antiguo. Avisa a soporte.")
     integrated_server.start_acme_renewal(window)
     sys.exit(app.exec())
