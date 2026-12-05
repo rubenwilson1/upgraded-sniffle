@@ -154,3 +154,9 @@ Pendiente / no corregido: 6 temporizadores en la interfaz (100 ms tonos y pisado
 - La pestaña "Rendimiento y estabilidad" (perfil de rendimiento, búfer, prioridad multimedia) ya no es pestaña superior: pasa a ser subpestaña de "Sistema", tras "Opciones de inicio y actualización" y "Reproductores".
 - Qt: mover esa página al QTabWidget anidado de Sistema manteniendo el orden; sin cambios de foco ni de paradas de Tab.
 - Estado: compila y 23 tests OK; SIN PROBAR en Qt real/Windows/NVDA (requiere prueba de Rubén).
+
+## H3b: mezcla remota en C++ (5 dic 2026)
+- remote_mix.cpp: ruteo por receptor a destinos (volumen acotado, ganancia toks, envolvente de evento con srb_transition), monitor por ranura (bloque ANTES del fundido, volumen SIN acotar, salta destinos ya enrutados salvo evento sonando), mezcla del servidor (suma con ganancia escalar o envolvente + saneado) y jitter por fuente (plan con srb_remote_jitter_plan, fundido de entrada/salida, última muestra, remuestreo).
+- Destinos como índices 0..63 (máscaras uint64); quien llama mantiene la tabla nombre↔índice.
+- test_remote_mix.py: paridad contra referencia NumPy del bucle de main_app (ruteo+monitor 40 casos, servidor 30, jitter 30). OK en Linux. Los 2 errores de test_mixer.py son por falta de PyAV en el sandbox, preexistentes.
+- Aun NO enganchado al bucle (como H3a). Siguiente: H3c, enganchar H3a+H3b en native_bus con flag y vuelta a Python; luego VST/grabación/codificadores.
