@@ -5253,14 +5253,6 @@ class AudioSettingsDialog(QDialog):
             lines_tabs.addTab(group_line, f"Línea {i}")
             self.line_configs.append({"device": combo_line_dev, "volume": slider_line_vol, "use_dsp": chk_line_dsp, "preamp": preamp, "send_encoder": send_encoder})
 
-        remote_tone_source = QComboBox()
-        remote_tone_source.setAccessibleName("Receptor remoto para detector DTMF y MF")
-        for index in range(10):
-            remote_tone_source.addItem(f"Recepción remota {index+1}", f"remote:{index}")
-        l_lines_main.addWidget(remote_tone_source)
-        remote_tone_button = QPushButton("Configurar detector del receptor remoto")
-        remote_tone_button.clicked.connect(lambda checked=False: self.parent()._tone_detector_dialog(remote_tone_source.currentData(), self))
-        l_lines_main.addWidget(remote_tone_button)
         l_lines_main.addWidget(container_lines)
         refresh_devices = QPushButton("Actualizar dispositivos de audio")
         refresh_devices.clicked.connect(self._refresh_audio_devices)
@@ -5830,6 +5822,9 @@ class AudioSettingsDialog(QDialog):
         l_encs = QVBoxLayout(tab_encs)
 
         self.list_encoders = QListWidget()
+        self.list_encoders.setAccessibleName("Encoders")
+        self.list_encoders.setAccessibleDescription("Pulsa espacio para conectar o desconectar el encoder seleccionado")
+        self.list_encoders.installEventFilter(self)
         self._refresh_encoders_list()
         l_encs.addWidget(self.list_encoders)
 
@@ -5837,19 +5832,16 @@ class AudioSettingsDialog(QDialog):
         btn_add_enc = QPushButton("Añadir Encoder...")
         btn_edit_enc = QPushButton("Editar...")
         btn_del_enc = QPushButton("Eliminar")
-        self.btn_toggle_enc = QPushButton("Conectar / Desconectar")
         btn_view_srv = QPushButton("Servidores / Oyentes...")
 
         btn_add_enc.clicked.connect(self._add_encoder)
         btn_edit_enc.clicked.connect(self._edit_encoder)
         btn_del_enc.clicked.connect(self._delete_encoder)
-        self.btn_toggle_enc.clicked.connect(self._toggle_selected_encoder)
         btn_view_srv.clicked.connect(lambda: IntegratedServerDialog(encoder_manager, self).exec())
 
         hb_enc_actions.addWidget(btn_add_enc)
         hb_enc_actions.addWidget(btn_edit_enc)
         hb_enc_actions.addWidget(btn_del_enc)
-        hb_enc_actions.addWidget(self.btn_toggle_enc)
         hb_enc_actions.addWidget(btn_view_srv)
         l_encs.addLayout(hb_enc_actions)
 
@@ -11374,6 +11366,9 @@ class RadioAutomationMainWindow(QMainWindow):
             button.setToolTip("Doble clic para reproducir: " + label)
 
     def eventFilter(self, obj, event):
+        if obj is getattr(self, "list_encoders", None) and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Space:
+            self._toggle_selected_encoder()
+            return True
         index = obj.property("mousePisadorIndex")
         if index is not None and event.type() == QEvent.Type.MouseButtonDblClick and event.button() == Qt.MouseButton.LeftButton:
             self._play_pisador(int(index))

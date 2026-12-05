@@ -8,6 +8,9 @@
 // diferencia deliberada: un timeout de parámetros también deja la petición
 // pendiente para drenar la respuesta tardía, en vez de arriesgar que una
 // respuesta vieja se lea como si fuera la siguiente.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
