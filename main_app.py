@@ -3937,6 +3937,7 @@ class RadioScheduler(QDialog):
             "Desactivar recepción remota",
             "Activar todas las recepciones remotas",
             "Desactivar todas las recepciones remotas",
+            "Activar y desactivar línea de entrada",
             "Insertar pista aleatoria"
         ])
 
@@ -4445,13 +4446,23 @@ class RadioScheduler(QDialog):
         def refresh_action(*args):
             action = combo_action.currentText()
             relay_action = action == "Iniciar retransmisión"
-            tones_action = relay_action or action == "Activar recepción remota"
+            line_action = action == "Activar y desactivar línea de entrada"
+            tones_action = relay_action or action == "Activar recepción remota" or line_action
             tones_button.setVisible(tones_action)
             relay_button.setVisible(relay_action)
             if relay_action:
                 relay_url.setText(txt_file.text())
-            txt_file.setVisible(not relay_action)
-            btn_browse.setVisible(not relay_action)
+            txt_file.setVisible(not relay_action and not line_action)
+            btn_browse.setVisible(not relay_action and not line_action)
+            if line_action:
+                # La línea de esta acción se activa al vencer el evento (o al
+                # llegar el tono de conexión) y se desactiva con el tono de
+                # desconexión: las casillas de línea no aplican.
+                open_line.setChecked(True)
+                close_line.setChecked(True)
+                for _prefix, (source, _number) in detector_sources.items():
+                    if source.currentData() == "url":
+                        source.setCurrentIndex(max(0, source.findData("line")))
             mf = tone_type.currentText() == "MF"
             tone_type.setEnabled(tones_action)
             connection_type.setEnabled(tones_action)
@@ -4471,10 +4482,10 @@ class RadioScheduler(QDialog):
                 field.setEnabled(relay_action and silence_enabled.isChecked())
             dtmf_enabled.setEnabled(tones_action)
             tone_action.setEnabled(tones_action and dtmf_enabled.isChecked())
-            open_line.setEnabled(tones_action and connection_enabled.isChecked())
-            connection_line.setEnabled(open_line.isEnabled() and open_line.isChecked())
-            close_line.setEnabled(tones_action and dtmf_enabled.isChecked())
-            tone_line.setEnabled(close_line.isEnabled() and close_line.isChecked())
+            open_line.setEnabled(tones_action and connection_enabled.isChecked() and not line_action)
+            connection_line.setEnabled(tones_action if line_action else (open_line.isEnabled() and open_line.isChecked()))
+            close_line.setEnabled(tones_action and dtmf_enabled.isChecked() and not line_action)
+            tone_line.setEnabled(not line_action and close_line.isEnabled() and close_line.isChecked())
             dtmf_code.setEnabled(tones_action and dtmf_enabled.isChecked() and not mf)
             labels = {"Reproducir podcast (RSS)": "URL del feed RSS", "Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
@@ -4525,8 +4536,8 @@ class RadioScheduler(QDialog):
                 valid = 0 < len(p) <= 128 and all(c in "0123456789ABCD*#" for c in p.upper())
             elif action == "Reproducir podcast (RSS)":
                 valid = p.lower().startswith(("http://", "https://")) and bool(urllib.parse.urlsplit(p).netloc)
-            elif action in ("Iniciar retransmisión", "Activar recepción remota"):
-                valid = action == "Activar recepción remota" or (p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0)
+            elif action in ("Iniciar retransmisión", "Activar recepción remota", "Activar y desactivar línea de entrada"):
+                valid = action != "Iniciar retransmisión" or (p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0)
                 values = [spin.value() for _,spin in mf_fields]
                 if connection_enabled.isChecked() and connection_type.currentText() == "MF":
                     valid = valid and 5 <= values[0] <= 100
@@ -4597,7 +4608,7 @@ class RadioScheduler(QDialog):
                 event["relay_latency_ms"] = latency.currentData()
                 event["silence_enabled"] = silence_enabled.isChecked()
                 event.update({key: field.value() for key, field in silence_fields.items()})
-            if act in ("Iniciar retransmisión", "Activar recepción remota"):
+            if act in ("Iniciar retransmisión", "Activar recepción remota", "Activar y desactivar línea de entrada"):
                 event["tone_action"] = tone_action.currentText()
                 event["tone_line"] = tone_line.currentData()
                 event["connection_open_line"] = open_line.isChecked()
@@ -9786,6 +9797,24 @@ class RadioAutomationMainWindow(QMainWindow):
                 logging.getLogger(__name__).exception("Error en evento de recepción remota")
             return
 
+        if action == "Activar y desactivar línea de entrada":
+            try:
+                code = ev.get("dtmf_code", "*").upper()
+                if (ev.get("dtmf_enabled", False) and ev.get("tone_type", "DTMF") == "DTMF"
+                        and (not code or any(c not in "0123456789ABCD*#" for c in code))):
+                    raise ValueError("Secuencia DTMF inválida")
+                connect_code = ev.get("connection_code", "#").upper()
+                connection_mf = ev.get("connection_type", ev.get("tone_type", "DTMF")) == "MF"
+                if (ev.get("connection_enabled", False) and not connection_mf
+                        and (not connect_code or any(c not in "0123456789ABCD*#" for c in connect_code))):
+                    raise ValueError("Secuencia de conexión inválida")
+                line = max(1, min(INPUT_COUNT, int(ev.get("connection_line", 1))))
+                self._arm_line_event_tones(line, ev)
+                self._send_event_metadata(ev)
+            except Exception:
+                logging.getLogger(__name__).exception("Error en evento de línea de entrada")
+            return
+
         if action in ("Emitir secuencia DTMF", "Iniciar retransmisión", "Detener retransmisión", "Insertar pista aleatoria", "Insertar rotación (.rot)"):
             try:
                 if action == "Emitir secuencia DTMF":
@@ -10334,6 +10363,43 @@ class RadioAutomationMainWindow(QMainWindow):
             job = {"detector":None, "rate":None, "kind":kind, "code":code, "hz":hz, "seconds":seconds, "deadline":time.monotonic()+max(1,int(ev.get("connection_wait",5)))*60, "event":dict(ev), "relay_event":relay_event}
             jobs[index,prefix,slot] = job
             logging.getLogger("programme").warning("Detector de evento armado: receptor=%s fuente=%s fase=%s tipo=%s frecuencia=%s duracion=%s", index+1, slot, prefix, kind, hz, seconds)
+        self._install_event_tone_feeds(jobs)
+
+    def _arm_line_event_tones(self, line, ev):
+        """Evento 'Activar y desactivar línea de entrada': activa la línea y
+        espera los tonos DTMF/MF configurados, con el mismo patrón que la
+        retransmisión y las recepciones remotas. Destino 100+línea."""
+        jobs = getattr(self, "_remote_event_tones", None)
+        if jobs is None:
+            jobs = self._remote_event_tones = {}
+        target = 100 + line
+        self._clear_event_tones(target)
+        waiting = bool(ev.get("connection_enabled")) and not self.audio_engine.line_streams[line].is_active
+        if waiting:
+            accessibility.speak_player(f"Esperando el tono de conexión para activar la línea de entrada {line}", interrupt=False)
+        else:
+            self._set_tone_line(line, True)
+        for prefix, enabled, kind, code, hz, seconds in (
+            ("connection", waiting, ev.get("connection_type", "DTMF"), ev.get("connection_code", "#"), ev.get("mf_c_hz", 25), ev.get("mf_c_seconds", 2)),
+            ("disconnect", ev.get("dtmf_enabled"), ev.get("tone_type", "DTMF"), ev.get("dtmf_code", "*"), ev.get("mf_d_hz", 50), ev.get("mf_d_seconds", 2))):
+            if not enabled:
+                continue
+            source = ev.get(prefix + "_source", "line")
+            number = int(ev.get(prefix + "_source_number", line))
+            if source == "url":
+                continue  # Esta acción no escucha en una URL
+            slot = number - 1 if source == "remote" else line_tone_slot(number)
+            if not 0 <= slot <= 14 or (source == "line" and not 1 <= number <= INPUT_COUNT):
+                continue
+            job = {"detector": None, "rate": None, "kind": kind, "code": code, "hz": hz, "seconds": seconds,
+                   "deadline": time.monotonic() + max(1, int(ev.get("connection_wait", 5))) * 60,
+                   "event": dict(ev), "relay_event": False, "line_event": True}
+            jobs[target, prefix, slot] = job
+            logging.getLogger("programme").warning("Detector de evento de línea armado: línea=%s fuente=%s fase=%s tipo=%s", line, slot, prefix, kind)
+        self._install_event_tone_feeds(jobs)
+
+    def _install_event_tone_feeds(self, jobs):
+        bus = self.audio_engine.master_bus
         for slot in {key[2] for key in jobs}:
             callbacks = bus.remote_tone_callbacks if slot < 10 else getattr(self, "_external_event_tone_callbacks", {})
             if slot >= 10:
@@ -10352,14 +10418,22 @@ class RadioAutomationMainWindow(QMainWindow):
                         continue
                     if prefix == "connection" and time.monotonic() > job["deadline"]:
                         continue
-                    if prefix == "disconnect" and job["event"].get("tone_action") != "Ejecutar eventos pendientes" and not (self.relay_live if job["relay_event"] else bus.remote_audio.receivers[target].automatic_active):
-                        continue
+                    if prefix == "disconnect" and job["event"].get("tone_action") != "Ejecutar eventos pendientes":
+                        if job["relay_event"]:
+                            live = self.relay_live
+                        elif job.get("line_event"):
+                            line_no = target - 100
+                            live = 1 <= line_no <= INPUT_COUNT and self.audio_engine.line_streams[line_no].is_active
+                        else:
+                            live = bus.remote_audio.receivers[target].automatic_active
+                        if not live:
+                            continue
                     if job["rate"] != rate:
                         job["rate"] = rate
                         job["detector"] = LowMFSequenceDetector([job["hz"]],job["seconds"],5,rate,-50) if job["kind"]=="MF" else DTMFDetector(job["code"],rate)
                     if job["detector"].process_chunk(pcm):
                         try:
-                            self._tone_messages.put_nowait({"kind":job["kind"],"code":str(job["hz"]) if job["kind"]=="MF" else job["code"],"action":"remote_event_tone","line":target+1,"prefix":prefix,"event":job["event"],"relay_event":job["relay_event"],"generation":getattr(self, "_remote_event_generation", 0)})
+                            self._tone_messages.put_nowait({"kind":job["kind"],"code":str(job["hz"]) if job["kind"]=="MF" else job["code"],"action":"line_event_tone" if job.get("line_event") else "remote_event_tone","line":target if job.get("line_event") else target+1,"prefix":prefix,"event":job["event"],"relay_event":job["relay_event"],"generation":getattr(self, "_remote_event_generation", 0)})
                         except queue.Full:
                             continue
                         if prefix == "connection":
@@ -10431,6 +10505,29 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._set_tone_line(int(ev.get("tone_line",1)), False)
                     if ev.get("tone_action") == "Ejecutar eventos pendientes":
                         self._run_first_pending(require_focus=False)
+            elif action=="line_event_tone":
+                if rule.get("generation", 0) != getattr(self, "_remote_event_generation", 0):
+                    continue
+                ev = rule["event"]
+                target = int(rule["line"])
+                line_no = target - 100
+                if not 1 <= line_no <= INPUT_COUNT:
+                    continue
+                if rule["prefix"] == "connection":
+                    accessibility.speak_player(f"Conexión detectada en la línea de entrada {line_no}", interrupt=False)
+                    self._set_tone_line(line_no, True)
+                    continue
+                if ev.get("tone_action") == "Ejecutar eventos pendientes":
+                    queues = (self._blocked_events, self._pending_scheduled_events, self._dtmf_events)
+                    if not any(not pending.get("disabled", False) for q in queues for pending in q):
+                        accessibility.speak_player("No hay eventos pendientes", interrupt=False)
+                        continue
+                    if self._automatic_time_is_playing() or self.audio_engine.scheduler_paused:
+                        continue
+                self._set_tone_line(line_no, False)
+                self._clear_event_tones(target)
+                if ev.get("tone_action") == "Ejecutar eventos pendientes":
+                    self._run_first_pending(require_focus=False)
             elif action=="Ejecutar primer evento pendiente":
                 self._run_first_pending(require_focus=False)
             elif action in ("Activar recepción remota", "Silenciar recepción remota"):
