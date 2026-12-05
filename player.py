@@ -32,6 +32,7 @@ def _enter_audio_mmcss():
 import numpy as np
 from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, NativeHipTrack, DeckTimeline, stop_ffmpeg
 import media_probe_native
+import native_audio_io
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -799,15 +800,28 @@ class AudioPlayerDeck:
                     buffer_ms = 500
                 if buffer_ms not in (100, 250, 500, 1000, 2000):
                     buffer_ms = 500
-                local_stream = None if device_id == -2 else sd.OutputStream(
-                    samplerate=samplerate,
-                    device=target_dev,
-                    extra_settings=_shared_audio_settings(target_dev, 'output'),
-                    channels=channels,
-                    blocksize=1024,
-                    dtype='float32',
-                    latency=buffer_ms / 1000.0
-                )
+                local_stream = None
+                if device_id != -2 and native_audio_io.HAS_NATIVE:
+                    # Salida nativa sobre PortAudio; sounddevice queda de respaldo
+                    native_dev = target_dev if target_dev is not None else native_audio_io.default_output_device()
+                    if native_dev is not None and native_dev >= 0:
+                        try:
+                            local_stream = native_audio_io.NativeOutputStream(
+                                native_dev, samplerate, channels, 1024, buffer_ms / 1000.0)
+                        except OSError:
+                            logging.getLogger(__name__).warning(
+                                "Salida nativa no disponible en %s, uso sounddevice", self.name)
+                            local_stream = None
+                if device_id != -2 and local_stream is None:
+                    local_stream = sd.OutputStream(
+                        samplerate=samplerate,
+                        device=target_dev,
+                        extra_settings=_shared_audio_settings(target_dev, 'output'),
+                        channels=channels,
+                        blocksize=1024,
+                        dtype='float32',
+                        latency=buffer_ms / 1000.0
+                    )
                 with self._stream_lock:
                     if my_token != self._play_token or stop_requested.is_set():
                         if local_stream is not None:
@@ -819,7 +833,8 @@ class AudioPlayerDeck:
                 native_output = None
                 if local_stream is not None:
                     local_stream.start()
-                    native_output = NativeBlockingOutput.open(sd, local_stream, channels)
+                    if isinstance(local_stream, sd.OutputStream):
+                        native_output = NativeBlockingOutput.open(sd, local_stream, channels)
 
                 reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
                 timeline = DeckTimeline(samplerate, total_frames, local_stream is None, reserve, stop_requested)
