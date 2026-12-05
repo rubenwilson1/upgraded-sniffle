@@ -302,3 +302,33 @@ srb_rm_server; ceros si el servidor esta apagado, como mix_for_server.
 El VST del envio sigue fuera (gancho externo posterior). Paridad en
 test_cycle_driver.py contra NativeRemoteMix.server con el guion de produccion:
 diferencia maxima ~2e-7 en 300 ciclos (orden de suma de conjuntos Python).
+
+## H7: revision de enganche + jitter real en el driver (H7a)
+
+Revision de lo que separa el driver de produccion (_mix_loop_impl):
+- EXTRACCION REMOTA: produccion usa buffer de jitter por fotogramas
+  (_pop_remote_frames: plan, lectura de count fotogramas con remuestreo,
+  huecos con fundido, priming). El driver tenia una FIFO de bloques:
+  INSUFICIENTE. Corregido en H7a: buffer por fotogramas + srb_rm_remote_plan/
+  remote_block/gap por receptor; los receptores apagados tambien drenan
+  (descarte sin tocar estado), como el bucle.
+- FUNDIDOS: el bucle aplica audible = no silencio y no parada pedida
+  (remote_fading_out). El driver aplicaba siempre audible=1: corregido
+  (srb_rr_detect_silence devuelve el estado; srb_cyc_receiver_stopping).
+- BUG REAL cazado por la paridad: srb_rm_remote_block escribia en un vector
+  sin dimensionar (comportamiento indefinido, salida en ceros).
+- Lo que queda fuera del driver a proposito: reloj (BroadcastClock ya nativo,
+  marca el paso quien llama), E/S de dispositivos (sounddevice alimenta y
+  drena colas: puede quedarse en Python al enganchar), VST (ganchos),
+  callbacks de accesibilidad de silencio (la envolvente puede consultar
+  srb_rr_state antes/despues), ducking (duck_envelope/duck_control ya
+  nativos: quien llama calcula y pasa la envolvente), grabadora y
+  codificadores (srb_recording_*/NativeEncoderQueue ya nativos: consumen los
+  destinos "recording" y "encoder:<id>" que produce el driver).
+- Enganche futuro (H8): shim en _mix_loop_impl detras de SRB_NATIVE_CYCLE=1
+  (apagado por defecto, reserva al bucle actual): extrae de las colas
+  actuales, alimenta el driver, reparte salidas a las colas de reproduccion,
+  grabadora y codificadores. Sin cambio de comportamiento por defecto.
+Paridad: test_cycle_driver.py ahora alimenta con trozos de tamano irregular
+y paradas; 300 ciclos contra la cadena validada + replica de
+_pop_remote_frames: diferencia maxima ~2e-7.

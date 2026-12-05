@@ -9,7 +9,7 @@ from remote_audio import RemoteAudioRouter
 from native_remote import NativeRemoteMix
 from native_engine import NativeEngine
 from native_cycle import NativeCycleDriver, KIND_MASTER, KIND_RECORD, KIND_ENCODER, KIND_PHYSICAL
-from native_mixer import scale_audio, scale_envelope
+from native_mixer import scale_audio, scale_envelope, remote_jitter_plan, remote_fade, resample_stereo
 from native_audio.test_cycle_soak import python_remote_cycle
 
 FRAMES, RATE = 512, 48000
@@ -19,6 +19,40 @@ ENCODERS = ["encoder:1", "encoder:2"]
 ENCODER_ROUTES = {"mic_1": True, "line_1": True}
 OUT_ROUTES = {"mic_1": True, "line_1": True, "deck_1_Principal": True,
               "deck_3_Auxiliar": True, "relay": True, "hora": True}
+
+
+class JitterRef:
+    """Replica de main_app._pop_remote_frames para un receptor."""
+
+    def __init__(self):
+        self.buf = np.zeros((0, 2), dtype=np.float32)
+        self.primed = False
+        self.last = None
+
+    def push(self, chunk):
+        self.buf = np.concatenate([self.buf, chunk]) if len(self.buf) else chunk.copy()
+
+    def pop(self):
+        available = len(self.buf)
+        target = FRAMES * 4 + RATE * 150 // 1000
+        status, count = remote_jitter_plan(available, target, FRAMES, self.primed)
+        if status == 0:
+            return None
+        if status < 0:
+            self.primed = False
+            last, self.last = self.last, None
+            if last is None:
+                return None
+            out = np.zeros((FRAMES, 2), dtype=np.float32)
+            remote_fade(out, min(FRAMES, max(1, RATE // 200)), last)
+            return out
+        self.primed = True
+        raw, self.buf = self.buf[:count].copy(), self.buf[count:]
+        out = resample_stereo(raw, FRAMES) if count != FRAMES else raw
+        if self.last is None:
+            remote_fade(out, min(len(out), max(1, RATE // 200)))
+        self.last = out[-1].copy()
+        return out
 
 
 def _flags(sid, toks_music):
@@ -101,6 +135,8 @@ class CycleDriverTest(unittest.TestCase):
         router.send_sources = {"deck_1_Principal", "mic_1", "remote:2"}
         out_names = ["principal", "monitor"]
         transitions = {}
+        jit = [JitterRef() for _ in range(10)]
+        stopping = set()
         cycles, max_diff = 300, 0.0
         for cycle in range(cycles):
             if cycle % 50 == 3:
@@ -137,19 +173,29 @@ class CycleDriverTest(unittest.TestCase):
             # Config de receptores: misma en el router de referencia y en el driver.
             for i in range(10):
                 drv.receiver_config(i, router.receivers[i], router.receivers[i].monitor_destinations)
-            # Bloques remotos: mismo guion en ambos caminos.
+            # Bloques remotos con jitter: trozos crudos de tamano irregular, mismo
+            # guion en ambos caminos; los receptores apagados tambien drenan.
             remote_blocks, prefade = {}, {}
             for i in range(10):
+                if rng.random() < .85:
+                    n = int(rng.choice([FRAMES, FRAMES - 64, FRAMES + 80, FRAMES * 2]))
+                    chunk = (rng.standard_normal((n, 2)).astype(np.float32)
+                             * rng.uniform(0, .4))
+                    drv.receiver_receive(i, chunk)
+                    jit[i].push(chunk)
+                if rng.random() < .05:
+                    (stopping.add if rng.random() < .5 else stopping.discard)(i)
+                    drv.receiver_stopping(i, i in stopping)
+                block = jit[i].pop()
                 if not router.receivers[i].enabled:
                     continue
-                if rng.random() < .15:
+                if block is None:
                     router.advance_missing_audio(i, FRAMES, RATE)
                     continue
-                raw = rng.standard_normal((FRAMES, 2)).astype(np.float32) * rng.uniform(0, .4)
-                prefade[f"remote:{i+1}"] = raw
-                router.detect_silence(i, raw, RATE)
-                remote_blocks[f"remote:{i+1}"] = router.apply_fade(i, raw, RATE)
-                drv.receiver_receive(i, raw)
+                prefade[f"remote:{i+1}"] = block
+                silent = router.detect_silence(i, block, RATE)
+                remote_blocks[f"remote:{i+1}"] = router.apply_fade(
+                    i, block, RATE, audible=not silent and i not in stopping)
             # Fuentes locales: alguna ausente de vez en cuando.
             wet, dry = {}, {}
             for sid in SIDS:

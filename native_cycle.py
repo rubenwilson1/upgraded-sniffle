@@ -31,7 +31,8 @@ _SIG = {
     "srb_cyc_set_hook": (None, [ctypes.c_void_p, _I, _HOOK, ctypes.c_void_p]),
     "srb_cyc_receiver_config": (None, [ctypes.c_void_p, _I, _I, _I, _I, _D, _U64, _I, _D, _D, _D, _D]),
     "srb_cyc_receiver_reset": (None, [ctypes.c_void_p, _I]),
-    "srb_cyc_receiver_receive": (_I, [ctypes.c_void_p, _I, _F]),
+    "srb_cyc_receiver_receive": (_I, [ctypes.c_void_p, _I, _F, _SZ]),
+    "srb_cyc_receiver_stopping": (None, [ctypes.c_void_p, _I, _I]),
     "srb_cyc_receiver_queued": (_SZ, [ctypes.c_void_p, _I]),
     "srb_cyc_server_config": (None, [ctypes.c_void_p, _I, ctypes.POINTER(ctypes.c_char_p), _I, _U64]),
     "srb_cyc_run": (_U64, [ctypes.c_void_p, _I, _I, ctypes.c_char_p, _I, _D, _D, _D, _F, _D,
@@ -183,12 +184,16 @@ class NativeCycleDriver:
             float(receiver.silence_seconds), float(receiver.fade_in), float(receiver.fade_out))
 
     def receiver_receive(self, i, block):
+        """block: (n, 2) fotogramas crudos; n puede diferir del bloque (ritmo de red)."""
         data = np.require(block, dtype=np.float32, requirements=["C", "A"])
-        if data.shape != (self.block, 2):
+        if data.ndim != 2 or data.shape[1] != 2:
             raise ValueError("bloque remoto con forma distinta")
-        if not self._l.srb_cyc_receiver_receive(self._h, i, data.ctypes.data_as(_F)):
+        if not self._l.srb_cyc_receiver_receive(self._h, i, data.ctypes.data_as(_F), data.shape[0]):
             raise RuntimeError("no se pudo encolar el bloque remoto")
         self._keep = data
+
+    def receiver_stopping(self, i, stopping):
+        self._l.srb_cyc_receiver_stopping(self._h, i, int(bool(stopping)))
 
     def run(self, *, tok_active=False, event_active=False, event_source=None, mic_open=False,
             pisador_duck=1.0, previous_gain=1.0, toks_gain=1.0, duck_gain=1.0,

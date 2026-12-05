@@ -51,6 +51,15 @@ extern "C" void srb_rm_route(void*, const SrbRmReceiverCfg*, int, const float* c
 extern "C" void srb_rm_monitor(void*, const SrbRmReceiverCfg*, const float* const*, const int*,
                                int, const uint64_t*, int, float* const*, int);
 extern "C" void srb_rm_server(float*, const float* const*, const float* const*, const float*, int, std::size_t);
+// Jitter por receptor (identico a SrbRmSource de remote_mix.cpp).
+struct SrbRmSource {
+    int32_t primed;
+    int32_t has_last;
+    float last[2];
+};
+extern "C" int srb_rm_remote_plan(SrbRmSource*, std::size_t, std::size_t, std::size_t, std::size_t*);
+extern "C" void srb_rm_remote_block(SrbRmSource*, const float*, std::size_t, float*, std::size_t, double);
+extern "C" int srb_rm_remote_gap(SrbRmSource*, float*, std::size_t, double);
 extern "C" void srb_scale_float(float*, const float*, std::size_t, float);
 extern "C" void srb_scale_envelope(float*, const float*, const float*, std::size_t);
 extern "C" void srb_rm_destroy(void*);
@@ -98,7 +107,11 @@ struct CycleDriver {
     std::vector<CycSource> sources;
     std::vector<CycDest> dests;
     SrbRmReceiverCfg rcfg[kReceivers] = {};
-    std::deque<std::vector<float>> recv_q[kReceivers];
+    std::deque<float> recv_buf[kReceivers];  // muestras L/R consecutivas (jitter, no bloques)
+    SrbRmSource rsrc[kReceivers] = {};
+    int stopping[kReceivers] = {};           // fundido de salida pedido por la UI
+    std::vector<float> raw_in;               // borrador de lectura (hasta frames+16)*2
+    std::vector<float> gap_buf;              // borrador de hueco
     // Mezcla del servidor (H6c).
     int server_enabled = 0;
     std::vector<std::string> server_sources;  // ids de fuentes locales seleccionadas
@@ -118,7 +131,12 @@ struct CycleDriver {
     CycleDriver(std::size_t f, double r) : frames(f), rate(r) {
         rr = srb_rr_create();
         rm = srb_rm_create(f, 64);
-        for (int i = 0; i < kReceivers; ++i) fade[i].assign(f * 2, 0.0f);
+        for (int i = 0; i < kReceivers; ++i) {
+            fade[i].assign(f * 2, 0.0f);
+            prefade[i].assign(f * 2, 0.0f);  // srb_rm_remote_block escribe aqui
+        }
+        raw_in.assign((f + 16) * 2, 0.0f);
+        gap_buf.assign(f * 2, 0.0f);
         blocks.assign(kReceivers, nullptr);
         prefade_ptr.assign(kReceivers, nullptr);
         masks.assign(kReceivers, 0);
@@ -234,19 +252,25 @@ extern "C" SRB_EXPORT void srb_cyc_receiver_reset(void* h, int i) {
     if (!d || i < 0 || i >= kReceivers) return;
     srb_rr_reset(d->rr, i);
 }
-extern "C" SRB_EXPORT int srb_cyc_receiver_receive(void* h, int i, const float* raw) {
+// raw son count fotogramas (puede diferir del bloque: llega de la red a su ritmo).
+extern "C" SRB_EXPORT int srb_cyc_receiver_receive(void* h, int i, const float* raw, std::size_t count) {
     auto* d = drv(h);
-    if (!d || !raw || i < 0 || i >= kReceivers) return 0;
-    std::vector<float> copy(raw, raw + d->frames * 2);
+    if (!d || i < 0 || i >= kReceivers || (count && !raw)) return 0;
     std::lock_guard<std::mutex> lock(d->m);
-    d->recv_q[i].push_back(std::move(copy));
+    d->recv_buf[i].insert(d->recv_buf[i].end(), raw, raw + count * 2);
     return 1;
 }
 extern "C" SRB_EXPORT std::size_t srb_cyc_receiver_queued(void* h, int i) {
     auto* d = drv(h);
     if (!d || i < 0 || i >= kReceivers) return 0;
     std::lock_guard<std::mutex> lock(d->m);
-    return d->recv_q[i].size();
+    return d->recv_buf[i].size() / 2;
+}
+extern "C" SRB_EXPORT void srb_cyc_receiver_stopping(void* h, int i, int stopping) {
+    auto* d = drv(h);
+    if (!d || i < 0 || i >= kReceivers) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    d->stopping[i] = stopping;
 }
 
 extern "C" SRB_EXPORT void srb_cyc_server_config(void* h, int enabled,
@@ -279,14 +303,22 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
     const std::size_t frames = d->frames;
     const int ndest = static_cast<int>(d->dests.size());
 
-    // 1. Extraccion remota: un bloque por receptor o avance de hueco.
+    // 1. Extraccion remota con jitter: el plan decide esperar, leer count
+    // fotogramas (remuestreando si difiere del bloque) o emitir un hueco con
+    // fundido; sin muestra previa el hueco no emite bloque. Como el bucle de
+    // produccion, los receptores APAGADOS tambien drenan su buffer (bloque
+    // descartado sin tocar estado). El fundido se aplica con
+    // audible = no silencio y no parada pedida, como el bucle.
+    const std::size_t target = frames * 4 + static_cast<std::size_t>(d->rate) * 150 / 1000;
     for (int i = 0; i < kReceivers; ++i) {
         d->has_block[i] = false; d->has_prefade[i] = false;
         d->blocks[i] = nullptr; d->prefade_ptr[i] = nullptr;
         SrbRmReceiverCfg c;
+        int stopping;
         {
             std::lock_guard<std::mutex> lock(d->m);
             c = d->rcfg[i];
+            stopping = d->stopping[i];
             if (has_env) {
                 c.has_envelope = has_env[i];
                 c.env_elapsed = env_elapsed ? env_elapsed[i] : 0.0;
@@ -298,24 +330,45 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
                 d->rcfg[i].env_entering = c.env_entering;
             }
         }
-        if (!c.enabled) continue;  // como el bucle: ni cola ni estado
-        std::vector<float> raw;
+        std::size_t avail, count = 0;
         {
             std::lock_guard<std::mutex> lock(d->m);
-            if (!d->recv_q[i].empty()) {
-                raw = std::move(d->recv_q[i].front());
-                d->recv_q[i].pop_front();
-            }
+            avail = d->recv_buf[i].size() / 2;
         }
-        if (raw.empty()) {
-            srb_rr_advance_missing(d->rr, i, frames, d->rate);
+        const int status = srb_rm_remote_plan(&d->rsrc[i], avail, target, frames, &count);
+        const float* block = nullptr;
+        if (status < 0) {
+            if (srb_rm_remote_gap(&d->rsrc[i], d->gap_buf.data(), frames, d->rate))
+                block = d->gap_buf.data();
+        } else if (status > 0) {
+            {
+                std::lock_guard<std::mutex> lock(d->m);
+                auto& buf = d->recv_buf[i];
+                const std::size_t have = buf.size() / 2;
+                if (count > have) count = have;  // no deberia pasar: el plan ya lo mide
+                std::copy_n(buf.begin(), count * 2, d->raw_in.begin());
+                buf.erase(buf.begin(), buf.begin() + count * 2);
+            }
+            srb_rm_remote_block(&d->rsrc[i], d->raw_in.data(), count, d->prefade[i].data(),
+                                frames, d->rate);
+            block = d->prefade[i].data();
+            d->has_prefade[i] = true;
+            d->prefade_ptr[i] = d->prefade[i].data();
+        }
+        if (!block) {
+            if (c.enabled) srb_rr_advance_missing(d->rr, i, frames, d->rate);
             continue;
         }
-        d->prefade[i] = std::move(raw);
-        d->has_prefade[i] = true;
-        d->prefade_ptr[i] = d->prefade[i].data();
-        srb_rr_detect_silence(d->rr, i, d->prefade[i].data(), frames, d->rate);
-        srb_rr_apply_fade(d->rr, i, d->prefade[i].data(), d->fade[i].data(), frames, d->rate, 1);
+        if (status < 0) {
+            d->prefade[i].assign(block, block + frames * 2);
+            d->has_prefade[i] = true;
+            d->prefade_ptr[i] = d->prefade[i].data();
+            block = d->prefade[i].data();
+        }
+        if (!c.enabled) continue;  // drenado y descartado, como el bucle
+        const int silent = srb_rr_detect_silence(d->rr, i, block, frames, d->rate);
+        const int audible = (!silent && !stopping) ? 1 : 0;
+        srb_rr_apply_fade(d->rr, i, block, d->fade[i].data(), frames, d->rate, audible);
         d->has_block[i] = true;
         d->blocks[i] = d->fade[i].data();
     }
