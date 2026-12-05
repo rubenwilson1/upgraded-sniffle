@@ -371,6 +371,43 @@ class CycleDriverTest(unittest.TestCase):
                                        err_msg=f"ciclo {ciclo}")
         drv.close()
 
+    def test_bomba_nativa(self):
+        """H12: la bomba ejecuta ciclos con su reloj y alimenta las colas."""
+        from native_mixer import NativeAudioQueue, NativeBusQueue, _lib as mixer_lib
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("principal", KIND_PHYSICAL, routes={sid: True})
+        q_in = NativeAudioQueue()
+        drv.attach_queue(sid, q_in, 0)
+        q_out = NativeBusQueue(mixer_lib, FRAMES, 64)
+        drv.attach_output("principal", q_out)
+        q_in.append(np.full((FRAMES * 200, 2), 0.5, dtype=np.float32))
+        drv.set_params()
+        self.assertTrue(drv.pump_start())
+        self.assertTrue(drv.pump_running())
+        recibidos = 0
+        limite = time.monotonic() + 0.5
+        while time.monotonic() < limite:
+            bloque = q_out.get(timeout=0.2)
+            np.testing.assert_allclose(bloque, 0.5, atol=1e-6)
+            recibidos += 1
+        drv.pump_stop()
+        self.assertFalse(drv.pump_running())
+        drv.close()
+        # 10 ms por ciclo, medio segundo: unos 50 bloques (margen de planificacion).
+        self.assertGreaterEqual(recibidos, 30)
+        self.assertLessEqual(recibidos, 80)
+
+    def test_bomba_cierra_sin_parar(self):
+        """H12: destruir el driver con la bomba encendida no cuelga ni rompe."""
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        drv.add_source("deck_1_Principal", _flags("deck_1_Principal", set()))
+        drv.add_dest("master", KIND_MASTER)
+        drv.set_params()
+        self.assertTrue(drv.pump_start())
+        drv.close()  # el destructor para la bomba el mismo
+
     def test_parity_larga(self):
         drv, nrm, eng = self.drv, self.nrm, self.eng
         toks_music = {"deck_1_Principal", "deck_3_Auxiliar"}

@@ -44,6 +44,13 @@ _SIG = {
     "srb_cyc_duck_voice": (None, [ctypes.c_void_p, _I, _I]),
     "srb_cyc_duck_state": (None, [ctypes.c_void_p, ctypes.POINTER(_D), ctypes.POINTER(_D), ctypes.POINTER(_D)]),
     "srb_cyc_duck_set_state": (None, [ctypes.c_void_p, _D, _D, _D]),
+    "srb_cyc_set_params": (None, [ctypes.c_void_p, _I, _I, ctypes.c_char_p, _I, _D, _D, _D, _D,
+                                  _U64, ctypes.POINTER(_I), ctypes.POINTER(_D),
+                                  ctypes.POINTER(_D), ctypes.POINTER(_I),
+                                  ctypes.POINTER(_I), _I]),
+    "srb_cyc_pump_start": (_I, [ctypes.c_void_p]),
+    "srb_cyc_pump_stop": (None, [ctypes.c_void_p]),
+    "srb_cyc_pump_running": (_I, [ctypes.c_void_p]),
     "srb_cyc_run": (_U64, [ctypes.c_void_p, _I, _I, ctypes.c_char_p, _I, _D, _D, _D, _F, _D,
                            _U64, ctypes.POINTER(_I), ctypes.POINTER(_D), ctypes.POINTER(_D),
                            ctypes.POINTER(_I), ctypes.POINTER(_I), _I,
@@ -302,6 +309,54 @@ class NativeCycleDriver:
             return
         self._l.srb_cyc_receiver_stopping(self._h, i, int(stopping))
         self._rcv_stop_cache[i] = stopping
+
+    def set_params(self, *, tok_active=False, event_active=False, event_source=None,
+                   mic_open=False, pisador_duck=1.0, previous_gain=1.0, toks_gain=1.0,
+                   duck_scalar=1.0, auto_mask=0, transitions=None, slot_order=None):
+        """Config por valor para la bomba (H12): el driver la copia bajo mutex y
+        la aplica cada ciclo de la bomba. Sin keepalive: todo se copia en C++."""
+        has_env = (_I * RECEIVER_COUNT)()
+        env_elapsed = (_D * RECEIVER_COUNT)()
+        env_duration = (_D * RECEIVER_COUNT)()
+        env_entering = (_I * RECEIVER_COUNT)()
+        has_env_ptr = None
+        if transitions:
+            now = transitions.get("now", 0.0)
+            marcadas = False
+            for i, env in transitions.items():
+                if i == "now":
+                    continue
+                start, duration, entering = env
+                has_env[i] = 1
+                env_elapsed[i] = max(0.0, now - start)
+                env_duration[i] = float(duration)
+                env_entering[i] = int(bool(entering))
+                marcadas = True
+            if marcadas:
+                has_env_ptr = has_env
+        if slot_order is None:
+            slot_arr = None
+            nslots = 0
+        else:
+            slots = tuple(slot_order)[:RECEIVER_COUNT]
+            slot_arr = (_I * max(1, len(slots)))(*slots)
+            nslots = len(slots)
+        self._l.srb_cyc_set_params(
+            self._h, int(bool(tok_active)), int(bool(event_active)),
+            event_source.encode("utf-8") if event_source else None, int(bool(mic_open)),
+            float(pisador_duck), float(previous_gain), float(toks_gain), float(duck_scalar),
+            int(auto_mask), has_env_ptr, env_elapsed, env_duration, env_entering,
+            slot_arr, nslots)
+
+    def pump_start(self):
+        """Arranca la bomba nativa (hilo C++ con reloj propio). True si corre."""
+        return bool(self._l.srb_cyc_pump_start(self._h))
+
+    def pump_stop(self):
+        self._l.srb_cyc_pump_stop(self._h)
+
+    def pump_running(self):
+        return bool(self._l.srb_cyc_pump_running(self._h))
 
     def run(self, *, tok_active=False, event_active=False, event_source=None, mic_open=False,
             pisador_duck=1.0, previous_gain=1.0, toks_gain=1.0, duck_gain=1.0,

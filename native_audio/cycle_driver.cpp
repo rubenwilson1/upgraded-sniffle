@@ -16,6 +16,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <thread>
 
 #if defined(_WIN32)
 #define SRB_EXPORT __declspec(dllexport)
@@ -115,6 +119,37 @@ struct CycDest {
     void* oq = nullptr;  // cola de salida fisica acoplada (H11c), prestada
 };
 
+// Parametros de un ciclo (H12). CycParams es la vista con punteros (modo
+// directo); CycParamsStore es la copia por valor que la bomba guarda bajo m.
+struct CycParams {
+    int tok_active = 0, event_active = 0, mic_open = 0;
+    const char* event_source = nullptr;
+    double pisador = 1.0, previous_gain = 1.0, toks_gain = 1.0;
+    const float* duck_env = nullptr;  // solo modo directo; la bomba usa el duck interno
+    double duck_scalar = 1.0;
+    uint64_t auto_mask = 0;
+    const int* has_env = nullptr;
+    const double* env_elapsed = nullptr;
+    const double* env_duration = nullptr;
+    const int* env_entering = nullptr;
+    const int* slot_order = nullptr;
+    int nslots = 0;
+};
+struct CycParamsStore {
+    int tok_active = 0, event_active = 0, mic_open = 0;
+    std::string event_source;
+    double pisador = 1.0, previous_gain = 1.0, toks_gain = 1.0;
+    double duck_scalar = 1.0;
+    uint64_t auto_mask = 0;
+    int has_env_any = 0;
+    int has_env[kReceivers] = {};
+    double env_elapsed[kReceivers] = {};
+    double env_duration[kReceivers] = {};
+    int env_entering[kReceivers] = {};
+    int slot_order[kReceivers] = {};
+    int nslots = 0;
+};
+
 struct CycleDriver {
     // flags de fuente: bit 1 (1<<1) = miembro de duck_sources, mismo convenio que srb_eng.
     std::size_t frames;
@@ -158,6 +193,13 @@ struct CycleDriver {
     double duck_auto_floor = 1.0, duck_adown = 0.0, duck_aup = 0.0;
     std::vector<std::pair<int, int>> duck_voice_slots;  // (slot fuente, activo) del ciclo
     std::vector<float> duck_env_buf;
+    // Bomba nativa (H12): hilo con reloj propio que ejecuta ciclos. La config
+    // llega por valor bajo m; duck_now lo pone la bomba con steady_clock.
+    std::thread pump_thread;
+    std::atomic<int> pump_stop{0};
+    std::atomic<int> pump_running{0};
+    CycParamsStore pump_cfg;
+    bool pump_cfg_set = false;
 
     CycleDriver(std::size_t f, double r) : frames(f), rate(r) {
         duck_env_buf.assign(f, 1.0f);
@@ -191,7 +233,13 @@ extern "C" SRB_EXPORT void* srb_cyc_create(std::size_t frames, double rate) {
     if (d && (!d->rr || !d->rm)) { delete d; return nullptr; }
     return d;
 }
-extern "C" SRB_EXPORT void srb_cyc_destroy(void* h) { delete drv(h); }
+extern "C" SRB_EXPORT void srb_cyc_destroy(void* h) {
+    auto* d = drv(h);
+    if (!d) return;
+    d->pump_stop.store(1, std::memory_order_relaxed);
+    if (d->pump_thread.joinable()) d->pump_thread.join();
+    delete d;
+}
 
 extern "C" SRB_EXPORT int srb_cyc_add_source(void* h, const char* id, unsigned flags) {
     auto* d = drv(h);
@@ -398,16 +446,23 @@ extern "C" SRB_EXPORT void srb_cyc_server_config(void* h, int enabled,
 // (una salida -2 sin monitor no produce, como en el bucle). out_ptrs[d] recibe
 // el bloque del destino d cuando el bit d esta activo (puede ser nulo para
 // omitir la copia).
-extern "C" SRB_EXPORT uint64_t srb_cyc_run(
-    void* h, int tok_active, int event_active, const char* event_source, int mic_open,
-    double pisador, double previous_gain, double toks_gain,
-    const float* duck_env, double duck_scalar,
-    uint64_t auto_mask,
-    const int* has_env, const double* env_elapsed, const double* env_duration,
-    const int* env_entering, const int* slot_order, int nslots,
-    float* const* out_ptrs, int nout, float* server_out) {
-    auto* d = drv(h);
-    if (!d) return 0;
+// El cuerpo del ciclo, compartido por srb_cyc_run (modo directo) y la bomba.
+static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
+                           float* const* out_ptrs, int nout, float* server_out) {
+    const int tok_active = prm.tok_active, event_active = prm.event_active;
+    const char* event_source = prm.event_source;
+    const int mic_open = prm.mic_open;
+    const double pisador = prm.pisador, previous_gain = prm.previous_gain;
+    const double toks_gain = prm.toks_gain;
+    const float* duck_env = prm.duck_env;
+    const double duck_scalar = prm.duck_scalar;
+    const uint64_t auto_mask = prm.auto_mask;
+    const int* has_env = prm.has_env;
+    const double* env_elapsed = prm.env_elapsed;
+    const double* env_duration = prm.env_duration;
+    const int* env_entering = prm.env_entering;
+    const int* slot_order = prm.slot_order;
+    int nslots = prm.nslots;  // no const: el cuerpo lo sustituye si falta
     const std::size_t frames = d->frames;
     const int ndest = static_cast<int>(d->dests.size());
 
@@ -681,4 +736,118 @@ extern "C" SRB_EXPORT uint64_t srb_cyc_run(
     }
     srb_eng_destroy(eng);
     return produced;
+}
+
+extern "C" SRB_EXPORT uint64_t srb_cyc_run(
+    void* h, int tok_active, int event_active, const char* event_source, int mic_open,
+    double pisador, double previous_gain, double toks_gain,
+    const float* duck_env, double duck_scalar,
+    uint64_t auto_mask,
+    const int* has_env, const double* env_elapsed, const double* env_duration,
+    const int* env_entering, const int* slot_order, int nslots,
+    float* const* out_ptrs, int nout, float* server_out) {
+    auto* d = drv(h);
+    if (!d) return 0;
+    CycParams prm;
+    prm.tok_active = tok_active; prm.event_active = event_active;
+    prm.event_source = event_source; prm.mic_open = mic_open;
+    prm.pisador = pisador; prm.previous_gain = previous_gain; prm.toks_gain = toks_gain;
+    prm.duck_env = duck_env; prm.duck_scalar = duck_scalar;
+    prm.auto_mask = auto_mask;
+    prm.has_env = has_env; prm.env_elapsed = env_elapsed;
+    prm.env_duration = env_duration; prm.env_entering = env_entering;
+    prm.slot_order = slot_order; prm.nslots = nslots;
+    return cycle_exec(d, prm, out_ptrs, nout, server_out);
+}
+
+// ---- H12: bomba nativa ----
+
+// Fija la config que la bomba usara cada ciclo (copia por valor bajo mutex).
+extern "C" SRB_EXPORT void srb_cyc_set_params(
+    void* h, int tok_active, int event_active, const char* event_source, int mic_open,
+    double pisador, double previous_gain, double toks_gain, double duck_scalar,
+    uint64_t auto_mask,
+    const int* has_env, const double* env_elapsed, const double* env_duration,
+    const int* env_entering, const int* slot_order, int nslots) {
+    auto* d = drv(h);
+    if (!d) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    CycParamsStore& c = d->pump_cfg;
+    c.tok_active = tok_active; c.event_active = event_active;
+    c.event_source = event_source ? event_source : "";
+    c.mic_open = mic_open;
+    c.pisador = pisador; c.previous_gain = previous_gain; c.toks_gain = toks_gain;
+    c.duck_scalar = duck_scalar;
+    c.auto_mask = auto_mask;
+    c.has_env_any = has_env ? 1 : 0;
+    for (int i = 0; i < kReceivers; ++i) {
+        c.has_env[i] = has_env ? has_env[i] : 0;
+        c.env_elapsed[i] = env_elapsed ? env_elapsed[i] : 0.0;
+        c.env_duration[i] = env_duration ? env_duration[i] : 0.0;
+        c.env_entering[i] = env_entering ? env_entering[i] : 0;
+    }
+    c.nslots = (nslots > 0 && nslots <= kReceivers) ? nslots : 0;
+    for (int i = 0; i < c.nslots; ++i) c.slot_order[i] = slot_order[i];
+    d->pump_cfg_set = true;
+}
+
+static void pump_main(CycleDriver* d) {
+    const std::chrono::duration<double> tick(double(d->frames) / d->rate);
+    auto next = std::chrono::steady_clock::now() + tick;
+    while (!d->pump_stop.load(std::memory_order_relaxed)) {
+        std::this_thread::sleep_until(next);
+        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(tick);
+        CycParamsStore c;
+        {
+            std::lock_guard<std::mutex> lock(d->m);
+            if (!d->pump_cfg_set) continue;
+            c = d->pump_cfg;
+            // El duck interno usa la hora del reloj de la bomba (epoca steady):
+            // voz y retenciones viven siempre en la misma epoca dentro del driver.
+            d->duck_now = std::chrono::duration<double>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+        CycParams prm;
+        prm.tok_active = c.tok_active; prm.event_active = c.event_active;
+        prm.event_source = c.event_source.empty() ? nullptr : c.event_source.c_str();
+        prm.mic_open = c.mic_open;
+        prm.pisador = c.pisador; prm.previous_gain = c.previous_gain;
+        prm.toks_gain = c.toks_gain; prm.duck_scalar = c.duck_scalar;
+        prm.auto_mask = c.auto_mask;
+        if (c.has_env_any) {
+            prm.has_env = c.has_env; prm.env_elapsed = c.env_elapsed;
+            prm.env_duration = c.env_duration; prm.env_entering = c.env_entering;
+        }
+        prm.slot_order = c.nslots ? c.slot_order : nullptr;
+        prm.nslots = c.nslots;
+        cycle_exec(d, prm, nullptr, 0, nullptr);
+    }
+    d->pump_running.store(0, std::memory_order_relaxed);
+}
+
+extern "C" SRB_EXPORT int srb_cyc_pump_start(void* h) {
+    auto* d = drv(h);
+    if (!d) return 0;
+    if (d->pump_running.load(std::memory_order_relaxed)) return 1;
+    d->pump_stop.store(0, std::memory_order_relaxed);
+    d->pump_running.store(1, std::memory_order_relaxed);
+    try {
+        d->pump_thread = std::thread(pump_main, d);
+    } catch (...) {
+        d->pump_running.store(0, std::memory_order_relaxed);
+        return 0;
+    }
+    return 1;
+}
+
+extern "C" SRB_EXPORT void srb_cyc_pump_stop(void* h) {
+    auto* d = drv(h);
+    if (!d) return;
+    d->pump_stop.store(1, std::memory_order_relaxed);
+    if (d->pump_thread.joinable()) d->pump_thread.join();
+}
+
+extern "C" SRB_EXPORT int srb_cyc_pump_running(void* h) {
+    auto* d = drv(h);
+    return d ? d->pump_running.load(std::memory_order_relaxed) : 0;
 }

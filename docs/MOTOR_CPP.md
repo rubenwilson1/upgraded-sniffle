@@ -605,3 +605,21 @@ _physical_queue_drops; _output_stats solo para nombres que son salidas.
 Prueba nueva: destinos KIND_RECORD y KIND_ENCODER con cola acoplada reciben
 los bloques en orden via get. Suites completas verdes; el shim, verificado
 por inspeccion (main_app no se importa en el sandbox).
+
+### H12-b1 — Maquinaria de la bomba (sin enganchar al shim)
+
+El cuerpo de srb_cyc_run se extrae a cycle_exec(CycParams): mismos
+parametros, mismo comportamiento; srb_cyc_run es ahora un envoltorio fino.
+Encima, la bomba: srb_cyc_set_params copia la config por valor bajo mutex
+(sin punteros vivos), srb_cyc_pump_start lanza un hilo C++ que ejecuta un
+ciclo por bloque con sleep_until sobre steady_clock (deriva cero por
+acumulacion: se suma el tick al instante previsto), y srb_cyc_pump_stop lo
+para. El duck interno toma su "now" del reloj de la bomba (epoca steady,
+coherente dentro del driver; ver la nota de diseno sobre la siembra). El
+destructor para la bomba el mismo. Salidas: solo las colas acopladas (la
+bomba no rellena el dict Python). Ojo conocido (para b2): las envolventes
+remotas llegan por set_params solo cuando cambian; a diferencia del modo
+directo, no hay barrido de ceros por ciclo, y los fallos de ganchos VST no
+tienen todavia via de aviso en modo bomba. Pruebas: bomba alimentando una
+cola fisica a ~10 ms por bloque (30-80 bloques en medio segundo, valores
+exactos), y cierre con la bomba encendida sin colgar.
