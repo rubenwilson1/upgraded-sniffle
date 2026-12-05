@@ -29,7 +29,14 @@ struct SrbStampC {
 }  // namespace srbsession
 
 // El núcleo exportado de vencimiento, reutilizable dentro de la biblioteca.
-extern "C" int32_t srb_events_due(
+// La declaración debe llevar el mismo modificador de exportación que la
+// definición (MSVC: error C2375 si difiere).
+#if defined(_WIN32)
+#define SRB_SCHED_EXPORT __declspec(dllexport)
+#else
+#define SRB_SCHED_EXPORT __attribute__((visibility("default")))
+#endif
+extern "C" SRB_SCHED_EXPORT int32_t srb_events_due(
     const uint8_t* disabled, const uint8_t* immediate, const uint8_t* has_dates,
     int32_t n_events,
     const void* rules, int32_t n_rules,
