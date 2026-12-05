@@ -42,6 +42,7 @@ try:
     from native_cycle import NativeCycleDriver, KIND_MASTER, KIND_RECORD, KIND_ENCODER, KIND_PHYSICAL
 except Exception:
     NativeCycleDriver = None
+import native_fx
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, NativePipe, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter
 from remote_pcm import wire_bitrate
@@ -2647,6 +2648,7 @@ class RealtimeHardwarePassThrough:
         self.live_volume = 100.0
         self.use_dsp = False
         self.dsp_processor = None
+        self._fx_chain = None
         self._in_sr = 44100
         self._out_sr = 44100
         self.in_dev_id = -1
@@ -2687,7 +2689,22 @@ class RealtimeHardwarePassThrough:
                         self.dsp_processor.stereo_delay, self.dsp_processor.stereo_reverb)) else flat
 
                 variants = {"none": audio, "delay": audio, "reverb": audio}
-                if dsp_active:
+                native_done = False
+                if dsp_active and native_fx.HAS_NATIVE:
+                    try:
+                        if self._fx_chain is None:
+                            self._fx_chain = native_fx.NativeChannelChain(self._in_sr)
+                        self._fx_chain.set_sample_rate(self._in_sr)
+                        if self._fx_chain.available and self._fx_chain.sync(self.dsp_processor):
+                            native_out = self._fx_chain.process(flat)
+                            if native_out is not None:
+                                audio, v_none, v_delay, v_reverb = native_out
+                                variants = {"none": v_none, "delay": v_delay, "reverb": v_reverb}
+                                native_done = True
+                    except Exception:
+                        logging.getLogger(__name__).exception("Cadena de efectos nativa; usando el camino Python")
+                        native_done = False
+                if dsp_active and not native_done:
                     try:
                         p = self.dsp_processor
                         p.sample_rate = self._in_sr
@@ -2897,6 +2914,9 @@ class RealtimeHardwarePassThrough:
             if self._worker_thread is not None and self._worker_thread.is_alive():
                 self._worker_thread.join(timeout=0.5)
             self._worker_thread = None
+            if self._fx_chain is not None:
+                self._fx_chain.close()
+                self._fx_chain = None
             with self._in_buf_lock:
                 self._in_queue.clear()
             with self._buf_lock:
