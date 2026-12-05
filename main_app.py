@@ -43,6 +43,7 @@ try:
 except Exception:
     NativeCycleDriver = None
 import native_fx
+import native_scheduler
 try:
     import native_audio_io as _native_audio_io
 except Exception:
@@ -9264,14 +9265,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 time_ann_started = self._start_automatic_hourly_announcement()
 
         if not self.audio_engine.scheduler_paused:
-            matching_events = [
-                ev for ev in self.audio_engine.scheduled_events
-                if not ev.get("disabled", False) and any(
-                    any(stamp.strftime("%H:%M:%S") == (rule["time"] + ":00" if len(rule["time"]) == 5 else rule["time"])
-                        and (stamp.date().isoformat() in ev["emission_dates"] if ev.get("emission_dates") else stamp.weekday() in rule["days"])
-                        for rule in ev.get("schedules", [{"time": v, "days": ev.get("days", range(7))} for v in ev.get("times", [ev.get("time", "")])]))
-                    for stamp in (due_seconds if ev.get("immediate") else [second_key]))
-            ]
+            matching_events = native_scheduler.due_events(
+                self.audio_engine.scheduled_events, second_key, previous_second)
             def event_key(ev):
                 return json.dumps({k: v for k, v in ev.items() if not k.startswith("_")}, sort_keys=True, default=str)
             waiting = {event_key(ev) for pending in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events) for ev in pending}
