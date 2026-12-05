@@ -243,6 +243,30 @@ jobs:
             if (!(Test-Path "$dist\$dll")) { throw "Falta $dll junto a srb_shell.exe" }
           }
           if ((Get-Item "$dist/srb_shell.exe").Length -lt 5KB) { throw "srb_shell.exe sospechoso" }
+      - name: Probar esqueleto C++ (offscreen)
+        shell: pwsh
+        run: |
+          $dist = "dist/ServiciosRadioBroadcaster"
+          $qtDir = (Get-ChildItem C:\Qt -Directory | Select-Object -First 1).FullName + "\msvc2022_64"
+          Copy-Item "$qtDir\plugins\platforms\qoffscreen.dll" "$dist\platforms\"
+          $fixture = @{
+            scheduler = @{
+              events = @(
+                @{ name = "Informativos"; action = "Reproducir Archivo de Audio..."; param = "C:\audio\inf.mp3"; schedules = @(@{ time = "12:00"; days = @(0,1,2,3,4,5,6) }) },
+                @{ name = "Linea 1 al aire"; action = "Activar y desactivar linea de entrada"; param = "1"; schedules = @(@{ time = "18:30"; days = @(0,2,4) }) },
+                @{ name = "Especial Navidad"; action = "Emitir secuencia DTMF"; disabled = $true; emission_dates = @("2026-12-25") }
+              )
+            }
+          } | ConvertTo-Json -Depth 6
+          Set-Content -Path "$dist\selftest_config.json" -Value $fixture -Encoding utf8
+          Push-Location $dist
+          & .\srb_shell.exe --selftest selftest_config.json
+          $code = $LASTEXITCODE
+          Pop-Location
+          if ($code -ne 0) { throw "srb_shell --selftest fallo con codigo $code" }
+          $result = Get-Content "$dist\srb_shell_selftest_result.txt" -Raw
+          if ($result -notmatch "eventos=3") { throw "selftest sin 3 eventos: $result" }
+          Remove-Item "$dist\selftest_config.json", "$dist\srb_shell_selftest_result.txt" -ErrorAction SilentlyContinue
       - name: Generar historial de cambios
         shell: pwsh
         run: |
