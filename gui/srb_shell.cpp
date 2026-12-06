@@ -1748,7 +1748,7 @@ private:
 
     QListWidget* create_deck_list(const QString& deck_name) {
         auto* list = new QListWidget;
-        list->setAccessibleName(tr("Lista del reproductor %1").arg(deck_name));
+        list->setAccessibleName(deck_name);  // como la app actual
         if (deck_name == tr("Principal")) {
             list->setAccessibleDescription(
                 tr("Lista de reproducción guardada en la configuración; la "
@@ -2316,7 +2316,7 @@ public:
             if (entry.isEmpty()) return;
             if (!save()) return;
             insert_generated_entry(entry);
-            announce(tr("Tono insertado en la lista Principal"));
+            announce(tr("Configuración de tonos guardada"));
             dialog.accept();
         });
         form->addRow(insert_btn);
@@ -2687,7 +2687,7 @@ public:
             cart_page_->setCurrentIndex(active);  // dispara refresh_cart
         }
         refresh_cart(active);
-        announce(tr("Pisadores guardados"));
+        // La app actual guarda los pisadores sin anuncio.
     }
 
     void refresh_cart(int index) {
@@ -2908,14 +2908,14 @@ public:
             announce(tr("No se pudo guardar la lista: %1").arg(err));
             return;
         }
-        announce(tr("%1 archivos añadidos a la lista Principal").arg(files.size()));
+        announce(tr("%1 pistas añadidas a la Lista Principal").arg(files.size()));
         principal_list_->setCurrentRow(principal_list_->count() - 1);
     }
 
     void remove_track() {
         const int row = principal_list_->currentRow();
         if (row < 0) {
-            announce(tr("Selecciona primero una pista de la lista Principal"));
+            announce(tr("No hay ninguna pista seleccionada para eliminar"));
             return;
         }
         const QString name = principal_list_->item(row)->text();
@@ -2926,7 +2926,7 @@ public:
             load_playlist();  // restaurar lo guardado
             return;
         }
-        announce(tr("Pista eliminada: %1").arg(name));
+        announce(tr("%1 eliminada de la Lista Principal").arg(name));
         if (principal_list_->count() > 0) {
             principal_list_->setCurrentRow(
                 row < principal_list_->count() ? row : principal_list_->count() - 1);
@@ -2974,12 +2974,12 @@ public:
             return;
         }
         insert_generated_entry(url);
-        announce(tr("URL de audio añadida a la lista Principal"));
+        announce(tr("URL de audio añadida"));
     }
 
     void insert_time_announcement() {
         insert_generated_entry(QStringLiteral("[LOCUCIÓN HORARIA]"));
-        announce(tr("Locución horaria insertada en la lista Principal"));
+        announce(tr("Locución horaria insertada en la Lista Principal"));
     }
 
     void insert_silence() {
@@ -3013,7 +3013,7 @@ public:
         const int duration = seconds->text().trimmed().toInt();
         insert_generated_entry(
             QStringLiteral("[SILENCIO: %1]").arg(duration));
-        announce(tr("Silencio de %1 segundos insertado en la lista Principal")
+        announce(tr("Silencio de %1 segundos insertado en Principal, sin fundidos")
             .arg(duration));
     }
 
@@ -3022,7 +3022,7 @@ public:
             tr("Seleccionar carpeta para pista aleatoria"));
         if (folder.isEmpty()) return;
         insert_generated_entry(QStringLiteral("[ALEATORIA]") + folder);
-        announce(tr("Pista aleatoria añadida a la lista Principal"));
+        announce(tr("Pista aleatoria añadida a Principal"));
     }
 
     QStringList playlist_entries() const {
@@ -3079,7 +3079,7 @@ public:
     void playlist_new() {
         if (!playlist_confirm_replace()) return;
         if (replace_playlist({}, QString())) {
-            announce(tr("Lista Principal nueva, vacía"));
+            announce(tr("Lista Principal vaciada"));
         }
     }
 
@@ -3122,7 +3122,7 @@ public:
             return false;
         }
         playlist_saved_ = playlist_entries();
-        announce(tr("Lista guardada en %1")
+        announce(tr("Lista guardada: %1")
             .arg(QFileInfo(playlist_file_).fileName()));
         return true;
     }
@@ -3159,7 +3159,7 @@ public:
         }
         playlist_file_ = path;
         playlist_saved_ = playlist_entries();
-        announce(tr("Lista guardada en %1")
+        announce(tr("Lista guardada: %1")
             .arg(QFileInfo(path).fileName()));
         return true;
     }
@@ -3184,10 +3184,7 @@ public:
             return;
         }
         reload_events();
-        const QString label = ev.value(QStringLiteral("name")).toString().isEmpty()
-            ? ev.value(QStringLiteral("action")).toString()
-            : ev.value(QStringLiteral("name")).toString();
-        announce(tr("Evento añadido: %1").arg(label));
+        announce(tr("Evento añadido"));
         events_list_->setCurrentRow(events_.size() - 1);
     }
 
@@ -3197,8 +3194,7 @@ public:
 
     void edit_event_at(int row) {
         if (row < 0 || row >= events_.size()) {
-            announce(tr("Selecciona primero un evento de la lista"));
-            return;
+            return;  // como la app actual: sin selección no hace nada
         }
         QJsonObject ev = events_.at(row);
         if (!edit_event_dialog(this, ev, categories())) return;
@@ -3210,14 +3206,14 @@ public:
             return;
         }
         reload_events();
-        announce(tr("Cambios guardados"));
+        announce(tr("Evento editado"));
         events_list_->setCurrentRow(row);
     }
 
     void delete_event() {
         const int row = events_list_->currentRow();
         if (row < 0 || row >= events_.size()) {
-            announce(tr("Selecciona primero un evento de la lista"));
+            announce(tr("Selecciona un evento para eliminar"));
             return;
         }
         const QJsonObject ev = events_.at(row);
@@ -3235,7 +3231,7 @@ public:
             return;
         }
         reload_events();
-        announce(tr("Evento eliminado: %1").arg(label));
+        announce(tr("Evento eliminado"));
         if (!events_.isEmpty()) {
             events_list_->setCurrentRow(
                 row < events_.size() ? row : events_.size() - 1);
