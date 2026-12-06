@@ -186,9 +186,13 @@ public:
 
         if (session_) {
             char err[256] = {0};
-            if (QFileInfo::exists(config_path)
-                    && !srb_session_config_load(session_, config_path.toUtf8().constData(),
-                                                err, sizeof(err))) {
+            if (!QFileInfo::exists(config_path)) {
+                config_status_ = QStringLiteral("sin archivo");
+            } else if (srb_session_config_load(session_, config_path.toUtf8().constData(),
+                                               err, sizeof(err))) {
+                config_status_ = QStringLiteral("cargada");
+            } else {
+                config_status_ = QStringLiteral("error: %1").arg(QString::fromUtf8(err));
                 announce(tr("No se pudo leer la configuración: %1")
                          .arg(QString::fromUtf8(err)));
             }
@@ -202,6 +206,8 @@ public:
     }
 
     int events_count_for_test() const { return events_list_ ? events_list_->count() : 0; }
+
+    QString config_status_for_test() const { return config_status_; }
 
     QString first_event_text_for_test() const {
         if (events_list_ && events_list_->count() > 0) {
@@ -345,9 +351,12 @@ private:
         int64_t needed = srb_session_config_json(session_, nullptr, 0);
         if (needed >= 0) return;  // configuración vacía
         std::vector<char> buf(static_cast<size_t>(-needed));
-        if (srb_session_config_json(session_, buf.data(), -needed) < 0) return;
+        const int64_t wrote = srb_session_config_json(session_, buf.data(), -needed);
+        if (wrote < 0) return;
+        // Ojo: usar el largo devuelto; buf.size() es mayor y el byte extra
+        // (NUL) hace fallar QJsonDocument::fromJson.
         const QJsonDocument doc = QJsonDocument::fromJson(
-            QByteArray(buf.data(), static_cast<int>(buf.size())));
+            QByteArray(buf.data(), static_cast<int>(wrote)));
         if (!doc.isObject()) return;
         const QJsonArray events = doc.object()
             .value(QStringLiteral("scheduler")).toObject()
@@ -369,9 +378,10 @@ private:
             return;  // parrilla vacía
         }
         std::vector<char> buf(static_cast<size_t>(-needed));
-        if (srb_session_events_json(session_, buf.data(), -needed) < 0) return;
+        const int64_t wrote = srb_session_events_json(session_, buf.data(), -needed);
+        if (wrote < 0) return;
         const QJsonDocument doc = QJsonDocument::fromJson(
-            QByteArray(buf.data(), static_cast<int>(buf.size())));
+            QByteArray(buf.data(), static_cast<int>(wrote)));
         if (!doc.isArray()) return;
         const QJsonArray events = doc.array();
         int count = 0;
@@ -410,6 +420,7 @@ private:
 
     void* session_;
     NvdaSpeech nvda_;
+    QString config_status_;
     QLabel* next_event_banner_ = nullptr;
     QListWidget* events_list_ = nullptr;
     QVector<QJsonObject> events_;
@@ -446,6 +457,7 @@ int main(int argc, char** argv) {
             QTextStream ts(&out);
             ts << "SRB_SHELL_SELFTEST\n";
             ts << "titulo=" << window.windowTitle() << "\n";
+            ts << "config=" << window.config_status_for_test() << "\n";
             ts << "eventos=" << window.events_count_for_test() << "\n";
             const QString first = window.first_event_text_for_test();
             if (!first.isEmpty()) ts << "primero=" << first << "\n";
