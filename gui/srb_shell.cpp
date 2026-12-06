@@ -105,6 +105,7 @@ int64_t srb_deck_frames(void*);
 int64_t srb_deck_position(void*);
 int srb_deck_state(void*);
 int srb_deck_play(void*, int, double, char*, size_t);
+int srb_deck_play2(void*, int, double, int, double, char*, size_t);
 void srb_deck_stop(void*);
 int64_t srb_deck_error(void*, char*, int64_t);
 // Enumeración de dispositivos (audio_io.cpp), para los ajustes de audio.
@@ -1700,8 +1701,13 @@ public:
         const double volume =
             audio.value(track_key).toInt(100) / 100.0 * gain;
         char err[256] = {0};
-        if (srb_deck_play(slot.player, device, volume, err, sizeof(err)) !=
-            0) {
+        int device2 = -4;
+        double gain2 = 1.0;
+        master2_output(audio, &device2, &gain2);
+        const double volume2 =
+            audio.value(track_key).toInt(100) / 100.0 * gain2;
+        if (srb_deck_play2(slot.player, device, volume, device2, volume2,
+                           err, sizeof(err)) != 0) {
             announce_invalid(deck);
             slot.playing_row = -1;
             return;
@@ -1945,9 +1951,14 @@ public:
         double pis_gain = 1.0;
         master_output(config_object().value(QStringLiteral("audio")).toObject(),
                       &pis_device, &pis_gain);
-        if (srb_deck_play(pisador_player_, pis_device,
-                          pisador_pending_volume_ * pis_gain,
-                          err, sizeof(err)) != 0) {
+        int pis_device2 = -4;
+        double pis_gain2 = 1.0;
+        master2_output(config_object().value(QStringLiteral("audio")).toObject(),
+                       &pis_device2, &pis_gain2);
+        if (srb_deck_play2(pisador_player_, pis_device,
+                           pisador_pending_volume_ * pis_gain,
+                           pis_device2, pisador_pending_volume_ * pis_gain2,
+                           err, sizeof(err)) != 0) {
             announce(tr("Error reproduciendo pisador %1: %2")
                          .arg(pisador_playing_label_)
                          .arg(QString::fromUtf8(err)));
@@ -2454,6 +2465,19 @@ public:
         *gain = qBound(0, pct, 100) / 100.0;
     }
 
+    // Master 2: segundo destino del programa. Sin activar o sin dispositivo
+    // (-2), no hay segundo destino (-4); su volumen es output_volumes.master2.
+    static void master2_output(const QJsonObject& audio, int* device,
+                               double* gain) {
+        const bool enabled =
+            audio.value(QStringLiteral("master2_enabled")).toBool(false);
+        const int dev = audio.value(QStringLiteral("master2_device_id")).toInt(-2);
+        *device = (!enabled || dev == -2) ? -4 : dev;
+        const int pct = audio.value(QStringLiteral("output_volumes"))
+            .toObject().value(QStringLiteral("master2")).toInt(100);
+        *gain = qBound(0, pct, 100) / 100.0;
+    }
+
     QString salida_selftest() {
         QJsonObject a;
         a[QStringLiteral("principal_enabled")] = true;
@@ -2474,6 +2498,23 @@ public:
         if (dev != -1) return QStringLiteral("fallo: desactivado");
         master_output(QJsonObject(), &dev, &gain);
         if (dev != -1 || gain != 1.0) return QStringLiteral("fallo: vacío");
+        QJsonObject m2;
+        m2[QStringLiteral("master2_enabled")] = true;
+        m2[QStringLiteral("master2_device_id")] = 5;
+        QJsonObject v2;
+        v2[QStringLiteral("master2")] = 40;
+        m2[QStringLiteral("output_volumes")] = v2;
+        master2_output(m2, &dev, &gain);
+        if (dev != 5 || gain != 0.4) return QStringLiteral("fallo: master2 activo");
+        m2[QStringLiteral("master2_device_id")] = -2;
+        master2_output(m2, &dev, &gain);
+        if (dev != -4) return QStringLiteral("fallo: master2 sin dispositivo");
+        m2[QStringLiteral("master2_device_id")] = 5;
+        m2[QStringLiteral("master2_enabled")] = false;
+        master2_output(m2, &dev, &gain);
+        if (dev != -4) return QStringLiteral("fallo: master2 desactivado");
+        master2_output(QJsonObject(), &dev, &gain);
+        if (dev != -4 || gain != 1.0) return QStringLiteral("fallo: master2 vacío");
         return QStringLiteral("ok");
     }
 
