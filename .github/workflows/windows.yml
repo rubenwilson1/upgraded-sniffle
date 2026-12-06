@@ -262,6 +262,14 @@ jobs:
             playlist = @("C:\audio\cancion uno.mp3", "C:\audio\cancion dos.mp3")
           } | ConvertTo-Json -Depth 6
           Set-Content -Path "$dist\selftest_config.json" -Value $fixture -Encoding utf8
+          $pis = @{
+            pages = @(@{ name = "Pagina 1"; slots = @(
+              @{ name = "Cuna uno"; path = "C:\audio\c1.mp3"; music = 30; volume = 100 },
+              @{ name = ""; path = "C:\audio\c2.mp3"; music = 30; volume = 100 }
+            ) })
+            active = 0
+          } | ConvertTo-Json -Depth 6
+          Set-Content -Path "$dist\pisadores.json" -Value $pis -Encoding utf8
           Push-Location $dist
           Get-ChildItem . | Select-Object -First 40 | ForEach-Object { Write-Host "DIST: $($_.Name)" }
           Write-Host "srb_audio.dll presente: $(Test-Path .\srb_audio.dll)"
@@ -274,7 +282,8 @@ jobs:
           $result = Get-Content "$dist\srb_shell_selftest_result.txt" -Raw
           if ($result -notmatch "eventos=3") { throw "selftest sin 3 eventos: $result" }
           if ($result -notmatch "pistas=2") { throw "selftest sin 2 pistas: $result" }
-          Remove-Item "$dist\selftest_config.json", "$dist\srb_shell_selftest_result.txt" -ErrorAction SilentlyContinue
+          if ($result -notmatch "pisadores=2") { throw "selftest sin 2 pisadores: $result" }
+          Remove-Item "$dist\selftest_config.json", "$dist\srb_shell_selftest_result.txt", "$dist\pisadores.json" -ErrorAction SilentlyContinue
       - name: Generar historial de cambios
         shell: pwsh
         run: |
