@@ -1980,7 +1980,10 @@ private:
     // Gestor de pisadores, como el de la app actual (Ctrl+K): renombrar
     // páginas, editar cada slot (nombre, archivo o carpeta, volúmenes) y
     // quitar asignaciones. Sin botón de probar: el shell aún no reproduce.
+public:
     void set_profile_name(const QString& name) { profile_name_ = name; }
+
+private:
 
     // Objeto de configuración completo (vacío si no se puede leer).
     QJsonObject config_object() const {
@@ -2070,6 +2073,7 @@ private:
     }
 
     // Lógica de actualizaciones sin red (modo --selftest): claves de
+public:
     // versión y elección de release candidata, como la app actual.
     QString updates_selftest() {
         if (version_compare(QStringLiteral("1.70.208-dev"),
@@ -2125,8 +2129,6 @@ private:
         }
         return QStringLiteral("ok");
     }
-
-public:
 
     // Ajustes del generador de tonos, en config.tone_generator como la
     // app actual (los ajustes de dispositivo se conservan aunque el shell
