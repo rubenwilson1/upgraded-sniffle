@@ -38,7 +38,9 @@
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QCryptographicHash>
 #include <QNetworkAccessManager>
+#include <QTemporaryDir>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPlainTextEdit>
@@ -4548,18 +4550,155 @@ private:
                 (!development && current.endsWith(QStringLiteral("-dev")) &&
                  !latest.endsWith(QStringLiteral("-dev")));
             if (newer) {
-                QMessageBox::information(this, tr("Actualización disponible"),
-                    tr("Versión %1 (%2) disponible. Instálela desde la "
-                       "aplicación principal.")
+                QMessageBox box(this);
+                box.setIcon(QMessageBox::Question);
+                box.setWindowTitle(tr("Actualización disponible"));
+                box.setText(tr("Versión %1 (%2) disponible. Si acepta, se "
+                    "descargará e instalará sola: el programa se cerrará "
+                    "(aunque haya emisión) y se reiniciará al terminar.")
                         .arg(latest,
                              latest.endsWith(QStringLiteral("-dev"))
                                  ? tr("desarrollo experimental")
                                  : tr("estable")));
+                QPushButton* yes = box.addButton(tr("&Sí"), QMessageBox::YesRole);
+                QPushButton* no = box.addButton(tr("&No"), QMessageBox::NoRole);
+                box.setDefaultButton(yes);
+                box.setEscapeButton(no);
+                box.exec();
+                if (box.clickedButton() == yes) {
+                    start_update_download(release);
+                }
             } else {
                 QMessageBox::information(this, tr("Actualizaciones"),
                     tr("No hay una versión más reciente."));
             }
         });
+    }
+
+    // Descarga e instalación desatendida, como _download_update y
+    // _finish_update_download de la app actual: solo desde el repo de
+    // actualizaciones, con suma SHA-256 verificada, instalador silencioso
+    // lanzado cuando este proceso termina, y reinicio al acabar.
+    void start_update_download(const QJsonObject& release) {
+        if (download_reply_) return;
+        QString url, name, digest;
+        const QJsonArray assets =
+            release.value(QStringLiteral("assets")).toArray();
+        for (const QJsonValue& av : assets) {
+            const QJsonObject a = av.toObject();
+            const QString n = a.value(QStringLiteral("name")).toString();
+            if (n == QStringLiteral("ServiciosRadioBroadcaster_Setup.exe") ||
+                n == QStringLiteral("ServiciosRadioBroadcaster_Setup_DEV.exe")) {
+                name = n;
+                url = a.value(QStringLiteral("browser_download_url")).toString();
+                digest = a.value(QStringLiteral("digest")).toString();
+                break;
+            }
+        }
+        if (!digest.startsWith(QStringLiteral("sha256:"))) {
+            QMessageBox::warning(this, tr("Actualizaciones"),
+                tr("No hay un instalador con suma SHA-256 verificable."));
+            return;
+        }
+        if (!url.startsWith(QStringLiteral(
+                "https://github.com/rubenwilson1/"
+                "ServiciosRadioBroadcaster-Updates/releases/download/"))) {
+            QMessageBox::warning(this, tr("Error de actualización"),
+                tr("Origen de descarga inválido"));
+            return;
+        }
+        const QString expected = digest.mid(7).toLower();
+        auto* dir = new QTemporaryDir(QDir::temp().filePath(
+            QStringLiteral("RadioBroadcasterUpdate-XXXXXX")));
+        dir->setAutoRemove(false);
+        if (!dir->isValid()) {
+            delete dir;
+            QMessageBox::warning(this, tr("Error de actualización"),
+                tr("No se pudo crear la carpeta temporal."));
+            return;
+        }
+        const QString folder = dir->path();
+        delete dir;
+        const QString path = QDir(folder).filePath(name);
+        auto* file = new QFile(path, this);
+        if (!file->open(QIODevice::WriteOnly)) {
+            file->deleteLater();
+            QMessageBox::warning(this, tr("Error de actualización"),
+                tr("No se pudo crear el archivo del instalador."));
+            return;
+        }
+        announce(tr("Descargando actualización"));
+        QNetworkRequest req{QUrl(url)};
+        req.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("ServiciosRadioBroadcaster"));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+        auto* hash = new QCryptographicHash(QCryptographicHash::Sha256);
+        download_reply_ = net_->get(req);
+        QNetworkReply* reply = download_reply_;
+        QObject::connect(reply, &QNetworkReply::readyRead, this,
+                         [reply, file, hash] {
+            const QByteArray chunk = reply->readAll();
+            hash->addData(chunk);
+            file->write(chunk);
+        });
+        QObject::connect(reply, &QNetworkReply::finished, this,
+                         [this, reply, file, hash, expected, path, folder] {
+            download_reply_ = nullptr;
+            reply->deleteLater();
+            const QByteArray rest = reply->readAll();
+            hash->addData(rest);
+            file->write(rest);
+            file->close();
+            file->deleteLater();
+            const QString got = QString::fromLatin1(
+                hash->result().toHex()).toLower();
+            delete hash;
+            QString error;
+            if (reply->error() != QNetworkReply::NoError) {
+                error = reply->errorString();
+            } else if (got != expected) {
+                error = tr("La suma SHA-256 no coincide");
+            }
+            if (!error.isEmpty()) {
+                QDir(folder).removeRecursively();
+                QMessageBox::warning(this, tr("Error de actualización"),
+                                     error);
+                return;
+            }
+            finish_update(path);
+        });
+    }
+
+    void finish_update(const QString& path) {
+        // Aceptar la actualización ya es aceptar instalarla: sin segunda
+        // pregunta (pedido de Rubén). Siempre corta la emisión.
+        announce(tr("Actualizando"));
+        const QString app_dir = QDir::toNativeSeparators(
+            QCoreApplication::applicationDirPath());
+        auto q = [](QString v) { return v.replace(QLatin1Char('\''),
+                                                  QStringLiteral("''")); };
+        const QString script = QStringLiteral(
+            "Wait-Process -Id %1 -ErrorAction SilentlyContinue; "
+            "Start-Process -FilePath '%2' -ArgumentList '/VERYSILENT', "
+            "'/SUPPRESSMSGBOXES', '/NORESTART', '/NOCLOSEAPPLICATIONS', "
+            "'/RELANZAR', '/DIR=%3'")
+            .arg(QCoreApplication::applicationPid())
+            .arg(q(QDir::toNativeSeparators(path)))
+            .arg(q(app_dir));
+        const bool started = QProcess::startDetached(
+            QStringLiteral("powershell"),
+            {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"),
+             QStringLiteral("-WindowStyle"), QStringLiteral("Hidden"),
+             QStringLiteral("-Command"), script},
+            QFileInfo(path).absolutePath());
+        if (!started) {
+            QMessageBox::warning(this, tr("Error de instalación"),
+                tr("No se pudo iniciar el instalador."));
+            return;
+        }
+        announce(tr("Reiniciando"));
+        QTimer::singleShot(800, qApp, &QCoreApplication::quit);
     }
 
     // Lógica de actualizaciones sin red (modo --selftest): claves de
@@ -5920,6 +6059,7 @@ public:
     QString profile_name_;
     QNetworkAccessManager* net_ = nullptr;
     QNetworkReply* update_reply_ = nullptr;
+    QNetworkReply* download_reply_ = nullptr;
     // Reproducción (F6a): decks C++ de la DLL, decodificación asíncrona
     // con ffmpeg y avance automático al terminar la pista.
     struct DeckSlot {
