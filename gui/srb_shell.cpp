@@ -911,11 +911,12 @@ private:
         if (!cart_list_ || index < 0 || index >= pisador_pages_.size()) return;
         cart_list_->clear();
         pisadores_assigned_ = 0;
-        const QJsonArray slots =
+        // Ojo: `slots` es macro de Qt (moc); no usarlo como nombre de variable.
+        const QJsonArray slot_rows =
             pisador_pages_.at(index).value(QStringLiteral("slots")).toArray();
         for (int i = 0; i < 10; ++i) {
             const QJsonObject slot =
-                i < slots.size() ? slots.at(i).toObject() : QJsonObject();
+                i < slot_rows.size() ? slot_rows.at(i).toObject() : QJsonObject();
             const QString name = slot.value(QStringLiteral("name")).toString();
             const QString path = slot.value(QStringLiteral("path")).toString();
             // basename de la ruta guardada si no hay nombre, como la app actual
