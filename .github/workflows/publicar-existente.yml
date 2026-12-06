@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '15990801202'
-          run-id: '47654244142'
+          artifact-ids: '16003301376'
+          run-id: '47685171729'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.238-hotfix3 "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.238-hotfix3" --notes "Todo lo del hotfix2 + actualización desatendida (al aceptar actualizar se descarga e instala sola, cerrando el programa, y reinicia) + log del motivo de descarte de AutoIntros. Solo para instalar manual." --prerelease --latest=false
+          gh release create v1.70.239-hotfix4 "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.239-hotfix4" --notes "Todo lo del hotfix3 + los .m3u de los eventos se leen en segundo plano con caché (menos retraso al lanzarse listas grandes) + registro de tiempos de lectura. Solo para instalar manual." --prerelease --latest=false
