@@ -519,6 +519,7 @@ public:
             }
             sync_events_from_config();
             load_events();
+            load_playlist();
             banner_timer_ = new QTimer(this);
             connect(banner_timer_, &QTimer::timeout, this,
                     [this] { update_next_event_banner(); });
@@ -532,6 +533,10 @@ public:
     }
 
     int events_count_for_test() const { return events_list_ ? events_list_->count() : 0; }
+
+    int playlist_count_for_test() const {
+        return principal_list_ ? principal_list_->count() : 0;
+    }
 
     const QVector<QJsonObject>& events_for_test() const { return events_; }
 
@@ -662,7 +667,14 @@ private:
     QListWidget* create_deck_list(const QString& deck_name) {
         auto* list = new QListWidget;
         list->setAccessibleName(tr("Lista del reproductor %1").arg(deck_name));
-        list->setAccessibleDescription(tr("Vacío; la reproducción se activará en una fase posterior."));
+        if (deck_name == tr("Principal")) {
+            list->setAccessibleDescription(
+                tr("Lista de reproducción guardada en la configuración; la "
+                   "reproducción se activará en una fase posterior."));
+            principal_list_ = list;
+        } else {
+            list->setAccessibleDescription(tr("Vacío; la reproducción se activará en una fase posterior."));
+        }
         return list;
     }
 
@@ -793,6 +805,31 @@ private:
             events_list_->addItem(item);
         } else if (!quiet) {
             announce(tr("%1 eventos cargados").arg(count));
+        }
+    }
+
+    // La lista de reproducción guardada vive en config.playlist (rutas).
+    // Se muestra en el reproductor Principal con el nombre de archivo.
+    void load_playlist() {
+        if (!principal_list_) return;
+        principal_list_->clear();
+        int64_t needed = srb_session_config_json(session_, nullptr, 0);
+        if (needed >= 0) return;  // configuración vacía
+        std::vector<char> buf(static_cast<size_t>(-needed));
+        const int64_t wrote = srb_session_config_json(session_, buf.data(), -needed);
+        if (wrote < 0) return;
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            QByteArray(buf.data(), static_cast<int>(wrote)));
+        if (!doc.isObject()) return;
+        const QJsonArray playlist =
+            doc.object().value(QStringLiteral("playlist")).toArray();
+        for (const QJsonValue& v : playlist) {
+            const QString path = v.toString();
+            if (path.isEmpty()) continue;
+            auto* item = new QListWidgetItem(QFileInfo(path).fileName());
+            item->setData(Qt::UserRole, path);
+            item->setToolTip(path);
+            principal_list_->addItem(item);
         }
     }
 
@@ -1033,6 +1070,7 @@ private:
     QElapsedTimer warning_clock_;
     QTimer* banner_timer_ = nullptr;
     QLabel* next_event_banner_ = nullptr;
+    QListWidget* principal_list_ = nullptr;
     QListWidget* events_list_ = nullptr;
     QVector<QJsonObject> events_;
 };
@@ -1073,6 +1111,7 @@ int main(int argc, char** argv) {
             const QString first = window.first_event_text_for_test();
             if (!first.isEmpty()) ts << "primero=" << first << "\n";
             ts << "edicion=" << window.edit_selftest() << "\n";
+            ts << "pistas=" << window.playlist_count_for_test() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
