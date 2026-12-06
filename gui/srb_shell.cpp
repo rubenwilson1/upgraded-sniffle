@@ -1099,16 +1099,17 @@ bool delete_profile_dir(const QString& root, const QString& name,
         *error = QStringLiteral("en uso");
         return false;
     }
-    // Renombrar bajo bloqueo para que nadie abra la carpeta mientras se
-    // elimina, igual que la app actual.
+    // tryLock ya demuestra que ninguna instancia usa el perfil. Windows
+    // no deja renombrar la carpeta con el archivo del candado abierto
+    // dentro, asi que se suelta antes de renombrar (ventana de
+    // milisegundos).
+    lock.unlock();
     const QString tomb = QStringLiteral(".deleted-%1")
         .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
     if (!dir.rename(name, tomb)) {
-        lock.unlock();
         *error = QStringLiteral("no se pudo eliminar el perfil");
         return false;
     }
-    lock.unlock();
     QDir(dir.filePath(tomb)).removeRecursively();
     return true;
 }
