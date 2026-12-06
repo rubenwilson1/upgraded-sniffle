@@ -614,19 +614,13 @@ QString format_schedules(const QJsonObject& ev) {
     return parts.join(QStringLiteral("; "));
 }
 
+// En la lista del planificador NVDA lee solo el nombre del evento, como
+// en la app actual; horarios, acción y demás datos están en el detalle y
+// en el diálogo de edición.
 QString event_label(const QJsonObject& ev, int index) {
     QString label = ev.value(QStringLiteral("name")).toString();
     if (label.isEmpty()) label = ev.value(QStringLiteral("action")).toString();
     if (label.isEmpty()) label = QObject::tr("Evento %1").arg(index + 1);
-    const QString sched = format_schedules(ev);
-    if (!sched.isEmpty()) label += QStringLiteral(" - ") + sched;
-    const QString action = ev.value(QStringLiteral("action")).toString();
-    if (!action.isEmpty() && action != ev.value(QStringLiteral("name")).toString()) {
-        label += QStringLiteral(" - ") + action;
-    }
-    if (ev.value(QStringLiteral("disabled")).toBool()) {
-        label += QObject::tr(" (desactivado)");
-    }
     return label;
 }
 
@@ -1217,7 +1211,7 @@ public:
             }
             sync_events_from_config();
             update_pause_button();  // scheduler_paused_ ya viene de la config
-            load_events();
+            load_events(true);  // sin anuncio al arrancar, como la app actual
             load_playlist();
             // La lista restaurada de la configuración cuenta como guardada.
             playlist_saved_ = playlist_entries();
