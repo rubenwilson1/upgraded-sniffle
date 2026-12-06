@@ -7957,9 +7957,13 @@ class RadioAutomationMainWindow(QMainWindow):
     def _intro_on_music_started(self, deck, track, token):
         if deck is self.audio_engine.player_principal and deck._play_token == token and deck.is_playing and not self.relay_live:
             self._schedule_intro(track, deck, token)
+        else:
+            logging.getLogger("programme").info("AutoIntro: descartada, la pista ya no es la actual o hay retransmision en directo: %s", track)
 
     def _start_intro(self):
         e = self.audio_engine
+        if not (getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live):
+            logging.getLogger("programme").info("AutoIntro: descartada al empezar, la pista cambio o hay retransmision en directo")
         if getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live:
             e.player_intro.play_track(self._intro_path, -2, int(self._intro_volume), engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                                       on_error=lambda error: logging.getLogger("programme").error("AutoIntro: %s", error))
@@ -7972,6 +7976,7 @@ class RadioAutomationMainWindow(QMainWindow):
         cfg = e.intro_settings
         log = logging.getLogger("programme")
         if not cfg.get("enabled", False):
+            log.info("AutoIntro: descartada, AutoIntros desactivado")
             return
         if not os.path.isfile(track):
             log.warning("AutoIntro: pista local no encontrada: %s", track)
@@ -7997,6 +8002,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         rule = max(matches, key=lambda item: item[0])[1]
         if random.random() * 100 >= float(rule.get("chance", 100)):
+            log.info("AutoIntro: descartada por probabilidad (%s%%) en %s", rule.get("chance", 100), track)
             return
         folder = rule.get("folder", "")
         if not os.path.isdir(folder):
