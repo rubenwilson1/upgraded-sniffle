@@ -37,9 +37,11 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QSet>
 #include <QShortcut>
 #include <QSpinBox>
 #include <QStatusBar>
+#include <QStringDecoder>
 #include <QStringList>
 #include <QTextStream>
 #include <QTime>
@@ -258,6 +260,220 @@ bool save_pisadores_file(const QString& path,
         return false;
     }
     f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!f.commit()) {
+        *error = f.errorString();
+        return false;
+    }
+    return true;
+}
+
+// ===== Listas de reproducción (.m3u / .rot) =====
+
+// Limpieza de entradas de lista, igual que _clean_playlist_entry de la app
+// actual: randomdir:// y [ALEATORIA] se normalizan, y a las rutas locales
+// (no file://) se les quita cualquier sufijo "?...".
+QString clean_playlist_entry(const QString& entry) {
+    const QString lower = entry.toLower();
+    if (lower.startsWith(QStringLiteral("randomdir://"))) {
+        return QStringLiteral("[ALEATORIA]") +
+            entry.mid(12).section(QLatin1Char('?'), 0, 0).trimmed();
+    }
+    if (entry.toUpper().startsWith(QStringLiteral("[ALEATORIA]"))) {
+        return QStringLiteral("[ALEATORIA]") +
+            entry.mid(11).section(QLatin1Char('?'), 0, 0).trimmed();
+    }
+    if (!entry.startsWith(QLatin1Char('[')) &&
+        (!entry.contains(QStringLiteral("://")) ||
+         lower.startsWith(QStringLiteral("file://")))) {
+        if (!lower.startsWith(QStringLiteral("file://"))) {
+            return entry.section(QLatin1Char('?'), 0, 0);
+        }
+        return entry;
+    }
+    return entry;
+}
+
+// Decodifica el texto de una lista con la misma cascada de la app actual:
+// BOM UTF-32/16, UTF-16 por NULs, UTF-8 y, si falla, la página local.
+QString decode_playlist_bytes(const QByteArray& raw) {
+    if (raw.startsWith("\xff\xfe\x00\x00") ||
+        raw.startsWith("\x00\x00\xfe\xff")) {
+        QStringDecoder dec(QStringDecoder::Utf32);
+        return dec(raw);
+    }
+    if (raw.startsWith("\xff\xfe") || raw.startsWith("\xfe\xff")) {
+        QStringDecoder dec(QStringDecoder::Utf16);
+        return dec(raw);
+    }
+    const int probe = qMin(static_cast<int>(raw.size()), 256);
+    bool has_nul = false;
+    int odd_nuls = 0;
+    int even_nuls = 0;
+    for (int i = 0; i < probe; ++i) {
+        if (raw.at(i) == '\0') {
+            has_nul = true;
+            if (i % 2) ++odd_nuls; else ++even_nuls;
+        }
+    }
+    if (has_nul) {
+        QStringDecoder dec(odd_nuls >= even_nuls ? QStringDecoder::Utf16LE
+                                                 : QStringDecoder::Utf16BE);
+        return dec(raw);
+    }
+    {
+        QStringDecoder dec(QStringDecoder::Utf8);
+        const QString text = dec(raw);
+        if (!dec.hasError()) return text;
+    }
+    return QString::fromLocal8Bit(raw);
+}
+
+// Normaliza una carpeta [ALEATORIA] respecto al directorio de la lista.
+QString normalize_random_folder(QString folder, const QString& base_dir) {
+    folder = folder.trimmed();
+    folder.remove(QLatin1Char('"'));
+    folder = QDir::fromNativeSeparators(folder);
+    if (!QDir::isAbsolutePath(folder)) {
+        folder = QDir(base_dir).filePath(folder);
+    }
+    return QDir::cleanPath(folder);
+}
+
+// Expande un .m3u (con recursión en listas anidadas, máximo 16) como la app
+// actual. Las marcas #SRB-TONE se omiten: el shell aún no gestiona tonos.
+void expand_m3u_into(const QString& path, QSet<QString>& active,
+                     QStringList* result, QString* error) {
+    const QString key = QDir(path).absolutePath();
+    if (active.contains(key) || active.size() >= 16) return;
+    active.insert(key);
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        *error = QObject::tr("no se pudo abrir %1").arg(path);
+        return;
+    }
+    const QString content = decode_playlist_bytes(f.readAll());
+    const QString base_dir = QFileInfo(path).absolutePath();
+    QStringList entries;
+    const QStringList lines = content.split(QLatin1Char('\n'));
+    for (QString line : lines) {
+        line = line.trimmed();
+        if (line.startsWith(QStringLiteral("#SRB-TONE:"))) continue;
+        if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) continue;
+        while (line.size() > 1 && line.startsWith(QLatin1Char('"')) &&
+               line.endsWith(QLatin1Char('"'))) {
+            line = line.mid(1, line.size() - 2);
+        }
+        if (line.toLower().startsWith(QStringLiteral("randomdir://"))) {
+            line = QStringLiteral("[ALEATORIA]") +
+                line.mid(12).section(QLatin1Char('?'), 0, 0).trimmed();
+        }
+        if (line.toUpper().startsWith(QStringLiteral("[ALEATORIA]"))) {
+            line = QStringLiteral("[ALEATORIA]") +
+                normalize_random_folder(line.mid(11), base_dir);
+        }
+        if (line.toLower().startsWith(QStringLiteral("file://"))) {
+            line = QUrl(line).toLocalFile();
+        }
+        if (!line.startsWith(QLatin1Char('[')) &&
+            !line.contains(QStringLiteral("://"))) {
+            line = QDir::fromNativeSeparators(line);
+            if (!QDir::isAbsolutePath(line)) {
+                line = QDir::cleanPath(QDir(base_dir).filePath(line));
+            }
+        }
+        entries.append(clean_playlist_entry(line));
+    }
+    for (const QString& e : entries) {
+        if (e.toLower().endsWith(QStringLiteral(".m3u")) &&
+            !e.startsWith(QLatin1Char('[')) &&
+            !e.contains(QStringLiteral("://"))) {
+            expand_m3u_into(e, active, result, error);
+            if (!error->isEmpty()) return;
+        } else {
+            result->append(e);
+        }
+    }
+}
+
+// Lee una lista .m3u o .rot. En .rot las líneas son relativas al directorio
+// del archivo y se omiten comentarios (#), como en la app actual.
+QStringList read_playlist_file(const QString& path, QString* error) {
+    error->clear();
+    if (path.toLower().endsWith(QStringLiteral(".rot"))) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            *error = QObject::tr("no se pudo abrir %1").arg(path);
+            return {};
+        }
+        const QString text = decode_playlist_bytes(f.readAll());
+        const QString base_dir = QFileInfo(path).absolutePath();
+        QStringList entries;
+        const QStringList lines = text.split(QLatin1Char('\n'));
+        for (QString line : lines) {
+            line = line.trimmed();
+            if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) continue;
+            entries.append(QDir(base_dir).filePath(line));
+        }
+        return entries;
+    }
+    QStringList result;
+    QSet<QString> active;
+    expand_m3u_into(path, active, &result, error);
+    return result;
+}
+
+// Escribe una lista .m3u o .rot (atómico). La .rot solo admite archivos de
+// audio locales existentes (sin .rot anidadas), como en la app actual.
+bool write_playlist_file(const QString& path, const QStringList& entries,
+                         QString* error) {
+    QByteArray out;
+    if (path.toLower().endsWith(QStringLiteral(".rot"))) {
+        static const char* kExts[] = {
+            ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a",
+            ".wma", ".opus", ".alac", ".aiff", ".aif"};
+        QStringList tracks;
+        for (const QString& entry : entries) {
+            QString p = clean_playlist_entry(entry);
+            if (p.toLower().startsWith(QStringLiteral("file://"))) {
+                p = QUrl(p).toLocalFile();
+            }
+            bool audio = false;
+            const QString p_lower = p.toLower();
+            for (const char* ext : kExts) {
+                if (p_lower.endsWith(QLatin1String(ext))) {
+                    audio = true;
+                    break;
+                }
+            }
+            if (audio && QFileInfo::exists(p)) {
+                tracks.append(QDir(p).absolutePath());
+            }
+        }
+        if (tracks.isEmpty()) {
+            *error = QObject::tr(
+                "No hay pistas de audio válidas en el reproductor seleccionado.");
+            return false;
+        }
+        if (tracks.size() != entries.size()) {
+            *error = QObject::tr(
+                "La rotación contiene entradas especiales o archivos no "
+                "disponibles. Elimina esas entradas antes de guardar como "
+                "ROT.");
+            return false;
+        }
+        for (const QString& t : tracks) out += t.toUtf8() + '\n';
+    } else {
+        out += "#EXTM3U\n";
+        for (const QString& entry : entries) {
+            out += clean_playlist_entry(entry).toUtf8() + '\n';
+        }
+    }
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+        *error = f.errorString();
+        return false;
+    }
+    f.write(out);
     if (!f.commit()) {
         *error = f.errorString();
         return false;
@@ -707,6 +923,8 @@ public:
             update_pause_button();  // scheduler_paused_ ya viene de la config
             load_events();
             load_playlist();
+            // La lista restaurada de la configuración cuenta como guardada.
+            playlist_saved_ = playlist_entries();
             load_pisadores();
             banner_timer_ = new QTimer(this);
             connect(banner_timer_, &QTimer::timeout, this,
@@ -727,6 +945,87 @@ public:
     }
 
     int pisadores_count_for_test() const { return pisadores_assigned_; }
+
+    // Roundtrip de listas .m3u y .rot en archivos temporales: tipos variados
+    // en m3u, expansión de m3u anidada y rot solo con archivos reales.
+    QString files_selftest() {
+        const QString dir = QDir::temp().filePath(
+            QStringLiteral("srb_shell_lists"));
+        if (!QDir().mkpath(dir)) {
+            return QStringLiteral("fallo: sin directorio temporal");
+        }
+        QString err;
+        const QString m3u = QDir(dir).filePath(QStringLiteral("prueba.m3u"));
+        const QStringList entries = {
+            QStringLiteral("C:/musica/tema.mp3"),
+            QStringLiteral("https://example.com/stream"),
+            QStringLiteral("[SILENCIO: 5]"),
+            QStringLiteral("[ALEATORIA]C:/carpeta"),
+        };
+        if (!write_playlist_file(m3u, entries, &err)) {
+            return QStringLiteral("fallo al escribir m3u: %1").arg(err);
+        }
+        const QStringList back = read_playlist_file(m3u, &err);
+        QFile::remove(m3u);
+        if (!err.isEmpty()) {
+            return QStringLiteral("fallo al leer m3u: %1").arg(err);
+        }
+        if (back != entries) {
+            return QStringLiteral("fallo: m3u roundtrip (%1)")
+                .arg(back.join(QStringLiteral("|")));
+        }
+        const QString inner =
+            QDir(dir).filePath(QStringLiteral("inner.m3u"));
+        if (!write_playlist_file(inner,
+                {QStringLiteral("https://example.com/inner.mp3")}, &err)) {
+            return QStringLiteral("fallo al escribir m3u interna: %1").arg(err);
+        }
+        const QString outer =
+            QDir(dir).filePath(QStringLiteral("outer.m3u"));
+        if (!write_playlist_file(outer, {inner}, &err)) {
+            return QStringLiteral("fallo al escribir m3u externa: %1").arg(err);
+        }
+        const QStringList nested = read_playlist_file(outer, &err);
+        QFile::remove(inner);
+        QFile::remove(outer);
+        if (nested !=
+            QStringList{QStringLiteral("https://example.com/inner.mp3")}) {
+            return QStringLiteral("fallo: m3u anidada (%1)")
+                .arg(nested.join(QStringLiteral("|")));
+        }
+        const QString f1 = QDir(dir).filePath(QStringLiteral("a.mp3"));
+        const QString f2 = QDir(dir).filePath(QStringLiteral("b.mp3"));
+        {
+            QFile a(f1);
+            if (!a.open(QIODevice::WriteOnly)) {
+                return QStringLiteral("fallo: fixture rot");
+            }
+            a.write("x");
+        }
+        {
+            QFile b(f2);
+            if (!b.open(QIODevice::WriteOnly)) {
+                return QStringLiteral("fallo: fixture rot");
+            }
+            b.write("x");
+        }
+        const QString rot = QDir(dir).filePath(QStringLiteral("prueba.rot"));
+        if (!write_playlist_file(rot, {f1, f2}, &err)) {
+            return QStringLiteral("fallo al escribir rot: %1").arg(err);
+        }
+        const QStringList rot_back = read_playlist_file(rot, &err);
+        QFile::remove(rot);
+        QFile::remove(f1);
+        QFile::remove(f2);
+        QDir().rmdir(dir);
+        if (rot_back.size() != 2 ||
+            !rot_back.at(0).endsWith(QStringLiteral("a.mp3")) ||
+            !rot_back.at(1).endsWith(QStringLiteral("b.mp3"))) {
+            return QStringLiteral("fallo: rot roundtrip (%1)")
+                .arg(rot_back.join(QStringLiteral("|")));
+        }
+        return QStringLiteral("ok");
+    }
 
     // Roundtrip de escritura de pisadores.json en archivo temporal: un slot
     // editado debe reaparecer con sus valores al releer.
@@ -967,6 +1266,29 @@ private:
 
         QMenu* menu_lista = bar->addMenu(tr("&Lista"));
         menu_lista->setAccessibleName(tr("Menú Lista"));
+        QMenu* lists_menu = menu_lista->addMenu(tr("Gestionar listas"));
+        lists_menu->setAccessibleName(tr("Gestionar listas"));
+        auto* list_new = new QAction(tr("Nuevo"), this);
+        list_new->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+N")));
+        connect(list_new, &QAction::triggered, this,
+                [this] { playlist_new(); });
+        lists_menu->addAction(list_new);
+        auto* list_open = new QAction(tr("Abrir..."), this);
+        list_open->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
+        connect(list_open, &QAction::triggered, this,
+                [this] { playlist_open(); });
+        lists_menu->addAction(list_open);
+        auto* list_save = new QAction(tr("Guardar"), this);
+        list_save->setShortcut(QKeySequence(QStringLiteral("Ctrl+S")));
+        connect(list_save, &QAction::triggered, this,
+                [this] { playlist_save(); });
+        lists_menu->addAction(list_save);
+        auto* list_save_as = new QAction(tr("Guardar como..."), this);
+        list_save_as->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+S")));
+        connect(list_save_as, &QAction::triggered, this,
+                [this] { playlist_save_as(); });
+        lists_menu->addAction(list_save_as);
+        menu_lista->addSeparator();
         // Las acciones de lista operan sobre la lista del reproductor
         // Principal, como en la app actual cuando esa lista tiene el foco.
         auto* add_files_action = new QAction(
@@ -1807,6 +2129,145 @@ private:
         announce(tr("Pista aleatoria añadida a la lista Principal"));
     }
 
+    QStringList playlist_entries() const {
+        QStringList entries;
+        for (int i = 0; i < principal_list_->count(); ++i) {
+            entries << principal_list_->item(i)->data(Qt::UserRole).toString();
+        }
+        return entries;
+    }
+
+    void fill_playlist(const QStringList& entries) {
+        principal_list_->clear();
+        for (const QString& entry : entries) {
+            auto* item = new QListWidgetItem(track_label(entry));
+            item->setData(Qt::UserRole, entry);
+            item->setToolTip(entry);
+            principal_list_->addItem(item);
+        }
+    }
+
+    // Sustituye la lista Principal por unas entradas (y recuerda de qué
+    // archivo vienen), guardando la configuración como en cualquier cambio.
+    bool replace_playlist(const QStringList& entries, const QString& path) {
+        const QStringList previous = playlist_entries();
+        const QString previous_file = playlist_file_;
+        const QStringList previous_saved = playlist_saved_;
+        fill_playlist(entries);
+        QString err;
+        if (!save_playlist(config_path_, &err)) {
+            fill_playlist(previous);  // restaurar
+            playlist_file_ = previous_file;
+            playlist_saved_ = previous_saved;
+            announce(tr("No se pudo guardar la lista: %1").arg(err));
+            return false;
+        }
+        playlist_file_ = path;
+        playlist_saved_ = entries;
+        return true;
+    }
+
+    // Como _playlist_confirm_replace de la app actual: si hay cambios sin
+    // guardar, pregunta si guardarlos antes de seguir.
+    bool playlist_confirm_replace() {
+        if (playlist_entries() == playlist_saved_) return true;
+        const auto answer = QMessageBox::question(this,
+            tr("Cambios sin guardar"),
+            tr("¿Guardar la lista actual antes de continuar?"),
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+            QMessageBox::Save);
+        if (answer == QMessageBox::Save) return playlist_save();
+        return answer == QMessageBox::Discard;
+    }
+
+    void playlist_new() {
+        if (!playlist_confirm_replace()) return;
+        if (replace_playlist({}, QString())) {
+            announce(tr("Lista Principal nueva, vacía"));
+        }
+    }
+
+    void playlist_open() {
+        const QString path = QFileDialog::getOpenFileName(this,
+            tr("Abrir lista"), QString(),
+            tr("Listas y rotaciones (*.m3u *.rot);;Listas M3U (*.m3u);;"
+               "Rotaciones ROT (*.rot)"));
+        if (path.isEmpty()) return;
+        if (!path.toLower().endsWith(QStringLiteral(".m3u")) &&
+            !path.toLower().endsWith(QStringLiteral(".rot"))) {
+            QMessageBox::warning(this, tr("Abrir lista"),
+                tr("Selecciona un archivo .m3u o .rot."));
+            return;
+        }
+        if (!playlist_confirm_replace()) return;
+        QString err;
+        const QStringList entries = read_playlist_file(path, &err);
+        if (!err.isEmpty()) {
+            QMessageBox::warning(this, tr("Abrir lista"), err);
+            return;
+        }
+        if (entries.isEmpty()) {
+            QMessageBox::warning(this, tr("Abrir lista"),
+                tr("Lista o rotación vacía o inaccesible."));
+            return;
+        }
+        if (replace_playlist(entries, path)) {
+            announce(tr("Lista %1, %2 pistas")
+                .arg(QFileInfo(path).fileName())
+                .arg(entries.size()));
+        }
+    }
+
+    bool playlist_save() {
+        if (playlist_file_.isEmpty()) return playlist_save_as();
+        QString err;
+        if (!write_playlist_file(playlist_file_, playlist_entries(), &err)) {
+            QMessageBox::warning(this, tr("Guardar lista"), err);
+            return false;
+        }
+        playlist_saved_ = playlist_entries();
+        announce(tr("Lista guardada en %1")
+            .arg(QFileInfo(playlist_file_).fileName()));
+        return true;
+    }
+
+    bool playlist_save_as() {
+        const bool rotation =
+            playlist_file_.toLower().endsWith(QStringLiteral(".rot"));
+        const QString filters = rotation
+            ? tr("Rotación ROT (*.rot);;Lista M3U (*.m3u)")
+            : tr("Lista M3U (*.m3u);;Rotación ROT (*.rot)");
+        QString selected;
+        QString path = QFileDialog::getSaveFileName(this,
+            tr("Guardar lista como"), playlist_file_, filters, &selected);
+        if (path.isEmpty()) return false;
+        const QString ext = selected.contains(QStringLiteral("(*.rot)"))
+            ? QStringLiteral(".rot") : QStringLiteral(".m3u");
+        if (!path.toLower().endsWith(ext)) {
+            if (path.toLower().endsWith(QStringLiteral(".m3u")) ||
+                path.toLower().endsWith(QStringLiteral(".rot"))) {
+                path.chop(4);
+            }
+            path += ext;
+            if (QFileInfo::exists(path) &&
+                QMessageBox::question(this, tr("Guardar lista"),
+                    tr("¿Reemplazar el archivo existente?")) !=
+                    QMessageBox::Yes) {
+                return false;
+            }
+        }
+        QString err;
+        if (!write_playlist_file(path, playlist_entries(), &err)) {
+            QMessageBox::warning(this, tr("Guardar lista"), err);
+            return false;
+        }
+        playlist_file_ = path;
+        playlist_saved_ = playlist_entries();
+        announce(tr("Lista guardada en %1")
+            .arg(QFileInfo(path).fileName()));
+        return true;
+    }
+
     static int events_in_file(const QString& path) {
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) return -1;
@@ -1991,6 +2452,8 @@ private:
     int pisadores_assigned_ = 0;
     QListWidget* events_list_ = nullptr;
     QVector<QJsonObject> events_;
+    QString playlist_file_;
+    QStringList playlist_saved_;
 };
 
 }  // namespace
@@ -2033,6 +2496,7 @@ int main(int argc, char** argv) {
             ts << "pisadores=" << window.pisadores_count_for_test() << "\n";
             ts << "pisadores_edicion=" << window.pisadores_selftest() << "\n";
             ts << "lista=" << window.playlist_selftest() << "\n";
+            ts << "listas=" << window.files_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
