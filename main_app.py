@@ -5685,6 +5685,32 @@ class _DurationProbeBridge(QObject):
 # -------------------------------------------------------------
 # 15. VENTANA PRINCIPAL DE EMISIÓN
 # -------------------------------------------------------------
+def _event_programmed_this_minute(ev, now):
+    """Verdadero si el evento esta programado exactamente para el minuto de now."""
+    sched = ev.get("schedules", [{"time": v, "days": ev.get("days", range(7))}
+                                 for v in ev.get("times", [ev.get("time", "")])])
+    for rule in sched:
+        t = rule.get("time", "")
+        parts = t.split(":") if isinstance(t, str) else []
+        if len(parts) < 2:
+            continue
+        try:
+            hour, minute = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        if hour == now.hour and minute == now.minute and now.weekday() in rule.get("days", ()):
+            return True
+    return False
+
+
+def _prevailing_immediate(events, now):
+    """Regla de Ruben (06-12-2026): si coinciden varios eventos inmediatos, prevalece
+    siempre el programado exactamente para ese minuto; si ninguno lo esta, el primero."""
+    immediates = [ev for ev in events if ev.get("immediate")]
+    exact = [ev for ev in immediates if _event_programmed_this_minute(ev, now)]
+    return (exact or immediates or [None])[0]
+
+
 class RadioAutomationMainWindow(QMainWindow):
     intro_music_started = Signal(object, str, int)
     relay_state = Signal(str)
@@ -7978,11 +8004,15 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not deck.is_playing or deck._play_token != token:
                     self._automatic_time_playback = None
                     active_time = None
-            immediate_events = [ev for ev in matching_events if ev.get("immediate")]
-            if immediate_events:
-                first = immediate_events[0]
-                self._queue_pending_events(ev for ev in matching_events if ev is not first)
-                self._execute_immediate_event(first)
+            if any(ev.get("immediate") for ev in matching_events):
+                winner = _prevailing_immediate(matching_events, now)
+                for ev in matching_events:
+                    if ev is winner or not ev.get("immediate"):
+                        continue
+                    logging.getLogger("programme").warning("Evento descartado: nombre=%s accion=%s motivo=coincide con el inmediato %s", ev.get("name"), ev.get("action"), winner.get("name"))
+                    accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} descartado por coincidir con {winner.get('name', 'sin nombre')}", interrupt=False)
+                self._queue_pending_events(ev for ev in matching_events if ev is not winner and not ev.get("immediate"))
+                self._execute_immediate_event(winner)
                 return
             if time_ann_started or active_time is not None:
                 self._queue_pending_events(matching_events)
