@@ -16,8 +16,10 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -39,6 +41,7 @@
 #include <QTextStream>
 #include <QTime>
 #include <QTimeEdit>
+#include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QVector>
@@ -60,6 +63,7 @@ void* srb_session_create();
 void srb_session_destroy(void*);
 int srb_session_config_load(void*, const char*, char*, size_t);
 int srb_session_config_save(void*, const char*, int32_t, char*, size_t);
+int srb_session_config_set_json(void*, const char*, size_t, char*, size_t);
 int64_t srb_session_config_json(const void*, char*, int64_t);
 int srb_session_events_set_json(void*, const char*, size_t, char*, size_t);
 int64_t srb_session_events_json(const void*, char*, int64_t);
@@ -381,6 +385,110 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     return true;
 }
 
+// Próxima ocurrencia de un evento después de now (inválida si no tiene).
+// Replica la lógica de la app actual (_check_next_event_warning): horarios
+// con días (0 = lunes), fechas de emisión puntuales y formato antiguo
+// (times/time + days sueltos). Días 0-6 con 0 = lunes, como Qt dayOfWeek()-1.
+QDateTime next_occurrence(const QJsonObject& ev, const QDateTime& now) {
+    if (ev.value(QStringLiteral("disabled")).toBool()) return QDateTime();
+    const QJsonArray dates = ev.value(QStringLiteral("emission_dates")).toArray();
+    // La app actual descarta el evento entero si su days de primer nivel está
+    // vacío (cuando existe) y no hay fechas de emisión.
+    if (ev.contains(QStringLiteral("days")) &&
+        ev.value(QStringLiteral("days")).toArray().isEmpty() && dates.isEmpty()) {
+        return QDateTime();
+    }
+    QJsonArray scheds;
+    if (ev.contains(QStringLiteral("schedules"))) {
+        scheds = ev.value(QStringLiteral("schedules")).toArray();
+    } else {
+        // Formato antiguo: times/time + days sueltos; si falta days, todos.
+        QJsonArray days;
+        if (ev.contains(QStringLiteral("days"))) {
+            days = ev.value(QStringLiteral("days")).toArray();
+        } else {
+            for (int d = 0; d < 7; ++d) days.append(d);
+        }
+        QStringList times;
+        for (const QJsonValue& v : ev.value(QStringLiteral("times")).toArray()) {
+            times << v.toString();
+        }
+        const QString single = ev.value(QStringLiteral("time")).toString();
+        if (times.isEmpty() && !single.isEmpty()) times << single;
+        for (const QString& t : times) {
+            QJsonObject s;
+            s[QStringLiteral("time")] = t;
+            s[QStringLiteral("days")] = days;
+            scheds.append(s);
+        }
+    }
+    QDateTime best;
+    // Ojo: la app actual procesa los horarios dentro de un solo try por
+    // evento, así que un horario mal formado (hora inválida, sin days, fecha
+    // inválida) aborta el RESTO de horarios del evento conservando lo ya
+    // calculado. Se replica ese comportamiento con abort_event.
+    bool abort_event = false;
+    for (const QJsonValue& sv : scheds) {
+        if (abort_event) break;
+        const QJsonObject s = sv.toObject();
+        QString value = s.value(QStringLiteral("time")).toString();
+        if (value.size() == 5) value += QStringLiteral(":00");
+        const QStringList parts = value.split(QLatin1Char(':'));
+        if (parts.size() != 3) { abort_event = true; break; }
+        bool ok = false;
+        const int h = parts.at(0).toInt(&ok);
+        if (!ok) { abort_event = true; break; }
+        const int m = parts.at(1).toInt(&ok);
+        if (!ok) { abort_event = true; break; }
+        const int sec = parts.at(2).toInt(&ok);
+        if (!ok) { abort_event = true; break; }
+        const QTime tm(h, m, sec);
+        if (!tm.isValid()) { abort_event = true; break; }
+        if (!s.contains(QStringLiteral("days"))) { abort_event = true; break; }
+        const QJsonArray days = s.value(QStringLiteral("days")).toArray();
+        if (days.isEmpty() && dates.isEmpty()) continue;
+        if (!dates.isEmpty()) {
+            for (const QJsonValue& dv : dates) {
+                const QDate d = QDate::fromString(dv.toString(), Qt::ISODate);
+                if (!d.isValid()) { abort_event = true; break; }
+                const QDateTime when(d, tm);
+                if (when > now && (!best.isValid() || when < best)) best = when;
+            }
+            continue;
+        }
+        bool day_set[7] = {false, false, false, false, false, false, false};
+        for (const QJsonValue& v : days) {
+            const int d = v.toInt(-1);
+            if (d >= 0 && d < 7) day_set[d] = true;
+        }
+        QDateTime when(now.date(), tm);
+        if (when <= now) when = when.addDays(1);
+        for (int i = 0; i < 7 && !day_set[when.date().dayOfWeek() - 1]; ++i) {
+            when = when.addDays(1);
+        }
+        if (!day_set[when.date().dayOfWeek() - 1]) continue;  // sin día válido
+        if (!best.isValid() || when < best) best = when;
+    }
+    return best;
+}
+
+// "2 minutos y 5 segundos", con el mismo formato que la app actual.
+QString spoken_duration(qint64 total_seconds) {
+    const qint64 total = total_seconds > 0 ? total_seconds : 0;
+    const qint64 minutes = total / 60;
+    const qint64 secs = total % 60;
+    QString out;
+    if (minutes) {
+        out = QStringLiteral("%1 %2 y ")
+            .arg(minutes)
+            .arg(minutes == 1 ? QStringLiteral("minuto") : QStringLiteral("minutos"));
+    }
+    out += QStringLiteral("%1 %2")
+        .arg(secs)
+        .arg(secs == 1 ? QStringLiteral("segundo") : QStringLiteral("segundos"));
+    return out;
+}
+
 class ShellWindow : public QMainWindow {
 public:
     explicit ShellWindow(const QString& config_path)
@@ -411,6 +519,11 @@ public:
             }
             sync_events_from_config();
             load_events();
+            banner_timer_ = new QTimer(this);
+            connect(banner_timer_, &QTimer::timeout, this,
+                    [this] { update_next_event_banner(); });
+            banner_timer_->start(1000);
+            update_next_event_banner();
         }
     }
 
@@ -419,6 +532,8 @@ public:
     }
 
     int events_count_for_test() const { return events_list_ ? events_list_->count() : 0; }
+
+    const QVector<QJsonObject>& events_for_test() const { return events_; }
 
     QString config_status_for_test() const { return config_status_; }
 
@@ -635,8 +750,12 @@ private:
         const QJsonDocument doc = QJsonDocument::fromJson(
             QByteArray(buf.data(), static_cast<int>(wrote)));
         if (!doc.isObject()) return;
-        const QJsonArray events = doc.object()
-            .value(QStringLiteral("scheduler")).toObject()
+        const QJsonObject config = doc.object();
+        const QJsonObject scheduler =
+            config.value(QStringLiteral("scheduler")).toObject();
+        scheduler_paused_ = scheduler.value(QStringLiteral("paused")).toBool();
+        event_warning_ = config.value(QStringLiteral("event_warning")).toObject();
+        const QJsonArray events = scheduler
             .value(QStringLiteral("events")).toArray();
         const QByteArray raw = QJsonDocument(events).toJson(QJsonDocument::Compact);
         char err[256] = {0};
@@ -681,6 +800,72 @@ private:
         events_list_->clear();
         events_.clear();
         load_events(true);
+        update_next_event_banner();
+    }
+
+    // Aviso del próximo evento, igual que la app actual: el cartel solo se
+    // muestra en los 5 minutos previos y el aviso hablado respeta la
+    // configuración event_warning (enabled, lead, interval).
+    void update_next_event_banner() {
+        if (scheduler_paused_) {
+            next_event_banner_->hide();
+            last_warning_key_.clear();
+            return;
+        }
+        const QDateTime now = QDateTime::currentDateTime();
+        QDateTime best;
+        for (const QJsonObject& ev : events_) {
+            const QDateTime when = next_occurrence(ev, now);
+            if (when.isValid() && (!best.isValid() || when < best)) best = when;
+        }
+        if (!best.isValid()) {
+            next_event_banner_->hide();
+            last_warning_key_.clear();
+            return;
+        }
+        QStringList names;
+        for (const QJsonObject& ev : events_) {
+            if (next_occurrence(ev, now) == best) {
+                QString name = ev.value(QStringLiteral("name")).toString();
+                if (name.isEmpty()) name = ev.value(QStringLiteral("action")).toString();
+                if (name.isEmpty()) name = tr("Evento");
+                names << name;
+            }
+        }
+        const QString joined = names.join(QStringLiteral(", "));
+        const qint64 remaining = now.secsTo(best);
+        if (remaining > 0 && remaining <= 300) {
+            const qint64 mins = remaining / 60;
+            const qint64 secs = remaining % 60;
+            const QString message = tr("Próximo evento: %1 | %2 | Faltan %3:%4")
+                .arg(joined)
+                .arg(best.toString(QStringLiteral("HH:mm:ss")))
+                .arg(mins, 2, 10, QLatin1Char('0'))
+                .arg(secs, 2, 10, QLatin1Char('0'));
+            if (next_event_banner_->text() != message) {
+                next_event_banner_->setText(message);
+            }
+            next_event_banner_->show();
+        } else {
+            next_event_banner_->hide();
+        }
+        if (!event_warning_.value(QStringLiteral("enabled")).toBool()) {
+            last_warning_key_.clear();
+            return;
+        }
+        const qint64 lead = event_warning_.value(QStringLiteral("lead")).toInt(120);
+        const qint64 interval =
+            event_warning_.value(QStringLiteral("interval")).toInt(30);
+        if (remaining <= 0 || remaining > lead) return;
+        const QString key = best.toString(Qt::ISODate) + QLatin1Char('|') + joined;
+        if (key == last_warning_key_ && warning_clock_.isValid() &&
+            warning_clock_.elapsed() < interval * 1000) {
+            return;
+        }
+        last_warning_key_ = key;
+        warning_clock_.start();
+        nvda_.speak(tr("Próximo evento: %1, en %2")
+                    .arg(joined, spoken_duration(remaining)));
     }
 
     QStringList categories() const {
@@ -842,6 +1027,11 @@ private:
     NvdaSpeech nvda_;
     QString config_path_;
     QString config_status_;
+    bool scheduler_paused_ = false;
+    QJsonObject event_warning_;
+    QString last_warning_key_;
+    QElapsedTimer warning_clock_;
+    QTimer* banner_timer_ = nullptr;
     QLabel* next_event_banner_ = nullptr;
     QListWidget* events_list_ = nullptr;
     QVector<QJsonObject> events_;
@@ -883,6 +1073,35 @@ int main(int argc, char** argv) {
             const QString first = window.first_event_text_for_test();
             if (!first.isEmpty()) ts << "primero=" << first << "\n";
             ts << "edicion=" << window.edit_selftest() << "\n";
+            // Cálculo del próximo evento con hora fija (lunes 2026-12-07
+            // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
+            QJsonObject probe;
+            probe[QStringLiteral("name")] = QStringLiteral("Prueba");
+            QJsonObject psched;
+            psched[QStringLiteral("time")] = QStringLiteral("12:00");
+            QJsonArray pdays;
+            for (int d = 0; d < 7; ++d) pdays.append(d);
+            psched[QStringLiteral("days")] = pdays;
+            QJsonArray pscheds;
+            pscheds.append(psched);
+            probe[QStringLiteral("schedules")] = pscheds;
+            const QDateTime fixed(QDate(2026, 12, 7), QTime(10, 0, 0));
+            const QDateTime want(QDate(2026, 12, 7), QTime(12, 0, 0));
+            ts << "proximo_prueba="
+               << (next_occurrence(probe, fixed) == want ? "ok" : "fallo") << "\n";
+            QDateTime real_best;
+            QString real_name;
+            for (const QJsonObject& ev : window.events_for_test()) {
+                const QDateTime when = next_occurrence(ev, fixed);
+                if (when.isValid() && (!real_best.isValid() || when < real_best)) {
+                    real_best = when;
+                    real_name = ev.value(QStringLiteral("name")).toString();
+                }
+            }
+            if (real_best.isValid()) {
+                ts << "proximo=" << real_name << "|"
+                   << real_best.toString(Qt::ISODate) << "\n";
+            }
         }
         return ok ? 0 : 2;
     }
