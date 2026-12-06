@@ -116,7 +116,6 @@ namespace {
 
 // Definida al final del archivo; la usa el selftest del botón oculto.
 QAccessibleInterface* nvda_hidden_button_factory(const QString&, QObject*);
-extern int g_nvda_factory_calls;
 
 // Anuncios por NVDA a través de nvdaControllerClient, si está disponible
 // junto al ejecutable (en la app actual lo aporta accessible_output2).
@@ -2515,34 +2514,30 @@ public:
     // Botón marcado como oculto para NVDA: su interfaz accesible sale con
     // estado invisible y sin nombre; uno normal no cambia.
     QString nvda_hidden_selftest() {
-        // Nota: el destructor de QAccessibleInterface es protegido en este
-        // Qt; el selftest corre una vez y termina, así que no se libera.
-        QPushButton probe(tr("Probar"));
+        // Mismo patrón que el botón del gestor: propiedad antes del texto,
+        // porque setText cachea la interfaz de accesibilidad al emitir el
+        // evento de cambio de nombre. Las interfaces no se liberan: el
+        // selftest corre una vez y termina.
+        QPushButton probe;
         probe.setProperty("srb_oculto_nvda", true);
-        // 1) La fábrica llamada a mano debe devolver la interfaz oculta.
-        QAccessibleInterface* direct = nvda_hidden_button_factory(
-            QStringLiteral("QPushButton"), &probe);
-        if (!direct) return QStringLiteral("fallo: fabrica nula");
-        if (!direct->text(QAccessible::Name).isEmpty()) {
-            return QStringLiteral("fallo: fabrica con nombre (%1)")
-                .arg(direct->text(QAccessible::Name));
-        }
-        // 2) La consulta normal debe usarla también.
-        const int antes = g_nvda_factory_calls;
+        probe.setText(tr("Probar"));
         QAccessibleInterface* iface =
             QAccessible::queryAccessibleInterface(&probe);
-        if (!iface) {
-            return QStringLiteral("fallo: sin interfaz (llamadas %1->%2)")
-                .arg(antes).arg(g_nvda_factory_calls);
-        }
+        if (!iface) return QStringLiteral("fallo: sin interfaz");
         const QString nombre = iface->text(QAccessible::Name);
         if (!nombre.isEmpty()) {
-            return QStringLiteral(
-                       "fallo: con nombre (%1, llamadas %2->%3, activo %4)")
-                .arg(nombre)
-                .arg(antes)
-                .arg(g_nvda_factory_calls)
-                .arg(QAccessible::isActive() ? 1 : 0);
+            return QStringLiteral("fallo: con nombre (%1)").arg(nombre);
+        }
+        if (!iface->state().invisible) {
+            return QStringLiteral("fallo: visible");
+        }
+        // Control: un botón normal conserva su nombre accesible.
+        QPushButton normal;
+        normal.setText(tr("Normal"));
+        QAccessibleInterface* iface2 =
+            QAccessible::queryAccessibleInterface(&normal);
+        if (!iface2 || iface2->text(QAccessible::Name).isEmpty()) {
+            return QStringLiteral("fallo: botón normal sin nombre");
         }
         return QStringLiteral("ok");
     }
@@ -3961,14 +3956,18 @@ public:
         form->addRow(edit_button);
         QObject::connect(slot_rows_list, &QListWidget::itemActivated, &dialog,
                          [&](QListWidgetItem*) { edit_slot(); });
-        auto* test_button =
-            new QPushButton(tr("Probar pisador (en emisión)"), &dialog);
         // Petición de Rubén (6 dic, nota de voz 07:22): visible para
         // videntes pero sin foco y fuera del árbol de accesibilidad, para
         // que NVDA no lo lea (ver nvda_hidden_button_factory).
+        // OJO: la propiedad va ANTES del texto. setText emite un evento de
+        // accesibilidad que resuelve y cachea la interfaz en el acto; si el
+        // texto va en el constructor se cachea la interfaz normal y la
+        // oculta ya no llega.
+        auto* test_button = new QPushButton(QString(), &dialog);
+        test_button->setProperty("srb_oculto_nvda", true);
         test_button->setFocusPolicy(Qt::NoFocus);
         test_button->setAccessibleName(QString());
-        test_button->setProperty("srb_oculto_nvda", true);
+        test_button->setText(tr("Probar pisador (en emisión)"));
         QObject::connect(test_button, &QPushButton::clicked, &dialog, [&] {
             const int i = page_combo->currentIndex();
             const int j = slot_rows_list->currentRow();
@@ -4799,10 +4798,8 @@ public:
     }
 };
 
-int g_nvda_factory_calls = 0;
 QAccessibleInterface* nvda_hidden_button_factory(const QString& class_name,
                                                  QObject* object) {
-    ++g_nvda_factory_calls;
     if (class_name == QLatin1String("QPushButton") && object &&
         object->property("srb_oculto_nvda").toBool()) {
         return new NvdaHiddenButtonAccessible(qobject_cast<QWidget*>(object));
