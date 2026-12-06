@@ -1686,30 +1686,17 @@ public:
         }
         const QJsonObject audio = config_object()
             .value(QStringLiteral("audio")).toObject();
+        // Todos los reproductores salen por Master 1 (dispositivo y volumen
+        // de salida configurados), como la app actual los manda al bus de
+        // emisión; Master 2 y los monitores llegan con el bus (F6c).
         int device = -1;
-        double volume = 1.0;
-        if (deck == 0) {
-            const bool enabled =
-                audio.value(QStringLiteral("principal_enabled")).toBool(false);
-            device =
-                audio.value(QStringLiteral("principal_device_id")).toInt(-1);
-            // -2 (bus de emisión) y -1 salen por el predeterminado: el shell
-            // aún no tiene bus; la ruta a encoders llega con F6c.
-            if (!enabled || device < 0) device = -1;
-            volume =
-                audio.value(QStringLiteral("principal_volume")).toInt(100) /
-                100.0;
-        } else if (deck == 1) {
-            // La app actual envía Sintonías y Auxiliar al bus (-2): aquí
-            // salen por el dispositivo predeterminado hasta F6c.
-            volume =
-                audio.value(QStringLiteral("sintonias_volume")).toInt(100) /
-                100.0;
-        } else {
-            volume =
-                audio.value(QStringLiteral("auxiliar_volume")).toInt(100) /
-                100.0;
-        }
+        double gain = 1.0;
+        master_output(audio, &device, &gain);
+        const QString track_key = deck == 0 ? QStringLiteral("principal_volume")
+            : deck == 1 ? QStringLiteral("sintonias_volume")
+                        : QStringLiteral("auxiliar_volume");
+        const double volume =
+            audio.value(track_key).toInt(100) / 100.0 * gain;
         char err[256] = {0};
         if (srb_deck_play(slot.player, device, volume, err, sizeof(err)) !=
             0) {
@@ -1952,7 +1939,12 @@ public:
         // predeterminado hasta F6c. El ducking (volumen restante de
         // Principal y Sintonías) llega con el bus.
         char err[256] = {0};
-        if (srb_deck_play(pisador_player_, -1, pisador_pending_volume_,
+        int pis_device = -1;
+        double pis_gain = 1.0;
+        master_output(config_object().value(QStringLiteral("audio")).toObject(),
+                      &pis_device, &pis_gain);
+        if (srb_deck_play(pisador_player_, pis_device,
+                          pisador_pending_volume_ * pis_gain,
                           err, sizeof(err)) != 0) {
             announce(tr("Error reproduciendo pisador %1: %2")
                          .arg(pisador_playing_label_)
@@ -2446,6 +2438,43 @@ public:
     // Roundtrip de ajustes de audio sin diálogo: escribir el objeto audio
     // en la sesión y leerlo de vuelta; la enumeración de dispositivos no
     // debe fallar aunque CI no tenga tarjeta.
+    // Dispositivo y ganancia de Master 1 según los ajustes de audio: sin
+    // activar, o con el bus de emisión (-2), sale por el predeterminado.
+    static void master_output(const QJsonObject& audio, int* device,
+                              double* gain) {
+        const bool enabled =
+            audio.value(QStringLiteral("principal_enabled")).toBool(false);
+        int dev = audio.value(QStringLiteral("principal_device_id")).toInt(-1);
+        if (!enabled || dev < 0) dev = -1;
+        *device = dev;
+        const int pct = audio.value(QStringLiteral("output_volumes"))
+            .toObject().value(QStringLiteral("principal")).toInt(100);
+        *gain = qBound(0, pct, 100) / 100.0;
+    }
+
+    QString salida_selftest() {
+        QJsonObject a;
+        a[QStringLiteral("principal_enabled")] = true;
+        a[QStringLiteral("principal_device_id")] = 3;
+        QJsonObject v;
+        v[QStringLiteral("principal")] = 50;
+        a[QStringLiteral("output_volumes")] = v;
+        int dev = 0;
+        double gain = 0;
+        master_output(a, &dev, &gain);
+        if (dev != 3 || gain != 0.5) return QStringLiteral("fallo: activo");
+        a[QStringLiteral("principal_device_id")] = -2;
+        master_output(a, &dev, &gain);
+        if (dev != -1) return QStringLiteral("fallo: bus");
+        a[QStringLiteral("principal_device_id")] = 3;
+        a[QStringLiteral("principal_enabled")] = false;
+        master_output(a, &dev, &gain);
+        if (dev != -1) return QStringLiteral("fallo: desactivado");
+        master_output(QJsonObject(), &dev, &gain);
+        if (dev != -1 || gain != 1.0) return QStringLiteral("fallo: vacío");
+        return QStringLiteral("ok");
+    }
+
     QString audio_selftest() {
         QJsonObject audio =
             config_object().value(QStringLiteral("audio")).toObject();
@@ -6013,6 +6042,7 @@ int main(int argc, char** argv) {
             ts << "sesion=" << window.sesion_selftest() << "\n";
             ts << "audio=" << window.audio_selftest() << "\n";
             ts << "oculto=" << window.nvda_hidden_selftest() << "\n";
+            ts << "salida=" << window.salida_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
