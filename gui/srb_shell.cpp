@@ -1245,6 +1245,7 @@ private:
     QListWidget* principal_list_ = nullptr;
     QListWidget* cart_list_ = nullptr;
     QComboBox* cart_page_ = nullptr;
+    QPushButton* pause_button_ = nullptr;
     QVector<QJsonObject> pisador_pages_;
     int pisadores_assigned_ = 0;
     QListWidget* events_list_ = nullptr;
