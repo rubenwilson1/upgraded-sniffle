@@ -19,6 +19,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFormLayout>
@@ -542,6 +543,40 @@ public:
 
     int pisadores_count_for_test() const { return pisadores_assigned_; }
 
+    // Roundtrip de la lista Principal sin diálogos (modo --selftest):
+    // añade una pista, guarda en temporal, relee, quita y vuelve a guardar.
+    QString playlist_selftest() {
+        const int before = principal_list_ ? principal_list_->count() : 0;
+        const QString tmp =
+            QDir::temp().filePath(QStringLiteral("srb_shell_selftest_config.json"));
+        QString err;
+        auto* item = new QListWidgetItem(QStringLiteral("pista prueba.mp3"));
+        item->setData(Qt::UserRole, QStringLiteral("/tmp/pista prueba.mp3"));
+        principal_list_->addItem(item);
+        if (!save_playlist(tmp, &err)) {
+            delete principal_list_->takeItem(principal_list_->count() - 1);
+            return QStringLiteral("fallo al guardar lista: %1").arg(err);
+        }
+        int in_file = -1;
+        {
+            QFile f(tmp);
+            if (f.open(QIODevice::ReadOnly)) {
+                in_file = QJsonDocument::fromJson(f.readAll()).object()
+                    .value(QStringLiteral("playlist")).toArray().size();
+            }
+        }
+        delete principal_list_->takeItem(principal_list_->count() - 1);
+        if (in_file != before + 1) {
+            QFile::remove(tmp);
+            return QStringLiteral("fallo al releer lista: %1 pistas").arg(in_file);
+        }
+        if (!save_playlist(tmp, &err)) {
+            return QStringLiteral("fallo al guardar lista: %1").arg(err);
+        }
+        QFile::remove(tmp);
+        return QStringLiteral("ok");
+    }
+
     const QVector<QJsonObject>& events_for_test() const { return events_; }
 
     QString config_status_for_test() const { return config_status_; }
@@ -724,6 +759,21 @@ private:
             group->setAccessibleName(name);
             auto* layout = new QVBoxLayout(group);
             layout->addWidget(create_deck_list(name));
+            if (name == tr("Principal")) {
+                auto* deck_buttons = new QHBoxLayout;
+                auto* add_button = new QPushButton(tr("Añadir archivos..."));
+                add_button->setAccessibleName(tr("Añadir archivos a la lista Principal"));
+                connect(add_button, &QPushButton::clicked, this, [this] { add_tracks(); });
+                auto* remove_button = new QPushButton(tr("Quitar pista"));
+                remove_button->setAccessibleName(tr("Quitar la pista seleccionada de la lista Principal"));
+                connect(remove_button, &QPushButton::clicked, this, [this] { remove_track(); });
+                deck_buttons->addWidget(add_button);
+                deck_buttons->addWidget(remove_button);
+                layout->addLayout(deck_buttons);
+                auto* remove_shortcut = new QShortcut(QKeySequence::Delete, principal_list_);
+                remove_shortcut->setContext(Qt::WidgetShortcut);
+                connect(remove_shortcut, &QShortcut::activated, this, [this] { remove_track(); });
+            }
             decks_layout->addWidget(group);
         }
         main_layout->addLayout(decks_layout, 1);
@@ -1066,6 +1116,90 @@ private:
         return true;
     }
 
+    // Guarda la lista Principal en config.playlist (rutas), sin tocar lo
+    // demás. En uso real path es config_path_.
+    bool save_playlist(const QString& path, QString* error) {
+        int64_t needed = srb_session_config_json(session_, nullptr, 0);
+        if (needed >= 0) {
+            *error = tr("la configuración está vacía");
+            return false;
+        }
+        std::vector<char> buf(static_cast<size_t>(-needed));
+        const int64_t wrote = srb_session_config_json(session_, buf.data(), -needed);
+        if (wrote < 0) {
+            *error = tr("no se pudo leer la configuración");
+            return false;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            QByteArray(buf.data(), static_cast<int>(wrote)));
+        if (!doc.isObject()) {
+            *error = tr("la configuración no es un objeto JSON");
+            return false;
+        }
+        QJsonObject config = doc.object();
+        QJsonArray playlist;
+        for (int i = 0; i < principal_list_->count(); ++i) {
+            playlist.append(principal_list_->item(i)->data(Qt::UserRole).toString());
+        }
+        config[QStringLiteral("playlist")] = playlist;
+        const QByteArray raw = QJsonDocument(config).toJson(QJsonDocument::Compact);
+        char err[256] = {0};
+        if (!srb_session_config_set_json(session_, raw.constData(),
+                                         static_cast<size_t>(raw.size()),
+                                         err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        if (!srb_session_config_save(session_, path.toUtf8().constData(), 2,
+                                     err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        return true;
+    }
+
+    void add_tracks() {
+        const QStringList files = QFileDialog::getOpenFileNames(this,
+            tr("Añadir archivos de audio"), QString(),
+            tr("Audio, rotaciones y listas (*.mp3 *.wav *.ogg *.flac *.aac "
+               "*.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u)"));
+        if (files.isEmpty()) return;
+        for (const QString& f : files) {
+            auto* item = new QListWidgetItem(QFileInfo(f).fileName());
+            item->setData(Qt::UserRole, f);
+            item->setToolTip(f);
+            principal_list_->addItem(item);
+        }
+        QString err;
+        if (!save_playlist(config_path_, &err)) {
+            announce(tr("No se pudo guardar la lista: %1").arg(err));
+            return;
+        }
+        announce(tr("%1 archivos añadidos a la lista Principal").arg(files.size()));
+        principal_list_->setCurrentRow(principal_list_->count() - 1);
+    }
+
+    void remove_track() {
+        const int row = principal_list_->currentRow();
+        if (row < 0) {
+            announce(tr("Selecciona primero una pista de la lista Principal"));
+            return;
+        }
+        const QString name = principal_list_->item(row)->text();
+        delete principal_list_->takeItem(row);
+        QString err;
+        if (!save_playlist(config_path_, &err)) {
+            announce(tr("No se pudo guardar la lista: %1").arg(err));
+            load_playlist();  // restaurar lo guardado
+            return;
+        }
+        announce(tr("Pista eliminada: %1").arg(name));
+        if (principal_list_->count() > 0) {
+            principal_list_->setCurrentRow(
+                row < principal_list_->count() ? row : principal_list_->count() - 1);
+        }
+    }
+
     static int events_in_file(const QString& path) {
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly)) return -1;
@@ -1290,6 +1424,7 @@ int main(int argc, char** argv) {
             ts << "edicion=" << window.edit_selftest() << "\n";
             ts << "pistas=" << window.playlist_count_for_test() << "\n";
             ts << "pisadores=" << window.pisadores_count_for_test() << "\n";
+            ts << "lista=" << window.playlist_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
