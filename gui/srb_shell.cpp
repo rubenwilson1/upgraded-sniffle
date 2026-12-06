@@ -27,6 +27,7 @@
 #include <QInputDialog>
 #include <QKeySequence>
 #include <QLineEdit>
+#include <QLockFile>
 #include <QMenu>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -35,7 +36,9 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QShortcut>
@@ -62,6 +65,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <algorithm>
 #include <vector>
 
 extern "C" {
@@ -897,6 +901,120 @@ QString spoken_duration(qint64 total_seconds) {
     return out;
 }
 
+// Perfiles: espejo de _manage_profiles de main_app.py. La raíz es
+// %LOCALAPPDATA%/ServiciosRadioBroadcaster/perfiles (SRB_PROFILES_ROOT la
+// cambia en pruebas); cada perfil es una carpeta con su configuración.
+
+QString profiles_root() {
+    const QByteArray over = qgetenv("SRB_PROFILES_ROOT");
+    if (!over.isEmpty()) return QString::fromUtf8(over);
+#ifdef Q_OS_WIN
+    const QByteArray base = qgetenv("LOCALAPPDATA");
+    if (!base.isEmpty()) {
+        return QDir(QString::fromLocal8Bit(base))
+            .filePath(QStringLiteral("ServiciosRadioBroadcaster/perfiles"));
+    }
+#endif
+    return QDir::home().filePath(
+        QStringLiteral("ServiciosRadioBroadcaster/perfiles"));
+}
+
+// Misma regla que la app actual: letras sin acentos, números, espacios,
+// guiones o guiones bajos; sin nombres reservados de Windows.
+bool valid_profile_name(const QString& name) {
+    static const QRegularExpression re(
+        QStringLiteral("^[A-Za-z0-9][A-Za-z0-9 _-]{0,47}$"));
+    if (!re.match(name).hasMatch()) return false;
+    static const QSet<QString> reserved = {
+        QStringLiteral("CON"), QStringLiteral("PRN"), QStringLiteral("AUX"),
+        QStringLiteral("NUL"), QStringLiteral("COM1"), QStringLiteral("COM2"),
+        QStringLiteral("COM3"), QStringLiteral("COM4"), QStringLiteral("COM5"),
+        QStringLiteral("COM6"), QStringLiteral("COM7"), QStringLiteral("COM8"),
+        QStringLiteral("COM9"), QStringLiteral("LPT1"), QStringLiteral("LPT2"),
+        QStringLiteral("LPT3"), QStringLiteral("LPT4"), QStringLiteral("LPT5"),
+        QStringLiteral("LPT6"), QStringLiteral("LPT7"), QStringLiteral("LPT8"),
+        QStringLiteral("LPT9"),
+    };
+    return !reserved.contains(name.toUpper());
+}
+
+QStringList list_profiles(const QString& root) {
+    const QDir dir(root);
+    QStringList out = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot,
+                                    QDir::Name | QDir::IgnoreCase);
+    out.erase(std::remove_if(out.begin(), out.end(),
+                             [](const QString& n) {
+                                 return n.startsWith(QLatin1Char('.'));
+                             }),
+              out.end());
+    return out;
+}
+
+bool create_profile_dir(const QString& root, const QString& name,
+                        QString* error) {
+    if (!valid_profile_name(name)) {
+        *error = QStringLiteral("nombre no válido");
+        return false;
+    }
+    QDir dir(root);
+    if (!dir.mkpath(QStringLiteral("."))) {
+        *error = QStringLiteral("no se pudo crear la raíz de perfiles");
+        return false;
+    }
+    if (dir.exists(name)) {
+        *error = QStringLiteral("ese perfil ya existe");
+        return false;
+    }
+    if (!dir.mkdir(name)) {
+        *error = QStringLiteral("no se pudo crear la carpeta del perfil");
+        return false;
+    }
+    return true;
+}
+
+// current es el perfil en uso (vacío en la instancia principal): un perfil
+// no puede eliminarse a sí mismo. El bloqueo instance.lock evita eliminar
+// un perfil abierto en otra instancia, como en la app actual.
+bool delete_profile_dir(const QString& root, const QString& name,
+                        const QString& current, QString* error) {
+    if (!valid_profile_name(name)) {
+        *error = QStringLiteral("ruta de perfil no válida");
+        return false;
+    }
+    if (!current.isEmpty() &&
+        name.compare(current, Qt::CaseInsensitive) == 0) {
+        *error = QStringLiteral("en uso");
+        return false;
+    }
+    const QDir dir(root);
+    const QString folder = dir.filePath(name);
+    const QFileInfo info(folder);
+    if (!info.isDir() || info.isSymLink() ||
+        info.canonicalFilePath() !=
+            QDir(dir.canonicalPath()).filePath(name)) {
+        *error = QStringLiteral("ruta de perfil no válida");
+        return false;
+    }
+    QLockFile lock(
+        QDir(folder).filePath(QStringLiteral("instance.lock")));
+    if (!lock.tryLock(0)) {
+        *error = QStringLiteral("en uso");
+        return false;
+    }
+    // Renombrar bajo bloqueo para que nadie abra la carpeta mientras se
+    // elimina, igual que la app actual.
+    const QString tomb = QStringLiteral(".deleted-%1")
+        .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    if (!dir.rename(name, tomb)) {
+        lock.unlock();
+        *error = QStringLiteral("no se pudo eliminar el perfil");
+        return false;
+    }
+    lock.unlock();
+    QDir(dir.filePath(tomb)).removeRecursively();
+    return true;
+}
+
 class ShellWindow : public QMainWindow {
 public:
     explicit ShellWindow(const QString& config_path)
@@ -1087,6 +1205,80 @@ public:
 
     // Roundtrip de la lista Principal sin diálogos (modo --selftest):
     // añade una pista, guarda en temporal, relee, quita y vuelve a guardar.
+    // Roundtrip de perfiles sin diálogos (modo --selftest): validación
+    // de nombres, crear/listar/eliminar bajo una raíz temporal, bloqueo
+    // y protección del perfil en uso.
+    QString profiles_selftest() {
+        const QString root = QDir::temp().filePath(
+            QStringLiteral("srb_shell_profiles_test"));
+        QDir(root).removeRecursively();
+        if (!valid_profile_name(QStringLiteral("emisora2")) ||
+            !valid_profile_name(QStringLiteral("Mi Perfil_1")) ||
+            valid_profile_name(QString()) ||
+            valid_profile_name(QStringLiteral(" con espacio")) ||
+            valid_profile_name(QStringLiteral("acent\u00f3s")) ||
+            valid_profile_name(QStringLiteral("nombre.txt")) ||
+            valid_profile_name(QStringLiteral("CON")) ||
+            valid_profile_name(QStringLiteral("com1")) ||
+            valid_profile_name(QStringLiteral("lpt9")) ||
+            valid_profile_name(QStringLiteral("a").repeated(60))) {
+            return QStringLiteral("fallo: validacion de nombres");
+        }
+        QString err;
+        if (!create_profile_dir(root, QStringLiteral("alfa"), &err) ||
+            !create_profile_dir(root, QStringLiteral("beta"), &err)) {
+            QDir(root).removeRecursively();
+            return QStringLiteral("fallo: crear (%1)").arg(err);
+        }
+        if (create_profile_dir(root, QStringLiteral("alfa"), &err)) {
+            QDir(root).removeRecursively();
+            return QStringLiteral("fallo: duplicado permitido");
+        }
+        const QStringList want = {QStringLiteral("alfa"),
+                                  QStringLiteral("beta")};
+        if (list_profiles(root) != want) {
+            QDir(root).removeRecursively();
+            return QStringLiteral("fallo: listar (%1)")
+                .arg(list_profiles(root).join(QStringLiteral(",")));
+        }
+        // El perfil en uso no se puede eliminar (comparación sin
+        // distinción de mayúsculas, como la app actual).
+        if (delete_profile_dir(root, QStringLiteral("ALFA"),
+                               QStringLiteral("alfa"), &err) ||
+            err != QStringLiteral("en uso")) {
+            QDir(root).removeRecursively();
+            return QStringLiteral("fallo: perfil actual eliminable");
+        }
+        // Un bloqueo instance.lock tomado por otra instancia impide
+        // eliminar, y al soltarlo ya se puede.
+        QLockFile hold(QDir(root).filePath(
+            QStringLiteral("beta/instance.lock")));
+        if (!hold.tryLock(0)) {
+            QDir(root).removeRecursively();
+            return QStringLiteral("fallo: bloqueo previo");
+        }
+        if (delete_profile_dir(root, QStringLiteral("beta"), QString(),
+                               &err) ||
+            err != QStringLiteral("en uso")) {
+            hold.unlock();
+            QDir(root).removeRecursively();
+            return QStringLiteral("fallo: elimino con bloqueo");
+        }
+        hold.unlock();
+        if (!delete_profile_dir(root, QStringLiteral("beta"), QString(),
+                                &err)) {
+            QDir(root).removeRecursively();
+            return QStringLiteral("fallo: eliminar (%1)").arg(err);
+        }
+        if (list_profiles(root) != QStringList({QStringLiteral("alfa")})) {
+            QDir(root).removeRecursively();
+            return QStringLiteral("fallo: lista tras eliminar (%1)")
+                .arg(list_profiles(root).join(QStringLiteral(",")));
+        }
+        QDir(root).removeRecursively();
+        return QStringLiteral("ok");
+    }
+
     QString playlist_selftest() {
         const int before = principal_list_ ? principal_list_->count() : 0;
         const QString tmp =
@@ -1345,8 +1537,12 @@ private:
 
         QMenu* menu_config = bar->addMenu(tr("&Configuración"));
         menu_config->setAccessibleName(tr("Menú Configuración"));
-        add_placeholder(menu_config, tr("Gestionar perfiles..."),
-                        QKeySequence(QStringLiteral("Ctrl+N")));
+        auto* profiles_action =
+            new QAction(tr("Gestionar perfiles..."), this);
+        profiles_action->setShortcut(QKeySequence(QStringLiteral("Ctrl+N")));
+        connect(profiles_action, &QAction::triggered, this,
+                [this] { manage_profiles(); });
+        menu_config->addAction(profiles_action);
         add_placeholder(menu_config, tr("Ajustes de audio, dispositivos y encoders..."),
                         QKeySequence(QStringLiteral("Ctrl+O")));
 
@@ -1610,6 +1806,98 @@ private:
     // Gestor de pisadores, como el de la app actual (Ctrl+K): renombrar
     // páginas, editar cada slot (nombre, archivo o carpeta, volúmenes) y
     // quitar asignaciones. Sin botón de probar: el shell aún no reproduce.
+    void set_profile_name(const QString& name) { profile_name_ = name; }
+
+    // Gestión de perfiles (Ctrl+N), espejo de _manage_profiles de la app
+    // actual: crear perfil limpio, abrir el seleccionado en una instancia
+    // nueva y eliminarlo con confirmación y bloqueo.
+    void manage_profiles() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Gestión de perfiles"));
+        dialog.setAccessibleName(dialog.windowTitle());
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* listing = new QListWidget(&dialog);
+        listing->setAccessibleName(tr("Perfiles existentes"));
+        layout->addWidget(listing);
+        const QString root = profiles_root();
+        listing->addItems(list_profiles(root));
+
+        auto launch = [&](const QString& name) {
+            QProcess::startDetached(
+                QCoreApplication::applicationFilePath(),
+                {QStringLiteral("--profile"), name});
+            dialog.accept();
+        };
+        auto create = [&] {
+            bool ok = false;
+            const QString name = QInputDialog::getText(
+                &dialog, tr("Nuevo perfil"), tr("Nombre del perfil:"),
+                QLineEdit::Normal, QString(), &ok).trimmed();
+            if (!ok) return;
+            if (!valid_profile_name(name)) {
+                QMessageBox::warning(&dialog, tr("Perfil"),
+                    tr("Use letras sin acentos, números, espacios, "
+                       "guiones o guiones bajos."));
+                return;
+            }
+            QString err;
+            if (!create_profile_dir(root, name, &err)) {
+                QMessageBox::warning(&dialog, tr("Perfil"), err);
+                return;
+            }
+            launch(name);
+        };
+        auto open_existing = [&] {
+            QListWidgetItem* item = listing->currentItem();
+            if (item) launch(item->text());
+        };
+        auto remove_profile = [&] {
+            QListWidgetItem* item = listing->currentItem();
+            if (!item) return;
+            const QString name = item->text();
+            if (QMessageBox::question(&dialog, tr("Eliminar perfil"),
+                    tr("¿Eliminar definitivamente el perfil %1, su "
+                       "configuración y sus archivos internos, incluidas "
+                       "las grabaciones?").arg(name),
+                    QMessageBox::Yes | QMessageBox::No,
+                    QMessageBox::No) != QMessageBox::Yes) return;
+            QString err;
+            if (!delete_profile_dir(root, name, profile_name_, &err)) {
+                if (err == QStringLiteral("en uso")) {
+                    QMessageBox::warning(&dialog, tr("Perfil en uso"),
+                        tr("Cierre la instancia del perfil antes de "
+                           "eliminarlo."));
+                } else {
+                    QMessageBox::warning(&dialog, tr("Eliminar perfil"),
+                                         err);
+                }
+                return;
+            }
+            delete listing->takeItem(listing->row(item));
+            nvda_.speak(tr("Perfil eliminado: %1").arg(name));
+        };
+
+        auto* create_btn =
+            new QPushButton(tr("Crear perfil limpio"), &dialog);
+        QObject::connect(create_btn, &QPushButton::clicked, &dialog, create);
+        layout->addWidget(create_btn);
+        auto* open_btn =
+            new QPushButton(tr("Abrir perfil seleccionado"), &dialog);
+        QObject::connect(open_btn, &QPushButton::clicked, &dialog,
+                         open_existing);
+        layout->addWidget(open_btn);
+        auto* del_btn =
+            new QPushButton(tr("Eliminar perfil seleccionado"), &dialog);
+        QObject::connect(del_btn, &QPushButton::clicked, &dialog,
+                         remove_profile);
+        layout->addWidget(del_btn);
+        auto* close_btn = new QPushButton(tr("Cerrar"), &dialog);
+        QObject::connect(close_btn, &QPushButton::clicked, &dialog,
+                         &QDialog::reject);
+        layout->addWidget(close_btn);
+        dialog.exec();
+    }
+
     void manage_pisadores() {
         QVector<QJsonObject> pages = pisador_pages_;
         QDialog dialog(this);
@@ -2470,6 +2758,7 @@ private:
     QVector<QJsonObject> events_;
     QString playlist_file_;
     QStringList playlist_saved_;
+    QString profile_name_;
 };
 
 }  // namespace
@@ -2489,11 +2778,26 @@ int main(int argc, char** argv) {
 
     QString config_path =
         QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("radio_config.json"));
+    // --profile <nombre>: la configuración vive en la carpeta del perfil,
+    // igual que en la app actual.
+    const int profile_idx = args.indexOf(QStringLiteral("--profile"));
+    QString profile_name;
+    if (profile_idx >= 0 && profile_idx + 1 < args.size()) {
+        profile_name = args.at(profile_idx + 1);
+        if (!valid_profile_name(profile_name)) {
+            return 2;
+        }
+        const QString pdir = QDir(profiles_root()).filePath(profile_name);
+        QDir().mkpath(pdir);
+        config_path = QDir(pdir).filePath(
+            QStringLiteral("radio_config.json"));
+    }
     if (selftest && selftest_idx + 1 < args.size()) {
         config_path = args.at(selftest_idx + 1);
     }
 
     ShellWindow window(config_path);
+    window.set_profile_name(profile_name);
 
     if (selftest) {
         // Exe WIN32 sin consola: el resultado va a un archivo, no a stdout.
@@ -2513,6 +2817,7 @@ int main(int argc, char** argv) {
             ts << "pisadores_edicion=" << window.pisadores_selftest() << "\n";
             ts << "lista=" << window.playlist_selftest() << "\n";
             ts << "listas=" << window.files_selftest() << "\n";
+            ts << "perfiles=" << window.profiles_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
