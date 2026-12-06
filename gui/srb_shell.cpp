@@ -296,12 +296,19 @@ QString clean_playlist_entry(const QString& entry) {
 // Decodifica el texto de una lista con la misma cascada de la app actual:
 // BOM UTF-32/16, UTF-16 por NULs, UTF-8 y, si falla, la página local.
 QString decode_playlist_bytes(const QByteArray& raw) {
-    if (raw.startsWith("\xff\xfe\x00\x00") ||
-        raw.startsWith("\x00\x00\xfe\xff")) {
+    // Ojo: los BOM como const char* no sirven (los NUL cortan el literal);
+    // comparar con QByteArrayView de tamaño explícito.
+    static const char kBom32LE[] = {'\xff', '\xfe', '\x00', '\x00'};
+    static const char kBom32BE[] = {'\x00', '\x00', '\xfe', '\xff'};
+    static const char kBom16LE[] = {'\xff', '\xfe'};
+    static const char kBom16BE[] = {'\xfe', '\xff'};
+    if (raw.startsWith(QByteArrayView(kBom32LE, 4)) ||
+        raw.startsWith(QByteArrayView(kBom32BE, 4))) {
         QStringDecoder dec(QStringDecoder::Utf32);
         return dec(raw);
     }
-    if (raw.startsWith("\xff\xfe") || raw.startsWith("\xfe\xff")) {
+    if (raw.startsWith(QByteArrayView(kBom16LE, 2)) ||
+        raw.startsWith(QByteArrayView(kBom16BE, 2))) {
         QStringDecoder dec(QStringDecoder::Utf16);
         return dec(raw);
     }
@@ -320,10 +327,9 @@ QString decode_playlist_bytes(const QByteArray& raw) {
                                                  : QStringDecoder::Utf16BE);
         return dec(raw);
     }
-    {
-        QStringDecoder dec(QStringDecoder::Utf8);
-        const QString text = dec(raw);
-        if (!dec.hasError()) return text;
+    const QString text = QString::fromUtf8(raw);
+    if (!text.contains(QChar::ReplacementCharacter)) {
+        return text;
     }
     return QString::fromLocal8Bit(raw);
 }
@@ -966,14 +972,24 @@ public:
             return QStringLiteral("fallo al escribir m3u: %1").arg(err);
         }
         const QStringList back = read_playlist_file(m3u, &err);
-        QFile::remove(m3u);
         if (!err.isEmpty()) {
+            QFile::remove(m3u);
             return QStringLiteral("fallo al leer m3u: %1").arg(err);
         }
         if (back != entries) {
-            return QStringLiteral("fallo: m3u roundtrip (%1)")
-                .arg(back.join(QStringLiteral("|")));
+            // Diagnóstico: bytes reales del archivo en disco.
+            QString hex = QStringLiteral("sin archivo");
+            QFile probe(m3u);
+            if (probe.open(QIODevice::ReadOnly)) {
+                const QByteArray head = probe.read(24);
+                hex = QString::fromLatin1(head.toHex(' ')) +
+                    QStringLiteral(" (%1 bytes)").arg(probe.size());
+            }
+            QFile::remove(m3u);
+            return QStringLiteral("fallo: m3u roundtrip (%1) raw=[%2]")
+                .arg(back.join(QStringLiteral("|"))).arg(hex);
         }
+        QFile::remove(m3u);
         const QString inner =
             QDir(dir).filePath(QStringLiteral("inner.m3u"));
         if (!write_playlist_file(inner,
