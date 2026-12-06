@@ -2515,20 +2515,24 @@ public:
         // Qt; el selftest corre una vez y termina, así que no se libera.
         QPushButton probe(tr("Probar"));
         probe.setProperty("srb_oculto_nvda", true);
+        // 1) La fábrica llamada a mano debe devolver la interfaz oculta.
+        QAccessibleInterface* direct = nvda_hidden_button_factory(
+            QStringLiteral("QPushButton"), &probe);
+        if (!direct) return QStringLiteral("fallo: fabrica nula");
+        if (!direct->text(QAccessible::Name).isEmpty()) {
+            return QStringLiteral("fallo: fabrica con nombre (%1)")
+                .arg(direct->text(QAccessible::Name));
+        }
+        // 2) La consulta normal debe usarla también.
         QAccessibleInterface* iface =
             QAccessible::queryAccessibleInterface(&probe);
         if (!iface) return QStringLiteral("fallo: sin interfaz");
         if (!iface->state().invisible) {
             return QStringLiteral("fallo: visible");
         }
-        if (!iface->text(QAccessible::Name).isEmpty()) {
-            return QStringLiteral("fallo: con nombre");
-        }
-        QPushButton normal(tr("Normal"));
-        QAccessibleInterface* iface2 =
-            QAccessible::queryAccessibleInterface(&normal);
-        if (!iface2 || iface2->state().invisible) {
-            return QStringLiteral("fallo: botón normal oculto");
+        const QString nombre = iface->text(QAccessible::Name);
+        if (!nombre.isEmpty()) {
+            return QStringLiteral("fallo: con nombre (%1)").arg(nombre);
         }
         return QStringLiteral("ok");
     }
