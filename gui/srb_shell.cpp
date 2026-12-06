@@ -2451,6 +2451,7 @@ public:
             audio.value(QStringLiteral("principal_volume")).toInt(100);
         const int probe = original == 42 ? 43 : 42;
         audio[QStringLiteral("principal_volume")] = probe;
+        audio[QStringLiteral("ducking_voice_enabled")] = true;
         QJsonObject config = config_object();
         config[QStringLiteral("audio")] = audio;
         const QByteArray raw =
@@ -2462,11 +2463,15 @@ public:
             return QStringLiteral("fallo: escribir (%1)")
                 .arg(QString::fromUtf8(err));
         }
-        const int back = config_object()
-            .value(QStringLiteral("audio")).toObject()
-            .value(QStringLiteral("principal_volume")).toInt(-1);
-        if (back != probe) {
-            return QStringLiteral("fallo: roundtrip (%1)").arg(back);
+        const QJsonObject back_audio =
+            config_object().value(QStringLiteral("audio")).toObject();
+        if (back_audio.value(QStringLiteral("principal_volume")).toInt(-1) !=
+            probe) {
+            return QStringLiteral("fallo: roundtrip");
+        }
+        if (!back_audio.value(QStringLiteral("ducking_voice_enabled"))
+                 .toBool(false)) {
+            return QStringLiteral("fallo: roundtrip ducking");
         }
         char derr[64] = {0};
         srb_audio_load(nullptr, derr, sizeof(derr));
@@ -3130,8 +3135,9 @@ private:
         const QJsonObject mute0 =
             audio0.value(QStringLiteral("mute_on_mic")).toObject();
 
-        auto* outputs = new QWidget;
-        auto* outputs_form = new QFormLayout(outputs);
+        auto* outputs = new QTabWidget;
+        auto* devices_tab = new QWidget;
+        auto* outputs_form = new QFormLayout(devices_tab);
         struct OutWidgets {
             QCheckBox* enabled = nullptr;
             QComboBox* device = nullptr;
@@ -3210,6 +3216,63 @@ private:
                    "audio."));
         });
         outputs_form->addRow(refresh);
+        outputs->addTab(devices_tab, tr("Dispositivos"));
+
+        // Subpestaña Enrrutado (con la erre doble, como la app actual):
+        // qué entradas y efectos llegan a cada salida.
+        auto* routing = new QWidget;
+        auto* route_layout = new QVBoxLayout(routing);
+        auto* route_tabs = new QTabWidget(routing);
+        route_tabs->setAccessibleName(tr("Apartados de enrutamiento"));
+        route_layout->addWidget(route_tabs);
+        const QJsonObject routes0 =
+            audio0.value(QStringLiteral("output_routes")).toObject();
+        const QJsonObject effects0 =
+            audio0.value(QStringLiteral("output_effects")).toObject();
+        QCheckBox* route_checks[4][8] = {};
+        QCheckBox* effect_checks[4][3] = {};
+        const QString fx_keys[3] = {QStringLiteral("delay"),
+                                    QStringLiteral("reverb"),
+                                    QStringLiteral("vst")};
+        const QString fx_labels[3] = {tr("Delay"), tr("Reverb"), tr("VST")};
+        for (int i = 0; i < 4; ++i) {
+            auto* group = new QGroupBox(labels[i]);
+            group->setAccessibleName(labels[i]);
+            auto* form = new QFormLayout(group);
+            const QJsonObject r0 = routes0.value(keys[i]).toObject();
+            for (int kind = 0; kind < 2; ++kind) {
+                const QString kind_key =
+                    kind == 0 ? QStringLiteral("mic") : QStringLiteral("line");
+                const QString kind_label =
+                    kind == 0 ? tr("Micrófono") : tr("Línea de entrada");
+                for (int n = 1; n <= 4; ++n) {
+                    const QString sid =
+                        QStringLiteral("%1_%2").arg(kind_key).arg(n);
+                    auto* check = new QCheckBox(
+                        tr("Incluir %1 %2 en %3")
+                            .arg(kind_label)
+                            .arg(n)
+                            .arg(labels[i]),
+                        group);
+                    check->setChecked(r0.value(sid).toBool(true));
+                    form->addRow(check);
+                    route_checks[i][(kind * 4) + (n - 1)] = check;
+                }
+            }
+            const QJsonObject e0 = effects0.value(keys[i]).toObject();
+            for (int f = 0; f < 3; ++f) {
+                auto* fx = new QCheckBox(
+                    tr("Incluir %1 en %2").arg(fx_labels[f]).arg(labels[i]),
+                    group);
+                fx->setChecked(
+                    e0.value(fx_keys[f]).toBool(fx_keys[f] !=
+                                                QStringLiteral("vst")));
+                form->addRow(fx);
+                effect_checks[i][f] = fx;
+            }
+            route_tabs->addTab(group, labels[i]);
+        }
+        outputs->addTab(routing, tr("Enrrutado"));
         tabs->addTab(outputs, tr("Salidas"));
 
         auto* preview = new QWidget;
@@ -3260,6 +3323,77 @@ private:
         preview_form->addRow(tr("Volumen (%):"), preview_volume);
         tabs->addTab(preview, tr("Preescucha"));
 
+        // Ducking, como la app actual (la casilla "Atenuación manual con M"
+        // está oculta allí; aquí no se crea).
+        auto* duck = new QWidget;
+        auto* duck_form = new QFormLayout(duck);
+        duck_form->addRow(
+            new QLabel(tr("Pulse M para activar o desactivar el atenuador.")));
+        auto* duck_pct = new QSpinBox(duck);
+        duck_pct->setRange(0, 100);
+        duck_pct->setSuffix(tr(" %"));
+        duck_pct->setValue(
+            audio0.value(QStringLiteral("ducking_attenuation_pct")).toInt(30));
+        duck_form->addRow(tr("Nivel de música con atenuador activo:"),
+                          duck_pct);
+        QList<std::pair<QString, QSpinBox*>> duck_spins;
+        auto duck_spin = [&](const QString& key, const QString& label,
+                             int low, int high, const QString& suffix,
+                             int def) {
+            auto* spin = new QSpinBox(duck);
+            spin->setRange(low, high);
+            spin->setSuffix(suffix);
+            spin->setValue(audio0.value(key).toInt(def));
+            spin->setAccessibleName(label);
+            duck_form->addRow(label, spin);
+            duck_spins.append({key, spin});
+        };
+        duck_spin(QStringLiteral("ducking_manual_down_ms"),
+                  tr("Manual: tiempo de bajada"), 0, 10000, tr(" ms"), 80);
+        duck_spin(QStringLiteral("ducking_manual_up_ms"),
+                  tr("Manual: tiempo de subida"), 0, 10000, tr(" ms"), 150);
+        auto* duck_voice =
+            new QCheckBox(tr("Activar atenuación automática por voz"), duck);
+        duck_voice->setChecked(
+            audio0.value(QStringLiteral("ducking_voice_enabled"))
+                .toBool(false));
+        duck_form->addRow(duck_voice);
+        const QJsonArray duck_sources0 =
+            audio0.value(QStringLiteral("ducking_voice_sources")).toArray();
+        QList<std::pair<QString, QCheckBox*>> duck_source_checks;
+        for (int kind = 0; kind < 2; ++kind) {
+            const QString kind_key =
+                kind == 0 ? QStringLiteral("mic") : QStringLiteral("line");
+            const QString kind_label =
+                kind == 0 ? tr("Micrófono") : tr("Línea de entrada");
+            for (int n = 1; n <= 4; ++n) {
+                const QString sid =
+                    QStringLiteral("%1_%2").arg(kind_key).arg(n);
+                auto* check = new QCheckBox(
+                    tr("Detectar voz en %1 %2").arg(kind_label).arg(n), duck);
+                check->setChecked(
+                    duck_sources0.contains(QJsonValue(sid)));
+                duck_form->addRow(check);
+                duck_source_checks.append({sid, check});
+            }
+        }
+        duck_spin(QStringLiteral("ducking_voice_threshold_db"),
+                  tr("Automática: umbral de voz"), -80, 0, tr(" dBFS"), -35);
+        duck_spin(QStringLiteral("ducking_voice_pct"),
+                  tr("Automática: nivel de música"), 0, 100, tr(" %"), 30);
+        duck_spin(QStringLiteral("ducking_voice_down_ms"),
+                  tr("Automática: tiempo de bajada"), 0, 10000, tr(" ms"),
+                  100);
+        duck_spin(QStringLiteral("ducking_voice_hold_ms"),
+                  tr("Automática: espera sin voz"), 0, 10000, tr(" ms"), 350);
+        duck_spin(QStringLiteral("ducking_voice_up_ms"),
+                  tr("Automática: tiempo de subida"), 0, 10000, tr(" ms"),
+                  500);
+        tabs->addTab(duck, tr("Ducking"));
+
+        // Encoders: pestaña vacía por ahora, como la app actual.
+        tabs->addTab(new QWidget, tr("Encoders"));
+
         auto* buttons = new QDialogButtonBox(
             QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         buttons->button(QDialogButtonBox::Ok)->setText(tr("Aceptar"));
@@ -3285,6 +3419,38 @@ private:
         }
         volumes[QStringLiteral("preview")] = preview_volume->value();
         audio[QStringLiteral("output_volumes")] = volumes;
+        QJsonObject routes = routes0;
+        QJsonObject effects = effects0;
+        for (int i = 0; i < 4; ++i) {
+            QJsonObject r = routes.value(keys[i]).toObject();
+            for (int kind = 0; kind < 2; ++kind) {
+                const QString kind_key =
+                    kind == 0 ? QStringLiteral("mic") : QStringLiteral("line");
+                for (int n = 1; n <= 4; ++n) {
+                    r[QStringLiteral("%1_%2").arg(kind_key).arg(n)] =
+                        route_checks[i][(kind * 4) + (n - 1)]->isChecked();
+                }
+            }
+            routes[keys[i]] = r;
+            QJsonObject e = effects.value(keys[i]).toObject();
+            for (int f = 0; f < 3; ++f) {
+                e[fx_keys[f]] = effect_checks[i][f]->isChecked();
+            }
+            effects[keys[i]] = e;
+        }
+        audio[QStringLiteral("output_routes")] = routes;
+        audio[QStringLiteral("output_effects")] = effects;
+        audio[QStringLiteral("ducking_attenuation_pct")] = duck_pct->value();
+        for (const auto& ds : duck_spins) {
+            audio[ds.first] = ds.second->value();
+        }
+        audio[QStringLiteral("ducking_voice_enabled")] =
+            duck_voice->isChecked();
+        QJsonArray duck_sources;
+        for (const auto& sc : duck_source_checks) {
+            if (sc.second->isChecked()) duck_sources.append(sc.first);
+        }
+        audio[QStringLiteral("ducking_voice_sources")] = duck_sources;
         audio[QStringLiteral("mute_on_mic")] = mute;
         audio[QStringLiteral("preview_enabled")] =
             preview_enabled->isChecked();
