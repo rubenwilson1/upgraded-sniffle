@@ -127,6 +127,79 @@ QString format_days(const QJsonArray& days) {
     return names.join(QStringLiteral(", "));
 }
 
+// "12:00 - lunes, martes" para la lista de horarios del diálogo de evento.
+QString schedule_label(const QJsonObject& sched) {
+    QString time = sched.value(QStringLiteral("time")).toString();
+    if (time.isEmpty()) time = QStringLiteral("12:00");
+    const QJsonArray days = sched.value(QStringLiteral("days")).toArray();
+    const QString names = format_days(days);
+    if (names.isEmpty()) {
+        return time + QObject::tr(" - sin días");
+    }
+    return time + QStringLiteral(" - ") + names;
+}
+
+// Lee la hora de un horario (HH:mm o HH:mm:ss); inválida si no cuadra.
+QTime parse_schedule_time(const QString& text) {
+    QTime t = QTime::fromString(text, QStringLiteral("HH:mm:ss"));
+    if (!t.isValid()) t = QTime::fromString(text, QStringLiteral("HH:mm"));
+    return t;
+}
+
+// Vuelca hora y días del editor sobre el horario row de scheds (conservando
+// cualquier campo extra que tuviera) y refresca su texto en la lista.
+void commit_schedule_editor(QJsonArray& scheds, int row, QListWidget* list,
+                            const QTimeEdit* time,
+                            QCheckBox* const day_boxes[7]) {
+    if (row < 0 || row >= scheds.size()) return;
+    QJsonObject sched = scheds.at(row).toObject();
+    sched[QStringLiteral("time")] =
+        time->time().toString(QStringLiteral("HH:mm"));
+    QJsonArray days;
+    for (int d = 0; d < 7; ++d) {
+        if (day_boxes[d]->isChecked()) days.append(d);
+    }
+    sched[QStringLiteral("days")] = days;
+    scheds.replace(row, sched);
+    QListWidgetItem* item = list->item(row);
+    if (item) item->setText(schedule_label(sched));
+}
+
+// Carga el horario row en el editor de hora y días.
+void load_schedule_editor(const QJsonArray& scheds, int row, QTimeEdit* time,
+                          QCheckBox* const day_boxes[7]) {
+    const QJsonObject sched = (row >= 0 && row < scheds.size())
+        ? scheds.at(row).toObject() : QJsonObject();
+    const QTime t =
+        parse_schedule_time(sched.value(QStringLiteral("time")).toString());
+    time->setTime(t.isValid() ? t : QTime(12, 0));
+    bool checked[7] = {false, false, false, false, false, false, false};
+    const QJsonArray days = sched.value(QStringLiteral("days")).toArray();
+    for (const QJsonValue& v : days) {
+        const int d = v.toInt(-1);
+        if (d >= 0 && d < 7) checked[d] = true;
+    }
+    for (int d = 0; d < 7; ++d) day_boxes[d]->setChecked(checked[d]);
+}
+
+// Mantiene los campos antiguos time/days/times coherentes con schedules,
+// como hace la app actual: time y days del primer horario, times con todas.
+void sync_legacy_time_fields(QJsonObject& ev) {
+    const QJsonArray scheds = ev.value(QStringLiteral("schedules")).toArray();
+    if (!scheds.isEmpty()) {
+        const QJsonObject first = scheds.at(0).toObject();
+        ev[QStringLiteral("time")] =
+            first.value(QStringLiteral("time")).toString();
+        ev[QStringLiteral("days")] =
+            first.value(QStringLiteral("days")).toArray();
+    }
+    QJsonArray times;
+    for (const QJsonValue& v : scheds) {
+        times.append(v.toObject().value(QStringLiteral("time")).toString());
+    }
+    ev[QStringLiteral("times")] = times;
+}
+
 // Resume los horarios de un evento: "09:05 todos los días; 18:30 lunes".
 QString format_schedules(const QJsonObject& ev) {
     QStringList parts;
@@ -206,7 +279,9 @@ QStringList event_actions() {
 // Diálogo de alta/edición de evento. Solo edita los campos básicos; el resto
 // del evento (tonos DTMF, fundidos remotos, silencios, bloqueo...) se
 // conserva tal cual al editar. Devuelve true si el usuario aceptó y deja el
-// resultado en ev. Los horarios: se edita el primero y se conservan los demás.
+// resultado en ev. Los horarios se editan todos: lista con alta y baja, y el
+// editor de hora y días trabaja sobre el horario seleccionado. Las fechas de
+// emisión puntuales se conservan sin cambios.
 bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
                        const QStringList& categories) {
     const bool is_new = ev.isEmpty();
@@ -268,40 +343,93 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     immediate->setChecked(ev.value(QStringLiteral("immediate")).toBool());
     form->addRow(immediate);
 
-    const QJsonArray old_schedules = ev.value(QStringLiteral("schedules")).toArray();
-    const QJsonObject first =
-        old_schedules.isEmpty() ? QJsonObject() : old_schedules.at(0).toObject();
-    QTime start = QTime::fromString(first.value(QStringLiteral("time")).toString(),
-                                    QStringLiteral("HH:mm:ss"));
-    if (!start.isValid()) {
-        start = QTime::fromString(first.value(QStringLiteral("time")).toString(),
-                                  QStringLiteral("HH:mm"));
+    // Horarios: lista editable. El editor de hora y días trabaja sobre el
+    // horario seleccionado en la lista; los botones añaden o quitan. Al
+    // cambiar la selección se vuelca primero el horario que se deja.
+    QJsonArray scheds = ev.value(QStringLiteral("schedules")).toArray();
+    if (scheds.isEmpty()) {
+        QJsonObject s;
+        s[QStringLiteral("time")] = QStringLiteral("12:00");
+        QJsonArray days;
+        for (int d = 0; d < 7; ++d) days.append(d);  // todos por defecto
+        s[QStringLiteral("days")] = days;
+        scheds.append(s);
     }
-    auto* time = new QTimeEdit(start.isValid() ? start : QTime(12, 0), &dialog);
+
+    auto* sched_list = new QListWidget(&dialog);
+    sched_list->setAccessibleName(QObject::tr("Horarios del evento"));
+    for (const QJsonValue& v : scheds) {
+        sched_list->addItem(schedule_label(v.toObject()));
+    }
+    form->addRow(QObject::tr("Horarios:"), sched_list);
+
+    auto* sched_buttons = new QHBoxLayout;
+    auto* add_sched = new QPushButton(QObject::tr("Añadir horario"), &dialog);
+    add_sched->setAccessibleName(
+        QObject::tr("Añadir un horario con la hora y los días actuales"));
+    auto* remove_sched = new QPushButton(QObject::tr("Quitar horario"), &dialog);
+    remove_sched->setAccessibleName(
+        QObject::tr("Quitar el horario seleccionado"));
+    sched_buttons->addWidget(add_sched);
+    sched_buttons->addWidget(remove_sched);
+    form->addRow(sched_buttons);
+
+    auto* time = new QTimeEdit(QTime(12, 0), &dialog);
     time->setDisplayFormat(QStringLiteral("HH:mm"));
-    time->setAccessibleName(QObject::tr("Hora del evento"));
+    time->setAccessibleName(QObject::tr("Hora del horario seleccionado"));
     form->addRow(QObject::tr("Hora:"), time);
 
-    bool day_checked[7] = {false, false, false, false, false, false, false};
-    const QJsonArray old_days = first.value(QStringLiteral("days")).toArray();
-    for (const QJsonValue& v : old_days) {
-        const int d = v.toInt(-1);
-        if (d >= 0 && d < 7) day_checked[d] = true;
-    }
-    if (is_new && old_days.isEmpty()) {
-        for (int d = 0; d < 7; ++d) day_checked[d] = true;  // todos por defecto
-    }
-    auto* days_group = new QGroupBox(QObject::tr("Días de la semana"), &dialog);
-    days_group->setAccessibleName(QObject::tr("Días de la semana"));
+    auto* days_group =
+        new QGroupBox(QObject::tr("Días del horario seleccionado"), &dialog);
+    days_group->setAccessibleName(
+        QObject::tr("Días del horario seleccionado"));
     auto* days_layout = new QVBoxLayout(days_group);
     QCheckBox* day_boxes[7];
     for (int d = 0; d < 7; ++d) {
         day_boxes[d] = new QCheckBox(day_name(d), days_group);
-        day_boxes[d]->setChecked(day_checked[d]);
         day_boxes[d]->setAccessibleName(day_name(d));
         days_layout->addWidget(day_boxes[d]);
     }
     form->addRow(days_group);
+
+    int editing_row = -1;
+    QObject::connect(sched_list, &QListWidget::currentRowChanged, &dialog,
+        [&](int row) {
+            commit_schedule_editor(scheds, editing_row, sched_list, time,
+                                   day_boxes);
+            load_schedule_editor(scheds, row, time, day_boxes);
+            editing_row = row;
+        });
+    QObject::connect(add_sched, &QPushButton::clicked, &dialog, [&] {
+        commit_schedule_editor(scheds, editing_row, sched_list, time,
+                               day_boxes);
+        // El horario nuevo parte de la hora y los días del editor.
+        QJsonObject sched;
+        sched[QStringLiteral("time")] =
+            time->time().toString(QStringLiteral("HH:mm"));
+        QJsonArray days;
+        for (int d = 0; d < 7; ++d) {
+            if (day_boxes[d]->isChecked()) days.append(d);
+        }
+        sched[QStringLiteral("days")] = days;
+        scheds.append(sched);
+        sched_list->addItem(schedule_label(sched));
+        sched_list->setCurrentRow(static_cast<int>(scheds.size()) - 1);
+    });
+    QObject::connect(remove_sched, &QPushButton::clicked, &dialog, [&] {
+        const int row = sched_list->currentRow();
+        if (row < 0 || row >= scheds.size()) return;
+        // Que el cambio de selección no vuelque el editor sobre otro horario.
+        editing_row = -1;
+        scheds.removeAt(row);
+        delete sched_list->takeItem(row);
+        if (sched_list->count() > 0) {
+            const int next = row < sched_list->count()
+                ? row : sched_list->count() - 1;
+            sched_list->setCurrentRow(next);
+        }
+    });
+    sched_list->setCurrentRow(0);  // carga el primer horario en el editor
 
     auto* wait_min = new QSpinBox(&dialog);
     wait_min->setRange(0, 999);
@@ -315,10 +443,9 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     wait_sec->setAccessibleName(QObject::tr("Espera tras la hora, en segundos"));
     form->addRow(QObject::tr("Espera tras la hora (segundos):"), wait_sec);
 
-    if (old_schedules.size() > 1 ||
-        !ev.value(QStringLiteral("emission_dates")).toArray().isEmpty()) {
+    if (!ev.value(QStringLiteral("emission_dates")).toArray().isEmpty()) {
         auto* note = new QLabel(
-            QObject::tr("Este evento tiene más horarios o fechas de emisión; "
+            QObject::tr("Este evento tiene fechas de emisión puntuales; "
                         "se conservarán sin cambios."), &dialog);
         note->setWordWrap(true);
         form->addRow(note);
@@ -331,13 +458,24 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     QObject::connect(buttons, &QDialogButtonBox::rejected,
                      &dialog, &QDialog::reject);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        bool any_day = false;
-        for (const QCheckBox* b : day_boxes) any_day = any_day || b->isChecked();
-        if (!any_day &&
-            ev.value(QStringLiteral("emission_dates")).toArray().isEmpty()) {
-            QMessageBox::warning(&dialog, QObject::tr("Faltan días"),
-                QObject::tr("Selecciona al menos un día de la semana."));
-            return;
+        commit_schedule_editor(scheds, editing_row, sched_list, time,
+                               day_boxes);
+        const bool has_dates =
+            !ev.value(QStringLiteral("emission_dates")).toArray().isEmpty();
+        if (!has_dates) {
+            if (scheds.isEmpty()) {
+                QMessageBox::warning(&dialog, QObject::tr("Faltan horarios"),
+                    QObject::tr("Añade al menos un horario al evento."));
+                return;
+            }
+            for (const QJsonValue& v : scheds) {
+                if (v.toObject().value(QStringLiteral("days")).toArray().isEmpty()) {
+                    QMessageBox::warning(&dialog, QObject::tr("Faltan días"),
+                        QObject::tr("Cada horario necesita al menos un día de "
+                                    "la semana."));
+                    return;
+                }
+            }
         }
         dialog.accept();
     });
@@ -360,28 +498,10 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     result[QStringLiteral("wait_minutes")] = wait_min->value();
     result[QStringLiteral("wait_seconds")] = wait_sec->value();
 
-    QJsonObject sched;
-    sched[QStringLiteral("time")] = time->time().toString(QStringLiteral("HH:mm"));
-    QJsonArray days;
-    for (int d = 0; d < 7; ++d) {
-        if (day_boxes[d]->isChecked()) days.append(d);
-    }
-    sched[QStringLiteral("days")] = days;
-    QJsonArray scheds = old_schedules;
-    if (scheds.isEmpty()) {
-        scheds.append(sched);
-    } else {
-        scheds.replace(0, sched);
-    }
+    commit_schedule_editor(scheds, editing_row, sched_list, time, day_boxes);
     result[QStringLiteral("schedules")] = scheds;
     // Campos históricos que la app actual también mantiene.
-    result[QStringLiteral("time")] = sched.value(QStringLiteral("time")).toString();
-    result[QStringLiteral("days")] = days;
-    QJsonArray times;
-    for (const QJsonValue& v : scheds) {
-        times.append(v.toObject().value(QStringLiteral("time")).toString());
-    }
-    result[QStringLiteral("times")] = times;
+    sync_legacy_time_fields(result);
     ev = result;
     return true;
 }
@@ -641,6 +761,27 @@ public:
         QFile::remove(tmp);
         if (paused_in_file == was_paused) {
             return QStringLiteral("fallo: la pausa no se escribió en el archivo");
+        }
+        // Campos antiguos time/days/times coherentes con varios horarios.
+        QJsonObject multi;
+        QJsonObject s1;
+        s1[QStringLiteral("time")] = QStringLiteral("08:15");
+        QJsonArray d1; d1.append(1);
+        s1[QStringLiteral("days")] = d1;
+        QJsonObject s2;
+        s2[QStringLiteral("time")] = QStringLiteral("20:45");
+        QJsonArray d2; d2.append(5); d2.append(6);
+        s2[QStringLiteral("days")] = d2;
+        QJsonArray ms; ms.append(s1); ms.append(s2);
+        multi[QStringLiteral("schedules")] = ms;
+        sync_legacy_time_fields(multi);
+        if (multi.value(QStringLiteral("time")).toString() !=
+                QStringLiteral("08:15") ||
+            multi.value(QStringLiteral("days")).toArray().size() != 1 ||
+            multi.value(QStringLiteral("times")).toArray().size() != 2 ||
+            multi.value(QStringLiteral("times")).toArray().at(1).toString() !=
+                QStringLiteral("20:45")) {
+            return QStringLiteral("fallo: campos antiguos de horarios");
         }
         return QStringLiteral("ok");
     }
