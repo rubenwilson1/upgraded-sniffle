@@ -152,6 +152,19 @@ class HookParity(unittest.TestCase):
             for k in exp:
                 np.testing.assert_allclose(got[k], exp[k], atol=1e-5, err_msg=f"{case}/{k}")
 
+    def test_plain_recording_uses_dry_layer(self):
+        wet = {"hora": np.full((FRAMES, 2), 0.5, dtype=np.float32)}
+        dry = {"hora": np.full((FRAMES, 2), 0.25, dtype=np.float32)}
+        kw = dict(duck_sources=set(), toks_music_sources=set(), toks_intro_source=None,
+                  tok_active=False, event_active=False, event_source=None, pisador_duck=1.0,
+                  previous_gain=1.0, toks_gain=1.0, duck_gain=1.0, remote_outputs={},
+                  monitor_remote_outputs={}, record_active=True, record_hook=None,
+                  master_hook=None, encoders=[])
+        processed = self.eng.cycle(wet, dry, {}, record_processed=True, **kw)
+        plain = self.eng.cycle(wet, dry, {}, record_processed=False, **kw)
+        np.testing.assert_allclose(processed["recording"], 0.5, atol=1e-5)
+        np.testing.assert_allclose(plain["recording"], 0.25, atol=1e-5)
+
     def test_hook_failure_falls_back(self):
         wet = {"hora": np.zeros((FRAMES, 2), dtype=np.float32)}
         def bad(b):

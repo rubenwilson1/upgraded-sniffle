@@ -1790,12 +1790,13 @@ class BroadcastMasterBus:
                           for kind in ('mic', 'line') for i in range(1, INPUT_COUNT + 1)}
         encoders = [enc for enc in encoder_manager.encoders if enc.is_connected]
         master_hook = self.vst_chain.process if self.vst_enabled else None
+        rec_processed = bool(getattr(self.recorder, "processed", True))
         record_hook = (self.vst_recording.process
-                       if (self.recorder and getattr(self.recorder, "use_vst", False)
+                       if (self.recorder and rec_processed and getattr(self.recorder, "use_vst", False)
                            and self.vst_enabled and self.vst_recording.has_active()) else None)
         want_dry = any(not enc.processed for enc in encoders)
         sig = [("enc_routes", tuple(sorted(encoder_routes.items()))),
-               ("hooks", master_hook, record_hook), ("dry", want_dry)]
+               ("hooks", master_hook, record_hook), ("dry", want_dry), ("rec_processed", rec_processed)]
         enc_conf = []
         for enc in encoders:
             chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
@@ -1831,7 +1832,7 @@ class BroadcastMasterBus:
             fresh.set_hook("master", master_hook)
         if want_dry:
             fresh.add_dest("dry_mix", KIND_MASTER, variant=1, routes=encoder_routes)
-        fresh.add_dest("recording", KIND_RECORD)
+        fresh.add_dest("recording", KIND_RECORD, variant=0 if rec_processed else 1)
         if record_hook is not None:
             fresh.set_hook("recording", record_hook)
         for name, processed, mode, hook in enc_conf:
@@ -2522,7 +2523,8 @@ class BroadcastMasterBus:
                         duck_gain=duck_gain,
                         remote_outputs=remote_outputs, monitor_remote_outputs=monitor_remote_outputs,
                         record_active=bool(self.recorder and self.recorder.is_recording),
-                        record_hook=(self.vst_recording.process if (self.recorder and getattr(self.recorder, "use_vst", False)
+                        record_processed=bool(getattr(self.recorder, "processed", True)),
+                        record_hook=(self.vst_recording.process if (self.recorder and getattr(self.recorder, "processed", True) and getattr(self.recorder, "use_vst", False)
                                      and self.vst_enabled and self.vst_recording.has_active()) else None),
                         master_hook=(self.vst_chain.process if self.vst_enabled else None),
                         encoders=engine_enc,
@@ -2591,7 +2593,7 @@ class BroadcastMasterBus:
                             self.recorder.write_audio(engine_out["recording"])
                         record_mix = None
                     else:
-                        record_mix = mix_sources(wet, destination="recording")
+                        record_mix = mix_sources(wet if getattr(self.recorder, "processed", True) else dry, destination="recording")
                     if record_mix is not None:
                         if "recording" in remote_outputs and not event_active:
                             if not native_mix_add(record_mix, remote_outputs["recording"], 1.0):
@@ -2599,7 +2601,7 @@ class BroadcastMasterBus:
                         if "recording" in monitor_remote_outputs:
                             if not native_mix_add(record_mix, monitor_remote_outputs["recording"], 1.0):
                                 record_mix += monitor_remote_outputs["recording"]
-                        if self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
+                        if getattr(self.recorder, "processed", True) and self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
                             record_mix = self.vst_recording.process(record_mix)
                         self.recorder.write_audio(clip_audio(record_mix))
                 except Exception as exc:
@@ -2998,6 +3000,7 @@ class MultiDeckAudioEngine:
         self.rot_manager = RotFileManager()
         self.recorder = LocalRecorder()
         self.recorder.use_vst = True
+        self.recorder.processed = True
         self.dsp = ChannelEffectsBank()
         self.dtmf = DTMFGenerator()
         self.master_bus = BroadcastMasterBus(self.recorder, sample_rate=44100, block_size=1024)
@@ -3398,6 +3401,7 @@ class ConfigManager:
                 "format": audio_engine.recorder.format,
                 "bitrate": audio_engine.recorder.bitrate,
                 "use_vst": audio_engine.recorder.use_vst,
+                "processed": getattr(audio_engine.recorder, "processed", True),
                 "split_enabled": audio_engine.recorder.split_enabled,
                 "split_interval_minutes": audio_engine.recorder.split_interval_minutes,
             },
@@ -3554,6 +3558,7 @@ class ConfigManager:
         audio_engine.recorder.format = rec.get("format", audio_engine.recorder.format)
         audio_engine.recorder.bitrate = int(rec.get("bitrate", audio_engine.recorder.bitrate))
         audio_engine.recorder.use_vst = bool(rec.get("use_vst", True))
+        audio_engine.recorder.processed = bool(rec.get("processed", True))
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
@@ -5466,6 +5471,12 @@ class AudioSettingsDialog(QDialog):
         l_rec.addRow(QLabel("Carpeta de Grabación:"), hb_dir)
         l_rec.addRow("Formato de Grabación:", self.combo_rec_format)
         l_rec.addRow("Calidad / Bitrate:", self.combo_rec_bitrate)
+        self.combo_rec_processed = QComboBox()
+        self.combo_rec_processed.setAccessibleName("Tipo de grabación")
+        self.combo_rec_processed.addItem("Procesada", True)
+        self.combo_rec_processed.addItem("Plana, sin efectos ni VST", False)
+        self.combo_rec_processed.setCurrentIndex(0 if getattr(rec, "processed", True) else 1)
+        l_rec.addRow("Tipo de grabación:", self.combo_rec_processed)
         self.chk_rec_vst = QCheckBox("Procesar grabación mediante VST")
         self.chk_rec_vst.setChecked(rec.use_vst if rec else True)
         self.chk_rec_vst.setAccessibleName("Procesar grabación mediante VST")
@@ -6686,6 +6697,7 @@ class AudioSettingsDialog(QDialog):
         if self.combo_rec_bitrate.currentData() is not None:
             audio_engine.recorder.bitrate = self.combo_rec_bitrate.currentData()
         audio_engine.recorder.use_vst = self.chk_rec_vst.isChecked()
+        audio_engine.recorder.processed = bool(self.combo_rec_processed.currentData())
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 

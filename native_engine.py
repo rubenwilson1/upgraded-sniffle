@@ -110,7 +110,7 @@ class NativeEngine:
     def cycle(self, wet, dry, encoder_routes, *, duck_sources, toks_music_sources, toks_intro_source,
               tok_active, event_active, event_source, pisador_duck, previous_gain, toks_gain, duck_gain,
               remote_outputs, monitor_remote_outputs, record_active, record_hook, master_hook,
-              encoders, outputs=(), variants=None, mic_open=False):
+              encoders, outputs=(), variants=None, mic_open=False, record_processed=True):
         """Devuelve {"master": arr, "dry": arr|None, "recording": arr|None, "encoder:<id>": arr,
         "<salida>": arr}. encoders: (nombre, processed, mode 0=A/1=B, hook).
         outputs: (nombre, volumen 0..1, mute_on_mic, preview, variant_mode, device_minus2, rutas, hook);
@@ -144,7 +144,7 @@ class NativeEngine:
             if want_dry:
                 add_dest("dry_mix", _KIND["master"], 1, encoder_routes)
             if record_active:
-                add_dest("recording", _KIND["recording"], 0, None)
+                add_dest("recording", _KIND["recording"], 0 if record_processed else 1, None)
             for name, processed, _, _ in encoders:
                 add_dest(name, _KIND["encoder"], 0 if processed else 1, encoder_routes)
             out_names = []
