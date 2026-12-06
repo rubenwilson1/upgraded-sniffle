@@ -323,6 +323,7 @@ class EncoderStreamScenarios:
         self.srv = FakeServer("shoutcast", password="secreto")
         self.enc = make_encoder(self.srv, server_type="Shoutcast v1",
                                 password="secreto", name="Radio Prueba", bitrate=64)
+        self.enc.port = self.srv.port - 1  # Shoutcast v1: el campo es el puerto de escucha; la fuente va a +1
         ok, msg = self.enc.connect()
         self.assertTrue(ok, msg)
         self.assertTrue(wait_for(lambda: bool(self.srv.headers), 5))
@@ -339,6 +340,7 @@ class EncoderStreamScenarios:
     def test_shoutcast_wrong_password(self):
         self.srv = FakeServer("shoutcast", password="buena")
         self.enc = make_encoder(self.srv, server_type="Shoutcast v1", password="mala")
+        self.enc.port = self.srv.port - 1
         ok, msg = self.enc.connect()
         self.assertFalse(ok)
         self.assertIn("Shoutcast", msg)
