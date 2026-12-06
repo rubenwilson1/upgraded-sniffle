@@ -259,6 +259,7 @@ jobs:
                 @{ name = "Especial Navidad"; action = "Emitir secuencia DTMF"; disabled = $true; emission_dates = @("2026-12-25") }
               )
             }
+            playlist = @("C:\audio\cancion uno.mp3", "C:\audio\cancion dos.mp3")
           } | ConvertTo-Json -Depth 6
           Set-Content -Path "$dist\selftest_config.json" -Value $fixture -Encoding utf8
           Push-Location $dist
@@ -272,6 +273,7 @@ jobs:
           if ($code -ne 0) { throw "srb_shell --selftest fallo con codigo $code" }
           $result = Get-Content "$dist\srb_shell_selftest_result.txt" -Raw
           if ($result -notmatch "eventos=3") { throw "selftest sin 3 eventos: $result" }
+          if ($result -notmatch "pistas=2") { throw "selftest sin 2 pistas: $result" }
           Remove-Item "$dist\selftest_config.json", "$dist\srb_shell_selftest_result.txt" -ErrorAction SilentlyContinue
       - name: Generar historial de cambios
         shell: pwsh
