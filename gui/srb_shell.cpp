@@ -36,6 +36,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QShortcut>
 #include <QSpinBox>
 #include <QStatusBar>
@@ -215,6 +216,53 @@ QString track_label(const QString& path) {
         return path;
     }
     return QFileInfo(path).fileName();
+}
+
+// Slot de pisador con sus valores por defecto, como en la app actual
+// (music 30, volume 100). `slots` es macro de Qt: solo como cadena.
+QJsonObject pisador_slot_at(const QJsonObject& page, int index) {
+    const QJsonArray rows = page.value(QStringLiteral("slots")).toArray();
+    QJsonObject slot =
+        (index >= 0 && index < rows.size()) ? rows.at(index).toObject()
+                                            : QJsonObject();
+    if (!slot.contains(QStringLiteral("music"))) {
+        slot[QStringLiteral("music")] = 30;
+    }
+    if (!slot.contains(QStringLiteral("volume"))) {
+        slot[QStringLiteral("volume")] = 100;
+    }
+    return slot;
+}
+
+// Escribe un slot en la página (rellenando huecos si faltan filas).
+void pisador_set_slot(QJsonObject& page, int index, const QJsonObject& slot) {
+    QJsonArray rows = page.value(QStringLiteral("slots")).toArray();
+    while (rows.size() <= index) rows.append(QJsonObject());
+    rows.replace(index, slot);
+    page[QStringLiteral("slots")] = rows;
+}
+
+// Guarda pisadores.json de forma atómica (archivo temporal + renombrado),
+// con el formato de la app actual: {"pages": [...], "active": n}.
+bool save_pisadores_file(const QString& path,
+                         const QVector<QJsonObject>& pages, int active,
+                         QString* error) {
+    QJsonArray arr;
+    for (const QJsonObject& p : pages) arr.append(p);
+    QJsonObject root;
+    root[QStringLiteral("pages")] = arr;
+    root[QStringLiteral("active")] = active;
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) {
+        *error = f.errorString();
+        return false;
+    }
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    if (!f.commit()) {
+        *error = f.errorString();
+        return false;
+    }
+    return true;
 }
 
 // Resume los horarios de un evento: "09:05 todos los días; 18:30 lunes".
@@ -680,6 +728,48 @@ public:
 
     int pisadores_count_for_test() const { return pisadores_assigned_; }
 
+    // Roundtrip de escritura de pisadores.json en archivo temporal: un slot
+    // editado debe reaparecer con sus valores al releer.
+    QString pisadores_selftest() {
+        const QString tmp = QDir::temp().filePath(
+            QStringLiteral("srb_shell_selftest_pisadores.json"));
+        QVector<QJsonObject> pages = pisador_pages_;
+        QJsonObject slot;
+        slot[QStringLiteral("name")] = QStringLiteral("Cuna prueba");
+        slot[QStringLiteral("path")] = QStringLiteral("/tmp/cuna.mp3");
+        slot[QStringLiteral("music")] = 25;
+        slot[QStringLiteral("volume")] = 80;
+        QJsonObject page = pages.at(2);
+        pisador_set_slot(page, 4, slot);
+        pages[2] = page;
+        QString err;
+        if (!save_pisadores_file(tmp, pages, 3, &err)) {
+            return QStringLiteral("fallo al guardar pisadores: %1").arg(err);
+        }
+        QFile f(tmp);
+        if (!f.open(QIODevice::ReadOnly)) {
+            return QStringLiteral("fallo al releer pisadores");
+        }
+        const QJsonObject root =
+            QJsonDocument::fromJson(f.readAll()).object();
+        QFile::remove(tmp);
+        const QJsonArray saved_pages =
+            root.value(QStringLiteral("pages")).toArray();
+        if (root.value(QStringLiteral("active")).toInt() != 3 ||
+            saved_pages.size() != 10) {
+            return QStringLiteral("fallo: estructura de pisadores");
+        }
+        const QJsonObject saved_slot = saved_pages.at(2).toObject()
+            .value(QStringLiteral("slots")).toArray().at(4).toObject();
+        if (saved_slot.value(QStringLiteral("name")).toString() !=
+                QStringLiteral("Cuna prueba") ||
+            saved_slot.value(QStringLiteral("music")).toInt() != 25 ||
+            saved_slot.value(QStringLiteral("volume")).toInt() != 80) {
+            return QStringLiteral("fallo: slot de pisador no guardado");
+        }
+        return QStringLiteral("ok");
+    }
+
     // Roundtrip de la lista Principal sin diálogos (modo --selftest):
     // añade una pista, guarda en temporal, relee, quita y vuelve a guardar.
     QString playlist_selftest() {
@@ -925,8 +1015,12 @@ private:
         QMenu* menu_tools = bar->addMenu(tr("&Herramientas"));
         menu_tools->setAccessibleName(tr("Menú Herramientas"));
         add_placeholder(menu_tools, tr("Recepciones de audio remoto..."));
-        add_placeholder(menu_tools, tr("Gestor de pisadores..."),
-                        QKeySequence(QStringLiteral("Ctrl+K")));
+        auto* pisadores_action =
+            new QAction(tr("Gestor de pisadores..."), this);
+        pisadores_action->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
+        connect(pisadores_action, &QAction::triggered, this,
+                [this] { manage_pisadores(); });
+        menu_tools->addAction(pisadores_action);
         add_placeholder(menu_tools, tr("Generador de tonos DTMF y MF..."));
 
         QMenu* menu_help = bar->addMenu(tr("&Ayuda"));
@@ -1009,8 +1103,9 @@ private:
         cart_list_ = new QListWidget;
         cart_list_->setAccessibleName(tr("Pisadores de la página"));
         cart_list_->setAccessibleDescription(
-            tr("Solo lectura por ahora; la reproducción de pisadores se "
-               "activará en una fase posterior."));
+            tr("Solo lectura; edita los pisadores con Ctrl+K o desde el menú "
+               "Herramientas. La reproducción se activará en una fase "
+               "posterior."));
         cart_layout->addWidget(cart_list_);
         main_layout->addWidget(cart);
 
@@ -1172,6 +1267,209 @@ private:
         if (active < 0 || active > 9) active = 0;
         cart_page_->setCurrentIndex(active);  // dispara refresh_cart
         refresh_cart(active);
+    }
+
+    // Gestor de pisadores, como el de la app actual (Ctrl+K): renombrar
+    // páginas, editar cada slot (nombre, archivo o carpeta, volúmenes) y
+    // quitar asignaciones. Sin botón de probar: el shell aún no reproduce.
+    void manage_pisadores() {
+        QVector<QJsonObject> pages = pisador_pages_;
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Gestor de pisadores"));
+        dialog.setAccessibleName(dialog.windowTitle());
+        auto* form = new QFormLayout(&dialog);
+
+        auto* page_combo = new QComboBox(&dialog);
+        page_combo->setAccessibleName(tr("Página de pisadores"));
+        for (int i = 0; i < 10; ++i) {
+            page_combo->addItem(QStringLiteral("%1 - %2")
+                .arg(QString(QLatin1Char("1234567890"[i])),
+                     pages.at(i).value(QStringLiteral("name")).toString()));
+        }
+        page_combo->setCurrentIndex(
+            cart_page_ ? cart_page_->currentIndex() : 0);
+        form->addRow(tr("Página:"), page_combo);
+
+        auto* page_name = new QLineEdit(&dialog);
+        page_name->setAccessibleName(tr("Nombre de la página"));
+        form->addRow(tr("Nombre de la página:"), page_name);
+
+        auto* slot_rows_list = new QListWidget(&dialog);
+        slot_rows_list->setAccessibleName(tr("Pisadores de la página"));
+        form->addRow(slot_rows_list);
+
+        auto refresh_slot_rows = [&] {
+            const int i = page_combo->currentIndex();
+            page_name->setText(
+                pages.at(i).value(QStringLiteral("name")).toString());
+            slot_rows_list->clear();
+            for (int j = 0; j < 10; ++j) {
+                const QJsonObject slot = pisador_slot_at(pages.at(i), j);
+                const QString name =
+                    slot.value(QStringLiteral("name")).toString();
+                const QString path =
+                    slot.value(QStringLiteral("path")).toString();
+                QString label;
+                if (!path.isEmpty()) {
+                    label = name.isEmpty() ? QFileInfo(path).fileName() : name;
+                } else {
+                    label = name.isEmpty() ? tr("Sin asignar") : name;
+                }
+                slot_rows_list->addItem(QStringLiteral("%1 - %2")
+                    .arg(QString(QLatin1Char("1234567890"[j])), label));
+            }
+            slot_rows_list->setCurrentRow(0);
+        };
+        QObject::connect(page_name, &QLineEdit::textEdited, &dialog, [&] {
+            const int i = page_combo->currentIndex();
+            QJsonObject page = pages.at(i);
+            QString name = page_name->text().trimmed();
+            if (name.isEmpty()) {
+                name = tr("Página %1")
+                    .arg(QString(QLatin1Char("1234567890"[i])));
+            }
+            page[QStringLiteral("name")] = name;
+            pages[i] = page;
+            page_combo->setItemText(i, QStringLiteral("%1 - %2")
+                .arg(QString(QLatin1Char("1234567890"[i])), name));
+        });
+        QObject::connect(page_combo, &QComboBox::currentIndexChanged, &dialog,
+                         [&](int) { refresh_slot_rows(); });
+
+        auto edit_slot = [&] {
+            const int i = page_combo->currentIndex();
+            const int j = slot_rows_list->currentRow();
+            if (j < 0) return;
+            const QJsonObject slot = pisador_slot_at(pages.at(i), j);
+            QDialog sub(&dialog);
+            sub.setWindowTitle(tr("Configurar pisador %1")
+                .arg(QString(QLatin1Char("1234567890"[j]))));
+            sub.setAccessibleName(sub.windowTitle());
+            auto* subform = new QFormLayout(&sub);
+            auto* label = new QLineEdit(
+                slot.value(QStringLiteral("name")).toString(), &sub);
+            label->setAccessibleName(tr("Nombre del pisador"));
+            subform->addRow(tr("Nombre:"), label);
+            auto* path = new QLineEdit(
+                slot.value(QStringLiteral("path")).toString(), &sub);
+            path->setAccessibleName(tr("Archivo o carpeta del pisador"));
+            subform->addRow(tr("Archivo o carpeta:"), path);
+            auto* browse =
+                new QPushButton(tr("Buscar archivo de audio..."), &sub);
+            browse->setAccessibleName(tr("Buscar archivo de audio"));
+            QObject::connect(browse, &QPushButton::clicked, &sub, [&] {
+                const QString file = QFileDialog::getOpenFileName(&sub,
+                    tr("Archivo del pisador"), QString(),
+                    tr("Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.alac "
+                       "*.aiff *.aif *.wma *.opus)"));
+                if (!file.isEmpty()) path->setText(file);
+            });
+            subform->addRow(browse);
+            auto* folder = new QPushButton(
+                tr("Seleccionar carpeta de audios..."), &sub);
+            folder->setAccessibleName(tr("Seleccionar carpeta de audios"));
+            QObject::connect(folder, &QPushButton::clicked, &sub, [&] {
+                const QString dir = QFileDialog::getExistingDirectory(&sub,
+                    tr("Carpeta de pisadores"), path->text());
+                if (!dir.isEmpty()) path->setText(dir);
+            });
+            subform->addRow(folder);
+            auto* music = new QSpinBox(&sub);
+            music->setRange(0, 100);
+            music->setSuffix(tr(" %"));
+            music->setValue(slot.value(QStringLiteral("music")).toInt(30));
+            music->setAccessibleName(
+                tr("Volumen restante de Principal y Sintonías"));
+            subform->addRow(tr("Volumen restante de Principal y Sintonías:"),
+                            music);
+            auto* volume = new QSpinBox(&sub);
+            volume->setRange(0, 100);
+            volume->setSuffix(tr(" %"));
+            volume->setValue(slot.value(QStringLiteral("volume")).toInt(100));
+            volume->setAccessibleName(tr("Volumen del pisador"));
+            subform->addRow(tr("Volumen del pisador:"), volume);
+            auto* sub_buttons = new QDialogButtonBox(
+                QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &sub);
+            sub_buttons->button(QDialogButtonBox::Ok)->setText(tr("Aceptar"));
+            sub_buttons->button(QDialogButtonBox::Cancel)
+                ->setText(tr("Cancelar"));
+            QObject::connect(sub_buttons, &QDialogButtonBox::accepted, &sub,
+                             &QDialog::accept);
+            QObject::connect(sub_buttons, &QDialogButtonBox::rejected, &sub,
+                             &QDialog::reject);
+            subform->addRow(sub_buttons);
+            if (sub.exec() != QDialog::Accepted) return;
+            QJsonObject updated;
+            updated[QStringLiteral("name")] = label->text().trimmed();
+            updated[QStringLiteral("path")] = path->text().trimmed();
+            updated[QStringLiteral("music")] = music->value();
+            updated[QStringLiteral("volume")] = volume->value();
+            QJsonObject page = pages.at(i);
+            pisador_set_slot(page, j, updated);
+            pages[i] = page;
+            refresh_slot_rows();
+            slot_rows_list->setCurrentRow(j);
+        };
+        auto* edit_button = new QPushButton(tr("Editar pisador..."), &dialog);
+        edit_button->setAccessibleName(tr("Editar pisador"));
+        QObject::connect(edit_button, &QPushButton::clicked, &dialog,
+                         [&] { edit_slot(); });
+        form->addRow(edit_button);
+        QObject::connect(slot_rows_list, &QListWidget::itemActivated, &dialog,
+                         [&](QListWidgetItem*) { edit_slot(); });
+        auto* clear_button = new QPushButton(tr("Quitar asignación"), &dialog);
+        clear_button->setAccessibleName(tr("Quitar asignación del pisador"));
+        QObject::connect(clear_button, &QPushButton::clicked, &dialog, [&] {
+            const int i = page_combo->currentIndex();
+            const int j = slot_rows_list->currentRow();
+            if (j < 0) return;
+            QJsonObject cleared;
+            cleared[QStringLiteral("name")] = QString();
+            cleared[QStringLiteral("path")] = QString();
+            cleared[QStringLiteral("music")] = 30;
+            cleared[QStringLiteral("volume")] = 100;
+            QJsonObject page = pages.at(i);
+            pisador_set_slot(page, j, cleared);
+            pages[i] = page;
+            refresh_slot_rows();
+            slot_rows_list->setCurrentRow(j);
+        });
+        form->addRow(clear_button);
+
+        refresh_slot_rows();
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+        buttons->button(QDialogButtonBox::Save)->setText(tr("Guardar"));
+        buttons->button(QDialogButtonBox::Cancel)->setText(tr("Cancelar"));
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
+                         &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                         &QDialog::reject);
+        form->addRow(buttons);
+        dialog.resize(520, 560);
+        if (dialog.exec() != QDialog::Accepted) return;
+
+        pisador_pages_ = pages;
+        const int active = page_combo->currentIndex();
+        const QString dir = QFileInfo(config_path_).absolutePath();
+        const QString path =
+            QDir(dir).filePath(QStringLiteral("pisadores.json"));
+        QString err;
+        if (!save_pisadores_file(path, pisador_pages_, active, &err)) {
+            QMessageBox::warning(this, tr("Pisadores"), err);
+            load_pisadores();  // restaurar lo guardado
+            return;
+        }
+        if (cart_page_) {
+            for (int i = 0; i < 10; ++i) {
+                cart_page_->setItemText(i,
+                    pisador_pages_.at(i)
+                        .value(QStringLiteral("name")).toString());
+            }
+            cart_page_->setCurrentIndex(active);  // dispara refresh_cart
+        }
+        refresh_cart(active);
+        announce(tr("Pisadores guardados"));
     }
 
     void refresh_cart(int index) {
@@ -1733,6 +2031,7 @@ int main(int argc, char** argv) {
             ts << "edicion=" << window.edit_selftest() << "\n";
             ts << "pistas=" << window.playlist_count_for_test() << "\n";
             ts << "pisadores=" << window.pisadores_count_for_test() << "\n";
+            ts << "pisadores_edicion=" << window.pisadores_selftest() << "\n";
             ts << "lista=" << window.playlist_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
