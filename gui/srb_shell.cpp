@@ -2473,6 +2473,33 @@ public:
                  .toBool(false)) {
             return QStringLiteral("fallo: roundtrip ducking");
         }
+        {
+            // Micrófonos y líneas: ida y vuelta de la preamplificación.
+            QJsonObject a2 = back_audio;
+            QJsonObject mics = a2.value(QStringLiteral("mics")).toObject();
+            QJsonObject m1 = mics.value(QStringLiteral("1")).toObject();
+            m1[QStringLiteral("preamp_db")] = -7;
+            m1[QStringLiteral("send_encoder")] = false;
+            mics[QStringLiteral("1")] = m1;
+            a2[QStringLiteral("mics")] = mics;
+            QJsonObject c2 = config_object();
+            c2[QStringLiteral("audio")] = a2;
+            const QByteArray raw2 =
+                QJsonDocument(c2).toJson(QJsonDocument::Compact);
+            if (!srb_session_config_set_json(session_, raw2.constData(),
+                                             static_cast<size_t>(raw2.size()),
+                                             err, sizeof(err))) {
+                return QStringLiteral("fallo: escribir mics");
+            }
+            const QJsonObject m_back =
+                config_object().value(QStringLiteral("audio")).toObject()
+                    .value(QStringLiteral("mics")).toObject()
+                    .value(QStringLiteral("1")).toObject();
+            if (m_back.value(QStringLiteral("preamp_db")).toInt(0) != -7 ||
+                m_back.value(QStringLiteral("send_encoder")).toBool(true)) {
+                return QStringLiteral("fallo: roundtrip mics");
+            }
+        }
         char derr[64] = {0};
         srb_audio_load(nullptr, derr, sizeof(derr));
         if (srb_audio_device_count() < -1) {
@@ -3323,6 +3350,156 @@ private:
         preview_form->addRow(tr("Volumen (%):"), preview_volume);
         tabs->addTab(preview, tr("Preescucha"));
 
+        // Micrófonos y Líneas de entrada, como la app actual: cuatro
+        // apartados cada una con dispositivo de entrada, ganancia, DSP,
+        // envío a encoders, preamplificación y botones de efectos.
+        struct InputCtl {
+            QComboBox* device = nullptr;
+            QSlider* volume = nullptr;
+            QCheckBox* dsp = nullptr;
+            QCheckBox* send = nullptr;
+            QSlider* preamp = nullptr;
+        };
+        InputCtl in_ctl[2][4];
+        const QJsonObject mics0 =
+            audio0.value(QStringLiteral("mics")).toObject();
+        const QJsonObject lines0 =
+            audio0.value(QStringLiteral("lines")).toObject();
+        auto fill_inputs = [&](QComboBox* combo, int current) {
+            combo->clear();
+            combo->addItem(tr("Predeterminado del sistema"), -1);
+            char ierr[64] = {0};
+            srb_audio_load(nullptr, ierr, sizeof(ierr));
+            const int icount = srb_audio_device_count();
+            for (int d = 0; d < icount; ++d) {
+                char name[256] = {0};
+                int max_in = 0, max_out = 0;
+                double rate = 0.0;
+                if (!srb_audio_device_info(d, name, sizeof(name), &max_in,
+                                           &max_out, &rate, nullptr, 0)) {
+                    continue;
+                }
+                if (max_in > 0) {
+                    combo->addItem(QStringLiteral("%1: %2")
+                                       .arg(d)
+                                       .arg(QString::fromUtf8(name)),
+                                   d);
+                }
+            }
+            const int at = combo->findData(current);
+            combo->setCurrentIndex(at >= 0 ? at : 0);
+        };
+        const QString input_shortcuts[2][4] = {
+            {QStringLiteral("Ctrl+Shift+1"), QStringLiteral("Ctrl+Shift+2"),
+             QStringLiteral("Ctrl+Shift+3"), QStringLiteral("Ctrl+Shift+4")},
+            {QStringLiteral("Ctrl+Shift+5"), QStringLiteral("Ctrl+Shift+6"),
+             QStringLiteral("Ctrl+Shift+7"), QStringLiteral("Ctrl+Shift+8")}};
+        for (int kind = 0; kind < 2; ++kind) {
+            const bool is_mic = kind == 0;
+            auto* tab = new QWidget;
+            auto* tab_layout = new QVBoxLayout(tab);
+            auto* sub = new QTabWidget(tab);
+            sub->setAccessibleName(is_mic ? tr("Apartados de micrófono")
+                                          : tr("Apartados de línea"));
+            tab_layout->addWidget(sub);
+            const QJsonObject src = is_mic ? mics0 : lines0;
+            for (int n = 1; n <= 4; ++n) {
+                const QJsonObject c0 =
+                    src.value(QString::number(n)).toObject();
+                const QString title =
+                    is_mic ? tr("Micrófono %1").arg(n)
+                           : tr("Línea de Entrada %1 (%2)")
+                                 .arg(n)
+                                 .arg(input_shortcuts[kind][n - 1]);
+                auto* group = new QGroupBox(title);
+                auto* form = new QFormLayout(group);
+                InputCtl& c = in_ctl[kind][n - 1];
+                c.device = new QComboBox(group);
+                fill_inputs(c.device, c0.value(QStringLiteral("device_id"))
+                                          .toInt(-1));
+                c.volume = new QSlider(Qt::Horizontal, group);
+                c.volume->setRange(0, 150);
+                c.volume->setValue(
+                    c0.value(QStringLiteral("volume")).toInt(100));
+                c.dsp = new QCheckBox(
+                    tr("Aplicar procesador DSP de canal (Gate, Delay, "
+                       "Reverb, Chorus, Flanger)"),
+                    group);
+                c.dsp->setChecked(
+                    c0.value(QStringLiteral("use_dsp")).toBool(true));
+                c.send = new QCheckBox(
+                    is_mic ? tr("Enviar micrófono %1 a los encoders").arg(n)
+                           : tr("Enviar línea %1 a los encoders").arg(n),
+                    group);
+                c.send->setChecked(
+                    c0.value(QStringLiteral("send_encoder")).toBool(true));
+                c.preamp = new QSlider(Qt::Horizontal, group);
+                c.preamp->setRange(-24, 24);
+                c.preamp->setValue(
+                    c0.value(QStringLiteral("preamp_db")).toInt(0));
+                c.preamp->setAccessibleName(
+                    (is_mic ? tr("Preamplificación micrófono %1 en decibelios")
+                            : tr("Preamplificación línea %1 en decibelios"))
+                        .arg(n));
+                auto* fx_row = new QHBoxLayout;
+                const QString fx_names[5] = {tr("Gate"), tr("Delay"),
+                                             tr("Reverb"), tr("Chorus"),
+                                             tr("Flanger")};
+                for (int f = 0; f < 5; ++f) {
+                    const QString label =
+                        is_mic ? tr("Ajustar %1 Mic %2...")
+                                     .arg(fx_names[f]).arg(n)
+                               : tr("Ajustar %1 Línea %2...")
+                                     .arg(fx_names[f]).arg(n);
+                    auto* b = new QPushButton(label, group);
+                    b->setAccessibleName(label);
+                    QObject::connect(b, &QPushButton::clicked, &dialog, [&] {
+                        QMessageBox::information(&dialog, tr("Efectos"),
+                            tr("Los efectos de canal aún no están "
+                               "disponibles en la nueva interfaz."));
+                    });
+                    fx_row->addWidget(b);
+                }
+                form->addRow(new QLabel(tr("Entrada de Audio:")), c.device);
+                form->addRow(new QLabel(tr("Ganancia (%):")), c.volume);
+                form->addRow(c.dsp);
+                form->addRow(c.send);
+                form->addRow(tr("Preamplificación (dB):"), c.preamp);
+                form->addRow(tr("Efectos dedicados:"), fx_row);
+                if (!is_mic) {
+                    auto* tone = new QPushButton(
+                        tr("Configurar detector DTMF y MF"), group);
+                    tone->setAccessibleName(
+                        tr("Configurar detector DTMF y MF"));
+                    QObject::connect(tone, &QPushButton::clicked, &dialog, [&] {
+                        QMessageBox::information(&dialog, tr("Detector"),
+                            tr("El detector DTMF y MF aún no está "
+                               "disponible en la nueva interfaz."));
+                    });
+                    form->addRow(tone);
+                }
+                sub->addTab(group, is_mic ? tr("Micrófono %1").arg(n)
+                                          : tr("Línea %1").arg(n));
+            }
+            auto* refresh_in =
+                new QPushButton(tr("Actualizar dispositivos de audio"));
+            refresh_in->setAccessibleName(tr("Actualizar dispositivos de audio"));
+            QObject::connect(refresh_in, &QPushButton::clicked, &dialog, [&] {
+                for (int k = 0; k < 2; ++k) {
+                    for (int m = 0; m < 4; ++m) {
+                        fill_inputs(in_ctl[k][m].device,
+                                    in_ctl[k][m].device->currentData().toInt());
+                    }
+                }
+                QMessageBox::information(&dialog, tr("Dispositivos de audio"),
+                    tr("Lista actualizada. No se han reiniciado los flujos "
+                       "de audio."));
+            });
+            tab_layout->addWidget(refresh_in);
+            tabs->addTab(tab, is_mic ? tr("Micrófonos")
+                                     : tr("Líneas de Entrada"));
+        }
+
         // Ducking, como la app actual (la casilla "Atenuación manual con M"
         // está oculta allí; aquí no se crea).
         auto* duck = new QWidget;
@@ -3451,6 +3628,25 @@ private:
             if (sc.second->isChecked()) duck_sources.append(sc.first);
         }
         audio[QStringLiteral("ducking_voice_sources")] = duck_sources;
+        {
+            QJsonObject mics = mics0;
+            QJsonObject lines = lines0;
+            for (int kind = 0; kind < 2; ++kind) {
+                QJsonObject& target = kind == 0 ? mics : lines;
+                for (int n = 1; n <= 4; ++n) {
+                    const InputCtl& c = in_ctl[kind][n - 1];
+                    QJsonObject o = target.value(QString::number(n)).toObject();
+                    o[QStringLiteral("device_id")] = c.device->currentData().toInt();
+                    o[QStringLiteral("volume")] = c.volume->value();
+                    o[QStringLiteral("use_dsp")] = c.dsp->isChecked();
+                    o[QStringLiteral("send_encoder")] = c.send->isChecked();
+                    o[QStringLiteral("preamp_db")] = c.preamp->value();
+                    target[QString::number(n)] = o;
+                }
+            }
+            audio[QStringLiteral("mics")] = mics;
+            audio[QStringLiteral("lines")] = lines;
+        }
         audio[QStringLiteral("mute_on_mic")] = mute;
         audio[QStringLiteral("preview_enabled")] =
             preview_enabled->isChecked();
