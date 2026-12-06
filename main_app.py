@@ -8462,7 +8462,16 @@ class RadioAutomationMainWindow(QMainWindow):
         return entry
 
     def _expand_m3u_files(self, files, active=None):
-        active = set() if active is None else active
+        if active is None:
+            started = time.perf_counter()
+            result = self._expand_m3u_files_core(files, set())
+            elapsed = time.perf_counter() - started
+            if elapsed >= 0.05 or any(str(f).lower().endswith(".m3u") for f in files):
+                logging.getLogger("programme").info("M3U leido: archivos=%s pistas=%s tiempo=%.3fs", len(files), len(result), elapsed)
+            return result
+        return self._expand_m3u_files_core(files, active)
+
+    def _expand_m3u_files_core(self, files, active):
         result = []
         for path in files:
             if not path.lower().endswith(".m3u"):
@@ -8527,7 +8536,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         if not os.path.isabs(line):
                             line = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), line))
                     entries.append(self._clean_playlist_entry(line))
-                result.extend(self._expand_m3u_files(entries,active|{key}))
+                result.extend(self._expand_m3u_files_core(entries,active|{key}))
             except (OSError, UnicodeError) as exc:
                 QMessageBox.warning(self,"Lista M3U",str(exc))
         return result
