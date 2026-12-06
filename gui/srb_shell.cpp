@@ -36,6 +36,9 @@
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
@@ -1116,10 +1119,78 @@ bool delete_profile_dir(const QString& root, const QString& name,
     return true;
 }
 
+// Actualizaciones: espejo de _check_updates de main_app.py. Clave de
+// versión "1.70.208-dev": (mayor, menor, parche, estable); una -dev vale
+// menos que la estable con los mismos números.
+bool version_key(const QString& tag, qint64 out[4]) {
+    static const QRegularExpression re(
+        QStringLiteral("^v?(\\d+)\\.(\\d+)\\.(\\d+)(-dev)?$"));
+    const QRegularExpressionMatch m = re.match(tag);
+    if (!m.hasMatch()) return false;
+    out[0] = m.captured(1).toLongLong();
+    out[1] = m.captured(2).toLongLong();
+    out[2] = m.captured(3).toLongLong();
+    out[3] = m.captured(4).isEmpty() ? 1 : 0;
+    return true;
+}
+
+// -1/0/1; una versión que no se puede interpretar es la más antigua.
+int version_compare(const QString& a, const QString& b) {
+    qint64 ka[4] = {-1, -1, -1, -1};
+    qint64 kb[4] = {-1, -1, -1, -1};
+    version_key(a, ka);
+    version_key(b, kb);
+    for (int i = 0; i < 4; ++i) {
+        if (ka[i] != kb[i]) return ka[i] < kb[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+// La mejor release candidata del repo de actualizaciones, con el mismo
+// filtro que la app actual: sin borradores, prerelease solo si es -dev,
+// estables solo en modo estable y con el instalador entre sus assets.
+QJsonObject pick_update_release(const QJsonArray& releases,
+                                bool development) {
+    QJsonObject best;
+    QString best_tag;
+    for (const QJsonValue& v : releases) {
+        const QJsonObject rel = v.toObject();
+        if (rel.value(QStringLiteral("draft")).toBool()) continue;
+        const QString tag =
+            rel.value(QStringLiteral("tag_name")).toString();
+        const bool prerelease =
+            rel.value(QStringLiteral("prerelease")).toBool();
+        if (prerelease && !tag.endsWith(QStringLiteral("-dev"))) continue;
+        if (!development && prerelease) continue;
+        qint64 key[4];
+        if (!version_key(tag, key)) continue;
+        bool asset = false;
+        const QJsonArray assets =
+            rel.value(QStringLiteral("assets")).toArray();
+        for (const QJsonValue& av : assets) {
+            const QString name =
+                av.toObject().value(QStringLiteral("name")).toString();
+            if (name == QStringLiteral("ServiciosRadioBroadcaster_Setup.exe") ||
+                name == QStringLiteral(
+                    "ServiciosRadioBroadcaster_Setup_DEV.exe")) {
+                asset = true;
+                break;
+            }
+        }
+        if (!asset) continue;
+        if (best_tag.isEmpty() || version_compare(tag, best_tag) > 0) {
+            best = rel;
+            best_tag = tag;
+        }
+    }
+    return best;
+}
+
 class ShellWindow : public QMainWindow {
 public:
     explicit ShellWindow(const QString& config_path)
         : session_(srb_session_create()), config_path_(config_path) {
+        net_ = new QNetworkAccessManager(this);
         setWindowTitle(tr("Servicios Radio Broadcaster - Nueva interfaz en pruebas"));
         resize(1180, 800);
         setAccessibleName(tr("Ventana principal de Servicios Radio Broadcaster"));
@@ -1664,8 +1735,12 @@ private:
 
         QMenu* menu_help = bar->addMenu(tr("&Ayuda"));
         menu_help->setAccessibleName(tr("Menú Ayuda"));
-        add_placeholder(menu_help, tr("Buscar actualizaciones"),
-                        QKeySequence(QStringLiteral("Ctrl+Alt+U")));
+        auto* update_action =
+            new QAction(tr("Buscar actualizaciones..."), this);
+        update_action->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+U")));
+        connect(update_action, &QAction::triggered, this,
+                [this] { check_updates(); });
+        menu_help->addAction(update_action);
         QAction* about = new QAction(tr("Acerca de la nueva interfaz"), this);
         connect(about, &QAction::triggered, this, [this] {
             QMessageBox::information(this, tr("Nueva interfaz"),
@@ -1912,6 +1987,150 @@ private:
     // páginas, editar cada slot (nombre, archivo o carpeta, volúmenes) y
     // quitar asignaciones. Sin botón de probar: el shell aún no reproduce.
     void set_profile_name(const QString& name) { profile_name_ = name; }
+
+    // Objeto de configuración completo (vacío si no se puede leer).
+    QJsonObject config_object() const {
+        int64_t needed = srb_session_config_json(session_, nullptr, 0);
+        if (needed >= 0) return {};
+        std::vector<char> buf(static_cast<size_t>(-needed));
+        const int64_t wrote =
+            srb_session_config_json(session_, buf.data(), -needed);
+        if (wrote < 0) return {};
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            QByteArray(buf.data(), static_cast<int>(wrote)));
+        return doc.isObject() ? doc.object() : QJsonObject();
+    }
+
+    // Buscar actualizaciones (Ctrl+Alt+U): consulta el repo de releases
+    // como la app actual, pero solo informa; la descarga e instalación
+    // siguen en la aplicación principal.
+    void check_updates() {
+        if (update_reply_) return;  // consulta en curso
+        QString current;
+        QFile vf(QDir(QCoreApplication::applicationDirPath())
+                     .filePath(QStringLiteral("version.txt")));
+        if (vf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            current = QString::fromUtf8(vf.readAll()).trimmed();
+        }
+        if (current.isEmpty()) current = QStringLiteral("0.0.0");
+        const bool development = config_object()
+            .value(QStringLiteral("system")).toObject()
+            .value(QStringLiteral("development_updates")).toBool(false);
+        const QString endpoint = development
+            ? QStringLiteral("releases?per_page=100")
+            : QStringLiteral("releases/latest");
+        QNetworkRequest req(QUrl(QStringLiteral(
+            "https://api.github.com/repos/rubenwilson1/"
+            "ServiciosRadioBroadcaster-Updates/") + endpoint));
+        req.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("ServiciosRadioBroadcaster"));
+        req.setRawHeader("Accept", "application/vnd.github+json");
+        announce(tr("Buscando actualizaciones..."));
+        update_reply_ = net_->get(req);
+        QObject::connect(update_reply_, &QNetworkReply::finished, this,
+                         [this, current, development] {
+            QNetworkReply* reply = update_reply_;
+            update_reply_ = nullptr;
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError) {
+                QMessageBox::warning(this, tr("Actualizaciones"),
+                    tr("No se pudo consultar: %1")
+                        .arg(reply->errorString()));
+                return;
+            }
+            const QJsonDocument doc =
+                QJsonDocument::fromJson(reply->readAll());
+            QJsonObject release;
+            if (doc.isArray()) {
+                release = pick_update_release(doc.array(), development);
+            } else if (doc.isObject()) {
+                release = doc.object();
+            }
+            const QString tag =
+                release.value(QStringLiteral("tag_name")).toString();
+            const QString latest = tag.startsWith(QLatin1Char('v'))
+                ? tag.mid(1) : tag;
+            qint64 key[4];
+            if (!version_key(tag, key)) {
+                QMessageBox::warning(this, tr("Actualizaciones"),
+                    tr("No hay versiones disponibles para esta "
+                       "plataforma."));
+                return;
+            }
+            const bool newer = version_compare(latest, current) > 0 ||
+                (!development && current.endsWith(QStringLiteral("-dev")) &&
+                 !latest.endsWith(QStringLiteral("-dev")));
+            if (newer) {
+                QMessageBox::information(this, tr("Actualización disponible"),
+                    tr("Versión %1 (%2) disponible. Instálela desde la "
+                       "aplicación principal.")
+                        .arg(latest,
+                             latest.endsWith(QStringLiteral("-dev"))
+                                 ? tr("desarrollo experimental")
+                                 : tr("estable")));
+            } else {
+                QMessageBox::information(this, tr("Actualizaciones"),
+                    tr("No hay una versión más reciente."));
+            }
+        });
+    }
+
+    // Lógica de actualizaciones sin red (modo --selftest): claves de
+    // versión y elección de release candidata, como la app actual.
+    QString updates_selftest() {
+        if (version_compare(QStringLiteral("1.70.208-dev"),
+                            QStringLiteral("1.70.208")) >= 0 ||
+            version_compare(QStringLiteral("1.70.208"),
+                            QStringLiteral("1.70.208-dev")) <= 0 ||
+            version_compare(QStringLiteral("1.70.209-dev"),
+                            QStringLiteral("1.70.208")) <= 0 ||
+            version_compare(QStringLiteral("1.70.208"),
+                            QStringLiteral("1.70.208")) != 0 ||
+            version_compare(QStringLiteral("foo"),
+                            QStringLiteral("1.0.0")) >= 0) {
+            return QStringLiteral("fallo: claves de version");
+        }
+        auto release = [](const char* tag, bool prerelease, bool draft,
+                          bool asset) {
+            QJsonObject rel;
+            rel[QStringLiteral("tag_name")] = QString::fromUtf8(tag);
+            rel[QStringLiteral("prerelease")] = prerelease;
+            rel[QStringLiteral("draft")] = draft;
+            QJsonArray assets;
+            if (asset) {
+                QJsonObject a;
+                a[QStringLiteral("name")] = QStringLiteral(
+                    "ServiciosRadioBroadcaster_Setup.exe");
+                assets.append(a);
+            }
+            rel[QStringLiteral("assets")] = assets;
+            return rel;
+        };
+        QJsonArray all;
+        all.append(release("v1.70.206-dev", true, false, true));
+        all.append(release("v1.70.208-dev", true, false, true));
+        all.append(release("v1.70.207-dev", true, true, true));   // borrador
+        all.append(release("v1.70.999-dev", true, false, false)); // sin asset
+        all.append(release("v1.69.5", false, false, true));       // estable
+        QJsonObject best = pick_update_release(all, true);
+        if (best.value(QStringLiteral("tag_name")).toString() !=
+            QStringLiteral("v1.70.208-dev")) {
+            return QStringLiteral("fallo: candidata dev (%1)")
+                .arg(best.value(QStringLiteral("tag_name")).toString());
+        }
+        best = pick_update_release(all, false);
+        if (best.value(QStringLiteral("tag_name")).toString() !=
+            QStringLiteral("v1.69.5")) {
+            return QStringLiteral("fallo: candidata estable (%1)")
+                .arg(best.value(QStringLiteral("tag_name")).toString());
+        }
+        QJsonArray none;
+        none.append(release("v1.70.208-dev", true, false, true));
+        if (!pick_update_release(none, false).isEmpty()) {
+            return QStringLiteral("fallo: sin candidatas");
+        }
+        return QStringLiteral("ok");
+    }
 
 public:
 
@@ -3138,6 +3357,8 @@ public:
     QString playlist_file_;
     QStringList playlist_saved_;
     QString profile_name_;
+    QNetworkAccessManager* net_ = nullptr;
+    QNetworkReply* update_reply_ = nullptr;
 };
 
 }  // namespace
@@ -3198,6 +3419,7 @@ int main(int argc, char** argv) {
             ts << "listas=" << window.files_selftest() << "\n";
             ts << "perfiles=" << window.profiles_selftest() << "\n";
             ts << "tonos=" << window.tone_selftest() << "\n";
+            ts << "actualizaciones=" << window.updates_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;

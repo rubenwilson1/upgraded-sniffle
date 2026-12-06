@@ -12,11 +12,11 @@ set_target_properties(srb_audio PROPERTIES CXX_VISIBILITY_PRESET hidden)
 # FASE 5b — Esqueleto de la GUI en C++ (solo cuando Qt6 Widgets está
 # disponible, p. ej. en el runner de Windows vía PySide6). Los demás
 # trabajos de CI no lo necesitan y no instalan Qt.
-find_package(Qt6 COMPONENTS Widgets QUIET)
-if (Qt6Widgets_FOUND)
+find_package(Qt6 COMPONENTS Widgets Network QUIET)
+if (Qt6Widgets_FOUND AND Qt6Network_FOUND)
     qt_standard_project_setup()
     qt_add_executable(srb_shell ../gui/srb_shell.cpp)
-    target_link_libraries(srb_shell PRIVATE Qt6::Widgets srb_audio)
+    target_link_libraries(srb_shell PRIVATE Qt6::Widgets Qt6::Network srb_audio)
     set_target_properties(srb_shell PROPERTIES WIN32_EXECUTABLE TRUE)
     if (MSVC)
         target_compile_options(srb_shell PRIVATE /utf-8)
