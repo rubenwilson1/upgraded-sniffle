@@ -224,6 +224,23 @@ class ProgrammeTests(unittest.TestCase):
                 speech.speak_player.assert_any_call("Evento Uno descartado por bloqueo", interrupt=False)
                 speech.speak_player.assert_any_call("Evento Dos descartado por bloqueo", interrupt=False)
 
+    def test_prevailing_immediate_is_the_one_programmed_this_minute(self):
+        from datetime import datetime
+        ns = {}
+        for name in ("_event_programmed_this_minute", "_prevailing_immediate"):
+            node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "<prevail>", "exec"), ns)
+        now = datetime(2026, 12, 7, 10, 30, 0)  # lunes
+        late = {"name": "Tarde", "immediate": True, "schedules": [{"time": "10:00:00", "days": [0]}]}
+        exact = {"name": "Justo", "immediate": True, "schedules": [{"time": "10:30:00", "days": [0]}]}
+        normal = {"name": "Normal", "immediate": False, "schedules": [{"time": "10:30:00", "days": [0]}]}
+        wrong_day = {"name": "Otro dia", "immediate": True, "schedules": [{"time": "10:30:00", "days": [3]}]}
+        pick = ns["_prevailing_immediate"]
+        self.assertIs(pick([late, exact, normal], now), exact)
+        self.assertIs(pick([exact, late], now), exact)
+        self.assertIs(pick([late, wrong_day], now), late)
+        self.assertIs(pick([normal], now), None)
+
     def test_options_restore_thread_interval_on_cancel_or_failure(self):
         for fail in (False, True):
             with self.subTest(fail=fail):
