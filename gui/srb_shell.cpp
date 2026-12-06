@@ -2,8 +2,10 @@
 //
 // Replica la estructura de la ventana actual (menús, reproductores, cartuchera,
 // planificador) como base accesible con NVDA sobre la que se migrarán los
-// diálogos. La sesión (configuración y parrilla) vive en srb_audio
-// (srb_session.cpp). Este programa es opcional y no sustituye aún a la app.
+// diálogos. El planificador ya permite ver, añadir, editar y eliminar eventos
+// (los campos avanzados se conservan al editar). La sesión (configuración y
+// parrilla) vive en srb_audio (srb_session.cpp). Este programa es opcional y
+// no sustituye aún a la app.
 //
 // Modo prueba: `srb_shell --selftest [ruta_config]` crea la ventana con la
 // plataforma offscreen, vuelca un resumen en srb_shell_selftest_result.txt
@@ -11,12 +13,16 @@
 // verificar el esqueleto sin pantalla ni Windows interactivo.
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFile>
+#include <QFormLayout>
 #include <QGroupBox>
 #include <QKeySequence>
+#include <QLineEdit>
 #include <QMenu>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -25,9 +31,15 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPushButton>
+#include <QShortcut>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QStringList>
 #include <QTextStream>
+#include <QTime>
+#include <QTimeEdit>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <QVector>
 
@@ -92,18 +104,20 @@ private:
     SpeakText speak_text_ = nullptr;
 };
 
-// Devuelve "lunes, miércoles" o "todos los días" para el array de días
-// (0 = lunes, como en la app actual).
-QString format_days(const QJsonArray& days) {
+// Nombre del día (0 = lunes, como en la app actual).
+QString day_name(int d) {
     static const char* kNames[] = {"lunes", "martes", "miércoles", "jueves",
                                    "viernes", "sábado", "domingo"};
+    return (d >= 0 && d < 7) ? QString::fromUtf8(kNames[d]) : QString();
+}
+
+// Devuelve "lunes, miércoles" o "todos los días" para el array de días.
+QString format_days(const QJsonArray& days) {
     if (days.size() >= 7) return QStringLiteral("todos los días");
     QStringList names;
     for (const QJsonValue& v : days) {
-        const int d = v.toInt(-1);
-        if (d >= 0 && d < 7) {
-            names << QString::fromUtf8(kNames[d]);
-        }
+        const QString name = day_name(v.toInt(-1));
+        if (!name.isEmpty()) names << name;
     }
     return names.join(QStringLiteral(", "));
 }
@@ -169,9 +183,208 @@ QString event_detail(const QJsonObject& ev) {
     return lines.join(QStringLiteral("\n"));
 }
 
+// Catálogo de acciones de evento, igual que en la app actual (main_app.py).
+QStringList event_actions() {
+    return {QStringLiteral("Reproducir Archivo de Audio..."),
+            QStringLiteral("Reproducir podcast (RSS)"),
+            QStringLiteral("Eliminar Pista Seleccionada"),
+            QStringLiteral("Emitir secuencia DTMF"),
+            QStringLiteral("Iniciar retransmisión"),
+            QStringLiteral("Activar recepción remota"),
+            QStringLiteral("Desactivar recepción remota"),
+            QStringLiteral("Activar todas las recepciones remotas"),
+            QStringLiteral("Desactivar todas las recepciones remotas"),
+            QStringLiteral("Activar y desactivar línea de entrada"),
+            QStringLiteral("Insertar pista aleatoria")};
+}
+
+// Diálogo de alta/edición de evento. Solo edita los campos básicos; el resto
+// del evento (tonos DTMF, fundidos remotos, silencios, bloqueo...) se
+// conserva tal cual al editar. Devuelve true si el usuario aceptó y deja el
+// resultado en ev. Los horarios: se edita el primero y se conservan los demás.
+bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
+                       const QStringList& categories) {
+    const bool is_new = ev.isEmpty();
+    QDialog dialog(parent);
+    dialog.setWindowTitle(is_new ? QObject::tr("Nuevo evento programado")
+                                 : QObject::tr("Editar evento"));
+    dialog.setAccessibleName(dialog.windowTitle());
+    auto* outer = new QVBoxLayout(&dialog);
+    auto* form = new QFormLayout;
+    outer->addLayout(form);
+
+    auto* name = new QLineEdit(ev.value(QStringLiteral("name")).toString(), &dialog);
+    name->setAccessibleName(QObject::tr("Nombre del evento"));
+    form->addRow(QObject::tr("Nombre:"), name);
+
+    auto* category = new QComboBox(&dialog);
+    category->setEditable(true);
+    category->addItems(categories);
+    category->setCurrentText(
+        ev.value(QStringLiteral("category")).toString(QStringLiteral("General")));
+    category->setAccessibleName(QObject::tr("Categoría del evento"));
+    form->addRow(QObject::tr("Categoría:"), category);
+
+    auto* action = new QComboBox(&dialog);
+    action->addItems(event_actions());
+    QString current_action =
+        ev.value(QStringLiteral("action")).toString(event_actions().first());
+    // Rotaciones antiguas se muestran como reproducción de archivo (igual que
+    // la app actual); una acción desconocida se añade al combo para no
+    // cambiarla al guardar.
+    if (current_action == QLatin1String("Insertar rotación (.rot)") ||
+        current_action == QLatin1String("Reproducir rotación (.rot)")) {
+        current_action = QStringLiteral("Reproducir Archivo de Audio...");
+    } else if (!current_action.isEmpty() &&
+               action->findText(current_action) < 0) {
+        action->addItem(current_action);
+    }
+    action->setCurrentText(current_action);
+    action->setAccessibleName(QObject::tr("Acción del evento"));
+    form->addRow(QObject::tr("Acción:"), action);
+
+    auto* param = new QLineEdit(ev.value(QStringLiteral("param")).toString(), &dialog);
+    param->setAccessibleName(
+        QObject::tr("Parámetro de la acción (archivo, carpeta o URL)"));
+    form->addRow(QObject::tr("Parámetro:"), param);
+
+    auto* kind = new QComboBox(&dialog);
+    kind->addItems({QStringLiteral("Normal"), QStringLiteral("Superpuesto")});
+    kind->setCurrentText(
+        ev.value(QStringLiteral("kind")).toString(QStringLiteral("Normal")));
+    kind->setAccessibleName(QObject::tr("Tipo de evento"));
+    form->addRow(QObject::tr("Tipo:"), kind);
+
+    auto* enabled = new QCheckBox(QObject::tr("Evento activado"), &dialog);
+    enabled->setChecked(!ev.value(QStringLiteral("disabled")).toBool());
+    form->addRow(enabled);
+
+    auto* immediate = new QCheckBox(QObject::tr("Inmediato (se ejecuta al activarse la parrilla)"), &dialog);
+    immediate->setChecked(ev.value(QStringLiteral("immediate")).toBool());
+    form->addRow(immediate);
+
+    const QJsonArray old_schedules = ev.value(QStringLiteral("schedules")).toArray();
+    const QJsonObject first =
+        old_schedules.isEmpty() ? QJsonObject() : old_schedules.at(0).toObject();
+    QTime start = QTime::fromString(first.value(QStringLiteral("time")).toString(),
+                                    QStringLiteral("HH:mm:ss"));
+    if (!start.isValid()) {
+        start = QTime::fromString(first.value(QStringLiteral("time")).toString(),
+                                  QStringLiteral("HH:mm"));
+    }
+    auto* time = new QTimeEdit(start.isValid() ? start : QTime(12, 0), &dialog);
+    time->setDisplayFormat(QStringLiteral("HH:mm"));
+    time->setAccessibleName(QObject::tr("Hora del evento"));
+    form->addRow(QObject::tr("Hora:"), time);
+
+    bool day_checked[7] = {false, false, false, false, false, false, false};
+    const QJsonArray old_days = first.value(QStringLiteral("days")).toArray();
+    for (const QJsonValue& v : old_days) {
+        const int d = v.toInt(-1);
+        if (d >= 0 && d < 7) day_checked[d] = true;
+    }
+    if (is_new && old_days.isEmpty()) {
+        for (int d = 0; d < 7; ++d) day_checked[d] = true;  // todos por defecto
+    }
+    auto* days_group = new QGroupBox(QObject::tr("Días de la semana"), &dialog);
+    days_group->setAccessibleName(QObject::tr("Días de la semana"));
+    auto* days_layout = new QVBoxLayout(days_group);
+    QCheckBox* day_boxes[7];
+    for (int d = 0; d < 7; ++d) {
+        day_boxes[d] = new QCheckBox(day_name(d), days_group);
+        day_boxes[d]->setChecked(day_checked[d]);
+        day_boxes[d]->setAccessibleName(day_name(d));
+        days_layout->addWidget(day_boxes[d]);
+    }
+    form->addRow(days_group);
+
+    auto* wait_min = new QSpinBox(&dialog);
+    wait_min->setRange(0, 999);
+    wait_min->setValue(ev.value(QStringLiteral("wait_minutes")).toInt());
+    wait_min->setAccessibleName(QObject::tr("Espera tras la hora, en minutos"));
+    form->addRow(QObject::tr("Espera tras la hora (minutos):"), wait_min);
+
+    auto* wait_sec = new QSpinBox(&dialog);
+    wait_sec->setRange(0, 59);
+    wait_sec->setValue(ev.value(QStringLiteral("wait_seconds")).toInt());
+    wait_sec->setAccessibleName(QObject::tr("Espera tras la hora, en segundos"));
+    form->addRow(QObject::tr("Espera tras la hora (segundos):"), wait_sec);
+
+    if (old_schedules.size() > 1 ||
+        !ev.value(QStringLiteral("emission_dates")).toArray().isEmpty()) {
+        auto* note = new QLabel(
+            QObject::tr("Este evento tiene más horarios o fechas de emisión; "
+                        "se conservarán sin cambios."), &dialog);
+        note->setWordWrap(true);
+        form->addRow(note);
+    }
+
+    auto* buttons = new QDialogButtonBox(
+        QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Save)->setText(QObject::tr("Guardar"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(QObject::tr("Cancelar"));
+    QObject::connect(buttons, &QDialogButtonBox::rejected,
+                     &dialog, &QDialog::reject);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        bool any_day = false;
+        for (const QCheckBox* b : day_boxes) any_day = any_day || b->isChecked();
+        if (!any_day &&
+            ev.value(QStringLiteral("emission_dates")).toArray().isEmpty()) {
+            QMessageBox::warning(&dialog, QObject::tr("Faltan días"),
+                QObject::tr("Selecciona al menos un día de la semana."));
+            return;
+        }
+        dialog.accept();
+    });
+    outer->addWidget(buttons);
+    dialog.resize(520, 560);
+    if (dialog.exec() != QDialog::Accepted) return false;
+
+    QJsonObject result = ev;
+    if (result.value(QStringLiteral("id")).toString().isEmpty()) {
+        result[QStringLiteral("id")] =
+            QUuid::createUuid().toString(QUuid::WithoutBraces).remove(QLatin1Char('-'));
+    }
+    result[QStringLiteral("name")] = name->text().trimmed();
+    result[QStringLiteral("category")] = category->currentText().trimmed();
+    result[QStringLiteral("action")] = action->currentText();
+    result[QStringLiteral("param")] = param->text().trimmed();
+    result[QStringLiteral("kind")] = kind->currentText();
+    result[QStringLiteral("disabled")] = !enabled->isChecked();
+    result[QStringLiteral("immediate")] = immediate->isChecked();
+    result[QStringLiteral("wait_minutes")] = wait_min->value();
+    result[QStringLiteral("wait_seconds")] = wait_sec->value();
+
+    QJsonObject sched;
+    sched[QStringLiteral("time")] = time->time().toString(QStringLiteral("HH:mm"));
+    QJsonArray days;
+    for (int d = 0; d < 7; ++d) {
+        if (day_boxes[d]->isChecked()) days.append(d);
+    }
+    sched[QStringLiteral("days")] = days;
+    QJsonArray scheds = old_schedules;
+    if (scheds.isEmpty()) {
+        scheds.append(sched);
+    } else {
+        scheds.replace(0, sched);
+    }
+    result[QStringLiteral("schedules")] = scheds;
+    // Campos históricos que la app actual también mantiene.
+    result[QStringLiteral("time")] = sched.value(QStringLiteral("time")).toString();
+    result[QStringLiteral("days")] = days;
+    QJsonArray times;
+    for (const QJsonValue& v : scheds) {
+        times.append(v.toObject().value(QStringLiteral("time")).toString());
+    }
+    result[QStringLiteral("times")] = times;
+    ev = result;
+    return true;
+}
+
 class ShellWindow : public QMainWindow {
 public:
-    explicit ShellWindow(const QString& config_path) : session_(srb_session_create()) {
+    explicit ShellWindow(const QString& config_path)
+        : session_(srb_session_create()), config_path_(config_path) {
         setWindowTitle(tr("Servicios Radio Broadcaster - Nueva interfaz en pruebas"));
         resize(1180, 800);
         setAccessibleName(tr("Ventana principal de Servicios Radio Broadcaster"));
@@ -208,6 +421,46 @@ public:
     int events_count_for_test() const { return events_list_ ? events_list_->count() : 0; }
 
     QString config_status_for_test() const { return config_status_; }
+
+    // Roundtrip de edición sin diálogos (modo --selftest): añade un evento
+    // interno, guarda en un archivo temporal (nunca en la config real),
+    // relee, elimina y vuelve a guardar. Devuelve "ok" o "fallo: motivo".
+    QString edit_selftest() {
+        const int before = events_.size();
+        QJsonObject ev;
+        ev[QStringLiteral("id")] = QStringLiteral("selftest-interno");
+        ev[QStringLiteral("name")] = QStringLiteral("Evento de prueba interno");
+        ev[QStringLiteral("category")] = QStringLiteral("General");
+        ev[QStringLiteral("action")] = QStringLiteral("Reproducir Archivo de Audio...");
+        ev[QStringLiteral("param")] = QStringLiteral("/tmp/prueba.mp3");
+        ev[QStringLiteral("kind")] = QStringLiteral("Normal");
+        QJsonObject sched;
+        sched[QStringLiteral("time")] = QStringLiteral("09:30");
+        QJsonArray days; days.append(0); days.append(2); days.append(4);
+        sched[QStringLiteral("days")] = days;
+        QJsonArray scheds; scheds.append(sched);
+        ev[QStringLiteral("schedules")] = scheds;
+        events_.append(ev);
+
+        const QString tmp =
+            QDir::temp().filePath(QStringLiteral("srb_shell_selftest_config.json"));
+        QString err;
+        if (!save_events(tmp, &err)) return QStringLiteral("fallo al guardar: %1").arg(err);
+        const int after_add = events_in_file(tmp);
+        if (after_add != before + 1) {
+            events_.removeLast();
+            QFile::remove(tmp);
+            return QStringLiteral("fallo al releer: %1 eventos tras añadir").arg(after_add);
+        }
+        events_.removeLast();
+        if (!save_events(tmp, &err)) return QStringLiteral("fallo al guardar: %1").arg(err);
+        const int after_del = events_in_file(tmp);
+        QFile::remove(tmp);
+        if (after_del != before) {
+            return QStringLiteral("fallo al releer: %1 eventos tras eliminar").arg(after_del);
+        }
+        return QStringLiteral("ok");
+    }
 
     QString first_event_text_for_test() const {
         if (events_list_ && events_list_->count() > 0) {
@@ -334,12 +587,36 @@ private:
         events_list_ = new QListWidget;
         events_list_->setAccessibleName(tr("Eventos programados"));
         events_list_->setAccessibleDescription(
-            tr("Pulsa Enter sobre un evento para ver su detalle."));
+            tr("Pulsa Enter sobre un evento para ver su detalle. Debajo están "
+               "los botones para añadir, editar y eliminar; Supr elimina el "
+               "evento seleccionado e Insert añade uno nuevo."));
         connect(events_list_, &QListWidget::itemActivated, this,
                 [this](QListWidgetItem* item) {
                     show_event_detail(events_list_->row(item));
                 });
         event_layout->addWidget(events_list_);
+
+        auto* event_buttons = new QHBoxLayout;
+        auto* add_button = new QPushButton(tr("Añadir evento..."));
+        add_button->setAccessibleName(tr("Añadir evento"));
+        connect(add_button, &QPushButton::clicked, this, [this] { add_event(); });
+        auto* edit_button = new QPushButton(tr("Editar evento..."));
+        edit_button->setAccessibleName(tr("Editar evento"));
+        connect(edit_button, &QPushButton::clicked, this, [this] { edit_event(); });
+        auto* delete_button = new QPushButton(tr("Eliminar evento"));
+        delete_button->setAccessibleName(tr("Eliminar evento"));
+        connect(delete_button, &QPushButton::clicked, this, [this] { delete_event(); });
+        event_buttons->addWidget(add_button);
+        event_buttons->addWidget(edit_button);
+        event_buttons->addWidget(delete_button);
+        event_layout->addLayout(event_buttons);
+
+        auto* delete_shortcut = new QShortcut(QKeySequence::Delete, events_list_);
+        delete_shortcut->setContext(Qt::WidgetShortcut);
+        connect(delete_shortcut, &QShortcut::activated, this, [this] { delete_event(); });
+        auto* insert_shortcut = new QShortcut(QKeySequence(Qt::Key_Insert), events_list_);
+        insert_shortcut->setContext(Qt::WidgetShortcut);
+        connect(insert_shortcut, &QShortcut::activated, this, [this] { add_event(); });
         main_layout->addWidget(event_group);
 
         setCentralWidget(central);
@@ -371,10 +648,10 @@ private:
         }
     }
 
-    void load_events() {
+    void load_events(bool quiet = false) {
         int64_t needed = srb_session_events_json(session_, nullptr, 0);
         if (needed >= 0) {
-            announce(tr("No hay eventos programados"));
+            if (!quiet) announce(tr("No hay eventos programados"));
             return;  // parrilla vacía
         }
         std::vector<char> buf(static_cast<size_t>(-needed));
@@ -395,8 +672,151 @@ private:
             auto* item = new QListWidgetItem(tr("No hay eventos programados"));
             item->setFlags(Qt::NoItemFlags);
             events_list_->addItem(item);
-        } else {
+        } else if (!quiet) {
             announce(tr("%1 eventos cargados").arg(count));
+        }
+    }
+
+    void reload_events() {
+        events_list_->clear();
+        events_.clear();
+        load_events(true);
+    }
+
+    QStringList categories() const {
+        QStringList cats{QStringLiteral("General")};
+        for (const QJsonObject& ev : events_) {
+            const QString c = ev.value(QStringLiteral("category")).toString();
+            if (!c.isEmpty() && !cats.contains(c)) cats << c;
+        }
+        cats.sort(Qt::CaseInsensitive);
+        return cats;
+    }
+
+    // Vuelca events_ a config.scheduler.events y guarda la configuración en
+    // disco (en path, que en uso real es config_path_). Devuelve false con el
+    // motivo en error si algo falla.
+    bool save_events(const QString& path, QString* error) {
+        int64_t needed = srb_session_config_json(session_, nullptr, 0);
+        if (needed >= 0) {
+            *error = tr("la configuración está vacía");
+            return false;
+        }
+        std::vector<char> buf(static_cast<size_t>(-needed));
+        const int64_t wrote = srb_session_config_json(session_, buf.data(), -needed);
+        if (wrote < 0) {
+            *error = tr("no se pudo leer la configuración");
+            return false;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            QByteArray(buf.data(), static_cast<int>(wrote)));
+        if (!doc.isObject()) {
+            *error = tr("la configuración no es un objeto JSON");
+            return false;
+        }
+        QJsonObject config = doc.object();
+        QJsonObject scheduler =
+            config.value(QStringLiteral("scheduler")).toObject();
+        QJsonArray arr;
+        for (const QJsonObject& ev : events_) arr.append(ev);
+        scheduler[QStringLiteral("events")] = arr;
+        config[QStringLiteral("scheduler")] = scheduler;
+
+        const QByteArray raw = QJsonDocument(config).toJson(QJsonDocument::Compact);
+        char err[256] = {0};
+        if (!srb_session_config_set_json(session_, raw.constData(),
+                                         static_cast<size_t>(raw.size()),
+                                         err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        if (!srb_session_config_save(session_, path.toUtf8().constData(), 2,
+                                     err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        const QByteArray evraw = QJsonDocument(arr).toJson(QJsonDocument::Compact);
+        if (!srb_session_events_set_json(session_, evraw.constData(),
+                                         static_cast<size_t>(evraw.size()),
+                                         err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        return true;
+    }
+
+    static int events_in_file(const QString& path) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return -1;
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+        if (!doc.isObject()) return -1;
+        return doc.object().value(QStringLiteral("scheduler")).toObject()
+            .value(QStringLiteral("events")).toArray().size();
+    }
+
+    void add_event() {
+        QJsonObject ev;
+        if (!edit_event_dialog(this, ev, categories())) return;
+        events_.append(ev);
+        QString err;
+        if (!save_events(config_path_, &err)) {
+            events_.removeLast();
+            announce(tr("No se pudo guardar el evento: %1").arg(err));
+            return;
+        }
+        reload_events();
+        const QString label = ev.value(QStringLiteral("name")).toString().isEmpty()
+            ? ev.value(QStringLiteral("action")).toString()
+            : ev.value(QStringLiteral("name")).toString();
+        announce(tr("Evento añadido: %1").arg(label));
+        events_list_->setCurrentRow(events_.size() - 1);
+    }
+
+    void edit_event() {
+        const int row = events_list_->currentRow();
+        if (row < 0 || row >= events_.size()) {
+            announce(tr("Selecciona primero un evento de la lista"));
+            return;
+        }
+        QJsonObject ev = events_.at(row);
+        if (!edit_event_dialog(this, ev, categories())) return;
+        events_[row] = ev;
+        QString err;
+        if (!save_events(config_path_, &err)) {
+            announce(tr("No se pudo guardar el evento: %1").arg(err));
+            reload_events();
+            return;
+        }
+        reload_events();
+        announce(tr("Cambios guardados"));
+        events_list_->setCurrentRow(row);
+    }
+
+    void delete_event() {
+        const int row = events_list_->currentRow();
+        if (row < 0 || row >= events_.size()) {
+            announce(tr("Selecciona primero un evento de la lista"));
+            return;
+        }
+        const QJsonObject ev = events_.at(row);
+        QString label = ev.value(QStringLiteral("name")).toString();
+        if (label.isEmpty()) label = ev.value(QStringLiteral("action")).toString();
+        if (label.isEmpty()) label = tr("evento %1").arg(row + 1);
+        const auto answer = QMessageBox::question(this, tr("Eliminar evento"),
+            tr("¿Eliminar el evento \"%1\"?").arg(label));
+        if (answer != QMessageBox::Yes) return;
+        events_.removeAt(row);
+        QString err;
+        if (!save_events(config_path_, &err)) {
+            announce(tr("No se pudo guardar: %1").arg(err));
+            reload_events();
+            return;
+        }
+        reload_events();
+        announce(tr("Evento eliminado: %1").arg(label));
+        if (!events_.isEmpty()) {
+            events_list_->setCurrentRow(
+                row < events_.size() ? row : events_.size() - 1);
         }
     }
 
@@ -420,6 +840,7 @@ private:
 
     void* session_;
     NvdaSpeech nvda_;
+    QString config_path_;
     QString config_status_;
     QLabel* next_event_banner_ = nullptr;
     QListWidget* events_list_ = nullptr;
@@ -461,6 +882,7 @@ int main(int argc, char** argv) {
             ts << "eventos=" << window.events_count_for_test() << "\n";
             const QString first = window.first_event_text_for_test();
             if (!first.isEmpty()) ts << "primero=" << first << "\n";
+            ts << "edicion=" << window.edit_selftest() << "\n";
         }
         return ok ? 0 : 2;
     }
