@@ -520,6 +520,7 @@ public:
             sync_events_from_config();
             load_events();
             load_playlist();
+            load_pisadores();
             banner_timer_ = new QTimer(this);
             connect(banner_timer_, &QTimer::timeout, this,
                     [this] { update_next_event_banner(); });
@@ -537,6 +538,8 @@ public:
     int playlist_count_for_test() const {
         return principal_list_ ? principal_list_->count() : 0;
     }
+
+    int pisadores_count_for_test() const { return pisadores_assigned_; }
 
     const QVector<QJsonObject>& events_for_test() const { return events_; }
 
@@ -703,9 +706,20 @@ private:
         auto* cart = new QGroupBox(tr("Cartuchera de pisadores"));
         cart->setAccessibleName(tr("Cartuchera de pisadores"));
         auto* cart_layout = new QVBoxLayout(cart);
-        auto* cart_list = new QListWidget;
-        cart_list->setAccessibleName(tr("Pisadores"));
-        cart_layout->addWidget(cart_list);
+        cart_page_ = new QComboBox;
+        cart_page_->setAccessibleName(tr("Página de la cartuchera"));
+        for (int i = 0; i < 10; ++i) {
+            cart_page_->addItem(tr("Página %1").arg(QString(QLatin1Char("1234567890"[i]))));
+        }
+        connect(cart_page_, &QComboBox::currentIndexChanged, this,
+                [this](int index) { refresh_cart(index); });
+        cart_layout->addWidget(cart_page_);
+        cart_list_ = new QListWidget;
+        cart_list_->setAccessibleName(tr("Pisadores de la página"));
+        cart_list_->setAccessibleDescription(
+            tr("Solo lectura por ahora; la reproducción de pisadores se "
+               "activará en una fase posterior."));
+        cart_layout->addWidget(cart_list_);
         main_layout->addWidget(cart);
 
         auto* event_group = new QGroupBox(tr("Planificador de eventos"));
@@ -830,6 +844,58 @@ private:
             item->setData(Qt::UserRole, path);
             item->setToolTip(path);
             principal_list_->addItem(item);
+        }
+    }
+
+    // Cartuchera: pisadores.json vive junto a radio_config.json. Solo
+    // lectura: páginas y ranuras con su nombre o archivo, como la app actual.
+    void load_pisadores() {
+        pisador_pages_.clear();
+        const QString dir = QFileInfo(config_path_).absolutePath();
+        const QString path = QDir(dir).filePath(QStringLiteral("pisadores.json"));
+        QFile f(path);
+        QJsonObject saved;
+        if (f.open(QIODevice::ReadOnly)) {
+            saved = QJsonDocument::fromJson(f.readAll()).object();
+        }
+        const QJsonArray pages = saved.value(QStringLiteral("pages")).toArray();
+        for (int i = 0; i < 10; ++i) {
+            QJsonObject page;
+            if (i < pages.size()) page = pages.at(i).toObject();
+            if (page.value(QStringLiteral("name")).toString().isEmpty()) {
+                page[QStringLiteral("name")] =
+                    QStringLiteral("Página %1").arg(QString(QLatin1Char("1234567890"[i])));
+            }
+            pisador_pages_.append(page);
+            cart_page_->setItemText(i, page.value(QStringLiteral("name")).toString());
+        }
+        int active = saved.value(QStringLiteral("active")).toInt();
+        if (active < 0 || active > 9) active = 0;
+        cart_page_->setCurrentIndex(active);  // dispara refresh_cart
+        refresh_cart(active);
+    }
+
+    void refresh_cart(int index) {
+        if (!cart_list_ || index < 0 || index >= pisador_pages_.size()) return;
+        cart_list_->clear();
+        pisadores_assigned_ = 0;
+        const QJsonArray slots =
+            pisador_pages_.at(index).value(QStringLiteral("slots")).toArray();
+        for (int i = 0; i < 10; ++i) {
+            const QJsonObject slot =
+                i < slots.size() ? slots.at(i).toObject() : QJsonObject();
+            const QString name = slot.value(QStringLiteral("name")).toString();
+            const QString path = slot.value(QStringLiteral("path")).toString();
+            // basename de la ruta guardada si no hay nombre, como la app actual
+            QString label;
+            if (!path.isEmpty()) {
+                label = name.isEmpty() ? QFileInfo(path).fileName() : name;
+            } else {
+                label = name.isEmpty() ? tr("Sin asignar") : name;
+            }
+            if (!name.isEmpty() || !path.isEmpty()) ++pisadores_assigned_;
+            cart_list_->addItem(QStringLiteral("%1 - %2")
+                .arg(QString(QLatin1Char("1234567890"[i])), label));
         }
     }
 
@@ -1071,6 +1137,10 @@ private:
     QTimer* banner_timer_ = nullptr;
     QLabel* next_event_banner_ = nullptr;
     QListWidget* principal_list_ = nullptr;
+    QListWidget* cart_list_ = nullptr;
+    QComboBox* cart_page_ = nullptr;
+    QVector<QJsonObject> pisador_pages_;
+    int pisadores_assigned_ = 0;
     QListWidget* events_list_ = nullptr;
     QVector<QJsonObject> events_;
 };
@@ -1112,6 +1182,7 @@ int main(int argc, char** argv) {
             if (!first.isEmpty()) ts << "primero=" << first << "\n";
             ts << "edicion=" << window.edit_selftest() << "\n";
             ts << "pistas=" << window.playlist_count_for_test() << "\n";
+            ts << "pisadores=" << window.pisadores_count_for_test() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
