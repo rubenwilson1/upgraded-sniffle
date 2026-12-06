@@ -1308,18 +1308,19 @@ public:
         statusBar()->showMessage(tr("Listo"));
         statusBar()->setAccessibleName(tr("Barra de estado"));
 
-        // Reproducción (F6a): deck C++ y atajos como la app actual
-        // (Intro/P reproduce, S detiene, N siguiente), salvo al escribir.
-        deck_ = srb_deck_create();
+        // Reproducción (F6a): decks C++ y atajos como la app actual
+        // (Intro/P reproduce el deck con foco, S detiene, N siguiente de
+        // Principal), salvo al escribir.
+        for (auto& slot : slots_) slot.player = srb_deck_create();
         deck_poll_ = new QTimer(this);
-        connect(deck_poll_, &QTimer::timeout, this, [this] { poll_deck(); });
+        connect(deck_poll_, &QTimer::timeout, this, [this] { poll_decks(); });
         auto* play_sc = new QShortcut(QKeySequence(QStringLiteral("P")), this);
         connect(play_sc, &QShortcut::activated, this, [this] {
-            if (!typing_focus()) play_selected();
+            if (!typing_focus()) play_focused_deck();
         });
         auto* stop_sc = new QShortcut(QKeySequence(QStringLiteral("S")), this);
         connect(stop_sc, &QShortcut::activated, this, [this] {
-            if (!typing_focus()) stop_playback();
+            if (!typing_focus()) stop_focused_deck();
         });
         auto* next_sc = new QShortcut(QKeySequence(QStringLiteral("N")), this);
         connect(next_sc, &QShortcut::activated, this, [this] {
@@ -1354,9 +1355,11 @@ public:
     }
 
     ~ShellWindow() override {
-        if (deck_) {
-            srb_deck_stop(deck_);
-            srb_deck_destroy(deck_);
+        for (auto& slot : slots_) {
+            if (slot.player) {
+                srb_deck_stop(slot.player);
+                srb_deck_destroy(slot.player);
+            }
         }
         if (session_) srb_session_destroy(session_);
     }
@@ -1373,56 +1376,114 @@ public:
                qobject_cast<QTimeEdit*>(fw);
     }
 
-    // --- Reproducción (F6a, lista Principal) ---
-    // Espejo de _play_deck(1) de la app actual, simplificado: sin bus de
-    // emisión, fundidos ni mezcla entre decks (llegan en pasos de F6).
+    // --- Reproducción (F6a: Principal, Sintonías y Auxiliar) ---
+    // Espejo de _play_deck / _play_sintonias / _play_auxiliar_selection de
+    // la app actual, simplificado: sin bus de emisión (Sintonías y Auxiliar
+    // salen por el dispositivo predeterminado hasta F6c), sin fundidos ni
+    // mezcla entre decks.
 
-    void play_selected() {
-        if (!principal_list_) return;
-        if (!principal_list_->count()) {
-            announce(tr("La Lista Principal está vacía"));
-            return;
+    // Nombre del reproductor tal como lo anuncia la app actual.
+    QString deck_name(int deck) const {
+        switch (deck) {
+        case 1: return tr("Reproductor Sintonías");
+        case 2: return tr("Reproductor Auxiliar");
+        default: return tr("Reproductor Principal");
         }
-        int row = principal_list_->currentRow();
-        if (row < 0) row = 0;
-        play_row(row);
     }
 
-    void play_row(int row, int hops = 0) {
-        if (!principal_list_ || row < 0 || row >= principal_list_->count() ||
-            !deck_) {
+    // Aviso de elemento inválido según el deck, como la app actual.
+    void announce_invalid(int deck) {
+        if (deck == 1) {
+            announce(tr("No hay audio cargado en el reproductor de Sintonías"));
+        } else if (deck == 2) {
+            announce(tr("El elemento seleccionado no es un archivo de audio"));
+        } else {
+            announce(tr("Elemento de audio inválido"));
+        }
+    }
+
+    // Deck con el foco: P y S actúan sobre él, como _play_focused_deck y
+    // _stop_focused_deck de la app actual.
+    int focused_deck() const {
+        QWidget* fw = QApplication::focusWidget();
+        if (fw == slots_[2].list) return 2;
+        if (fw == slots_[1].list) return 1;
+        return 0;
+    }
+
+    void play_focused_deck() { play_selected(focused_deck()); }
+
+    void stop_focused_deck() {
+        if (focused_deck() == 2) {
+            // Con el foco en el Auxiliar, S solo detiene el Auxiliar.
+            stop_deck(2, true);
             return;
         }
-        const QString raw =
-            principal_list_->item(row)->data(Qt::UserRole).toString();
-        srb_deck_stop(deck_);
-        if (decode_proc_) {
-            decode_proc_->kill();
-            decode_proc_->deleteLater();
-            decode_proc_ = nullptr;
+        // Fuera del Auxiliar, S detiene los tres decks; el anuncio que se
+        // oye es el del Principal (va último e interrumpe a los demás).
+        stop_deck(1, false);
+        stop_deck(2, false);
+        stop_deck(0, true);
+    }
+
+    void play_selected(int deck) {
+        DeckSlot& slot = slots_[deck];
+        if (!slot.list) return;
+        if (!slot.list->count()) {
+            if (deck == 0) {
+                announce(tr("La Lista Principal está vacía"));
+            } else if (deck == 1) {
+                announce(tr("No hay audio cargado en el reproductor de "
+                            "Sintonías"));
+            } else {
+                announce(tr("No hay ninguna pista seleccionada en el "
+                            "Reproductor Auxiliar"));
+            }
+            return;
         }
-        playing_row_ = row;
-        principal_list_->setCurrentRow(row);
+        int row = slot.list->currentRow();
+        if (row < 0) {
+            if (deck == 0) {
+                row = 0;  // la app actual selecciona la primera
+            } else if (deck == 1) {
+                announce(tr("No hay audio cargado en el reproductor de "
+                            "Sintonías"));
+                return;
+            } else {
+                announce(tr("No hay ninguna pista seleccionada en el "
+                            "Reproductor Auxiliar"));
+                return;
+            }
+        }
+        play_row(deck, row);
+    }
+
+    void play_row(int deck, int row, int hops = 0) {
+        DeckSlot& slot = slots_[deck];
+        if (!slot.list || row < 0 || row >= slot.list->count() ||
+            !slot.player) {
+            return;
+        }
+        const QString raw = slot.list->item(row)->data(Qt::UserRole).toString();
+        stop_deck(deck, false);
+        slot.playing_row = row;
+        slot.list->setCurrentRow(row);
 
         // La locución horaria aún no tiene audio en el shell: se salta a la
         // siguiente entrada (tope: una vuelta completa a la lista).
-        if (raw == QStringLiteral("[LOCUCIÓN HORARIA]")) {
-            if (hops + 1 >= principal_list_->count()) {
-                playing_row_ = -1;
+        if (deck == 0 && raw == QStringLiteral("[LOCUCIÓN HORARIA]")) {
+            if (hops + 1 >= slot.list->count()) {
+                slot.playing_row = -1;
                 return;
             }
-            advance_from(row, hops + 1);
+            advance_from(deck, row, hops + 1);
             return;
         }
         // Silencios: ceros, sin anuncio, como la app actual.
-        if (raw.startsWith(QStringLiteral("[SILENCIO: ")) &&
-            raw.endsWith(QLatin1Char(']'))) {
-            bool ok = false;
-            const double secs =
-                raw.mid(11, raw.size() - 12).toDouble(&ok);
-            if (ok && secs > 0 && secs <= 3600) {
-                std::vector<float> pcm(size_t(secs * 44100.0) * 2, 0.0f);
-                start_playback(pcm, QString(), false, false);
+        {
+            std::vector<float> pcm;
+            if (synth_silence(raw, &pcm)) {
+                start_playback(deck, pcm, QString(), false, false);
                 return;
             }
         }
@@ -1431,15 +1492,20 @@ public:
             std::vector<float> pcm;
             QString label;
             if (synth_tone(raw, &pcm, &label)) {
-                start_playback(pcm, label, false, true);
+                start_playback(deck, pcm, label, false, true);
                 return;
             }
         }
         QString path = raw;
         bool is_random = false;
+        QString folder;
         if (raw.startsWith(QStringLiteral("[ALEATORIA]"))) {
-            const QString folder =
-                raw.mid(QStringLiteral("[ALEATORIA]").size());
+            folder = raw.mid(QStringLiteral("[ALEATORIA]").size());
+        } else if (deck == 1 && QFileInfo(raw).isDir()) {
+            // En Sintonías una carpeta suena como pista aleatoria de ella.
+            folder = raw;
+        }
+        if (!folder.isEmpty()) {
             path = pick_random_audio(folder);
             is_random = true;
             // Como la app actual: evita repetir la última elección de la
@@ -1451,34 +1517,49 @@ public:
                 path = pick_random_audio(folder);
             }
             if (!path.isEmpty()) last_random_.insert(key, path);
-            if (path.isEmpty()) {
-                announce(tr("Elemento de audio inválido"));
-                playing_row_ = -1;
-                return;
-            }
         }
         const bool is_url = path.contains(QStringLiteral("://"));
-        if (!is_url && !QFileInfo::exists(path)) {
-            announce(tr("Archivo no encontrado: %1")
-                         .arg(QFileInfo(path).fileName()));
-            playing_row_ = -1;
+        // El Auxiliar no reproduce URLs en la app actual.
+        if (path.isEmpty() || (!is_url && !QFileInfo::exists(path)) ||
+            (deck == 2 && is_url)) {
+            if (deck == 0 && !is_random && !path.isEmpty()) {
+                announce(tr("Archivo no encontrado: %1")
+                             .arg(QFileInfo(path).fileName()));
+            } else {
+                announce_invalid(deck);
+            }
+            slot.playing_row = -1;
             return;
         }
-        decode_and_play(path, QFileInfo(path).fileName(), is_random);
+        decode_and_play(deck, path, QFileInfo(path).fileName(), is_random);
     }
 
-    void decode_and_play(const QString& path, const QString& name,
+    // Silencio virtual: pcm de ceros; falso si la entrada no es un silencio.
+    bool synth_silence(const QString& raw, std::vector<float>* pcm) {
+        if (!raw.startsWith(QStringLiteral("[SILENCIO: ")) ||
+            !raw.endsWith(QLatin1Char(']'))) {
+            return false;
+        }
+        bool ok = false;
+        const double secs = raw.mid(11, raw.size() - 12).toDouble(&ok);
+        if (!ok || secs <= 0 || secs > 3600) return false;
+        pcm->assign(size_t(secs * 44100.0) * 2, 0.0f);
+        return true;
+    }
+
+    void decode_and_play(int deck, const QString& path, const QString& name,
                          bool is_random) {
+        DeckSlot& slot = slots_[deck];
         const QString exe = find_ffmpeg();
         if (exe.isEmpty()) {
-            announce(tr("Elemento de audio inválido"));
-            playing_row_ = -1;
+            announce_invalid(deck);
+            slot.playing_row = -1;
             return;
         }
-        pending_name_ = name;
-        pending_random_ = is_random;
+        slot.pending_name = name;
+        slot.pending_random = is_random;
         auto* proc = new QProcess(this);
-        decode_proc_ = proc;
+        slot.decode = proc;
         QStringList args;
         args << QStringLiteral("-nostdin") << QStringLiteral("-v")
              << QStringLiteral("error");
@@ -1493,142 +1574,255 @@ public:
              << QStringLiteral("pipe:1");
         connect(proc,
                 QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-                this, [this, proc](int code, QProcess::ExitStatus) {
-                    on_decoded(proc, code);
+                this, [this, deck, proc](int code, QProcess::ExitStatus) {
+                    on_decoded(deck, proc, code);
                 });
-        if (!decode_timeout_) {
-            decode_timeout_ = new QTimer(this);
-            decode_timeout_->setSingleShot(true);
-            connect(decode_timeout_, &QTimer::timeout, this, [this] {
-                if (decode_proc_) decode_proc_->kill();
-            });
+        if (!slot.decode_timeout) {
+            slot.decode_timeout = new QTimer(this);
+            slot.decode_timeout->setSingleShot(true);
+            connect(slot.decode_timeout, &QTimer::timeout, this,
+                    [this, deck] {
+                        if (slots_[deck].decode) slots_[deck].decode->kill();
+                    });
         }
-        decode_timeout_->start(120000);  // como la app actual: 120 s
+        slot.decode_timeout->start(120000);  // como la app actual: 120 s
         proc->start(exe, args);
     }
 
-    void on_decoded(QProcess* proc, int code) {
-        if (proc != decode_proc_) {
+    void on_decoded(int deck, QProcess* proc, int code) {
+        DeckSlot& slot = slots_[deck];
+        if (proc != slot.decode) {
             proc->deleteLater();
             return;
         }
-        decode_proc_ = nullptr;
-        if (decode_timeout_) decode_timeout_->stop();
+        slot.decode = nullptr;
+        if (slot.decode_timeout) slot.decode_timeout->stop();
         const QByteArray out = proc->readAllStandardOutput();
         proc->deleteLater();
         const qint64 kMaxBytes = 400ll * 1024 * 1024;  // ~45 min estéreo
         if (code != 0 || out.size() < 8 || out.size() > kMaxBytes ||
             (out.size() % 8)) {
-            announce(tr("Elemento de audio inválido"));
-            playing_row_ = -1;
+            announce_invalid(deck);
+            slot.playing_row = -1;
             return;
         }
         std::vector<float> pcm(size_t(out.size() / 4));
         std::memcpy(pcm.data(), out.constData(), size_t(out.size()));
-        start_playback(pcm, pending_name_, pending_random_, true);
+        start_playback(deck, pcm, slot.pending_name, slot.pending_random,
+                       true);
     }
 
-    void start_playback(std::vector<float>& pcm, const QString& name,
-                        bool is_random, bool announce_it) {
-        if (!deck_) return;
-        if (srb_deck_load(deck_, pcm.data(),
+    void start_playback(int deck, std::vector<float>& pcm,
+                        const QString& name, bool is_random,
+                        bool announce_it) {
+        DeckSlot& slot = slots_[deck];
+        if (!slot.player) return;
+        if (srb_deck_load(slot.player, pcm.data(),
                           int64_t(pcm.size() / 2)) < 0) {
-            announce(tr("Elemento de audio inválido"));
-            playing_row_ = -1;
+            announce_invalid(deck);
+            slot.playing_row = -1;
             return;
+        }
+        // Cambio de programa Principal <-> Sintonías, como la app actual:
+        // al empezar a sonar uno se detiene el otro (sin anuncio de
+        // detención). El Auxiliar es independiente.
+        if (deck == 0) {
+            programme_deck_ = 0;
+            DeckSlot& other = slots_[1];
+            if (other.player && srb_deck_state(other.player) == 1) {
+                srb_deck_stop(other.player);
+            }
+            other.playing_row = -1;
+        } else if (deck == 1) {
+            programme_deck_ = 1;
+            DeckSlot& other = slots_[0];
+            if (other.player && srb_deck_state(other.player) == 1) {
+                srb_deck_stop(other.player);
+            }
+            other.playing_row = -1;
         }
         const QJsonObject audio = config_object()
             .value(QStringLiteral("audio")).toObject();
-        const bool enabled =
-            audio.value(QStringLiteral("principal_enabled")).toBool(false);
-        int device =
-            audio.value(QStringLiteral("principal_device_id")).toInt(-1);
-        // -2 (bus de emisión) y -1 salen por el predeterminado: el shell aún
-        // no tiene bus; la ruta a encoders llega con F6c.
-        if (!enabled || device < 0) device = -1;
-        const double volume =
-            audio.value(QStringLiteral("principal_volume")).toInt(100) / 100.0;
+        int device = -1;
+        double volume = 1.0;
+        if (deck == 0) {
+            const bool enabled =
+                audio.value(QStringLiteral("principal_enabled")).toBool(false);
+            device =
+                audio.value(QStringLiteral("principal_device_id")).toInt(-1);
+            // -2 (bus de emisión) y -1 salen por el predeterminado: el shell
+            // aún no tiene bus; la ruta a encoders llega con F6c.
+            if (!enabled || device < 0) device = -1;
+            volume =
+                audio.value(QStringLiteral("principal_volume")).toInt(100) /
+                100.0;
+        } else if (deck == 1) {
+            // La app actual envía Sintonías y Auxiliar al bus (-2): aquí
+            // salen por el dispositivo predeterminado hasta F6c.
+            volume =
+                audio.value(QStringLiteral("sintonias_volume")).toInt(100) /
+                100.0;
+        } else {
+            volume =
+                audio.value(QStringLiteral("auxiliar_volume")).toInt(100) /
+                100.0;
+        }
         char err[256] = {0};
-        if (srb_deck_play(deck_, device, volume, err, sizeof(err)) != 0) {
-            announce(tr("Elemento de audio inválido"));
-            playing_row_ = -1;
+        if (srb_deck_play(slot.player, device, volume, err, sizeof(err)) !=
+            0) {
+            announce_invalid(deck);
+            slot.playing_row = -1;
             return;
         }
         if (announce_it) {
             const double secs = double(pcm.size() / 2) / 44100.0;
-            announce(tr("%1, duración %2, hora %3, %4, En emisión en "
-                        "Reproductor Principal")
+            // Sintonías anuncia siempre "Pista", incluso en aleatorias,
+            // como la app actual.
+            const QString kind =
+                (deck != 1 && is_random) ? tr("Pista aleatoria")
+                                         : tr("Pista");
+            announce(tr("%1, duración %2, hora %3, %4, En emisión en %5")
                          .arg(name)
                          .arg(format_duration(secs))
                          .arg(QTime::currentTime().toString(
                              QStringLiteral("HH:mm:ss")))
-                         .arg(is_random ? tr("Pista aleatoria")
-                                        : tr("Pista")));
+                         .arg(kind)
+                         .arg(deck_name(deck)));
         }
-        deck_poll_->start(500);
+        if (deck_poll_) deck_poll_->start(500);
     }
 
-    void poll_deck() {
-        if (!deck_) return;
-        const int state = srb_deck_state(deck_);
-        if (state == 1) return;
-        deck_poll_->stop();
-        if (state == 3) {
-            char err[256] = {0};
-            srb_deck_error(deck_, err, sizeof(err));
-            announce(tr("Elemento de audio inválido"));
-            playing_row_ = -1;
+    void poll_decks() {
+        bool any_playing = false;
+        for (int deck = 0; deck < 3; ++deck) {
+            DeckSlot& slot = slots_[deck];
+            if (!slot.player) continue;
+            const int state = srb_deck_state(slot.player);
+            if (state == 1) {
+                any_playing = true;
+                continue;
+            }
+            if (slot.playing_row < 0) continue;  // ya gestionado
+            if (state == 3) {
+                announce_invalid(deck);
+                slot.playing_row = -1;
+                continue;
+            }
+            if (state == 2) {
+                const int row = slot.playing_row;
+                slot.playing_row = -1;
+                on_track_finished(deck, row);
+                if (srb_deck_state(slot.player) == 1) any_playing = true;
+            }
+        }
+        if (!any_playing && deck_poll_) deck_poll_->stop();
+    }
+
+    // Al terminar una pista, como _on_deck_finished de la app actual.
+    void on_track_finished(int deck, int row) {
+        if (deck == 2) return;  // el Auxiliar no encadena
+        if (deck == 1) {
+            // Sintonías solo encadena si es el deck de programa y Principal
+            // no está sonando.
+            if (programme_deck_ == 1 &&
+                !(slots_[0].player &&
+                  srb_deck_state(slots_[0].player) == 1)) {
+                advance_sintonias(row);
+            }
             return;
         }
-        if (state == 2 && playing_row_ >= 0) {
-            // Avance automático a la siguiente pista, como la app actual.
-            advance_from(playing_row_);
+        if (programme_deck_ == 1) {
+            // Con Sintonías como deck de programa, avanza ella.
+            if (!(slots_[1].player &&
+                  srb_deck_state(slots_[1].player) == 1)) {
+                const int base =
+                    slots_[1].list ? slots_[1].list->currentRow() : -1;
+                advance_sintonias(base);
+            }
+            return;
+        }
+        // Avance automático a la siguiente pista, como la app actual.
+        advance_from(0, row);
+    }
+
+    // Entrada reproducible en Sintonías: archivo, carpeta, URL, silencio,
+    // tono o carpeta aleatoria.
+    bool playable_sintonias(const QString& raw) const {
+        if (raw.startsWith(QStringLiteral("[SILENCIO: ")) ||
+            raw.startsWith(QStringLiteral("[SRB-TONE:")) ||
+            raw.startsWith(QStringLiteral("[ALEATORIA]"))) {
+            return true;
+        }
+        if (raw.contains(QStringLiteral("://"))) return true;
+        const QFileInfo info(raw);
+        return info.isFile() || info.isDir();
+    }
+
+    // Siguiente entrada reproducible de Sintonías, en círculo desde row.
+    void advance_sintonias(int row) {
+        DeckSlot& slot = slots_[1];
+        const int count = slot.list ? slot.list->count() : 0;
+        for (int offset = 0; offset < count; ++offset) {
+            const int next = (row + offset + 1) % count;
+            if (playable_sintonias(
+                    slot.list->item(next)->data(Qt::UserRole).toString())) {
+                play_row(1, next);
+                return;
+            }
         }
     }
 
-    void advance_from(int row, int hops = 0) {
-        const int count = principal_list_ ? principal_list_->count() : 0;
-        if (count > 0) play_row((row + 1) % count, hops);
+    void advance_from(int deck, int row, int hops = 0) {
+        DeckSlot& slot = slots_[deck];
+        const int count = slot.list ? slot.list->count() : 0;
+        if (count > 0) play_row(deck, (row + 1) % count, hops);
     }
 
+    // N: siguiente pista de la lista Principal, como la app actual.
     void next_track() {
-        const int count = principal_list_ ? principal_list_->count() : 0;
+        DeckSlot& slot = slots_[0];
+        const int count = slot.list ? slot.list->count() : 0;
         if (!count) {
             announce(tr("La Lista Principal está vacía"));
             return;
         }
-        const int base = playing_row_ >= 0
-            ? playing_row_ : principal_list_->currentRow();
-        play_row(((base < 0 ? 0 : base) + 1) % count);
+        const int base = slot.playing_row >= 0
+            ? slot.playing_row : slot.list->currentRow();
+        play_row(0, ((base < 0 ? 0 : base) + 1) % count);
     }
 
-    void stop_playback() {
-        if (decode_proc_) {
-            decode_proc_->kill();
-            decode_proc_->deleteLater();
-            decode_proc_ = nullptr;
+    void stop_deck(int deck, bool announce_it) {
+        DeckSlot& slot = slots_[deck];
+        if (slot.decode) {
+            slot.decode->kill();
+            slot.decode->deleteLater();
+            slot.decode = nullptr;
         }
-        if (decode_timeout_) decode_timeout_->stop();
-        playing_row_ = -1;
-        if (deck_poll_) deck_poll_->stop();
-        if (deck_) srb_deck_stop(deck_);
-        announce(tr("Detenido - Reproductor Principal"));
+        if (slot.decode_timeout) slot.decode_timeout->stop();
+        slot.playing_row = -1;
+        if (slot.player) srb_deck_stop(slot.player);
+        if (announce_it) {
+            announce(tr("Detenido - %1").arg(deck_name(deck)));
+        }
     }
 
     // Prueba de reproducción sin dispositivo real: silencio, tono DTMF
     // sintetizado y reproducción completa en el sumidero nulo (-3), porque
     // CI no tiene tarjeta de sonido.
     QString playback_selftest() {
-        if (!deck_) return QStringLiteral("fallo: sin deck");
+        if (!slots_[0].player || !slots_[1].player ||
+        !slots_[2].player) {
+            return QStringLiteral("fallo: sin deck");
+        }
         std::vector<float> silence(size_t(44100 / 5) * 2, 0.0f);
-        if (srb_deck_load(deck_, silence.data(),
+        if (srb_deck_load(slots_[0].player, silence.data(),
                           int64_t(silence.size() / 2)) !=
             int64_t(silence.size() / 2)) {
             return QStringLiteral("fallo: cargar silencio");
         }
-        if (srb_deck_frames(deck_) != 44100 / 5) {
+        if (srb_deck_frames(slots_[0].player) != 44100 / 5) {
             return QStringLiteral("fallo: frames silencio (%1)")
-                .arg(srb_deck_frames(deck_));
+                .arg(srb_deck_frames(slots_[0].player));
         }
         std::vector<float> tone;
         QString label;
@@ -1648,27 +1842,27 @@ public:
             }
         }
         if (!audible) return QStringLiteral("fallo: tono mudo");
-        if (srb_deck_load(deck_, tone.data(), int64_t(tone.size() / 2)) < 0) {
+        if (srb_deck_load(slots_[0].player, tone.data(), int64_t(tone.size() / 2)) < 0) {
             return QStringLiteral("fallo: cargar tono");
         }
         char err[256] = {0};
-        if (srb_deck_play(deck_, -3, 1.0, err, sizeof(err)) != 0) {
+        if (srb_deck_play(slots_[0].player, -3, 1.0, err, sizeof(err)) != 0) {
             return QStringLiteral("fallo: play (%1)")
                 .arg(QString::fromUtf8(err));
         }
-        for (int i = 0; i < 300 && srb_deck_state(deck_) == 1; ++i) {
+        for (int i = 0; i < 300 && srb_deck_state(slots_[0].player) == 1; ++i) {
             QThread::msleep(10);
         }
-        if (srb_deck_state(deck_) != 2) {
+        if (srb_deck_state(slots_[0].player) != 2) {
             return QStringLiteral("fallo: no termina (estado %1)")
-                .arg(srb_deck_state(deck_));
+                .arg(srb_deck_state(slots_[0].player));
         }
-        if (srb_deck_position(deck_) != int64_t(tone.size() / 2)) {
+        if (srb_deck_position(slots_[0].player) != int64_t(tone.size() / 2)) {
             return QStringLiteral("fallo: posición (%1 de %2)")
-                .arg(srb_deck_position(deck_))
+                .arg(srb_deck_position(slots_[0].player))
                 .arg(int64_t(tone.size() / 2));
         }
-        srb_deck_stop(deck_);
+        srb_deck_stop(slots_[0].player);
         return QStringLiteral("ok");
     }
 
@@ -2197,8 +2391,20 @@ private:
         // listas de reproductores (igualdad NVDA).
         if (deck_name == tr("Principal")) {
             principal_list_ = list;
+            slots_[0].list = list;
             connect(list, &QListWidget::itemActivated, this,
-                    [this](QListWidgetItem*) { play_selected(); });
+                    [this](QListWidgetItem*) { play_selected(0); });
+        } else if (deck_name == tr("Sintonías")) {
+            slots_[1].list = list;
+            connect(list, &QListWidget::itemActivated, this,
+                    [this](QListWidgetItem*) { play_selected(1); });
+        } else if (deck_name == tr("Auxiliar")) {
+            slots_[2].list = list;
+            // La app actual sí describe esta lista (paridad NVDA).
+            list->setAccessibleDescription(
+                tr("Lista independiente, sin cola"));
+            connect(list, &QListWidget::itemActivated, this,
+                    [this](QListWidgetItem*) { play_selected(2); });
         }
         return list;
     }
@@ -2235,6 +2441,40 @@ private:
                 auto* remove_shortcut = new QShortcut(QKeySequence::Delete, principal_list_);
                 remove_shortcut->setContext(Qt::WidgetShortcut);
                 connect(remove_shortcut, &QShortcut::activated, this, [this] { remove_track(); });
+            } else {
+                // Sintonías y Auxiliar: cargar, quitar, reproducir y
+                // detener, como los botones de la app actual.
+                const int deck = (name == tr("Sintonías")) ? 1 : 2;
+                auto* deck_buttons = new QHBoxLayout;
+                auto* add_button = new QPushButton(tr("Añadir archivos..."));
+                add_button->setAccessibleName(
+                    deck == 1
+                        ? tr("Añadir archivos al reproductor Sintonías")
+                        : tr("Añadir archivos al reproductor Auxiliar"));
+                connect(add_button, &QPushButton::clicked, this,
+                        [this, deck] { add_secondary_tracks(deck); });
+                auto* remove_button = new QPushButton(tr("Quitar pista"));
+                remove_button->setAccessibleName(
+                    deck == 1
+                        ? tr("Quitar la pista seleccionada de Sintonías")
+                        : tr("Quitar la pista seleccionada del Auxiliar"));
+                connect(remove_button, &QPushButton::clicked, this,
+                        [this, deck] { remove_secondary_track(deck); });
+                auto* play_button = new QPushButton(tr("Reproducir"));
+                play_button->setAccessibleName(
+                    tr("Reproducir en %1").arg(deck_name(deck)));
+                connect(play_button, &QPushButton::clicked, this,
+                        [this, deck] { play_selected(deck); });
+                auto* stop_button = new QPushButton(tr("Detener"));
+                stop_button->setAccessibleName(
+                    tr("Detener %1").arg(deck_name(deck)));
+                connect(stop_button, &QPushButton::clicked, this,
+                        [this, deck] { stop_deck(deck, true); });
+                deck_buttons->addWidget(add_button);
+                deck_buttons->addWidget(remove_button);
+                deck_buttons->addWidget(play_button);
+                deck_buttons->addWidget(stop_button);
+                layout->addLayout(deck_buttons);
             }
             decks_layout->addWidget(group);
         }
@@ -3336,6 +3576,55 @@ public:
         return true;
     }
 
+    // Añadir y quitar pistas en Sintonías y Auxiliar. Las listas
+    // secundarias aún no se guardan en la configuración.
+    void add_secondary_tracks(int deck) {
+        DeckSlot& slot = slots_[deck];
+        if (!slot.list) return;
+        const QStringList picked = QFileDialog::getOpenFileNames(this,
+            deck == 1 ? tr("Cargar audio en Sintonías")
+                      : tr("Añadir pistas al Auxiliar"),
+            QString(),
+            tr("Audio y listas (*.mp3 *.wav *.ogg *.flac *.aac *.m4a "
+               "*.alac *.aiff *.aif *.wma *.opus *.m3u)"));
+        if (picked.isEmpty()) return;
+        QStringList files;
+        for (const QString& f : picked) {
+            if (f.endsWith(QStringLiteral(".m3u"), Qt::CaseInsensitive)) {
+                QString err;
+                files.append(read_playlist_file(f, &err));
+            } else {
+                files.append(f);
+            }
+        }
+        if (files.isEmpty()) return;
+        for (const QString& f : files) {
+            auto* item = new QListWidgetItem(track_label(f));
+            item->setData(Qt::UserRole, f);
+            item->setToolTip(f);
+            slot.list->addItem(item);
+        }
+        // La app actual anuncia la carga en Sintonías; en el Auxiliar no.
+        if (deck == 1) {
+            announce(tr("%1 pistas añadidas al Reproductor Sintonías")
+                         .arg(files.size()));
+        }
+        slot.list->setCurrentRow(slot.list->count() - 1);
+        slot.list->setFocus();
+    }
+
+    void remove_secondary_track(int deck) {
+        DeckSlot& slot = slots_[deck];
+        if (!slot.list) return;
+        const int row = slot.list->currentRow();
+        if (row < 0) return;
+        delete slot.list->takeItem(row);
+        if (slot.list->count() > 0) {
+            slot.list->setCurrentRow(
+                row < slot.list->count() ? row : slot.list->count() - 1);
+        }
+    }
+
     void add_tracks() {
         const QStringList files = QFileDialog::getOpenFileNames(this,
             tr("Añadir archivos de audio"), QString(),
@@ -3794,15 +4083,22 @@ public:
     QString profile_name_;
     QNetworkAccessManager* net_ = nullptr;
     QNetworkReply* update_reply_ = nullptr;
-    // Reproducción (F6a): deck C++ de la DLL, decodificación asíncrona con
-    // ffmpeg y avance automático al terminar la pista.
-    void* deck_ = nullptr;
+    // Reproducción (F6a): decks C++ de la DLL, decodificación asíncrona
+    // con ffmpeg y avance automático al terminar la pista.
+    struct DeckSlot {
+        QListWidget* list = nullptr;
+        void* player = nullptr;
+        QProcess* decode = nullptr;
+        QTimer* decode_timeout = nullptr;
+        int playing_row = -1;
+        QString pending_name;
+        bool pending_random = false;
+    };
+    DeckSlot slots_[3];  // 0 Principal, 1 Sintonías, 2 Auxiliar
     QTimer* deck_poll_ = nullptr;
-    QProcess* decode_proc_ = nullptr;
-    QTimer* decode_timeout_ = nullptr;
-    QString pending_name_;
-    bool pending_random_ = false;
-    int playing_row_ = -1;
+    // Deck que lleva el programa: 0 = Principal, 1 = Sintonías. El
+    // Auxiliar es siempre independiente, como en la app actual.
+    int programme_deck_ = 0;
     QHash<QString, QString> last_random_;
 };
 
