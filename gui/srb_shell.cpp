@@ -25,6 +25,7 @@
 #include <QFile>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QHash>
 #include <QInputDialog>
 #include <QKeySequence>
 #include <QLineEdit>
@@ -47,6 +48,10 @@
 #include <QSet>
 #include <QShortcut>
 #include <QSpinBox>
+#include <QRandomGenerator>
+#include <QStandardPaths>
+#include <QTextEdit>
+#include <QThread>
 #include <QStatusBar>
 #include <QStringDecoder>
 #include <QStringList>
@@ -70,6 +75,7 @@
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 extern "C" {
@@ -81,6 +87,18 @@ int srb_session_config_set_json(void*, const char*, size_t, char*, size_t);
 int64_t srb_session_config_json(const void*, char*, int64_t);
 int srb_session_events_set_json(void*, const char*, size_t, char*, size_t);
 int64_t srb_session_events_json(const void*, char*, int64_t);
+// Reproductor de deck (deck_player.cpp) y tonos virtuales (mixer.cpp).
+void* srb_deck_create();
+void srb_deck_destroy(void*);
+int64_t srb_deck_load(void*, const float*, int64_t);
+int64_t srb_deck_frames(void*);
+int64_t srb_deck_position(void*);
+int srb_deck_state(void*);
+int srb_deck_play(void*, int, double, char*, size_t);
+void srb_deck_stop(void*);
+int64_t srb_deck_error(void*, char*, int64_t);
+void srb_virtual_tone(float*, size_t, size_t, size_t, size_t, const double*,
+                      size_t, size_t, double, double, size_t);
 }
 
 namespace {
@@ -415,6 +433,98 @@ bool tone_spec_freqs(const QString& entry, QVector<QVector<double>>* freqs) {
     }
     if (out.isEmpty()) return false;
     if (freqs) *freqs = out;
+    return true;
+}
+
+// Localiza ffmpeg.exe: junto al ejecutable (viaja en el instalador) o en
+// PATH, como find_ffmpeg de la app actual.
+QString find_ffmpeg() {
+    const QString local = QCoreApplication::applicationDirPath() +
+                          QStringLiteral("/ffmpeg.exe");
+    if (QFileInfo::exists(local)) return local;
+    return QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+}
+
+// Duración MM:SS o HH:MM:SS, como format_duration de player.py.
+QString format_duration(double seconds) {
+    if (seconds <= 0) return QStringLiteral("00:00");
+    const long long total = llround(seconds);
+    const long long hours = total / 3600;
+    const long long mins = (total % 3600) / 60;
+    const long long secs = total % 60;
+    if (hours > 0) {
+        return QStringLiteral("%1:%2:%3")
+            .arg(hours, 2, 10, QLatin1Char('0'))
+            .arg(mins, 2, 10, QLatin1Char('0'))
+            .arg(secs, 2, 10, QLatin1Char('0'));
+    }
+    return QStringLiteral("%1:%2")
+        .arg(mins, 2, 10, QLatin1Char('0'))
+        .arg(secs, 2, 10, QLatin1Char('0'));
+}
+
+// Archivo de audio al azar de una carpeta (sin subcarpetas), como
+// pick_random_audio_from_folder de player.py.
+QString pick_random_audio(const QString& folder) {
+    static const char* kExts[] = {".mp3", ".wav", ".ogg", ".flac",
+                                  ".aac", ".m4a", ".alac", ".aiff",
+                                  ".aif", ".wma", ".opus"};
+    const QDir dir(folder);
+    if (!dir.exists()) return QString();
+    QStringList candidates;
+    const QStringList names = dir.entryList(QDir::Files | QDir::Readable);
+    for (const QString& name : names) {
+        const QString lower = name.toLower();
+        for (const char* ext : kExts) {
+            if (lower.endsWith(QLatin1String(ext))) {
+                candidates.append(dir.filePath(name));
+                break;
+            }
+        }
+    }
+    if (candidates.isEmpty()) return QString();
+    return candidates.at(
+        int(QRandomGenerator::global()->bounded(quint32(candidates.size()))));
+}
+
+// Sintetiza una entrada [SRB-TONE:...] a PCM estéreo 44100 Hz con
+// srb_virtual_tone (el mismo núcleo que virtual_tone de la app actual) y
+// devuelve una etiqueta amable para el anuncio. Rampa y volumen como
+// VirtualAudio de player.py.
+bool synth_tone(const QString& entry, std::vector<float>* out,
+                QString* label) {
+    QVector<QVector<double>> freqs;
+    if (!tone_spec_freqs(entry, &freqs) || freqs.isEmpty()) return false;
+    const QJsonObject spec = QJsonDocument::fromJson(
+        entry.mid(10, entry.size() - 11).toUtf8()).object();
+    const double duration = spec.value(QStringLiteral("duration")).toDouble();
+    const double pause = spec.value(QStringLiteral("pause")).toDouble();
+    const double volume = spec.value(QStringLiteral("volume")).toDouble(100);
+    const bool zero = spec.value(QStringLiteral("zero")).toBool(true);
+    const QString kind = spec.value(QStringLiteral("kind")).toString();
+    const QString seq = spec.value(QStringLiteral("sequence")).toString();
+    const size_t tone_frames = size_t(llround(duration * 44100.0));
+    const size_t pause_frames = size_t(llround(pause * 44100.0));
+    const size_t total = freqs.size() * tone_frames +
+                         size_t(freqs.size() - 1) * pause_frames;
+    if (!total || total > size_t(44100) * 3600) return false;
+    out->assign(total * 2, 0.0f);
+    QVector<double> flat;
+    for (const QVector<double>& f : freqs) {
+        for (const double v : f) flat.append(v);
+    }
+    const size_t ramp = zero ? size_t(0)
+        : size_t(std::max<long long>(
+              1, std::min<long long>(long long(tone_frames / 2),
+                                     llround(44100.0 * 0.01))));
+    srb_virtual_tone(out->data(), total, 0, tone_frames, pause_frames,
+                     flat.constData(), size_t(freqs.size()),
+                     size_t(freqs.first().size()), 44100.0, volume, ramp);
+    if (label) {
+        *label = kind == QStringLiteral("MF")
+            ? QObject::tr("Tono MF")
+            : QObject::tr("Tono DTMF %1").arg(seq);
+    }
     return true;
 }
 
@@ -1198,6 +1308,24 @@ public:
         statusBar()->showMessage(tr("Listo"));
         statusBar()->setAccessibleName(tr("Barra de estado"));
 
+        // Reproducción (F6a): deck C++ y atajos como la app actual
+        // (Intro/P reproduce, S detiene, N siguiente), salvo al escribir.
+        deck_ = srb_deck_create();
+        deck_poll_ = new QTimer(this);
+        connect(deck_poll_, &QTimer::timeout, this, [this] { poll_deck(); });
+        auto* play_sc = new QShortcut(QKeySequence(QStringLiteral("P")), this);
+        connect(play_sc, &QShortcut::activated, this, [this] {
+            if (!typing_focus()) play_selected();
+        });
+        auto* stop_sc = new QShortcut(QKeySequence(QStringLiteral("S")), this);
+        connect(stop_sc, &QShortcut::activated, this, [this] {
+            if (!typing_focus()) stop_playback();
+        });
+        auto* next_sc = new QShortcut(QKeySequence(QStringLiteral("N")), this);
+        connect(next_sc, &QShortcut::activated, this, [this] {
+            if (!typing_focus()) next_track();
+        });
+
         if (session_) {
             char err[256] = {0};
             if (!QFileInfo::exists(config_path)) {
@@ -1226,7 +1354,322 @@ public:
     }
 
     ~ShellWindow() override {
+        if (deck_) {
+            srb_deck_stop(deck_);
+            srb_deck_destroy(deck_);
+        }
         if (session_) srb_session_destroy(session_);
+    }
+
+    // Verdadero si el foco está en un campo de texto/numérico (atajos P/S/N
+    // no se disparan al escribir), como _is_typing_in_input de la app actual.
+    bool typing_focus() const {
+        QWidget* fw = QApplication::focusWidget();
+        return qobject_cast<QLineEdit*>(fw) ||
+               qobject_cast<QTextEdit*>(fw) ||
+               qobject_cast<QPlainTextEdit*>(fw) ||
+               qobject_cast<QSpinBox*>(fw) ||
+               qobject_cast<QDoubleSpinBox*>(fw) ||
+               qobject_cast<QTimeEdit*>(fw);
+    }
+
+    // --- Reproducción (F6a, lista Principal) ---
+    // Espejo de _play_deck(1) de la app actual, simplificado: sin bus de
+    // emisión, fundidos ni mezcla entre decks (llegan en pasos de F6).
+
+    void play_selected() {
+        if (!principal_list_) return;
+        if (!principal_list_->count()) {
+            announce(tr("La Lista Principal está vacía"));
+            return;
+        }
+        int row = principal_list_->currentRow();
+        if (row < 0) row = 0;
+        play_row(row);
+    }
+
+    void play_row(int row, int hops = 0) {
+        if (!principal_list_ || row < 0 || row >= principal_list_->count() ||
+            !deck_) {
+            return;
+        }
+        const QString raw =
+            principal_list_->item(row)->data(Qt::UserRole).toString();
+        srb_deck_stop(deck_);
+        if (decode_proc_) {
+            decode_proc_->kill();
+            decode_proc_->deleteLater();
+            decode_proc_ = nullptr;
+        }
+        playing_row_ = row;
+        principal_list_->setCurrentRow(row);
+
+        // La locución horaria aún no tiene audio en el shell: se salta a la
+        // siguiente entrada (tope: una vuelta completa a la lista).
+        if (raw == QStringLiteral("[LOCUCIÓN HORARIA]")) {
+            if (hops + 1 >= principal_list_->count()) {
+                playing_row_ = -1;
+                return;
+            }
+            advance_from(row, hops + 1);
+            return;
+        }
+        // Silencios: ceros, sin anuncio, como la app actual.
+        if (raw.startsWith(QStringLiteral("[SILENCIO: ")) &&
+            raw.endsWith(QLatin1Char(']'))) {
+            bool ok = false;
+            const double secs =
+                raw.mid(11, raw.size() - 12).toDouble(&ok);
+            if (ok && secs > 0 && secs <= 3600) {
+                std::vector<float> pcm(size_t(secs * 44100.0) * 2, 0.0f);
+                start_playback(pcm, QString(), false, false);
+                return;
+            }
+        }
+        // Tonos DTMF/MF generados.
+        {
+            std::vector<float> pcm;
+            QString label;
+            if (synth_tone(raw, &pcm, &label)) {
+                start_playback(pcm, label, false, true);
+                return;
+            }
+        }
+        QString path = raw;
+        bool is_random = false;
+        if (raw.startsWith(QStringLiteral("[ALEATORIA]"))) {
+            const QString folder =
+                raw.mid(QStringLiteral("[ALEATORIA]").size());
+            path = pick_random_audio(folder);
+            is_random = true;
+            // Como la app actual: evita repetir la última elección de la
+            // carpeta (hasta 12 intentos).
+            const QString key = QDir(folder).absolutePath().toLower();
+            const QString previous = last_random_.value(key);
+            for (int i = 0; i < 12 && !path.isEmpty() && path == previous;
+                 ++i) {
+                path = pick_random_audio(folder);
+            }
+            if (!path.isEmpty()) last_random_.insert(key, path);
+            if (path.isEmpty()) {
+                announce(tr("Elemento de audio inválido"));
+                playing_row_ = -1;
+                return;
+            }
+        }
+        const bool is_url = path.contains(QStringLiteral("://"));
+        if (!is_url && !QFileInfo::exists(path)) {
+            announce(tr("Archivo no encontrado: %1")
+                         .arg(QFileInfo(path).fileName()));
+            playing_row_ = -1;
+            return;
+        }
+        decode_and_play(path, QFileInfo(path).fileName(), is_random);
+    }
+
+    void decode_and_play(const QString& path, const QString& name,
+                         bool is_random) {
+        const QString exe = find_ffmpeg();
+        if (exe.isEmpty()) {
+            announce(tr("Elemento de audio inválido"));
+            playing_row_ = -1;
+            return;
+        }
+        pending_name_ = name;
+        pending_random_ = is_random;
+        auto* proc = new QProcess(this);
+        decode_proc_ = proc;
+        QStringList args;
+        args << QStringLiteral("-nostdin") << QStringLiteral("-v")
+             << QStringLiteral("error");
+        if (path.contains(QStringLiteral("://"))) {
+            args << QStringLiteral("-rw_timeout")
+                 << QStringLiteral("15000000");
+        }
+        args << QStringLiteral("-i") << path << QStringLiteral("-vn")
+             << QStringLiteral("-ac") << QStringLiteral("2")
+             << QStringLiteral("-ar") << QStringLiteral("44100")
+             << QStringLiteral("-f") << QStringLiteral("f32le")
+             << QStringLiteral("pipe:1");
+        connect(proc,
+                QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this, proc](int code, QProcess::ExitStatus) {
+                    on_decoded(proc, code);
+                });
+        if (!decode_timeout_) {
+            decode_timeout_ = new QTimer(this);
+            decode_timeout_->setSingleShot(true);
+            connect(decode_timeout_, &QTimer::timeout, this, [this] {
+                if (decode_proc_) decode_proc_->kill();
+            });
+        }
+        decode_timeout_->start(120000);  // como la app actual: 120 s
+        proc->start(exe, args);
+    }
+
+    void on_decoded(QProcess* proc, int code) {
+        if (proc != decode_proc_) {
+            proc->deleteLater();
+            return;
+        }
+        decode_proc_ = nullptr;
+        if (decode_timeout_) decode_timeout_->stop();
+        const QByteArray out = proc->readAllStandardOutput();
+        proc->deleteLater();
+        const qint64 kMaxBytes = 400ll * 1024 * 1024;  // ~45 min estéreo
+        if (code != 0 || out.size() < 8 || out.size() > kMaxBytes ||
+            (out.size() % 8)) {
+            announce(tr("Elemento de audio inválido"));
+            playing_row_ = -1;
+            return;
+        }
+        std::vector<float> pcm(size_t(out.size() / 4));
+        std::memcpy(pcm.data(), out.constData(), size_t(out.size()));
+        start_playback(pcm, pending_name_, pending_random_, true);
+    }
+
+    void start_playback(std::vector<float>& pcm, const QString& name,
+                        bool is_random, bool announce_it) {
+        if (!deck_) return;
+        if (srb_deck_load(deck_, pcm.data(),
+                          int64_t(pcm.size() / 2)) < 0) {
+            announce(tr("Elemento de audio inválido"));
+            playing_row_ = -1;
+            return;
+        }
+        const QJsonObject audio = config_object()
+            .value(QStringLiteral("audio")).toObject();
+        const bool enabled =
+            audio.value(QStringLiteral("principal_enabled")).toBool(false);
+        int device =
+            audio.value(QStringLiteral("principal_device_id")).toInt(-1);
+        // -2 (bus de emisión) y -1 salen por el predeterminado: el shell aún
+        // no tiene bus; la ruta a encoders llega con F6c.
+        if (!enabled || device < 0) device = -1;
+        const double volume =
+            audio.value(QStringLiteral("principal_volume")).toInt(100) / 100.0;
+        char err[256] = {0};
+        if (srb_deck_play(deck_, device, volume, err, sizeof(err)) != 0) {
+            announce(tr("Elemento de audio inválido"));
+            playing_row_ = -1;
+            return;
+        }
+        if (announce_it) {
+            const double secs = double(pcm.size() / 2) / 44100.0;
+            announce(tr("%1, duración %2, hora %3, %4, En emisión en "
+                        "Reproductor Principal")
+                         .arg(name)
+                         .arg(format_duration(secs))
+                         .arg(QTime::currentTime().toString(
+                             QStringLiteral("HH:mm:ss")))
+                         .arg(is_random ? tr("Pista aleatoria")
+                                        : tr("Pista")));
+        }
+        deck_poll_->start(500);
+    }
+
+    void poll_deck() {
+        if (!deck_) return;
+        const int state = srb_deck_state(deck_);
+        if (state == 1) return;
+        deck_poll_->stop();
+        if (state == 3) {
+            char err[256] = {0};
+            srb_deck_error(deck_, err, sizeof(err));
+            announce(tr("Elemento de audio inválido"));
+            playing_row_ = -1;
+            return;
+        }
+        if (state == 2 && playing_row_ >= 0) {
+            // Avance automático a la siguiente pista, como la app actual.
+            advance_from(playing_row_);
+        }
+    }
+
+    void advance_from(int row, int hops = 0) {
+        const int count = principal_list_ ? principal_list_->count() : 0;
+        if (count > 0) play_row((row + 1) % count, hops);
+    }
+
+    void next_track() {
+        const int count = principal_list_ ? principal_list_->count() : 0;
+        if (!count) {
+            announce(tr("La Lista Principal está vacía"));
+            return;
+        }
+        const int base = playing_row_ >= 0
+            ? playing_row_ : principal_list_->currentRow();
+        play_row(((base < 0 ? 0 : base) + 1) % count);
+    }
+
+    void stop_playback() {
+        if (decode_proc_) {
+            decode_proc_->kill();
+            decode_proc_->deleteLater();
+            decode_proc_ = nullptr;
+        }
+        if (decode_timeout_) decode_timeout_->stop();
+        playing_row_ = -1;
+        if (deck_poll_) deck_poll_->stop();
+        if (deck_) srb_deck_stop(deck_);
+        announce(tr("Detenido - Reproductor Principal"));
+    }
+
+    // Prueba de reproducción sin dispositivo real: silencio, tono DTMF
+    // sintetizado y reproducción completa en el sumidero nulo (-3), porque
+    // CI no tiene tarjeta de sonido.
+    QString playback_selftest() {
+        if (!deck_) return QStringLiteral("fallo: sin deck");
+        std::vector<float> silence(size_t(44100 / 5) * 2, 0.0f);
+        if (srb_deck_load(deck_, silence.data(),
+                          int64_t(silence.size() / 2)) !=
+            int64_t(silence.size() / 2)) {
+            return QStringLiteral("fallo: cargar silencio");
+        }
+        if (srb_deck_frames(deck_) != 44100 / 5) {
+            return QStringLiteral("fallo: frames silencio (%1)")
+                .arg(srb_deck_frames(deck_));
+        }
+        std::vector<float> tone;
+        QString label;
+        if (!synth_tone(tone_entry(QStringLiteral("DTMF"),
+                                   QStringLiteral("5"), 0.1, 0.0, 80, true),
+                        &tone, &label)) {
+            return QStringLiteral("fallo: sintetizar tono");
+        }
+        if (tone.empty() || label != QStringLiteral("Tono DTMF 5")) {
+            return QStringLiteral("fallo: tono vacío (%1)").arg(label);
+        }
+        bool audible = false;
+        for (const float s : tone) {
+            if (std::fabs(s) > 0.01f) {
+                audible = true;
+                break;
+            }
+        }
+        if (!audible) return QStringLiteral("fallo: tono mudo");
+        if (srb_deck_load(deck_, tone.data(), int64_t(tone.size() / 2)) < 0) {
+            return QStringLiteral("fallo: cargar tono");
+        }
+        char err[256] = {0};
+        if (srb_deck_play(deck_, -3, 1.0, err, sizeof(err)) != 0) {
+            return QStringLiteral("fallo: play (%1)")
+                .arg(QString::fromUtf8(err));
+        }
+        for (int i = 0; i < 300 && srb_deck_state(deck_) == 1; ++i) {
+            QThread::msleep(10);
+        }
+        if (srb_deck_state(deck_) != 2) {
+            return QStringLiteral("fallo: no termina (estado %1)")
+                .arg(srb_deck_state(deck_));
+        }
+        if (srb_deck_position(deck_) != int64_t(tone.size() / 2)) {
+            return QStringLiteral("fallo: posición (%1 de %2)")
+                .arg(srb_deck_position(deck_))
+                .arg(int64_t(tone.size() / 2));
+        }
+        srb_deck_stop(deck_);
+        return QStringLiteral("ok");
     }
 
     int events_count_for_test() const { return events_list_ ? events_list_->count() : 0; }
@@ -1750,13 +2193,12 @@ private:
     QListWidget* create_deck_list(const QString& deck_name) {
         auto* list = new QListWidget;
         list->setAccessibleName(deck_name);  // como la app actual
+        // Sin descripción accesible: la app actual no la pone en las
+        // listas de reproductores (igualdad NVDA).
         if (deck_name == tr("Principal")) {
-            list->setAccessibleDescription(
-                tr("Lista de reproducción guardada en la configuración; la "
-                   "reproducción se activará en una fase posterior."));
             principal_list_ = list;
-        } else {
-            list->setAccessibleDescription(tr("Vacío; la reproducción se activará en una fase posterior."));
+            connect(list, &QListWidget::itemActivated, this,
+                    [this](QListWidgetItem*) { play_selected(); });
         }
         return list;
     }
@@ -3352,6 +3794,16 @@ public:
     QString profile_name_;
     QNetworkAccessManager* net_ = nullptr;
     QNetworkReply* update_reply_ = nullptr;
+    // Reproducción (F6a): deck C++ de la DLL, decodificación asíncrona con
+    // ffmpeg y avance automático al terminar la pista.
+    void* deck_ = nullptr;
+    QTimer* deck_poll_ = nullptr;
+    QProcess* decode_proc_ = nullptr;
+    QTimer* decode_timeout_ = nullptr;
+    QString pending_name_;
+    bool pending_random_ = false;
+    int playing_row_ = -1;
+    QHash<QString, QString> last_random_;
 };
 
 }  // namespace
@@ -3413,6 +3865,7 @@ int main(int argc, char** argv) {
             ts << "perfiles=" << window.profiles_selftest() << "\n";
             ts << "tonos=" << window.tone_selftest() << "\n";
             ts << "actualizaciones=" << window.updates_selftest() << "\n";
+            ts << "reproduccion=" << window.playback_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
