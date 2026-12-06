@@ -683,3 +683,15 @@ Argumento --selfcheck en el arranque (antes variable SRB_NATIVE_SELFCHECK; se ca
 
 ## Nativo por defecto (fase e, primer paso acotado)
 Ruben (5 dic, ~9:21): "sin respaldos... quiero que funcione nativamente el motor C++". Cambios: SRB_NATIVE_PUMP y SRB_NATIVE_DEVICE pasan a encendidos por defecto (=0 los apaga en emergencia). Si libsrb_audio no carga o el driver no abre, la app AVISA FUERTE al arrancar (voz + cuadro critico) en vez de degradar en silencio; el respaldo Python sigue corriendo debajo para no dejar la emisora en silencio. NO se borran aun los respaldos Python: ver el informe a main de 5 dic ~9:25 (el bucle de mezcla Python tambien ORQUESTA al driver -censo y envios-, asi que borrarlo no es un respaldo sino una portacion aparte; los fallbacks NumPy de efectos son la referencia de las pruebas de paridad).
+
+## Backlog: comportamiento corregido respecto al original
+
+- Eventos bloqueados por un evento con prioridad (Rubén, 6 dic 12:56): en la app actual
+  (main_app.py, `_check_event_lock`, cola `_blocked_events`), al terminar el bloqueo se
+  anuncia "Evento desbloqueado" y los eventos que quedaron bloqueados se ejecutan
+  (el primero directo, el resto a la cola de pendientes). Rubén lo considera un fallo.
+  Regla para el motor C++: al terminar el bloqueo, los eventos bloqueados NO se
+  ejecutan; se descartan y se anuncian como descartados ("Evento X descartado por
+  bloqueo"). Los eventos que vencen mientras dura el bloqueo no se guardan en ninguna
+  cola. Pendiente de implementar cuando el shell ejecute eventos (hoy solo calcula
+  cuáles vencen: srb_events_due); no afecta a nada publicado.
