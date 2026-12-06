@@ -17,7 +17,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           artifact-ids: '15973619755'
-          run-id: '47615273438'
+          run-id: '47616586363'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
