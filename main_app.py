@@ -10125,7 +10125,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._last_update_notice = latest
             self._update_prompt_open = True
             try:
-                answer = self._confirm_update_es("Actualización disponible", f"Versión {latest} ({'desarrollo experimental' if latest.endswith('-dev') else 'estable'}) disponible. ¿Descargar la actualización? No se instalará hasta que usted lo confirme.")
+                answer = self._confirm_update_es("Actualización disponible", f"Versión {latest} ({'desarrollo experimental' if latest.endswith('-dev') else 'estable'}) disponible. Si acepta, se descargará e instalará sola: el programa se cerrará (aunque haya emisión) y se reiniciará al terminar.")
                 if answer == QMessageBox.Yes:
                     self._download_update(assets)
             finally:
@@ -10174,14 +10174,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if error:
             QMessageBox.warning(self, "Error de actualización", error)
             return
-        self._update_prompt_open = True
-        try:
-            answer = self._confirm_update_es("Instalador descargado", "Instalar cerrará el programa e interrumpirá la emisión. ¿Desea instalar ahora?")
-        finally:
-            self._update_prompt_open = False
-        if answer != QMessageBox.Yes:
-            shutil.rmtree(os.path.dirname(path), ignore_errors=True)
-            return
+        # Aceptar la actualizacion ya es aceptar instalarla: sin segunda pregunta (pedido de Ruben).
         try:
             ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
             if not encoder_manager.save():
@@ -10189,10 +10182,16 @@ class RadioAutomationMainWindow(QMainWindow):
             shutil.copy2(ENCODERS_JSON_PATH, ENCODERS_JSON_PATH + ".preupdate.bak")
             if os.path.isfile(CONFIG_JSON_PATH):
                 shutil.copy2(CONFIG_JSON_PATH, CONFIG_JSON_PATH + ".preupdate.bak")
+            accessibility.speak_player("Actualizando", interrupt=True)
             if sys.platform == "darwin":
                 subprocess.Popen(["open", path])
             else:
-                subprocess.Popen([path, "/DIR=" + BASE_DIR, "/NOCLOSEAPPLICATIONS"], cwd=os.path.dirname(path))
+                # Instalacion desatendida: sin asistente ni cuadros; espera a que esta app termine de cerrar y relanza al acabar.
+                args = [path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/RELANZAR", "/DIR=" + BASE_DIR]
+                quoted = ", ".join("'" + a.replace("'", "''") + "'" for a in args[1:])
+                script = f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Process -FilePath '{path.replace(chr(39), chr(39)*2)}' -ArgumentList {quoted}"
+                subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], cwd=os.path.dirname(path), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            accessibility.speak_player("Reiniciando", interrupt=False)
             self._exit_application()
         except Exception as exc:
             logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
