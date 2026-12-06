@@ -1366,6 +1366,7 @@ public:
             load_playlist();
             // La lista restaurada de la configuración cuenta como guardada.
             playlist_saved_ = playlist_entries();
+            restore_playlist_session();  // Sintonías y Auxiliar
             load_pisadores();
             banner_timer_ = new QTimer(this);
             connect(banner_timer_, &QTimer::timeout, this,
@@ -1376,6 +1377,7 @@ public:
     }
 
     ~ShellWindow() override {
+        save_playlist_session();
         if (pisador_player_) {
             srb_deck_stop(pisador_player_);
             srb_deck_destroy(pisador_player_);
@@ -2126,6 +2128,20 @@ public:
             return QStringLiteral("fallo: rot roundtrip (%1)")
                 .arg(rot_back.join(QStringLiteral("|")));
         }
+        // Sesión de reproductores: archivo con 3 decks y versión 1.
+        save_playlist_session();
+        QFile sf(session_path());
+        if (!sf.open(QIODevice::ReadOnly)) {
+            return QStringLiteral("fallo: leer sesión");
+        }
+        const QJsonObject sroot =
+            QJsonDocument::fromJson(sf.readAll()).object();
+        if (sroot.value(QStringLiteral("version")).toInt() != 1 ||
+            sroot.value(QStringLiteral("decks")).toArray().size() != 3) {
+            return QStringLiteral("fallo: sesión inválida");
+        }
+        sf.close();
+        QFile::remove(session_path());
         return QStringLiteral("ok");
     }
 
@@ -2797,6 +2813,87 @@ private:
             item->setData(Qt::UserRole, path);
             item->setToolTip(path);
             principal_list_->addItem(item);
+        }
+    }
+
+    // Sesión de reproductores (playlist_session.json junto a la
+    // configuración), mismo formato que la app actual: entradas, fila
+    // actual y banderas m3u de cada deck. Principal se restaura desde la
+    // lista de la configuración (load_playlist); aquí se guardan y se
+    // restauran Sintonías y Auxiliar.
+    QString session_path() const {
+        const QString dir = QFileInfo(config_path_).absolutePath();
+        return QDir(dir).filePath(QStringLiteral("playlist_session.json"));
+    }
+
+    void save_playlist_session() {
+        QJsonArray decks;
+        QListWidget* lists[3] = {principal_list_, slots_[1].list,
+                                 slots_[2].list};
+        for (int d = 0; d < 3; ++d) {
+            QJsonObject deck;
+            QJsonArray entries;
+            if (lists[d]) {
+                for (int i = 0; i < lists[d]->count(); ++i) {
+                    entries.append(
+                        lists[d]->item(i)->data(Qt::UserRole).toString());
+                }
+            }
+            deck[QStringLiteral("entries")] = entries;
+            deck[QStringLiteral("path")] =
+                (d == 0 && !playlist_file_.isEmpty())
+                    ? QJsonValue(playlist_file_)
+                    : QJsonValue(QJsonValue::Null);
+            deck[QStringLiteral("saved")] =
+                d == 0 ? QJsonArray::fromStringList(playlist_saved_)
+                       : entries;
+            deck[QStringLiteral("row")] =
+                lists[d] ? lists[d]->currentRow() : -1;
+            decks.append(deck);
+        }
+        QJsonObject root;
+        root[QStringLiteral("version")] = 1;
+        root[QStringLiteral("decks")] = decks;
+        root[QStringLiteral("queue")] = QJsonArray();
+        root[QStringLiteral("sintonias_m3u")] = sintonias_m3u_;
+        root[QStringLiteral("auxiliar_m3u")] = auxiliar_m3u_;
+        QSaveFile f(session_path());
+        if (!f.open(QIODevice::WriteOnly)) return;
+        f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+        f.commit();
+    }
+
+    void restore_playlist_session() {
+        QFile f(session_path());
+        if (!f.open(QIODevice::ReadOnly)) return;
+        const QJsonObject root =
+            QJsonDocument::fromJson(f.readAll()).object();
+        if (root.value(QStringLiteral("version")).toInt() != 1) return;
+        const QJsonArray decks =
+            root.value(QStringLiteral("decks")).toArray();
+        if (decks.size() != 3) return;
+        sintonias_m3u_ =
+            root.value(QStringLiteral("sintonias_m3u")).toBool();
+        auxiliar_m3u_ = root.value(QStringLiteral("auxiliar_m3u")).toBool();
+        // Sin anuncios ni movimientos de foco al arrancar, como la app
+        // actual.
+        for (int d = 1; d < 3; ++d) {
+            QListWidget* list = slots_[d].list;
+            if (!list) continue;
+            const QJsonObject deck = decks.at(d).toObject();
+            const QJsonArray entries =
+                deck.value(QStringLiteral("entries")).toArray();
+            list->clear();
+            for (const QJsonValue& v : entries) {
+                const QString raw = v.toString();
+                if (raw.isEmpty()) continue;
+                auto* item = new QListWidgetItem(track_label(raw));
+                item->setData(Qt::UserRole, raw);
+                item->setToolTip(raw);
+                list->addItem(item);
+            }
+            const int row = deck.value(QStringLiteral("row")).toInt(-1);
+            if (row >= 0 && row < list->count()) list->setCurrentRow(row);
         }
     }
 
@@ -3783,12 +3880,19 @@ public:
             slot.list->addItem(item);
         }
         // La app actual anuncia la carga en Sintonías; en el Auxiliar no.
+        for (const QString& f : picked) {
+            if (f.endsWith(QStringLiteral(".m3u"), Qt::CaseInsensitive)) {
+                if (deck == 1) sintonias_m3u_ = true;
+                if (deck == 2) auxiliar_m3u_ = true;
+            }
+        }
         if (deck == 1) {
             announce(tr("%1 pistas añadidas al Reproductor Sintonías")
                          .arg(files.size()));
         }
         slot.list->setCurrentRow(slot.list->count() - 1);
         slot.list->setFocus();
+        save_playlist_session();
     }
 
     void remove_secondary_track(int deck) {
@@ -3801,6 +3905,7 @@ public:
             slot.list->setCurrentRow(
                 row < slot.list->count() ? row : slot.list->count() - 1);
         }
+        save_playlist_session();
     }
 
     void add_tracks() {
@@ -3822,6 +3927,7 @@ public:
         }
         announce(tr("%1 pistas añadidas a la Lista Principal").arg(files.size()));
         principal_list_->setCurrentRow(principal_list_->count() - 1);
+        save_playlist_session();
     }
 
     void remove_track() {
@@ -3839,6 +3945,7 @@ public:
             return;
         }
         announce(tr("%1 eliminada de la Lista Principal").arg(name));
+        save_playlist_session();
         if (principal_list_->count() > 0) {
             principal_list_->setCurrentRow(
                 row < principal_list_->count() ? row : principal_list_->count() - 1);
@@ -3864,6 +3971,7 @@ public:
             return;
         }
         principal_list_->setCurrentRow(principal_list_->row(item));
+        save_playlist_session();
     }
 
     void add_audio_url() {
@@ -4278,6 +4386,9 @@ public:
     // Auxiliar es siempre independiente, como en la app actual.
     int programme_deck_ = 0;
     QHash<QString, QString> last_random_;
+    // Sesión de reproductores: banderas m3u, como la app actual.
+    bool sintonias_m3u_ = false;
+    bool auxiliar_m3u_ = false;
     // Cartuchera: un pisador a la vez.
     void* pisador_player_ = nullptr;
     QProcess* pisador_decode_ = nullptr;
