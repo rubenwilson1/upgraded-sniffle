@@ -116,6 +116,7 @@ namespace {
 
 // Definida al final del archivo; la usa el selftest del botón oculto.
 QAccessibleInterface* nvda_hidden_button_factory(const QString&, QObject*);
+extern int g_nvda_factory_calls;
 
 // Anuncios por NVDA a través de nvdaControllerClient, si está disponible
 // junto al ejecutable (en la app actual lo aporta accessible_output2).
