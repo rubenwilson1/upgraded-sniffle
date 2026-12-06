@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.244-hotfix5 "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.244-hotfix5" --notes "Todo lo del hotfix4 + grabación procesada o plana + Shoutcast v1 conecta solo al puerto+1. Solo para instalar manual." --prerelease --latest=false
+          gh release create v1.70.244-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.244-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.244 (línea Python con arreglos: eventos bloqueados, actualización desatendida, m3u en caché, grabación procesada o plana, Shoutcast puerto+1)." --prerelease --latest=false
