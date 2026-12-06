@@ -1326,6 +1326,27 @@ public:
         connect(next_sc, &QShortcut::activated, this, [this] {
             if (!typing_focus()) next_track();
         });
+        pisador_player_ = srb_deck_create();
+
+        // Cartuchera: 1..0 reproduce el pisador de la página activa,
+        // Ctrl+1..0 cambia de página y Escape lo detiene, como la app
+        // actual.
+        for (int i = 0; i < 10; ++i) {
+            const QString key(QLatin1Char("1234567890"[i]));
+            auto* sc = new QShortcut(QKeySequence(key), this);
+            connect(sc, &QShortcut::activated, this, [this, i] {
+                if (!typing_focus()) play_pisador(i);
+            });
+            auto* psc = new QShortcut(
+                QKeySequence(QStringLiteral("Ctrl+%1").arg(key)), this);
+            connect(psc, &QShortcut::activated, this, [this, i] {
+                if (!typing_focus()) select_cart_page(i);
+            });
+        }
+        auto* esc_sc =
+            new QShortcut(QKeySequence(Qt::Key_Escape), this);
+        connect(esc_sc, &QShortcut::activated, this,
+                [this] { stop_pisador(); });
 
         if (session_) {
             char err[256] = {0};
@@ -1355,6 +1376,10 @@ public:
     }
 
     ~ShellWindow() override {
+        if (pisador_player_) {
+            srb_deck_stop(pisador_player_);
+            srb_deck_destroy(pisador_player_);
+        }
         for (auto& slot : slots_) {
             if (slot.player) {
                 srb_deck_stop(slot.player);
@@ -1715,6 +1740,19 @@ public:
                 if (srb_deck_state(slot.player) == 1) any_playing = true;
             }
         }
+        if (pisador_player_) {
+            const int state = srb_deck_state(pisador_player_);
+            if (state == 1) {
+                any_playing = true;
+            } else if (state == 3) {
+                char err[256] = {0};
+                srb_deck_error(pisador_player_, err, sizeof(err));
+                announce(tr("Error reproduciendo pisador %1: %2")
+                             .arg(pisador_playing_label_)
+                             .arg(QString::fromUtf8(err)));
+                srb_deck_stop(pisador_player_);
+            }
+        }
         if (!any_playing && deck_poll_) deck_poll_->stop();
     }
 
@@ -1791,6 +1829,132 @@ public:
         play_row(0, ((base < 0 ? 0 : base) + 1) % count);
     }
 
+    // --- Cartuchera de pisadores (F6a) ---
+    // Un pisador a la vez: al empezar uno se detiene el anterior. Las
+    // teclas 1..0 lo disparan, Ctrl+1..0 cambia de página y Escape lo
+    // detiene, como la app actual.
+
+    void select_cart_page(int index) {
+        if (!cart_page_ || index < 0 || index >= pisador_pages_.size()) {
+            return;
+        }
+        cart_page_->setCurrentIndex(index);  // dispara refresh_cart
+        // La página activa se guarda, como la app actual.
+        const QString dir = QFileInfo(config_path_).absolutePath();
+        QString err;
+        if (!save_pisadores_file(
+                QDir(dir).filePath(QStringLiteral("pisadores.json")),
+                pisador_pages_, index, &err)) {
+            announce(tr("No se pudo guardar la página activa"));
+            return;
+        }
+        announce(pisador_pages_.at(index)
+                     .value(QStringLiteral("name")).toString());
+    }
+
+    void play_pisador(int index) {
+        const int page = cart_page_ ? cart_page_->currentIndex() : 0;
+        if (page < 0 || page >= pisador_pages_.size()) return;
+        play_pisador_slot(pisador_slot_at(pisador_pages_.at(page), index));
+    }
+
+    void play_pisador_slot(const QJsonObject& slot) {
+        QString path = slot.value(QStringLiteral("path")).toString();
+        if (QFileInfo(path).isDir()) path = pick_random_audio(path);
+        if (path.isEmpty() || !QFileInfo(path).isFile()) {
+            announce(tr("Pisador no configurado, archivo no disponible o "
+                        "carpeta sin audios"));
+            return;
+        }
+        stop_pisador();
+        const QString name = slot.value(QStringLiteral("name")).toString();
+        pisador_playing_label_ =
+            name.isEmpty() ? QFileInfo(path).fileName() : name;
+        pisador_pending_volume_ =
+            slot.value(QStringLiteral("volume")).toInt(100) / 100.0;
+        const QString exe = find_ffmpeg();
+        if (exe.isEmpty()) {
+            announce(tr("Error reproduciendo pisador %1: %2")
+                         .arg(pisador_playing_label_)
+                         .arg(tr("no se encontró ffmpeg")));
+            return;
+        }
+        auto* proc = new QProcess(this);
+        pisador_decode_ = proc;
+        QStringList args;
+        args << QStringLiteral("-nostdin") << QStringLiteral("-v")
+             << QStringLiteral("error") << QStringLiteral("-i") << path
+             << QStringLiteral("-vn") << QStringLiteral("-ac")
+             << QStringLiteral("2") << QStringLiteral("-ar")
+             << QStringLiteral("44100") << QStringLiteral("-f")
+             << QStringLiteral("f32le") << QStringLiteral("pipe:1");
+        connect(proc,
+                QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this, proc](int code, QProcess::ExitStatus) {
+                    on_pisador_decoded(proc, code);
+                });
+        if (!pisador_timeout_) {
+            pisador_timeout_ = new QTimer(this);
+            pisador_timeout_->setSingleShot(true);
+            connect(pisador_timeout_, &QTimer::timeout, this, [this] {
+                if (pisador_decode_) pisador_decode_->kill();
+            });
+        }
+        pisador_timeout_->start(120000);  // como la app actual: 120 s
+        proc->start(exe, args);
+    }
+
+    void on_pisador_decoded(QProcess* proc, int code) {
+        if (proc != pisador_decode_) {
+            proc->deleteLater();
+            return;
+        }
+        pisador_decode_ = nullptr;
+        if (pisador_timeout_) pisador_timeout_->stop();
+        const QByteArray out = proc->readAllStandardOutput();
+        proc->deleteLater();
+        const qint64 kMaxBytes = 400ll * 1024 * 1024;
+        if (code != 0 || out.size() < 8 || out.size() > kMaxBytes ||
+            (out.size() % 8) || !pisador_player_) {
+            announce(tr("Error reproduciendo pisador %1: %2")
+                         .arg(pisador_playing_label_)
+                         .arg(tr("audio inválido")));
+            return;
+        }
+        std::vector<float> pcm(size_t(out.size() / 4));
+        std::memcpy(pcm.data(), out.constData(), size_t(out.size()));
+        if (srb_deck_load(pisador_player_, pcm.data(),
+                          int64_t(pcm.size() / 2)) < 0) {
+            announce(tr("Error reproduciendo pisador %1: %2")
+                         .arg(pisador_playing_label_)
+                         .arg(tr("audio inválido")));
+            return;
+        }
+        // Como la app actual, sale por el bus (-2): aquí, el dispositivo
+        // predeterminado hasta F6c. El ducking (volumen restante de
+        // Principal y Sintonías) llega con el bus.
+        char err[256] = {0};
+        if (srb_deck_play(pisador_player_, -1, pisador_pending_volume_,
+                          err, sizeof(err)) != 0) {
+            announce(tr("Error reproduciendo pisador %1: %2")
+                         .arg(pisador_playing_label_)
+                         .arg(QString::fromUtf8(err)));
+            return;
+        }
+        announce(pisador_playing_label_);
+        if (deck_poll_) deck_poll_->start(500);
+    }
+
+    void stop_pisador() {
+        if (pisador_decode_) {
+            pisador_decode_->kill();
+            pisador_decode_->deleteLater();
+            pisador_decode_ = nullptr;
+        }
+        if (pisador_timeout_) pisador_timeout_->stop();
+        if (pisador_player_) srb_deck_stop(pisador_player_);
+    }
+
     void stop_deck(int deck, bool announce_it) {
         DeckSlot& slot = slots_[deck];
         if (slot.decode) {
@@ -1811,7 +1975,7 @@ public:
     // CI no tiene tarjeta de sonido.
     QString playback_selftest() {
         if (!slots_[0].player || !slots_[1].player ||
-        !slots_[2].player) {
+            !slots_[2].player || !pisador_player_) {
             return QStringLiteral("fallo: sin deck");
         }
         std::vector<float> silence(size_t(44100 / 5) * 2, 0.0f);
@@ -2494,9 +2658,13 @@ private:
         cart_list_ = new QListWidget;
         cart_list_->setAccessibleName(tr("Pisadores de la página"));
         cart_list_->setAccessibleDescription(
-            tr("Solo lectura; edita los pisadores con Ctrl+K o desde el menú "
-               "Herramientas. La reproducción se activará en una fase "
-               "posterior."));
+            tr("Edita los pisadores con Ctrl+K o desde el menú Herramientas. "
+               "Intro sobre un pisador lo reproduce; también suenan con las "
+               "teclas 1 a 0, Ctrl+1 a 0 cambia de página y Escape detiene."));
+        connect(cart_list_, &QListWidget::itemActivated, this,
+                [this](QListWidgetItem* item) {
+                    play_pisador(cart_list_->row(item));
+                });
         cart_layout->addWidget(cart_list_);
         main_layout->addWidget(cart);
 
@@ -2661,8 +2829,8 @@ private:
     }
 
     // Gestor de pisadores, como el de la app actual (Ctrl+K): renombrar
-    // páginas, editar cada slot (nombre, archivo o carpeta, volúmenes) y
-    // quitar asignaciones. Sin botón de probar: el shell aún no reproduce.
+    // páginas, editar cada slot (nombre, archivo o carpeta, volúmenes),
+    // probar en emisión y quitar asignaciones.
 public:
     void set_profile_name(const QString& name) { profile_name_ = name; }
 
@@ -3320,6 +3488,16 @@ public:
         form->addRow(edit_button);
         QObject::connect(slot_rows_list, &QListWidget::itemActivated, &dialog,
                          [&](QListWidgetItem*) { edit_slot(); });
+        auto* test_button =
+            new QPushButton(tr("Probar pisador (en emisión)"), &dialog);
+        test_button->setAccessibleName(tr("Probar pisador en emisión"));
+        QObject::connect(test_button, &QPushButton::clicked, &dialog, [&] {
+            const int i = page_combo->currentIndex();
+            const int j = slot_rows_list->currentRow();
+            if (j < 0) return;
+            play_pisador_slot(pisador_slot_at(pages.at(i), j));
+        });
+        form->addRow(test_button);
         auto* clear_button = new QPushButton(tr("Quitar asignación"), &dialog);
         clear_button->setAccessibleName(tr("Quitar asignación del pisador"));
         QObject::connect(clear_button, &QPushButton::clicked, &dialog, [&] {
@@ -4100,6 +4278,12 @@ public:
     // Auxiliar es siempre independiente, como en la app actual.
     int programme_deck_ = 0;
     QHash<QString, QString> last_random_;
+    // Cartuchera: un pisador a la vez.
+    void* pisador_player_ = nullptr;
+    QProcess* pisador_decode_ = nullptr;
+    QTimer* pisador_timeout_ = nullptr;
+    QString pisador_playing_label_;
+    double pisador_pending_volume_ = 1.0;
 };
 
 }  // namespace
