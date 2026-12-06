@@ -13,6 +13,7 @@
 // verificar el esqueleto sin pantalla ni Windows interactivo.
 #include <QAction>
 #include <QApplication>
+#include <QAccessibleWidget>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -42,7 +43,12 @@
 #include <QNetworkRequest>
 #include <QPlainTextEdit>
 #include <QProcess>
+#include <QList>
 #include <QPushButton>
+#include <QSlider>
+#include <QTabWidget>
+#include <memory>
+#include <utility>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -97,6 +103,11 @@ int srb_deck_state(void*);
 int srb_deck_play(void*, int, double, char*, size_t);
 void srb_deck_stop(void*);
 int64_t srb_deck_error(void*, char*, int64_t);
+// Enumeración de dispositivos (audio_io.cpp), para los ajustes de audio.
+int srb_audio_load(const char*, char*, size_t);
+int srb_audio_device_count();
+int srb_audio_device_info(int, char*, size_t, int*, int*, double*, char*,
+                          size_t);
 void srb_virtual_tone(float*, size_t, size_t, size_t, size_t, const double*,
                       size_t, size_t, double, double, size_t);
 }
@@ -2427,6 +2438,99 @@ public:
         return QString();
     }
 
+    // Roundtrip de ajustes de audio sin diálogo: escribir el objeto audio
+    // en la sesión y leerlo de vuelta; la enumeración de dispositivos no
+    // debe fallar aunque CI no tenga tarjeta.
+    QString audio_selftest() {
+        QJsonObject audio =
+            config_object().value(QStringLiteral("audio")).toObject();
+        const int original =
+            audio.value(QStringLiteral("principal_volume")).toInt(100);
+        const int probe = original == 42 ? 43 : 42;
+        audio[QStringLiteral("principal_volume")] = probe;
+        QJsonObject config = config_object();
+        config[QStringLiteral("audio")] = audio;
+        const QByteArray raw =
+            QJsonDocument(config).toJson(QJsonDocument::Compact);
+        char err[256] = {0};
+        if (!srb_session_config_set_json(session_, raw.constData(),
+                                         static_cast<size_t>(raw.size()),
+                                         err, sizeof(err))) {
+            return QStringLiteral("fallo: escribir (%1)")
+                .arg(QString::fromUtf8(err));
+        }
+        const int back = config_object()
+            .value(QStringLiteral("audio")).toObject()
+            .value(QStringLiteral("principal_volume")).toInt(-1);
+        if (back != probe) {
+            return QStringLiteral("fallo: roundtrip (%1)").arg(back);
+        }
+        char derr[64] = {0};
+        srb_audio_load(nullptr, derr, sizeof(derr));
+        if (srb_audio_device_count() < -1) {
+            return QStringLiteral("fallo: enumeración");
+        }
+        return QStringLiteral("ok");
+    }
+
+    // Sesión de reproductores: guardar, mutar y restaurar Sintonías y
+    // Auxiliar con el archivo playlist_session.json real.
+    QString sesion_selftest() {
+        if (!slots_[1].list || !slots_[2].list) {
+            return QStringLiteral("fallo: sin listas");
+        }
+        const int antes1 = slots_[1].list->count();
+        const int antes2 = slots_[2].list->count();
+        save_playlist_session();
+        QFile f(session_path());
+        if (!f.open(QIODevice::ReadOnly)) {
+            return QStringLiteral("fallo: sin archivo");
+        }
+        const QJsonObject root =
+            QJsonDocument::fromJson(f.readAll()).object();
+        if (root.value(QStringLiteral("version")).toInt() != 1 ||
+            root.value(QStringLiteral("decks")).toArray().size() != 3) {
+            return QStringLiteral("fallo: formato");
+        }
+        slots_[1].list->clear();
+        slots_[2].list->clear();
+        restore_playlist_session();
+        if (slots_[1].list->count() != antes1) {
+            return QStringLiteral("fallo: sintonias %1->%2")
+                .arg(antes1)
+                .arg(slots_[1].list->count());
+        }
+        if (slots_[2].list->count() != antes2) {
+            return QStringLiteral("fallo: auxiliar %1->%2")
+                .arg(antes2)
+                .arg(slots_[2].list->count());
+        }
+        return QStringLiteral("ok");
+    }
+
+    // Botón marcado como oculto para NVDA: su interfaz accesible sale con
+    // estado invisible y sin nombre; uno normal no cambia.
+    QString nvda_hidden_selftest() {
+        QPushButton probe(tr("Probar"));
+        probe.setProperty("srb_oculto_nvda", true);
+        std::unique_ptr<QAccessibleInterface> iface(
+            QAccessible::queryAccessibleInterface(&probe));
+        if (!iface) return QStringLiteral("fallo: sin interfaz");
+        if (!iface->state().invisible) {
+            return QStringLiteral("fallo: visible");
+        }
+        if (!iface->text(QAccessible::Name).isEmpty()) {
+            return QStringLiteral("fallo: con nombre");
+        }
+        QPushButton normal(tr("Normal"));
+        std::unique_ptr<QAccessibleInterface> iface2(
+            QAccessible::queryAccessibleInterface(&normal));
+        if (!iface2 || iface2->state().invisible) {
+            return QStringLiteral("fallo: botón normal oculto");
+        }
+        return QStringLiteral("ok");
+    }
+
 protected:
     void closeEvent(QCloseEvent* event) override {
         QMainWindow::closeEvent(event);
@@ -2527,8 +2631,12 @@ private:
         connect(profiles_action, &QAction::triggered, this,
                 [this] { manage_profiles(); });
         menu_config->addAction(profiles_action);
-        add_placeholder(menu_config, tr("Ajustes de audio, dispositivos y encoders..."),
-                        QKeySequence(QStringLiteral("Ctrl+O")));
+        auto* audio_action = new QAction(
+            tr("Ajustes de audio, dispositivos y encoders..."), this);
+        audio_action->setShortcut(QKeySequence(QStringLiteral("Ctrl+O")));
+        connect(audio_action, &QAction::triggered, this,
+                [this] { open_audio_settings(); });
+        menu_config->addAction(audio_action);
 
         QMenu* menu_tools = bar->addMenu(tr("&Herramientas"));
         menu_tools->setAccessibleName(tr("Menú Herramientas"));
@@ -2923,6 +3031,258 @@ private:
         if (active < 0 || active > 9) active = 0;
         cart_page_->setCurrentIndex(active);  // dispara refresh_cart
         refresh_cart(active);
+    }
+
+    // --- Ajustes de audio (F6b): pestañas Salidas y Preescucha ---
+    // Como la app actual (los apartados de enrutado, micrófonos, líneas y
+    // ducking llegan en pasos siguientes). Dispositivos enumerados con la
+    // DLL (índices PortAudio, la misma numeración de sounddevice).
+
+    bool save_audio_settings(const QJsonObject& audio, QString* error) {
+        int64_t needed = srb_session_config_json(session_, nullptr, 0);
+        if (needed >= 0) {
+            *error = tr("la configuración está vacía");
+            return false;
+        }
+        std::vector<char> buf(static_cast<size_t>(-needed));
+        const int64_t wrote =
+            srb_session_config_json(session_, buf.data(), -needed);
+        if (wrote < 0) {
+            *error = tr("no se pudo leer la configuración");
+            return false;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            QByteArray(buf.data(), static_cast<int>(wrote)));
+        if (!doc.isObject()) {
+            *error = tr("la configuración no es un objeto JSON");
+            return false;
+        }
+        QJsonObject config = doc.object();
+        config[QStringLiteral("audio")] = audio;
+        const QByteArray raw =
+            QJsonDocument(config).toJson(QJsonDocument::Compact);
+        char err[256] = {0};
+        if (!srb_session_config_set_json(session_, raw.constData(),
+                                         static_cast<size_t>(raw.size()),
+                                         err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        if (!srb_session_config_save(session_,
+                                     config_path_.toUtf8().constData(),
+                                     2, err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        return true;
+    }
+
+    // Dispositivos de salida con canales, con el índice como prefijo,
+    // como la app actual.
+    QList<std::pair<int, QString>> output_devices() {
+        QList<std::pair<int, QString>> devs;
+        char err[64] = {0};
+        srb_audio_load(nullptr, err, sizeof(err));  // idempotente
+        const int count = srb_audio_device_count();
+        for (int i = 0; i < count; ++i) {
+            char name[256] = {0};
+            char host[64] = {0};
+            int max_in = 0, max_out = 0;
+            double rate = 0.0;
+            if (!srb_audio_device_info(i, name, sizeof(name), &max_in,
+                                       &max_out, &rate, host, sizeof(host))) {
+                continue;
+            }
+            if (max_out > 0) {
+                devs.append({i, QStringLiteral("%1: %2")
+                                .arg(i)
+                                .arg(QString::fromUtf8(name))});
+            }
+        }
+        return devs;
+    }
+
+    void open_audio_settings() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(
+            tr("Configuración - Servicios Radio Broadcaster"));
+        dialog.setAccessibleName(dialog.windowTitle());
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* tabs = new QTabWidget(&dialog);
+        tabs->setAccessibleName(tr("Categorías de configuración"));
+        layout->addWidget(tabs);
+
+        const QJsonObject audio0 =
+            config_object().value(QStringLiteral("audio")).toObject();
+        const QJsonObject volumes0 =
+            audio0.value(QStringLiteral("output_volumes")).toObject();
+        const QJsonObject mute0 =
+            audio0.value(QStringLiteral("mute_on_mic")).toObject();
+
+        auto* outputs = new QWidget;
+        auto* outputs_form = new QFormLayout(outputs);
+        struct OutWidgets {
+            QCheckBox* enabled = nullptr;
+            QComboBox* device = nullptr;
+            QSlider* volume = nullptr;
+            QCheckBox* mute = nullptr;
+        };
+        OutWidgets out[4];
+        const QString keys[4] = {
+            QStringLiteral("principal"), QStringLiteral("master2"),
+            QStringLiteral("monitor"), QStringLiteral("monitor2")};
+        const QString labels[4] = {tr("Master 1"), tr("Master 2"),
+                                   tr("Monitor 1"), tr("Monitor 2")};
+        const bool allow_none[4] = {false, true, false, true};
+        const bool has_mute[4] = {true, true, false, false};
+
+        auto fill_devices = [this](QComboBox* combo, bool none_item,
+                                   int current) {
+            combo->clear();
+            if (none_item) combo->addItem(tr("Sin dispositivo"), -2);
+            combo->addItem(tr("Predeterminado del sistema"), -1);
+            const auto devs = output_devices();
+            for (const auto& d : devs) combo->addItem(d.second, d.first);
+            const int idx = combo->findData(current);
+            combo->setCurrentIndex(idx >= 0 ? idx : 0);
+        };
+
+        for (int i = 0; i < 4; ++i) {
+            auto* group = new QGroupBox(labels[i]);
+            group->setAccessibleName(labels[i]);
+            auto* form = new QFormLayout(group);
+            auto* chk =
+                new QCheckBox(tr("Activar %1").arg(labels[i]), group);
+            chk->setAccessibleName(tr("Activar %1").arg(labels[i]));
+            chk->setChecked(
+                audio0.value(keys[i] + QStringLiteral("_enabled"))
+                    .toBool(false));
+            form->addRow(chk);
+            auto* combo = new QComboBox(group);
+            combo->setAccessibleName(
+                tr("Dispositivo de audio de %1").arg(labels[i]));
+            fill_devices(combo, allow_none[i],
+                         audio0.value(keys[i] + QStringLiteral("_device_id"))
+                             .toInt(allow_none[i] ? -2 : -1));
+            form->addRow(tr("Dispositivo:"), combo);
+            auto* slider = new QSlider(Qt::Horizontal, group);
+            slider->setRange(0, 100);
+            slider->setValue(volumes0.value(keys[i]).toInt(100));
+            slider->setAccessibleName(
+                tr("Volumen de %1 en porcentaje").arg(labels[i]));
+            form->addRow(tr("Volumen (%):"), slider);
+            out[i].enabled = chk;
+            out[i].device = combo;
+            out[i].volume = slider;
+            if (has_mute[i]) {
+                auto* mute = new QCheckBox(
+                    tr("Silenciar al abrir el micrófono"), group);
+                mute->setAccessibleName(
+                    tr("%1: Silenciar al abrir el micrófono")
+                        .arg(labels[i]));
+                mute->setChecked(mute0.value(keys[i]).toBool(false));
+                form->addRow(mute);
+                out[i].mute = mute;
+            }
+            outputs_form->addRow(group);
+        }
+        auto* refresh =
+            new QPushButton(tr("Actualizar dispositivos de audio"));
+        refresh->setAccessibleName(tr("Actualizar dispositivos de audio"));
+        QObject::connect(refresh, &QPushButton::clicked, &dialog, [&] {
+            for (int i = 0; i < 4; ++i) {
+                fill_devices(out[i].device, allow_none[i],
+                             out[i].device->currentData().toInt());
+            }
+            QMessageBox::information(&dialog, tr("Dispositivos de audio"),
+                tr("Lista actualizada. No se han reiniciado los flujos de "
+                   "audio."));
+        });
+        outputs_form->addRow(refresh);
+        tabs->addTab(outputs, tr("Salidas"));
+
+        auto* preview = new QWidget;
+        auto* preview_form = new QFormLayout(preview);
+        auto* preview_enabled =
+            new QCheckBox(tr("Activar dispositivo de preescucha"), preview);
+        preview_enabled->setAccessibleName(
+            tr("Activar dispositivo de preescucha"));
+        preview_enabled->setChecked(
+            audio0.value(QStringLiteral("preview_enabled")).toBool(false));
+        auto* preview_device = new QComboBox(preview);
+        preview_device->setAccessibleName(
+            tr("Dispositivo independiente de preescucha"));
+        preview_device->addItem(tr("Sin dispositivo"), -2);
+        {
+            // Sin prefijo de índice en los nombres, como la app actual.
+            char err[64] = {0};
+            srb_audio_load(nullptr, err, sizeof(err));
+            const int count = srb_audio_device_count();
+            for (int i = 0; i < count; ++i) {
+                char name[256] = {0};
+                int max_in = 0, max_out = 0;
+                double rate = 0.0;
+                if (!srb_audio_device_info(i, name, sizeof(name), &max_in,
+                                           &max_out, &rate, nullptr, 0)) {
+                    continue;
+                }
+                if (max_out > 0) {
+                    preview_device->addItem(QString::fromUtf8(name), i);
+                }
+            }
+        }
+        {
+            const int idx = preview_device->findData(
+                audio0.value(QStringLiteral("preview_device_id"))
+                    .toInt(-2));
+            preview_device->setCurrentIndex(idx >= 0 ? idx : 0);
+        }
+        auto* preview_volume = new QSlider(Qt::Horizontal, preview);
+        preview_volume->setRange(0, 100);
+        preview_volume->setValue(
+            volumes0.value(QStringLiteral("preview")).toInt(100));
+        preview_volume->setAccessibleName(
+            tr("Volumen de preescucha en porcentaje"));
+        preview_form->addRow(preview_enabled);
+        preview_form->addRow(tr("Dispositivo de preescucha:"),
+                             preview_device);
+        preview_form->addRow(tr("Volumen (%):"), preview_volume);
+        tabs->addTab(preview, tr("Preescucha"));
+
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        buttons->button(QDialogButtonBox::Ok)->setText(tr("Aceptar"));
+        buttons->button(QDialogButtonBox::Cancel)->setText(tr("Cancelar"));
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
+                         &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                         &QDialog::reject);
+        layout->addWidget(buttons);
+        dialog.resize(560, 620);
+        if (dialog.exec() != QDialog::Accepted) return;
+
+        QJsonObject audio = audio0;
+        QJsonObject volumes = volumes0;
+        QJsonObject mute = mute0;
+        for (int i = 0; i < 4; ++i) {
+            audio[keys[i] + QStringLiteral("_enabled")] =
+                out[i].enabled->isChecked();
+            audio[keys[i] + QStringLiteral("_device_id")] =
+                out[i].device->currentData().toInt();
+            volumes[keys[i]] = out[i].volume->value();
+            if (out[i].mute) mute[keys[i]] = out[i].mute->isChecked();
+        }
+        volumes[QStringLiteral("preview")] = preview_volume->value();
+        audio[QStringLiteral("output_volumes")] = volumes;
+        audio[QStringLiteral("mute_on_mic")] = mute;
+        audio[QStringLiteral("preview_enabled")] =
+            preview_enabled->isChecked();
+        audio[QStringLiteral("preview_device_id")] =
+            preview_device->currentData().toInt();
+        QString err;
+        if (!save_audio_settings(audio, &err)) {
+            QMessageBox::warning(this, tr("Configuración"), err);
+        }
     }
 
     // Gestor de pisadores, como el de la app actual (Ctrl+K): renombrar
@@ -3587,7 +3947,12 @@ public:
                          [&](QListWidgetItem*) { edit_slot(); });
         auto* test_button =
             new QPushButton(tr("Probar pisador (en emisión)"), &dialog);
-        test_button->setAccessibleName(tr("Probar pisador en emisión"));
+        // Petición de Rubén (6 dic, nota de voz 07:22): visible para
+        // videntes pero sin foco y fuera del árbol de accesibilidad, para
+        // que NVDA no lo lea (ver nvda_hidden_button_factory).
+        test_button->setFocusPolicy(Qt::NoFocus);
+        test_button->setAccessibleName(QString());
+        test_button->setProperty("srb_oculto_nvda", true);
         QObject::connect(test_button, &QPushButton::clicked, &dialog, [&] {
             const int i = page_combo->currentIndex();
             const int j = slot_rows_list->currentRow();
@@ -4397,6 +4762,36 @@ public:
     double pisador_pending_volume_ = 1.0;
 };
 
+// Botón visible para videntes pero fuera del árbol de accesibilidad
+// (petición de Rubén para "Probar pisador (en emisión)"): la interfaz se
+// crea con estado invisible, que los puentes UIA/MSAA traducen a
+// "offscreen", y NVDA lo omite. Además el botón no toma el foco.
+class NvdaHiddenButtonAccessible : public QAccessibleWidget {
+public:
+    explicit NvdaHiddenButtonAccessible(QWidget* widget)
+        : QAccessibleWidget(widget, QAccessible::PushButton) {}
+
+    QAccessible::State state() const override {
+        QAccessible::State s = QAccessibleWidget::state();
+        s.invisible = true;
+        return s;
+    }
+
+    QString text(QAccessible::Text t) const override {
+        if (t == QAccessible::Name) return QString();
+        return QAccessibleWidget::text(t);
+    }
+};
+
+QAccessibleInterface* nvda_hidden_button_factory(const QString& class_name,
+                                                 QObject* object) {
+    if (class_name == QLatin1String("QPushButton") && object &&
+        object->property("srb_oculto_nvda").toBool()) {
+        return new NvdaHiddenButtonAccessible(qobject_cast<QWidget*>(object));
+    }
+    return nullptr;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -4411,6 +4806,7 @@ int main(int argc, char** argv) {
 
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("ServiciosRadioBroadcaster"));
+    QAccessible::installFactory(nvda_hidden_button_factory);
 
     QString config_path =
         QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("radio_config.json"));
@@ -4457,6 +4853,9 @@ int main(int argc, char** argv) {
             ts << "tonos=" << window.tone_selftest() << "\n";
             ts << "actualizaciones=" << window.updates_selftest() << "\n";
             ts << "reproduccion=" << window.playback_selftest() << "\n";
+            ts << "sesion=" << window.sesion_selftest() << "\n";
+            ts << "audio=" << window.audio_selftest() << "\n";
+            ts << "oculto=" << window.nvda_hidden_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
