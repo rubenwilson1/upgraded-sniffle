@@ -45,6 +45,7 @@
 #include <QProcess>
 #include <QList>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSlider>
 #include <QTabWidget>
 #include <memory>
@@ -2500,6 +2501,36 @@ public:
                 return QStringLiteral("fallo: roundtrip mics");
             }
         }
+        {
+            // Grabador y locuciones horarias: ida y vuelta.
+            QJsonObject c3 = config_object();
+            QJsonObject rec = c3.value(QStringLiteral("recorder")).toObject();
+            rec[QStringLiteral("split_interval_minutes")] = 37;
+            c3[QStringLiteral("recorder")] = rec;
+            QJsonObject ta = c3.value(QStringLiteral("time_announcement")).toObject();
+            ta[QStringLiteral("format")] = 12;
+            QJsonObject tk = ta.value(QStringLiteral("toks")).toObject();
+            tk[QStringLiteral("previous_fade_duration")] = 3.5;
+            ta[QStringLiteral("toks")] = tk;
+            c3[QStringLiteral("time_announcement")] = ta;
+            const QByteArray raw3 =
+                QJsonDocument(c3).toJson(QJsonDocument::Compact);
+            if (!srb_session_config_set_json(session_, raw3.constData(),
+                                             static_cast<size_t>(raw3.size()),
+                                             err, sizeof(err))) {
+                return QStringLiteral("fallo: escribir grabador");
+            }
+            const QJsonObject b3 = config_object();
+            if (b3.value(QStringLiteral("recorder")).toObject()
+                    .value(QStringLiteral("split_interval_minutes")).toInt(0) != 37 ||
+                b3.value(QStringLiteral("time_announcement")).toObject()
+                    .value(QStringLiteral("format")).toInt(0) != 12 ||
+                b3.value(QStringLiteral("time_announcement")).toObject()
+                    .value(QStringLiteral("toks")).toObject()
+                    .value(QStringLiteral("previous_fade_duration")).toDouble(0) != 3.5) {
+                return QStringLiteral("fallo: roundtrip grabador/locuciones");
+            }
+        }
         char derr[64] = {0};
         srb_audio_load(nullptr, derr, sizeof(derr));
         if (srb_audio_device_count() < -1) {
@@ -3082,6 +3113,14 @@ private:
     // DLL (índices PortAudio, la misma numeración de sounddevice).
 
     bool save_audio_settings(const QJsonObject& audio, QString* error) {
+        QJsonObject sections;
+        sections[QStringLiteral("audio")] = audio;
+        return save_sections(sections, error);
+    }
+
+    // Sustituye secciones de primer nivel del radio_config.json (audio,
+    // recorder, time_announcement...) y guarda el archivo.
+    bool save_sections(const QJsonObject& sections, QString* error) {
         int64_t needed = srb_session_config_json(session_, nullptr, 0);
         if (needed >= 0) {
             *error = tr("la configuración está vacía");
@@ -3101,7 +3140,9 @@ private:
             return false;
         }
         QJsonObject config = doc.object();
-        config[QStringLiteral("audio")] = audio;
+        for (auto it = sections.begin(); it != sections.end(); ++it) {
+            config[it.key()] = it.value();
+        }
         const QByteArray raw =
             QJsonDocument(config).toJson(QJsonDocument::Compact);
         char err[256] = {0};
@@ -3571,6 +3612,266 @@ private:
         // Encoders: pestaña vacía por ahora, como la app actual.
         tabs->addTab(new QWidget, tr("Encoders"));
 
+        // Grabador Local, como la app actual.
+        const QJsonObject cfg0 = config_object();
+        const QJsonObject rec0 =
+            cfg0.value(QStringLiteral("recorder")).toObject();
+        auto* rec_tab = new QWidget;
+        auto* rec_form = new QFormLayout(rec_tab);
+        auto* rec_dir = new QLineEdit(
+            rec0.value(QStringLiteral("output_dir")).toString(), rec_tab);
+        rec_dir->setAccessibleName(tr("Carpeta de Grabación"));
+        auto* rec_browse = new QPushButton(tr("Examinar..."), rec_tab);
+        rec_browse->setAccessibleName(tr("Examinar..."));
+        QObject::connect(rec_browse, &QPushButton::clicked, &dialog, [&] {
+            const QString d = QFileDialog::getExistingDirectory(
+                &dialog, tr("Seleccionar Carpeta de Grabación"));
+            if (!d.isEmpty()) rec_dir->setText(d);
+        });
+        auto* rec_dir_row = new QHBoxLayout;
+        rec_dir_row->addWidget(rec_dir);
+        rec_dir_row->addWidget(rec_browse);
+        auto* rec_format = new QComboBox(rec_tab);
+        rec_format->addItems({QStringLiteral("MP3"), QStringLiteral("WAV")});
+        rec_format->setCurrentText(
+            rec0.value(QStringLiteral("format")).toString(QStringLiteral("MP3")));
+        auto* rec_bitrate = new QComboBox(rec_tab);
+        for (int b : {64, 96, 128, 160, 192, 256, 320}) {
+            rec_bitrate->addItem(tr("%1 kbps").arg(b), b);
+        }
+        {
+            const int at = rec_bitrate->findData(
+                rec0.value(QStringLiteral("bitrate")).toInt(192));
+            rec_bitrate->setCurrentIndex(at >= 0 ? at : 4);
+        }
+        auto sync_bitrate = [rec_format, rec_bitrate] {
+            rec_bitrate->setEnabled(rec_format->currentText() ==
+                                    QStringLiteral("MP3"));
+        };
+        QObject::connect(rec_format, &QComboBox::currentTextChanged, rec_tab,
+                         [sync_bitrate](const QString&) { sync_bitrate(); });
+        sync_bitrate();
+        auto* rec_split =
+            new QCheckBox(tr("Dividir grabaciones en bloques de tiempo continuos"),
+                          rec_tab);
+        rec_split->setChecked(
+            rec0.value(QStringLiteral("split_enabled")).toBool(false));
+        auto* rec_mins = new QSpinBox(rec_tab);
+        rec_mins->setRange(1, 1440);
+        rec_mins->setSuffix(tr(" minutos"));
+        rec_mins->setValue(
+            rec0.value(QStringLiteral("split_interval_minutes")).toInt(60));
+        auto* rec_vst =
+            new QCheckBox(tr("Procesar grabación mediante VST"), rec_tab);
+        rec_vst->setAccessibleName(tr("Procesar grabación mediante VST"));
+        rec_vst->setChecked(rec0.value(QStringLiteral("use_vst")).toBool(true));
+        rec_form->addRow(new QLabel(tr("Carpeta de Grabación:")), rec_dir_row);
+        rec_form->addRow(tr("Formato de Grabación:"), rec_format);
+        rec_form->addRow(tr("Calidad / Bitrate:"), rec_bitrate);
+        rec_form->addRow(rec_vst);
+        rec_form->addRow(rec_split);
+        rec_form->addRow(new QLabel(tr("Intervalo de archivo:")), rec_mins);
+        tabs->addTab(rec_tab, tr("Grabador Local"));
+
+        // Locuciones Horarias, como la app actual.
+        const QJsonObject ta0 =
+            cfg0.value(QStringLiteral("time_announcement")).toObject();
+        const QJsonObject toks0 = ta0.value(QStringLiteral("toks")).toObject();
+        const QJsonObject tfades0 = ta0.value(QStringLiteral("fades")).toObject();
+        const QJsonObject tkfades0 = toks0.value(QStringLiteral("fades")).toObject();
+        auto* ta_tab = new QWidget;
+        auto* ta_form = new QFormLayout(ta_tab);
+        auto dir_row = [&](QWidget* parent, const QString& value,
+                           const QString& name, const QString& browse_label,
+                           const QString& dialog_title, bool file,
+                           QLineEdit** edit_out) {
+            auto* edit = new QLineEdit(value, parent);
+            if (!name.isEmpty()) edit->setAccessibleName(name);
+            auto* b = new QPushButton(browse_label, parent);
+            b->setAccessibleName(browse_label);
+            QObject::connect(b, &QPushButton::clicked, &dialog,
+                             [this, &dialog, edit, dialog_title, file] {
+                const QString d = file
+                    ? QFileDialog::getOpenFileName(
+                          &dialog, dialog_title, QString(),
+                          tr("Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a "
+                             "*.alac *.aiff *.aif *.wma *.opus)"))
+                    : QFileDialog::getExistingDirectory(&dialog, dialog_title);
+                if (!d.isEmpty()) edit->setText(d);
+            });
+            auto* row = new QHBoxLayout;
+            row->addWidget(edit);
+            row->addWidget(b);
+            *edit_out = edit;
+            return row;
+        };
+        QLineEdit* ta_dir = nullptr;
+        QLineEdit* ta_manual = nullptr;
+        QLineEdit* toks_file = nullptr;
+        auto* ta_dir_row = dir_row(
+            ta_tab, ta0.value(QStringLiteral("folder")).toString(), QString(),
+            tr("Examinar..."), tr("Seleccionar Carpeta de Locuciones"), false,
+            &ta_dir);
+        auto* ta_enabled = new QCheckBox(
+            tr("Activar locuciones horarias automáticas"), ta_tab);
+        ta_enabled->setChecked(ta0.value(QStringLiteral("enabled")).toBool(true));
+        ta_form->addRow(new QLabel(tr("Carpeta de Locuciones (hXXmYY.mp3):")),
+                        ta_dir_row);
+        ta_form->addRow(ta_enabled);
+        auto* ta_format = new QComboBox(ta_tab);
+        ta_format->addItem(tr("24 horas"), 24);
+        ta_format->addItem(tr("12 horas"), 12);
+        ta_format->setAccessibleName(tr("Formato de locución horaria"));
+        ta_format->setCurrentIndex(
+            ta0.value(QStringLiteral("format")).toInt(24) == 12 ? 1 : 0);
+        ta_form->addRow(tr("Formato de locución horaria:"), ta_format);
+        auto* manual_row = dir_row(
+            ta_tab,
+            ta0.value(QStringLiteral("manual_folder"))
+                .toString(ta0.value(QStringLiteral("folder")).toString()),
+            tr("Carpeta de locuciones manuales H"),
+            tr("Examinar locuciones manuales"),
+            tr("Carpeta de locuciones manuales"), false, &ta_manual);
+        ta_form->addRow(tr("Carpeta de locuciones manuales H:"), manual_row);
+        // Minutos de locuciones automáticas.
+        QList<int> auto_minutes;
+        {
+            if (ta0.contains(QStringLiteral("minutes"))) {
+                const QJsonArray arr =
+                    ta0.value(QStringLiteral("minutes")).toArray();
+                for (const QJsonValue& v : arr) auto_minutes.append(v.toInt());
+            } else {
+                auto_minutes.append(0);
+            }
+        }
+        auto* minutes_btn = new QPushButton(
+            tr("Configurar minutos de locuciones automáticas"), ta_tab);
+        minutes_btn->setAccessibleName(
+            tr("Configurar minutos de locuciones automáticas"));
+        QObject::connect(minutes_btn, &QPushButton::clicked, &dialog, [&] {
+            QDialog md(&dialog);
+            md.setWindowTitle(tr("Minutos de locuciones automáticas"));
+            auto* ml = new QVBoxLayout(&md);
+            auto* scroll = new QScrollArea(&md);
+            scroll->setWidgetResizable(true);
+            auto* page = new QWidget;
+            auto* cl = new QVBoxLayout(page);
+            QList<QCheckBox*> checks;
+            for (int m = 0; m < 60; ++m) {
+                auto* c = new QCheckBox(
+                    tr("Minuto %1").arg(m, 2, 10, QLatin1Char('0')), page);
+                c->setChecked(auto_minutes.contains(m));
+                cl->addWidget(c);
+                checks.append(c);
+            }
+            scroll->setWidget(page);
+            ml->addWidget(scroll);
+            auto* all = new QPushButton(tr("Marcar todos"), &md);
+            auto* none = new QPushButton(tr("Desmarcar todos"), &md);
+            QObject::connect(all, &QPushButton::clicked, &md, [&] {
+                for (auto* c : checks) c->setChecked(true);
+            });
+            QObject::connect(none, &QPushButton::clicked, &md, [&] {
+                for (auto* c : checks) c->setChecked(false);
+            });
+            ml->addWidget(all);
+            ml->addWidget(none);
+            auto* bb = new QDialogButtonBox(
+                QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &md);
+            QObject::connect(bb, &QDialogButtonBox::accepted, &md, &QDialog::accept);
+            QObject::connect(bb, &QDialogButtonBox::rejected, &md, &QDialog::reject);
+            ml->addWidget(bb);
+            if (md.exec() == QDialog::Accepted) {
+                auto_minutes.clear();
+                for (int m = 0; m < 60; ++m) {
+                    if (checks[m]->isChecked()) auto_minutes.append(m);
+                }
+            }
+        });
+        ta_form->addRow(minutes_btn);
+        auto* excl_btn = new QPushButton(
+            tr("Gestionar exclusiones de locuciones automáticas"), ta_tab);
+        excl_btn->setAccessibleName(
+            tr("Gestionar exclusiones de locuciones automáticas"));
+        QObject::connect(excl_btn, &QPushButton::clicked, &dialog, [&] {
+            QMessageBox::information(&dialog, tr("Exclusiones"),
+                tr("La gestión de exclusiones aún no está disponible en la "
+                   "nueva interfaz. Se conservan las que ya hay."));
+        });
+        ta_form->addRow(excl_btn);
+        auto make_dspin = [&](QWidget* parent, double max, int dec,
+                              double value, const QString& name) {
+            auto* d = new QDoubleSpinBox(parent);
+            d->setRange(0, max);
+            d->setDecimals(dec);
+            d->setValue(value);
+            d->setAccessibleName(name);
+            return d;
+        };
+        auto* ta_advance = make_dspin(
+            ta_tab, 30, 2, tfades0.value(QStringLiteral("overlap")).toDouble(0),
+            tr("Adelanto de la siguiente pista en segundos"));
+        ta_advance->setSingleStep(0.1);
+        ta_form->addRow(tr("Adelanto de la siguiente pista (segundos)"),
+                        ta_advance);
+        auto* ta_fade_in = make_dspin(
+            ta_tab, 30, 2, tfades0.value(QStringLiteral("in")).toDouble(0),
+            tr("Fundido de entrada de locuciones"));
+        ta_form->addRow(tr("Fundido de entrada de locuciones (segundos)"),
+                        ta_fade_in);
+        auto* ta_fade_out = make_dspin(
+            ta_tab, 30, 2, tfades0.value(QStringLiteral("out")).toDouble(0),
+            tr("Fundido de salida de locuciones"));
+        ta_form->addRow(tr("Fundido de salida de locuciones (segundos)"),
+                        ta_fade_out);
+        auto* tk_fade_in = make_dspin(
+            ta_tab, 30, 2, tkfades0.value(QStringLiteral("in")).toDouble(0),
+            tr("Fundido de entrada de toks"));
+        ta_form->addRow(tr("Fundido de entrada de toks (segundos)"), tk_fade_in);
+        auto* tk_fade_out = make_dspin(
+            ta_tab, 30, 2, tkfades0.value(QStringLiteral("out")).toDouble(0),
+            tr("Fundido de salida de toks"));
+        ta_form->addRow(tr("Fundido de salida de toks (segundos)"), tk_fade_out);
+        auto* toks_half = new QCheckBox(tr("Emitir toks a los 29:55"), ta_tab);
+        toks_half->setChecked(toks0.value(QStringLiteral("half")).toBool(true));
+        auto* toks_hour = new QCheckBox(tr("Emitir toks a los 59:55"), ta_tab);
+        toks_hour->setChecked(toks0.value(QStringLiteral("hour")).toBool(true));
+        auto* toks_row = dir_row(
+            ta_tab, toks0.value(QStringLiteral("file")).toString(),
+            tr("Archivo de toks horarios"), tr("Examinar archivo de toks"),
+            tr("Archivo de toks horarios"), true, &toks_file);
+        auto* toks_volume = new QSpinBox(ta_tab);
+        toks_volume->setRange(0, 100);
+        toks_volume->setValue(toks0.value(QStringLiteral("volume")).toInt(100));
+        toks_volume->setAccessibleName(tr("Volumen de toks en porcentaje"));
+        ta_form->addRow(toks_half);
+        ta_form->addRow(toks_hour);
+        auto* toks_fade_stop = new QCheckBox(
+            tr("Desvanecer y detener la reproducción antes de los toks"), ta_tab);
+        toks_fade_stop->setChecked(
+            toks0.value(QStringLiteral("fade_stop")).toBool(false));
+        ta_form->addRow(toks_fade_stop);
+        auto* toks_prev = make_dspin(
+            ta_tab, 55, 1,
+            toks0.value(QStringLiteral("previous_fade_duration")).toDouble(5.0),
+            tr("Duración del fundido previo a los toks en segundos"));
+        toks_prev->setSingleStep(0.1);
+        ta_form->addRow(tr("Duración del fundido previo (segundos):"), toks_prev);
+        ta_form->addRow(tr("Archivo de toks horarios:"), toks_row);
+        ta_form->addRow(tr("Volumen de toks (%):"), toks_volume);
+        auto* toks_excl_btn = new QPushButton(
+            tr("Gestionar exclusiones de toks horarios"), ta_tab);
+        toks_excl_btn->setAccessibleName(
+            tr("Gestionar exclusiones de toks horarios"));
+        QObject::connect(toks_excl_btn, &QPushButton::clicked, &dialog, [&] {
+            QMessageBox::information(&dialog, tr("Exclusiones"),
+                tr("La gestión de exclusiones aún no está disponible en la "
+                   "nueva interfaz. Se conservan las que ya hay."));
+        });
+        ta_form->addRow(toks_excl_btn);
+        tabs->addTab(ta_tab, tr("Locuciones Horarias"));
+
+
         auto* buttons = new QDialogButtonBox(
             QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
         buttons->button(QDialogButtonBox::Ok)->setText(tr("Aceptar"));
@@ -3652,8 +3953,48 @@ private:
             preview_enabled->isChecked();
         audio[QStringLiteral("preview_device_id")] =
             preview_device->currentData().toInt();
+        QJsonObject recorder = rec0;
+        recorder[QStringLiteral("output_dir")] = rec_dir->text().trimmed();
+        recorder[QStringLiteral("format")] = rec_format->currentText();
+        if (rec_bitrate->currentData().isValid()) {
+            recorder[QStringLiteral("bitrate")] = rec_bitrate->currentData().toInt();
+        }
+        recorder[QStringLiteral("use_vst")] = rec_vst->isChecked();
+        recorder[QStringLiteral("split_enabled")] = rec_split->isChecked();
+        recorder[QStringLiteral("split_interval_minutes")] = rec_mins->value();
+        QJsonObject ta = ta0;
+        ta[QStringLiteral("folder")] = ta_dir->text().trimmed();
+        ta[QStringLiteral("format")] = ta_format->currentData().toInt();
+        ta[QStringLiteral("manual_folder")] = ta_manual->text().trimmed();
+        QJsonArray minutes_json;
+        for (int m : auto_minutes) minutes_json.append(m);
+        ta[QStringLiteral("minutes")] = minutes_json;
+        ta[QStringLiteral("enabled")] = ta_enabled->isChecked();
+        QJsonObject tfades = tfades0;
+        tfades[QStringLiteral("curve")] = QStringLiteral("linear");
+        tfades[QStringLiteral("enabled")] = true;
+        tfades[QStringLiteral("in")] = ta_fade_in->value();
+        tfades[QStringLiteral("out")] = ta_fade_out->value();
+        tfades[QStringLiteral("overlap")] = ta_advance->value();
+        ta[QStringLiteral("fades")] = tfades;
+        QJsonObject toks = toks0;
+        toks[QStringLiteral("half")] = toks_half->isChecked();
+        toks[QStringLiteral("hour")] = toks_hour->isChecked();
+        toks[QStringLiteral("file")] = toks_file->text().trimmed();
+        toks[QStringLiteral("volume")] = toks_volume->value();
+        toks[QStringLiteral("fade_stop")] = toks_fade_stop->isChecked();
+        toks[QStringLiteral("previous_fade_duration")] = toks_prev->value();
+        QJsonObject tkfades = tkfades0;
+        tkfades[QStringLiteral("in")] = tk_fade_in->value();
+        tkfades[QStringLiteral("out")] = tk_fade_out->value();
+        toks[QStringLiteral("fades")] = tkfades;
+        ta[QStringLiteral("toks")] = toks;
+        QJsonObject sections;
+        sections[QStringLiteral("audio")] = audio;
+        sections[QStringLiteral("recorder")] = recorder;
+        sections[QStringLiteral("time_announcement")] = ta;
         QString err;
-        if (!save_audio_settings(audio, &err)) {
+        if (!save_sections(sections, &err)) {
             QMessageBox::warning(this, tr("Configuración"), err);
         }
     }
