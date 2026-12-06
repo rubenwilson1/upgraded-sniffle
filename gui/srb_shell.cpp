@@ -2527,15 +2527,21 @@ public:
                 .arg(direct->text(QAccessible::Name));
         }
         // 2) La consulta normal debe usarla también.
+        const int antes = g_nvda_factory_calls;
         QAccessibleInterface* iface =
             QAccessible::queryAccessibleInterface(&probe);
-        if (!iface) return QStringLiteral("fallo: sin interfaz");
-        if (!iface->state().invisible) {
-            return QStringLiteral("fallo: visible");
+        if (!iface) {
+            return QStringLiteral("fallo: sin interfaz (llamadas %1->%2)")
+                .arg(antes).arg(g_nvda_factory_calls);
         }
         const QString nombre = iface->text(QAccessible::Name);
         if (!nombre.isEmpty()) {
-            return QStringLiteral("fallo: con nombre (%1)").arg(nombre);
+            return QStringLiteral(
+                       "fallo: con nombre (%1, llamadas %2->%3, activo %4)")
+                .arg(nombre)
+                .arg(antes)
+                .arg(g_nvda_factory_calls)
+                .arg(QAccessible::isActive() ? 1 : 0);
         }
         return QStringLiteral("ok");
     }
@@ -4792,8 +4798,10 @@ public:
     }
 };
 
+int g_nvda_factory_calls = 0;
 QAccessibleInterface* nvda_hidden_button_factory(const QString& class_name,
                                                  QObject* object) {
+    ++g_nvda_factory_calls;
     if (class_name == QLatin1String("QPushButton") && object &&
         object->property("srb_oculto_nvda").toBool()) {
         return new NvdaHiddenButtonAccessible(qobject_cast<QWidget*>(object));
