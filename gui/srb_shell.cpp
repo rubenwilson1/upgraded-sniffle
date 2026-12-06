@@ -24,6 +24,7 @@
 #include <QFile>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QInputDialog>
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QMenu>
@@ -43,6 +44,7 @@
 #include <QTime>
 #include <QTimeEdit>
 #include <QTimer>
+#include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QVector>
@@ -198,6 +200,21 @@ void sync_legacy_time_fields(QJsonObject& ev) {
         times.append(v.toObject().value(QStringLiteral("time")).toString());
     }
     ev[QStringLiteral("times")] = times;
+}
+
+// Etiqueta visible de una pista: nombre de archivo para rutas locales; la
+// entrada literal para marcas ([SILENCIO: 10], [LOCUCIÓN HORARIA]) y URLs;
+// "Pista aleatoria: carpeta" para [ALEATORIA], como en la app actual.
+QString track_label(const QString& path) {
+    if (path.startsWith(QStringLiteral("[ALEATORIA]"))) {
+        return QObject::tr("Pista aleatoria: %1")
+            .arg(path.mid(QStringLiteral("[ALEATORIA]").size()));
+    }
+    if (path.startsWith(QLatin1Char('[')) ||
+        path.contains(QStringLiteral("://"))) {
+        return path;
+    }
+    return QFileInfo(path).fileName();
 }
 
 // Resume los horarios de un evento: "09:05 todos los días; 18:30 lunes".
@@ -694,6 +711,42 @@ public:
             return QStringLiteral("fallo al guardar lista: %1").arg(err);
         }
         QFile::remove(tmp);
+        // Marcas y URLs: etiquetas visibles y guardado en la configuración.
+        if (track_label(QStringLiteral("[ALEATORIA]C:/musica")) !=
+                QStringLiteral("Pista aleatoria: C:/musica") ||
+            track_label(QStringLiteral("[SILENCIO: 5]")) !=
+                QStringLiteral("[SILENCIO: 5]") ||
+            track_label(QStringLiteral("https://example.com/a.mp3")) !=
+                QStringLiteral("https://example.com/a.mp3")) {
+            return QStringLiteral("fallo: etiquetas de pistas especiales");
+        }
+        auto* special = new QListWidgetItem(
+            track_label(QStringLiteral("[SILENCIO: 5]")));
+        special->setData(Qt::UserRole, QStringLiteral("[SILENCIO: 5]"));
+        principal_list_->addItem(special);
+        if (!save_playlist(tmp, &err)) {
+            delete principal_list_->takeItem(principal_list_->count() - 1);
+            return QStringLiteral("fallo al guardar lista especial: %1").arg(err);
+        }
+        bool special_saved = false;
+        {
+            QFile f(tmp);
+            if (f.open(QIODevice::ReadOnly)) {
+                const QJsonArray pl =
+                    QJsonDocument::fromJson(f.readAll()).object()
+                        .value(QStringLiteral("playlist")).toArray();
+                for (const QJsonValue& v : pl) {
+                    if (v.toString() == QStringLiteral("[SILENCIO: 5]")) {
+                        special_saved = true;
+                    }
+                }
+            }
+        }
+        delete principal_list_->takeItem(principal_list_->count() - 1);
+        QFile::remove(tmp);
+        if (!special_saved) {
+            return QStringLiteral("fallo: la marca de silencio no se guardó");
+        }
         return QStringLiteral("ok");
     }
 
@@ -824,16 +877,39 @@ private:
 
         QMenu* menu_lista = bar->addMenu(tr("&Lista"));
         menu_lista->setAccessibleName(tr("Menú Lista"));
-        add_placeholder(menu_lista, tr("Añadir archivos de audio al reproductor seleccionado..."),
-                        QKeySequence(QStringLiteral("O")));
-        add_placeholder(menu_lista, tr("Abrir URL de audio..."),
-                        QKeySequence(QStringLiteral("Ctrl+U")));
-        add_placeholder(menu_lista, tr("Insertar locución horaria"));
-        add_placeholder(menu_lista, tr("Insertar silencio..."),
-                        QKeySequence(QStringLiteral("F5")));
-        add_placeholder(menu_lista, tr("Eliminar pista seleccionada"));
-        add_placeholder(menu_lista, tr("Insertar pista aleatoria (carpeta)..."),
-                        QKeySequence(QStringLiteral("Ctrl+L")));
+        // Las acciones de lista operan sobre la lista del reproductor
+        // Principal, como en la app actual cuando esa lista tiene el foco.
+        auto* add_files_action = new QAction(
+            tr("Añadir archivos de audio al reproductor seleccionado..."), this);
+        add_files_action->setShortcut(QKeySequence(QStringLiteral("O")));
+        connect(add_files_action, &QAction::triggered, this,
+                [this] { add_tracks(); });
+        menu_lista->addAction(add_files_action);
+        auto* add_url_action = new QAction(tr("Abrir URL de audio..."), this);
+        add_url_action->setShortcut(QKeySequence(QStringLiteral("Ctrl+U")));
+        connect(add_url_action, &QAction::triggered, this,
+                [this] { add_audio_url(); });
+        menu_lista->addAction(add_url_action);
+        auto* time_announce_action =
+            new QAction(tr("Insertar locución horaria"), this);
+        connect(time_announce_action, &QAction::triggered, this,
+                [this] { insert_time_announcement(); });
+        menu_lista->addAction(time_announce_action);
+        auto* silence_action = new QAction(tr("Insertar silencio..."), this);
+        silence_action->setShortcut(QKeySequence(QStringLiteral("F5")));
+        connect(silence_action, &QAction::triggered, this,
+                [this] { insert_silence(); });
+        menu_lista->addAction(silence_action);
+        auto* remove_action = new QAction(tr("Eliminar pista seleccionada"), this);
+        connect(remove_action, &QAction::triggered, this,
+                [this] { remove_track(); });
+        menu_lista->addAction(remove_action);
+        auto* random_action =
+            new QAction(tr("Insertar pista aleatoria (carpeta)..."), this);
+        random_action->setShortcut(QKeySequence(QStringLiteral("Ctrl+L")));
+        connect(random_action, &QAction::triggered, this,
+                [this] { add_random_folder(); });
+        menu_lista->addAction(random_action);
         menu_lista->addSeparator();
         QAction* exit_action = new QAction(tr("Cerrar el programa"), this);
         connect(exit_action, &QAction::triggered, this, &QWidget::close);
@@ -1063,7 +1139,7 @@ private:
         for (const QJsonValue& v : playlist) {
             const QString path = v.toString();
             if (path.isEmpty()) continue;
-            auto* item = new QListWidgetItem(QFileInfo(path).fileName());
+            auto* item = new QListWidgetItem(track_label(path));
             item->setData(Qt::UserRole, path);
             item->setToolTip(path);
             principal_list_->addItem(item);
@@ -1306,7 +1382,7 @@ private:
                "*.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u)"));
         if (files.isEmpty()) return;
         for (const QString& f : files) {
-            auto* item = new QListWidgetItem(QFileInfo(f).fileName());
+            auto* item = new QListWidgetItem(track_label(f));
             item->setData(Qt::UserRole, f);
             item->setToolTip(f);
             principal_list_->addItem(item);
@@ -1339,6 +1415,98 @@ private:
             principal_list_->setCurrentRow(
                 row < principal_list_->count() ? row : principal_list_->count() - 1);
         }
+    }
+
+    // Inserta una entrada generada (marca, URL o carpeta aleatoria) tras la
+    // pista seleccionada, o al final si no hay selección, y la guarda.
+    void insert_generated_entry(const QString& entry) {
+        auto* item = new QListWidgetItem(track_label(entry));
+        item->setData(Qt::UserRole, entry);
+        item->setToolTip(entry);
+        const int row = principal_list_->currentRow();
+        if (row < 0) {
+            principal_list_->addItem(item);
+        } else {
+            principal_list_->insertItem(row + 1, item);
+        }
+        QString err;
+        if (!save_playlist(config_path_, &err)) {
+            announce(tr("No se pudo guardar la lista: %1").arg(err));
+            delete principal_list_->takeItem(principal_list_->row(item));
+            return;
+        }
+        principal_list_->setCurrentRow(principal_list_->row(item));
+    }
+
+    void add_audio_url() {
+        bool ok = false;
+        const QString url = QInputDialog::getText(this,
+            tr("Abrir URL de audio"),
+            tr("URL del archivo de audio (HTTP, HTTPS, FTP o FTPS):"),
+            QLineEdit::Normal, QString(), &ok).trimmed();
+        if (!ok) return;
+        const QUrl parsed(url);
+        const QString scheme = parsed.scheme().toLower();
+        const bool valid = (scheme == QStringLiteral("http") ||
+                            scheme == QStringLiteral("https") ||
+                            scheme == QStringLiteral("ftp") ||
+                            scheme == QStringLiteral("ftps")) &&
+                           !parsed.host().isEmpty();
+        if (!valid) {
+            QMessageBox::warning(this, tr("URL de audio"),
+                tr("Introduce una URL válida de un archivo de audio."));
+            return;
+        }
+        insert_generated_entry(url);
+        announce(tr("URL de audio añadida a la lista Principal"));
+    }
+
+    void insert_time_announcement() {
+        insert_generated_entry(QStringLiteral("[LOCUCIÓN HORARIA]"));
+        announce(tr("Locución horaria insertada en la lista Principal"));
+    }
+
+    void insert_silence() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Generador de silencio"));
+        dialog.setAccessibleName(dialog.windowTitle());
+        auto* layout = new QFormLayout(&dialog);
+        auto* seconds = new QLineEdit(QStringLiteral("10"), &dialog);
+        seconds->setAccessibleName(tr("Duración en segundos"));
+        layout->addRow(tr("Duración en segundos:"), seconds);
+        layout->addRow(
+            new QLabel(tr("Sin fundidos ni solapamientos"), &dialog));
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        buttons->button(QDialogButtonBox::Ok)->setText(tr("Aceptar"));
+        buttons->button(QDialogButtonBox::Cancel)->setText(tr("Cancelar"));
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            bool ok = false;
+            const int duration = seconds->text().trimmed().toInt(&ok);
+            if (!ok || duration < 1 || duration > 86400) {
+                QMessageBox::warning(&dialog, tr("Duración"),
+                    tr("Introduce entre 1 y 86400 segundos."));
+                return;
+            }
+            dialog.accept();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                &QDialog::reject);
+        layout->addRow(buttons);
+        if (dialog.exec() != QDialog::Accepted) return;
+        const int duration = seconds->text().trimmed().toInt();
+        insert_generated_entry(
+            QStringLiteral("[SILENCIO: %1]").arg(duration));
+        announce(tr("Silencio de %1 segundos insertado en la lista Principal")
+            .arg(duration));
+    }
+
+    void add_random_folder() {
+        const QString folder = QFileDialog::getExistingDirectory(this,
+            tr("Seleccionar carpeta para pista aleatoria"));
+        if (folder.isEmpty()) return;
+        insert_generated_entry(QStringLiteral("[ALEATORIA]") + folder);
+        announce(tr("Pista aleatoria añadida a la lista Principal"));
     }
 
     static int events_in_file(const QString& path) {
