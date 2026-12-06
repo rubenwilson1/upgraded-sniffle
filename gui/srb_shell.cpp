@@ -2511,10 +2511,12 @@ public:
     // Botón marcado como oculto para NVDA: su interfaz accesible sale con
     // estado invisible y sin nombre; uno normal no cambia.
     QString nvda_hidden_selftest() {
+        // Nota: el destructor de QAccessibleInterface es protegido en este
+        // Qt; el selftest corre una vez y termina, así que no se libera.
         QPushButton probe(tr("Probar"));
         probe.setProperty("srb_oculto_nvda", true);
-        std::unique_ptr<QAccessibleInterface> iface(
-            QAccessible::queryAccessibleInterface(&probe));
+        QAccessibleInterface* iface =
+            QAccessible::queryAccessibleInterface(&probe);
         if (!iface) return QStringLiteral("fallo: sin interfaz");
         if (!iface->state().invisible) {
             return QStringLiteral("fallo: visible");
@@ -2523,8 +2525,8 @@ public:
             return QStringLiteral("fallo: con nombre");
         }
         QPushButton normal(tr("Normal"));
-        std::unique_ptr<QAccessibleInterface> iface2(
-            QAccessible::queryAccessibleInterface(&normal));
+        QAccessibleInterface* iface2 =
+            QAccessible::queryAccessibleInterface(&normal);
         if (!iface2 || iface2->state().invisible) {
             return QStringLiteral("fallo: botón normal oculto");
         }
