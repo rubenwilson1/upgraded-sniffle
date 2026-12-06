@@ -139,6 +139,7 @@ class Encoder:
             "server_type": self.server_type,
             "host": self.host,
             "port": int(self.port),
+            "sc_listen_port": True,
             "mount": self.mount,
             "user": self.user,
             "password": self.password,
@@ -161,12 +162,17 @@ class Encoder:
 
     @classmethod
     def from_dict(cls, data: dict):
+        port = int(data.get("port", 8000))
+        # Shoutcast v1: el campo es el puerto de escucha y se conecta a +1. Lo guardado antes
+        # llevaba ya el +1 a mano: se resta una sola vez (marca sc_listen_port al guardar).
+        if data.get("server_type") == "Shoutcast v1" and not data.get("sc_listen_port") and port > 1:
+            port -= 1
         return cls(
             enc_id=data.get("id"),
             name=data.get("name", "Nuevo Encoder"),
             server_type=data.get("server_type", "Servidor Integrado"),
             host=data.get("host", "127.0.0.1"),
-            port=int(data.get("port", 8000)),
+            port=port,
             mount=data.get("mount", "/live"),
             user=data.get("user", "source"),
             password=data.get("password", "hackme"),
@@ -404,7 +410,7 @@ class Encoder:
 
                 self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 self._socket.settimeout(5.0)
-                self._socket.connect((self.host, self.port))
+                self._socket.connect((self.host, self.port + 1 if self.server_type == "Shoutcast v1" else self.port))
 
                 content_type = "audio/mpeg" if self.codec == "MP3" else "audio/aacp"
 
@@ -828,7 +834,8 @@ class EncoderManager:
                     raw = json.load(f)
                 if isinstance(raw, list) and all(isinstance(item, dict) for item in raw):
                     self.encoders = [Encoder.from_dict(item) for item in raw]
-                    if candidate != path:
+                    migrated = any(i.get("server_type") == "Shoutcast v1" and not i.get("sc_listen_port") for i in raw)
+                    if candidate != path or migrated:
                         self.save(path)
                     return True
             except FileNotFoundError:
