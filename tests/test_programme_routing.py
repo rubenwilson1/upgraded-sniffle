@@ -201,32 +201,28 @@ class ProgrammeTests(unittest.TestCase):
                     _silence_timer=SimpleNamespace(isActive=lambda: silence))
                 self.assertEqual(fn(obj), principal or alternate or sintonias or silence)
 
-    def test_unlocked_m3u_waits_for_current_track(self):
+    def test_unlocked_blocked_events_are_discarded(self):
         from collections import deque
-        event = {"action": "Reproducir Archivo", "param": "show.m3u", "immediate": False}
-        obj = SimpleNamespace(_event_lock=None, _blocked_events=deque([event]),
-            _pending_scheduled_events=deque(), _check_pending_expiry=Mock(),
-            audio_engine=SimpleNamespace(scheduler_paused=False,
-                principal_decks=[SimpleNamespace(deck_num=1, _play_token=7, is_playing=True), SimpleNamespace(deck_num=5, _play_token=8, is_playing=False)],
-                player_sintonias=SimpleNamespace(deck_num=2, _play_token=9, is_playing=False)),
-            _automatic_time_is_playing=lambda: False, _programme_track_busy=lambda: True,
-            _execute_scheduled_event=Mock())
-        fn = method("_check_event_lock")
-        speech = Mock()
-        fn.__globals__["accessibility"] = speech
-        queue = method("_queue_pending_events")
-        queue.__globals__.update(accessibility=speech, time=SimpleNamespace(monotonic=lambda: 100.0))
-        obj._queue_pending_events = lambda events, front=False: queue(obj, events, front)
-        self.assertFalse(fn(obj))
-        expected = dict(event, _queued_at=100.0, _waiting_announced=True, _wait_for_tracks=[(1, 7)])
-        self.assertEqual(list(obj._pending_scheduled_events), [expected])
-        obj._execute_scheduled_event.assert_not_called()
-        self.assertFalse(obj._blocked_events)
-        speech.speak_player.assert_any_call("Evento sin nombre en espera", interrupt=False)
-        obj._queue_pending_events([obj._pending_scheduled_events.popleft()], front=True)
-        self.assertEqual(list(obj._pending_scheduled_events), [expected])
-        self.assertEqual(sum(call.args[0] == "Evento sin nombre en espera"
-                             for call in speech.speak_player.call_args_list), 1)
+        events = [{"name": "Uno", "action": "Reproducir Archivo", "param": "show.m3u", "immediate": False},
+                  {"name": "Dos", "action": "Reproducir Archivo", "param": "otro.m3u", "immediate": True}]
+        for busy in (False, True):
+            with self.subTest(busy=busy):
+                obj = SimpleNamespace(_event_lock=None, _blocked_events=deque(events),
+                    _pending_scheduled_events=deque(), _check_pending_expiry=Mock(),
+                    audio_engine=SimpleNamespace(scheduler_paused=False),
+                    _automatic_time_is_playing=lambda: False, _programme_track_busy=lambda busy=busy: busy,
+                    _automatic_remote_busy=lambda: False, relay_live=False,
+                    _execute_scheduled_event=Mock(), _queue_pending_events=Mock())
+                fn = method("_check_event_lock")
+                speech = Mock()
+                fn.__globals__["accessibility"] = speech
+                self.assertFalse(fn(obj))
+                obj._execute_scheduled_event.assert_not_called()
+                obj._queue_pending_events.assert_not_called()
+                self.assertFalse(obj._blocked_events)
+                self.assertFalse(obj._pending_scheduled_events)
+                speech.speak_player.assert_any_call("Evento Uno descartado por bloqueo", interrupt=False)
+                speech.speak_player.assert_any_call("Evento Dos descartado por bloqueo", interrupt=False)
 
     def test_options_restore_thread_interval_on_cancel_or_failure(self):
         for fail in (False, True):

@@ -8093,17 +8093,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._event_lock = None
                 accessibility.speak_player("Bloqueo de eventos finalizado", interrupt=False)
         if not self._event_lock and self._blocked_events and not self.audio_engine.scheduler_paused and not self._automatic_time_is_playing():
+            # Los eventos que vencieron durante el bloqueo se descartan: no se ejecutan al desbloquear.
             for ev in self._blocked_events:
-                accessibility.speak_player(f"Evento desbloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
-            if self._programme_track_busy() or self._automatic_remote_busy() or (self.relay_live and self.relay.detector is not None):
-                self._queue_pending_events(self._blocked_events)
-                self._blocked_events.clear()
-            else:
-                ev = self._blocked_events.popleft()
-                self._queue_pending_events(self._blocked_events)
-                self._blocked_events.clear()
-                self._execute_scheduled_event(ev)
-                return True
+                logging.getLogger("programme").warning("Evento descartado: nombre=%s accion=%s motivo=bloqueo de eventos", ev.get("name"), ev.get("action"))
+                accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} descartado por bloqueo", interrupt=False)
+            self._blocked_events.clear()
         return False
 
     def _send_event_metadata(self, ev):
