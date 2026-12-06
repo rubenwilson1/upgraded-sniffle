@@ -518,6 +518,7 @@ public:
                          .arg(QString::fromUtf8(err)));
             }
             sync_events_from_config();
+            update_pause_button();  // scheduler_paused_ ya viene de la config
             load_events();
             load_playlist();
             load_pisadores();
@@ -581,6 +582,30 @@ public:
         QFile::remove(tmp);
         if (after_del != before) {
             return QStringLiteral("fallo al releer: %1 eventos tras eliminar").arg(after_del);
+        }
+        // Roundtrip de pausa de la parrilla en archivo temporal.
+        const bool was_paused = scheduler_paused_;
+        scheduler_paused_ = !was_paused;
+        if (!save_scheduler_paused(tmp, &err)) {
+            scheduler_paused_ = was_paused;
+            return QStringLiteral("fallo al guardar pausa: %1").arg(err);
+        }
+        bool paused_in_file = false;
+        {
+            QFile f(tmp);
+            if (f.open(QIODevice::ReadOnly)) {
+                paused_in_file = QJsonDocument::fromJson(f.readAll()).object()
+                    .value(QStringLiteral("scheduler")).toObject()
+                    .value(QStringLiteral("paused")).toBool();
+            }
+        }
+        scheduler_paused_ = was_paused;
+        if (!save_scheduler_paused(tmp, &err)) {
+            return QStringLiteral("fallo al guardar pausa: %1").arg(err);
+        }
+        QFile::remove(tmp);
+        if (paused_in_file == was_paused) {
+            return QStringLiteral("fallo: la pausa no se escribió en el archivo");
         }
         return QStringLiteral("ok");
     }
@@ -747,10 +772,17 @@ private:
         auto* delete_button = new QPushButton(tr("Eliminar evento"));
         delete_button->setAccessibleName(tr("Eliminar evento"));
         connect(delete_button, &QPushButton::clicked, this, [this] { delete_event(); });
+        pause_button_ = new QPushButton;
+        connect(pause_button_, &QPushButton::clicked, this, [this] { toggle_scheduler_pause(); });
+        update_pause_button();
         event_buttons->addWidget(add_button);
         event_buttons->addWidget(edit_button);
         event_buttons->addWidget(delete_button);
+        event_buttons->addWidget(pause_button_);
         event_layout->addLayout(event_buttons);
+
+        auto* pause_shortcut = new QShortcut(QKeySequence(Qt::Key_F3), this);
+        connect(pause_shortcut, &QShortcut::activated, this, [this] { toggle_scheduler_pause(); });
 
         auto* delete_shortcut = new QShortcut(QKeySequence::Delete, events_list_);
         delete_shortcut->setContext(Qt::WidgetShortcut);
@@ -1061,7 +1093,10 @@ private:
     }
 
     void edit_event() {
-        const int row = events_list_->currentRow();
+        edit_event_at(events_list_->currentRow());
+    }
+
+    void edit_event_at(int row) {
         if (row < 0 || row >= events_.size()) {
             announce(tr("Selecciona primero un evento de la lista"));
             return;
@@ -1118,12 +1153,82 @@ private:
         text->setReadOnly(true);
         text->setAccessibleName(tr("Detalle del evento"));
         layout->addWidget(text);
+        bool wants_edit = false;
+        auto* edit_button = new QPushButton(tr("Editar evento..."), &dialog);
+        edit_button->setAccessibleName(tr("Editar evento"));
+        connect(edit_button, &QPushButton::clicked, &dialog,
+                [&] { wants_edit = true; dialog.accept(); });
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
         buttons->setAccessibleName(tr("Cerrar detalle"));
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::accept);
+        layout->addWidget(edit_button);
         layout->addWidget(buttons);
         dialog.resize(480, 320);
         dialog.exec();
+        if (wants_edit) edit_event_at(row);
+    }
+
+    // Pausa o reanuda la parrilla y lo guarda en la configuración, como la
+    // app actual (tecla F3).
+    void toggle_scheduler_pause() {
+        scheduler_paused_ = !scheduler_paused_;
+        QString err;
+        if (!save_scheduler_paused(config_path_, &err)) {
+            scheduler_paused_ = !scheduler_paused_;  // revertir
+            announce(tr("No se pudo guardar: %1").arg(err));
+            return;
+        }
+        update_pause_button();
+        update_next_event_banner();
+        announce(scheduler_paused_ ? tr("Eventos programados pausados")
+                                   : tr("Eventos programados reanudados"));
+    }
+
+    void update_pause_button() {
+        if (!pause_button_) return;
+        pause_button_->setText(scheduler_paused_ ? tr("Reanudar la parrilla")
+                                                 : tr("Pausar la parrilla"));
+        pause_button_->setAccessibleName(pause_button_->text());
+    }
+
+    // Guarda scheduler.paused en la configuración (sin tocar los eventos).
+    bool save_scheduler_paused(const QString& path, QString* error) {
+        int64_t needed = srb_session_config_json(session_, nullptr, 0);
+        if (needed >= 0) {
+            *error = tr("la configuración está vacía");
+            return false;
+        }
+        std::vector<char> buf(static_cast<size_t>(-needed));
+        const int64_t wrote = srb_session_config_json(session_, buf.data(), -needed);
+        if (wrote < 0) {
+            *error = tr("no se pudo leer la configuración");
+            return false;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            QByteArray(buf.data(), static_cast<int>(wrote)));
+        if (!doc.isObject()) {
+            *error = tr("la configuración no es un objeto JSON");
+            return false;
+        }
+        QJsonObject config = doc.object();
+        QJsonObject scheduler =
+            config.value(QStringLiteral("scheduler")).toObject();
+        scheduler[QStringLiteral("paused")] = scheduler_paused_;
+        config[QStringLiteral("scheduler")] = scheduler;
+        const QByteArray raw = QJsonDocument(config).toJson(QJsonDocument::Compact);
+        char err[256] = {0};
+        if (!srb_session_config_set_json(session_, raw.constData(),
+                                         static_cast<size_t>(raw.size()),
+                                         err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        if (!srb_session_config_save(session_, path.toUtf8().constData(), 2,
+                                     err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        return true;
     }
 
     void* session_;
