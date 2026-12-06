@@ -1087,7 +1087,7 @@ bool delete_profile_dir(const QString& root, const QString& name,
         *error = QStringLiteral("en uso");
         return false;
     }
-    const QDir dir(root);
+    QDir dir(root);  // rename() no es const
     const QString folder = dir.filePath(name);
     const QFileInfo info(folder);
     if (!info.isDir() || info.isSymLink() ||
@@ -1912,6 +1912,8 @@ private:
     // páginas, editar cada slot (nombre, archivo o carpeta, volúmenes) y
     // quitar asignaciones. Sin botón de probar: el shell aún no reproduce.
     void set_profile_name(const QString& name) { profile_name_ = name; }
+
+public:
 
     // Ajustes del generador de tonos, en config.tone_generator como la
     // app actual (los ajustes de dispositivo se conservan aunque el shell
