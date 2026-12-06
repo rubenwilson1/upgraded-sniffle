@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '15988578897'
-          run-id: '47651463495'
+          artifact-ids: '15989472164'
+          run-id: '47652861736'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.234-hotfix "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.234-hotfix" --notes "Arreglo: al desbloquear eventos, los bloqueados se descartan con aviso en vez de ejecutarse. Solo para instalar manual." --prerelease --latest=false
+          gh release create v1.70.236-hotfix2 "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.236-hotfix2" --notes "Arreglos: eventos bloqueados se descartan al desbloquear; si coinciden eventos inmediatos prevalece el programado para ese minuto. Solo para instalar manual." --prerelease --latest=false
