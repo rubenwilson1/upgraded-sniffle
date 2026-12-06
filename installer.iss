@@ -31,4 +31,15 @@ Source: "dist\ServiciosRadioBroadcaster\*"; DestDir: "{app}"; Flags: ignoreversi
 Name: "{group}\Servicios Radio Broadcaster"; Filename: "{app}\ServiciosRadioBroadcaster.exe"
 Name: "{userdesktop}\Servicios Radio Broadcaster"; Filename: "{app}\ServiciosRadioBroadcaster.exe"; Tasks: desktopicon
 [Run]
-Filename: "{app}\ServiciosRadioBroadcaster.exe"; Description: "Iniciar Servicios Radio Broadcaster"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ServiciosRadioBroadcaster.exe"; Description: "Iniciar Servicios Radio Broadcaster"; Flags: nowait postinstall; Check: DebeRelanzar
+
+[Code]
+function DebeRelanzar: Boolean;
+var
+  i: Integer;
+begin
+  { Asistente normal: ofrece la casilla de siempre. Silencioso: solo relanza con /RELANZAR (actualizacion desatendida). }
+  Result := not WizardSilent;
+  for i := 1 to ParamCount do
+    if CompareText(ParamStr(i), '/RELANZAR') = 0 then Result := True;
+end;

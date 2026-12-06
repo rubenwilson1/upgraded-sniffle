@@ -241,6 +241,29 @@ class ProgrammeTests(unittest.TestCase):
         self.assertIs(pick([late, wrong_day], now), late)
         self.assertIs(pick([normal], now), None)
 
+    def test_update_installs_silently_without_second_question(self):
+        fn = method("_finish_update_download")
+        speech, popen = Mock(), Mock()
+        g = fn.__globals__
+        g.update(accessibility=speech, subprocess=SimpleNamespace(Popen=popen, CREATE_NO_WINDOW=134217728),
+                 sys=SimpleNamespace(platform="win32"), os=__import__("os"), shutil=Mock(),
+                 ConfigManager=Mock(), encoder_manager=SimpleNamespace(save=lambda: True),
+                 ENCODERS_JSON_PATH="enc.json", CONFIG_JSON_PATH="no-existe.json", BASE_DIR="C:/app",
+                 QMessageBox=Mock())
+        g["shutil"].copy2 = Mock()
+        obj = SimpleNamespace(_downloading_update=True, _update_prompt_open=False,
+            _confirm_update_es=Mock(), audio_engine=SimpleNamespace(), _get_playlist_items=lambda: [],
+            _exit_application=Mock())
+        fn(obj, ("C:/tmp/Setup.exe", None))
+        obj._confirm_update_es.assert_not_called()
+        obj._exit_application.assert_called_once()
+        command = popen.call_args.args[0]
+        self.assertEqual(command[0], "powershell")
+        script = command[-1]
+        for flag in ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELANZAR", "Wait-Process"):
+            self.assertIn(flag, script)
+        self.assertEqual([c.args[0] for c in speech.speak_player.call_args_list], ["Actualizando", "Reiniciando"])
+
     def test_options_restore_thread_interval_on_cancel_or_failure(self):
         for fail in (False, True):
             with self.subTest(fail=fail):
