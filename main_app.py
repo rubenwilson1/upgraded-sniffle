@@ -7160,17 +7160,55 @@ class RadioAutomationMainWindow(QMainWindow):
             return entry.split("?", 1)[0] if not entry.lower().startswith("file://") else entry
         return entry
 
-    def _expand_m3u_files(self, files, active=None):
-        if active is None:
-            started = time.perf_counter()
-            result = self._expand_m3u_files_core(files, set())
-            elapsed = time.perf_counter() - started
-            if elapsed >= 0.05 or any(str(f).lower().endswith(".m3u") for f in files):
-                logging.getLogger("programme").info("M3U leido: archivos=%s pistas=%s tiempo=%.3fs", len(files), len(result), elapsed)
-            return result
-        return self._expand_m3u_files_core(files, active)
+    def _m3u_stamp(self, path):
+        info = os.stat(path)
+        return (os.path.normcase(os.path.abspath(path)), info.st_mtime_ns, info.st_size)
 
-    def _expand_m3u_files_core(self, files, active):
+    def _expand_m3u_files(self, files, active=None, quiet=False):
+        if active is not None:
+            return self._expand_m3u_files_core(files, active, quiet=quiet)
+        started = time.perf_counter()
+        cacheable = len(files) == 1 and str(files[0]).lower().endswith(".m3u")
+        cache = self.__dict__.setdefault("_m3u_cache", {})
+        hit = False
+        result = None
+        if cacheable:
+            entry = cache.get(os.path.normcase(os.path.abspath(files[0])))
+            if entry is not None:
+                try:
+                    if all(self._m3u_stamp(path) == stamp for path, stamp in entry[1]):
+                        result, hit = list(entry[0]), True
+                except OSError:
+                    pass
+        if result is None:
+            stamps = []
+            result = self._expand_m3u_files_core(files, set(), quiet=quiet, stamps=stamps)
+            if cacheable and stamps and result and None not in stamps:
+                cache[os.path.normcase(os.path.abspath(files[0]))] = (list(result), [(s[0], s) for s in stamps])
+        elapsed = time.perf_counter() - started
+        if not quiet and (elapsed >= 0.05 or cacheable):
+            logging.getLogger("programme").info("M3U leido: archivos=%s pistas=%s tiempo=%.3fs desde_cache=%s", len(files), len(result), elapsed, hit)
+        return result
+
+    def _prefetch_event_m3u(self):
+        """Lee en segundo plano los .m3u de los eventos para que al vencer el evento no haya lectura en el hilo de la interfaz."""
+        paths = sorted({ev.get("param", "") for ev in self.audio_engine.scheduled_events
+                        if ev.get("param", "").lower().endswith(".m3u") and not ev.get("disabled", False)})
+        if not paths or getattr(self, "_m3u_prefetching", False):
+            return
+        self._m3u_prefetching = True
+        def worker():
+            try:
+                for path in paths:
+                    try:
+                        self._expand_m3u_files([path], quiet=True)
+                    except Exception:
+                        logging.getLogger("programme").warning("M3U: no se pudo precargar %s", path)
+            finally:
+                self._m3u_prefetching = False
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _expand_m3u_files_core(self, files, active, quiet=False, stamps=None):
         result = []
         for path in files:
             if not path.lower().endswith(".m3u"):
@@ -7180,6 +7218,8 @@ class RadioAutomationMainWindow(QMainWindow):
             if key in active or len(active)>=16:
                 continue
             try:
+                if stamps is not None:
+                    stamps.append(self._m3u_stamp(path))
                 with open(path,"rb") as f:
                     raw=f.read()
                 if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
@@ -7206,7 +7246,8 @@ class RadioAutomationMainWindow(QMainWindow):
                         try:
                             entries.append(self._restore_m3u_tone(json.loads(line[len("#SRB-TONE:"):])))
                         except (ValueError, KeyError, TypeError, OSError) as exc:
-                            accessibility.speak_player("Error de tono M3U: "+str(exc), interrupt=False)
+                            if not quiet:
+                                accessibility.speak_player("Error de tono M3U: "+str(exc), interrupt=False)
                         continue
                     if not line or line.startswith("#"):
                         continue
@@ -7235,9 +7276,12 @@ class RadioAutomationMainWindow(QMainWindow):
                         if not os.path.isabs(line):
                             line = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(path)), line))
                     entries.append(self._clean_playlist_entry(line))
-                result.extend(self._expand_m3u_files_core(entries,active|{key}))
+                result.extend(self._expand_m3u_files_core(entries,active|{key},quiet,stamps))
             except (OSError, UnicodeError) as exc:
-                QMessageBox.warning(self,"Lista M3U",str(exc))
+                if stamps is not None:
+                    stamps.append(None)
+                if not quiet:
+                    QMessageBox.warning(self,"Lista M3U",str(exc))
         return result
 
     def _advance_secondary_playlist(self, number):
@@ -7894,6 +7938,9 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Aviso de pico VST. " + "; ".join(notices), interrupt=False)
 
     def _on_clock_tick(self):
+        if time.monotonic() >= getattr(self, "_m3u_prefetch_at", 0):
+            self._m3u_prefetch_at = time.monotonic() + 300
+            self._prefetch_event_m3u()
         self._finish_deferred_hourly_announcement()
         self._check_vst_peak_warnings()
         self._check_event_recording()

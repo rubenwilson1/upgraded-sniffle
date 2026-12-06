@@ -264,6 +264,39 @@ class ProgrammeTests(unittest.TestCase):
             self.assertIn(flag, script)
         self.assertEqual([c.args[0] for c in speech.speak_player.call_args_list], ["Actualizando", "Reiniciando"])
 
+    def test_m3u_expansion_is_cached_and_invalidated(self):
+        import json, os, tempfile, time, urllib.parse, urllib.request
+        ns = dict(os=os, time=time, json=json, native_json=json, urllib=urllib, accessibility=Mock(),
+                  QMessageBox=Mock(), RANDOM_PREFIX="RANDOM:", virtual_spec=lambda e: None, logging=Mock(), threading=Mock())
+        names = ("_m3u_stamp", "_expand_m3u_files", "_expand_m3u_files_core", "_clean_playlist_entry", "_restore_m3u_tone")
+        for node in tree.body[0:0]:
+            pass
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in names:
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "<m3u>", "exec"), ns)
+        obj = SimpleNamespace()
+        for name in names:
+            setattr(obj, name, lambda *a, _n=name, **k: ns[_n](obj, *a, **k))
+        with tempfile.TemporaryDirectory() as folder:
+            lista = os.path.join(folder, "a.m3u")
+            with open(lista, "w", encoding="utf-8") as f:
+                f.write("#EXTM3U\nuno.mp3\ndos.mp3\n")
+            first = obj._expand_m3u_files([lista])
+            self.assertEqual([os.path.basename(x) for x in first], ["uno.mp3", "dos.mp3"])
+            first.append("mutado")  # la copia devuelta no debe contaminar la cache
+            self.assertEqual(len(obj._expand_m3u_files([lista])), 2)
+            self.assertEqual(len(obj._m3u_cache), 1)
+            time.sleep(0.02)
+            with open(lista, "w", encoding="utf-8") as f:
+                f.write("#EXTM3U\nuno.mp3\ndos.mp3\ntres.mp3\n")
+            os.utime(lista, ns=(time.time_ns() + 10**9, time.time_ns() + 10**9))
+            self.assertEqual(len(obj._expand_m3u_files([lista])), 3)
+            # un m3u anidado que falla no se cachea
+            outer = os.path.join(folder, "b.m3u")
+            with open(outer, "w", encoding="utf-8") as f:
+                f.write("a.m3u\n")
+            self.assertEqual(len(obj._expand_m3u_files([outer], quiet=True)), 3)
+
     def test_options_restore_thread_interval_on_cancel_or_failure(self):
         for fail in (False, True):
             with self.subTest(fail=fail):
