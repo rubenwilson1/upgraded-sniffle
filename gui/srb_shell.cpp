@@ -47,6 +47,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
+#include <QSystemTrayIcon>
 #include <QTabWidget>
 #include <memory>
 #include <utility>
@@ -2531,6 +2532,35 @@ public:
                 return QStringLiteral("fallo: roundtrip grabador/locuciones");
             }
         }
+        {
+            // Accesibilidad, fundidos y sistema: ida y vuelta.
+            QJsonObject c4 = config_object();
+            QJsonObject ew = c4.value(QStringLiteral("end_warning")).toObject();
+            ew[QStringLiteral("seconds")] = 21;
+            c4[QStringLiteral("end_warning")] = ew;
+            QJsonObject fd = c4.value(QStringLiteral("fades")).toObject();
+            fd[QStringLiteral("overlap")] = 1.5;
+            c4[QStringLiteral("fades")] = fd;
+            QJsonObject sy = c4.value(QStringLiteral("system")).toObject();
+            sy[QStringLiteral("seek_seconds")] = 9;
+            c4[QStringLiteral("system")] = sy;
+            const QByteArray raw4 =
+                QJsonDocument(c4).toJson(QJsonDocument::Compact);
+            if (!srb_session_config_set_json(session_, raw4.constData(),
+                                             static_cast<size_t>(raw4.size()),
+                                             err, sizeof(err))) {
+                return QStringLiteral("fallo: escribir accesibilidad");
+            }
+            const QJsonObject b4 = config_object();
+            if (b4.value(QStringLiteral("end_warning")).toObject()
+                    .value(QStringLiteral("seconds")).toInt(0) != 21 ||
+                b4.value(QStringLiteral("fades")).toObject()
+                    .value(QStringLiteral("overlap")).toDouble(0) != 1.5 ||
+                b4.value(QStringLiteral("system")).toObject()
+                    .value(QStringLiteral("seek_seconds")).toInt(0) != 9) {
+                return QStringLiteral("fallo: roundtrip accesibilidad/sistema");
+            }
+        }
         char derr[64] = {0};
         srb_audio_load(nullptr, derr, sizeof(derr));
         if (srb_audio_device_count() < -1) {
@@ -3204,8 +3234,8 @@ private:
             audio0.value(QStringLiteral("mute_on_mic")).toObject();
 
         auto* outputs = new QTabWidget;
-        auto* devices_tab = new QWidget;
-        auto* outputs_form = new QFormLayout(devices_tab);
+        auto* device_tabs = new QTabWidget;
+        device_tabs->setAccessibleName(tr("Dispositivos de salida"));
         struct OutWidgets {
             QCheckBox* enabled = nullptr;
             QComboBox* device = nullptr;
@@ -3269,7 +3299,7 @@ private:
                 form->addRow(mute);
                 out[i].mute = mute;
             }
-            outputs_form->addRow(group);
+            device_tabs->addTab(group, labels[i]);
         }
         auto* refresh =
             new QPushButton(tr("Actualizar dispositivos de audio"));
@@ -3283,8 +3313,13 @@ private:
                 tr("Lista actualizada. No se han reiniciado los flujos de "
                    "audio."));
         });
-        outputs_form->addRow(refresh);
-        outputs->addTab(devices_tab, tr("Dispositivos"));
+        {
+            auto* refresh_page = new QWidget;
+            auto* refresh_form = new QFormLayout(refresh_page);
+            refresh_form->addRow(refresh);
+            device_tabs->addTab(refresh_page, tr("Actualizar dispositivos"));
+        }
+        outputs->addTab(device_tabs, tr("Dispositivos"));
 
         // Subpestaña Enrrutado (con la erre doble, como la app actual):
         // qué entradas y efectos llegan a cada salida.
@@ -3616,8 +3651,12 @@ private:
         const QJsonObject cfg0 = config_object();
         const QJsonObject rec0 =
             cfg0.value(QStringLiteral("recorder")).toObject();
-        auto* rec_tab = new QWidget;
-        auto* rec_form = new QFormLayout(rec_tab);
+        auto* rec_tab = new QTabWidget;
+        rec_tab->setAccessibleName(tr("Apartados de Grabador Local"));
+        auto* rec_page1 = new QWidget;
+        auto* rec_form = new QFormLayout(rec_page1);
+        auto* rec_page2 = new QWidget;
+        auto* rec_form2 = new QFormLayout(rec_page2);
         auto* rec_dir = new QLineEdit(
             rec0.value(QStringLiteral("output_dir")).toString(), rec_tab);
         rec_dir->setAccessibleName(tr("Carpeta de Grabación"));
@@ -3668,9 +3707,11 @@ private:
         rec_form->addRow(new QLabel(tr("Carpeta de Grabación:")), rec_dir_row);
         rec_form->addRow(tr("Formato de Grabación:"), rec_format);
         rec_form->addRow(tr("Calidad / Bitrate:"), rec_bitrate);
-        rec_form->addRow(rec_vst);
-        rec_form->addRow(rec_split);
-        rec_form->addRow(new QLabel(tr("Intervalo de archivo:")), rec_mins);
+        rec_form2->addRow(rec_vst);
+        rec_form2->addRow(rec_split);
+        rec_form2->addRow(new QLabel(tr("Intervalo de archivo:")), rec_mins);
+        rec_tab->addTab(rec_page1, tr("Archivo y formato"));
+        rec_tab->addTab(rec_page2, tr("División de archivos"));
         tabs->addTab(rec_tab, tr("Grabador Local"));
 
         // Locuciones Horarias, como la app actual.
@@ -3871,6 +3912,347 @@ private:
         ta_form->addRow(toks_excl_btn);
         tabs->addTab(ta_tab, tr("Locuciones Horarias"));
 
+        // Accesibilidad, como la app actual (tres apartados).
+        const QJsonObject cfg1 = config_object();
+        const QJsonObject ew0 = cfg1.value(QStringLiteral("end_warning")).toObject();
+        const QJsonObject ev0 = cfg1.value(QStringLiteral("event_warning")).toObject();
+        const QJsonObject ad0 = cfg1.value(QStringLiteral("ad_warnings")).toObject();
+        auto* acc_tabs = new QTabWidget;
+        acc_tabs->setAccessibleName(tr("Apartados de accesibilidad"));
+        auto* acc_end = new QWidget;
+        auto* acc_end_form = new QFormLayout(acc_end);
+        auto* acc_ev = new QWidget;
+        auto* acc_ev_form = new QFormLayout(acc_ev);
+        auto* acc_ads = new QWidget;
+        auto* acc_ads_form = new QFormLayout(acc_ads);
+        auto digits = [&](int lo, int hi, const QString& name, int value) {
+            auto* f = new QLineEdit;
+            f->setMaxLength(2);
+            f->setAccessibleName(
+                tr("%1, 2 dígitos, de %2 a %3")
+                    .arg(name)
+                    .arg(lo, 2, 10, QLatin1Char('0'))
+                    .arg(qMin(99, hi), 2, 10, QLatin1Char('0')));
+            f->setText(QStringLiteral("%1").arg(value, 2, 10, QLatin1Char('0')));
+            return f;
+        };
+        auto digits_value = [](QLineEdit* f, int lo, int hi) {
+            bool ok = false;
+            int v = f->text().trimmed().toInt(&ok);
+            if (!ok) v = 0;
+            return qBound(lo, v, qMin(99, hi));
+        };
+        auto warning_mode = [&](const QString& name, const QString& value) {
+            auto* c = new QComboBox;
+            c->setAccessibleName(name);
+            c->addItem(tr("Lector de pantalla"), QStringLiteral("reader"));
+            c->addItem(tr("Pitidos"), QStringLiteral("beep"));
+            c->addItem(tr("Pitidos y voz"), QStringLiteral("beep_voice"));
+            c->addItem(tr("Voz"), QStringLiteral("voice"));
+            const int at = c->findData(value);
+            c->setCurrentIndex(at >= 0 ? at : 0);
+            return c;
+        };
+        auto beep_spin = [&](int value) {
+            auto* b = new QSpinBox;
+            b->setRange(0, 100);
+            b->setSuffix(tr(" %"));
+            b->setAccessibleName(tr("Volumen de los pitidos de aviso"));
+            b->setValue(value);
+            return b;
+        };
+        struct Dur { QLineEdit* m; QLineEdit* s; int lo; int hi; };
+        auto duration_fields = [&](QFormLayout* form, const QString& label,
+                                   int value, int lo, int hi) {
+            Dur d;
+            d.lo = lo;
+            d.hi = hi;
+            d.m = digits(0, hi / 60, label + tr(", minutos"), value / 60);
+            d.s = digits(0, 59, label + tr(", segundos"), value % 60);
+            form->addRow(label + tr(" (minutos):"), d.m);
+            form->addRow(label + tr(" (segundos):"), d.s);
+            return d;
+        };
+        auto duration_value = [&](const Dur& d) {
+            const int m = digits_value(d.m, 0, d.hi / 60);
+            const int sec = digits_value(d.s, 0, 59);
+            return qBound(d.lo, m * 60 + sec, d.hi);
+        };
+        // Fin de canción
+        auto* ew_enabled = new QCheckBox(tr("Activar aviso de fin de canción"));
+        ew_enabled->setChecked(ew0.value(QStringLiteral("enabled")).toBool(false));
+        auto* ew_seconds = digits(1, 99, tr("Segundos antes del fin de canción"),
+            qMin(99, ew0.value(QStringLiteral("seconds")).toInt(15)));
+        const QString ew_legacy =
+            (ew0.value(QStringLiteral("speech")).toBool(true) &&
+             ew0.value(QStringLiteral("beep")).toBool(false))
+                ? QStringLiteral("beep_voice")
+                : ew0.value(QStringLiteral("beep")).toBool(false)
+                      ? QStringLiteral("beep")
+                      : QStringLiteral("reader");
+        auto* ew_mode = warning_mode(tr("Modo de aviso de fin de canción"),
+            ew0.value(QStringLiteral("mode")).toString(ew_legacy));
+        auto* ew_beep = beep_spin(ew0.value(QStringLiteral("beep_volume")).toInt(50));
+        acc_end_form->addRow(ew_enabled);
+        acc_end_form->addRow(tr("Antelación:"), ew_seconds);
+        acc_end_form->addRow(tr("Modo de aviso:"), ew_mode);
+        acc_end_form->addRow(tr("Volumen de pitidos:"), ew_beep);
+        // Próximo evento
+        auto* ev_enabled = new QCheckBox(tr("Activar aviso del próximo evento programado"));
+        ev_enabled->setChecked(ev0.value(QStringLiteral("enabled")).toBool(false));
+        acc_ev_form->addRow(ev_enabled);
+        auto* ev_mode = warning_mode(tr("Modo de aviso del próximo evento"),
+            ev0.value(QStringLiteral("mode")).toString(QStringLiteral("reader")));
+        acc_ev_form->addRow(tr("Modo de aviso:"), ev_mode);
+        auto* ev_beep = beep_spin(ev0.value(QStringLiteral("beep_volume")).toInt(50));
+        acc_ev_form->addRow(tr("Volumen de pitidos:"), ev_beep);
+        const Dur ev_lead = duration_fields(acc_ev_form,
+            tr("Antelación del próximo evento"),
+            ev0.value(QStringLiteral("lead")).toInt(120), 1, 3600);
+        const Dur ev_interval = duration_fields(acc_ev_form,
+            tr("Intervalo de avisos del próximo evento"),
+            ev0.value(QStringLiteral("interval")).toInt(30), 5, 600);
+        auto sync_ev = [=] {
+            const bool on = ev_enabled->isChecked();
+            ev_lead.m->setEnabled(on);
+            ev_lead.s->setEnabled(on);
+            ev_interval.m->setEnabled(on);
+            ev_interval.s->setEnabled(on);
+        };
+        QObject::connect(ev_enabled, &QCheckBox::toggled, ev_enabled,
+                         [sync_ev](bool) { sync_ev(); });
+        sync_ev();
+        // Pautas publicitarias
+        auto* ad_enabled = new QCheckBox(tr("Activar avisos de pautas publicitarias"));
+        ad_enabled->setChecked(ad0.value(QStringLiteral("enabled")).toBool(false));
+        acc_ads_form->addRow(ad_enabled);
+        auto* ad_mode = warning_mode(tr("Modo de aviso de pautas"),
+            ad0.value(QStringLiteral("mode")).toString(QStringLiteral("reader")));
+        acc_ads_form->addRow(tr("Modo de aviso:"), ad_mode);
+        auto* ad_beep = beep_spin(ad0.value(QStringLiteral("beep_volume")).toInt(50));
+        acc_ads_form->addRow(tr("Volumen de pitidos:"), ad_beep);
+        auto* ad_count = new QSpinBox;
+        ad_count->setRange(1, 4);
+        ad_count->setValue(ad0.value(QStringLiteral("count")).toInt(2));
+        acc_ads_form->addRow(tr("Pautas por hora:"), ad_count);
+        const int ad_start_def[4] = {0, 30, 15, 45};
+        const QJsonArray ad_starts0 = ad0.value(QStringLiteral("starts")).toArray();
+        const QJsonArray ad_durs0 = ad0.value(QStringLiteral("durations")).toArray();
+        QLineEdit* ad_start[4] = {};
+        QLineEdit* ad_dur[4] = {};
+        for (int i = 0; i < 4; ++i) {
+            auto* st = new QLineEdit(QStringLiteral("%1").arg(
+                i < ad_starts0.size() ? ad_starts0.at(i).toInt() : ad_start_def[i],
+                2, 10, QLatin1Char('0')));
+            st->setMaxLength(2);
+            st->setAccessibleName(
+                tr("Minuto de inicio pauta %1, 2 dígitos, de 00 a 59").arg(i + 1));
+            auto* du = digits(1, 59, tr("Duración pauta %1, minutos").arg(i + 1),
+                i < ad_durs0.size() ? ad_durs0.at(i).toInt() : 4);
+            acc_ads_form->addRow(tr("Minuto de inicio pauta %1:").arg(i + 1), st);
+            acc_ads_form->addRow(tr("Duración pauta %1 (minutos):").arg(i + 1), du);
+            ad_start[i] = st;
+            ad_dur[i] = du;
+        }
+        const Dur ad_pre = duration_fields(acc_ads_form, tr("Preaviso de pauta"),
+            ad0.value(QStringLiteral("prewarning")).toInt(60), 0, 600);
+        const Dur ad_interval = duration_fields(acc_ads_form,
+            tr("Intervalo de avisos de pauta"),
+            ad0.value(QStringLiteral("interval")).toInt(30), 5, 600);
+        auto sync_ads = [=] {
+            const bool on = ad_enabled->isChecked();
+            ad_count->setEnabled(on);
+            for (int i = 0; i < 4; ++i) {
+                const bool row_on = on && i < ad_count->value();
+                ad_start[i]->setEnabled(row_on);
+                ad_dur[i]->setEnabled(row_on);
+            }
+            ad_pre.m->setEnabled(on);
+            ad_pre.s->setEnabled(on);
+            ad_interval.m->setEnabled(on);
+            ad_interval.s->setEnabled(on);
+        };
+        QObject::connect(ad_enabled, &QCheckBox::toggled, ad_enabled,
+                         [sync_ads](bool) { sync_ads(); });
+        QObject::connect(ad_count, &QSpinBox::valueChanged, ad_count,
+                         [sync_ads](int) { sync_ads(); });
+        sync_ads();
+        acc_tabs->addTab(acc_end, tr("Fin de canción"));
+        acc_tabs->addTab(acc_ev, tr("Próximo evento"));
+        acc_tabs->addTab(acc_ads, tr("Pautas publicitarias"));
+        tabs->addTab(acc_tabs, tr("Accesibilidad"));
+
+        // Fundidos y AutoIntros.
+        const QJsonObject fd0 = cfg1.value(QStringLiteral("fades")).toObject();
+        const QJsonObject ai0 = cfg1.value(QStringLiteral("autointros")).toObject();
+        auto* fd_tab = new QWidget;
+        auto* fd_form = new QFormLayout(fd_tab);
+        auto* fd_enabled = new QCheckBox(tr("Activar Fundidos"));
+        fd_enabled->setChecked(fd0.value(QStringLiteral("enabled")).toBool(false));
+        fd_form->addRow(fd_enabled);
+        auto fade_spin = [&](const QString& key, const QString& label, double def) {
+            auto* d = new QDoubleSpinBox;
+            d->setRange(0, 30);
+            d->setDecimals(2);
+            d->setSingleStep(0.1);
+            d->setValue(fd0.value(key).toDouble(def));
+            d->setAccessibleName(label);
+            fd_form->addRow(label, d);
+            return d;
+        };
+        auto* fd_in = fade_spin(QStringLiteral("in"), tr("Fundido de entrada (segundos)"), 2.0);
+        auto* fd_out = fade_spin(QStringLiteral("out"), tr("Fundido de salida (segundos)"), 3.0);
+        auto* fd_overlap = fade_spin(QStringLiteral("overlap"), tr("Solapamiento (segundos)"), 3.0);
+        auto* fd_curve = new QComboBox;
+        fd_curve->setAccessibleName(tr("Tipo de curva de fundido"));
+        fd_curve->addItem(tr("Lineal"), QStringLiteral("linear"));
+        fd_curve->addItem(tr("Potencia constante"), QStringLiteral("power"));
+        fd_curve->addItem(tr("Logarítmica"), QStringLiteral("log"));
+        fd_curve->addItem(tr("Curva S"), QStringLiteral("smooth"));
+        fd_curve->addItem(tr("Caída rápida"), QStringLiteral("fast"));
+        {
+            const int at = fd_curve->findData(
+                fd0.value(QStringLiteral("curve")).toString(QStringLiteral("fast")));
+            fd_curve->setCurrentIndex(at >= 0 ? at : 0);
+        }
+        fd_form->addRow(tr("Tipo de curva de fundido"), fd_curve);
+        auto* fd_trim = new QCheckBox(tr("Omitir silencios al principio y al final de las pistas"));
+        fd_trim->setChecked(fd0.value(QStringLiteral("trim_silence")).toBool(true));
+        fd_form->addRow(fd_trim);
+        auto* fd_db = new QSpinBox;
+        fd_db->setRange(-80, -20);
+        fd_db->setValue(fd0.value(QStringLiteral("silence_db")).toInt(-50));
+        fd_db->setAccessibleName(tr("Umbral de silencio en dBFS"));
+        fd_db->setSuffix(tr(" dBFS"));
+        fd_form->addRow(tr("Umbral de silencio"), fd_db);
+        auto* fd_folders = new QPushButton(tr("Fundidos personalizados por carpetas..."));
+        fd_folders->setAccessibleName(tr("Fundidos personalizados por carpetas..."));
+        QObject::connect(fd_folders, &QPushButton::clicked, &dialog, [&] {
+            QMessageBox::information(&dialog, tr("Fundidos"),
+                tr("Los fundidos por carpetas aún no están disponibles en la "
+                   "nueva interfaz. Se conservan los que ya hay."));
+        });
+        fd_form->addRow(fd_folders);
+        tabs->addTab(fd_tab, tr("Fundidos"));
+        auto* ai_tab = new QWidget;
+        auto* ai_form = new QFormLayout(ai_tab);
+        auto* ai_enabled = new QCheckBox(tr("Activar AutoIntros"));
+        ai_enabled->setChecked(ai0.value(QStringLiteral("enabled")).toBool(false));
+        ai_form->addRow(ai_enabled);
+        auto* ai_manage = new QPushButton(tr("Gestionar AutoIntros..."));
+        ai_manage->setAccessibleName(tr("Gestionar AutoIntros..."));
+        QObject::connect(ai_manage, &QPushButton::clicked, &dialog, [&] {
+            QMessageBox::information(&dialog, tr("AutoIntros"),
+                tr("La gestión de AutoIntros aún no está disponible en la "
+                   "nueva interfaz. Se conservan las reglas que ya hay."));
+        });
+        ai_form->addRow(ai_manage);
+        tabs->addTab(ai_tab, tr("AutoIntros"));
+
+        // Sistema (tres apartados) y Plugins VST vacío.
+        const QJsonObject sy0 = cfg1.value(QStringLiteral("system")).toObject();
+        auto* sys_tabs = new QTabWidget;
+        sys_tabs->setAccessibleName(tr("Apartados de Sistema"));
+        auto* sys_start = new QWidget;
+        auto* sys_form = new QFormLayout(sys_start);
+        auto* sys_tray = new QCheckBox(tr("Minimizar a la bandeja del sistema"));
+        sys_tray->setChecked(sy0.value(QStringLiteral("tray")).toBool(false));
+        sys_tray->setEnabled(QSystemTrayIcon::isSystemTrayAvailable());
+        auto* sys_autostart = new QCheckBox(tr("Iniciar automáticamente con Windows"));
+        sys_autostart->setChecked(sy0.value(QStringLiteral("autostart")).toBool(false));
+        // El registro de Windows lo gestiona la app actual; aquí solo se
+        // muestra el estado guardado.
+        sys_autostart->setEnabled(false);
+        sys_form->addRow(sys_tray);
+        auto* sys_close = new QComboBox;
+        sys_close->addItems({tr("Cerrar el programa"),
+                             tr("Minimizar a la bandeja del sistema")});
+        sys_close->setAccessibleName(tr("Acción al cerrar la ventana o pulsar Alt+F4"));
+        sys_close->setCurrentIndex(
+            sy0.value(QStringLiteral("tray_on_close")).toBool(false) ? 1 : 0);
+        sys_close->setEnabled(sys_tray->isEnabled() && sys_tray->isChecked());
+        QObject::connect(sys_tray, &QCheckBox::toggled, sys_close,
+                         [sys_tray, sys_close](bool on) {
+            sys_close->setEnabled(on && sys_tray->isEnabled());
+        });
+        sys_form->addRow(tr("Al cerrar la ventana o pulsar Alt+F4"), sys_close);
+        sys_form->addRow(sys_autostart);
+        auto* sys_min = new QCheckBox(tr("Iniciar el programa minimizado"));
+        sys_min->setAccessibleName(tr("Iniciar el programa minimizado"));
+        sys_min->setChecked(sy0.value(QStringLiteral("start_minimized")).toBool(false));
+        sys_form->addRow(sys_min);
+        auto* sys_autoplay = new QCheckBox(
+            tr("Iniciar automáticamente la lista principal al abrir el programa"));
+        sys_autoplay->setChecked(sy0.value(QStringLiteral("playlist_autoplay")).toBool(false));
+        sys_form->addRow(sys_autoplay);
+        auto* sys_dev = new QCheckBox(tr("Activar canal de desarrollo (usuarios avanzados)"));
+        sys_dev->setChecked(sy0.value(QStringLiteral("development_updates")).toBool(false));
+        sys_dev->setAccessibleDescription(
+            tr("Recibir versiones experimentales que pueden contener errores"));
+        sys_form->addRow(sys_dev);
+        sys_form->addRow(new QLabel(tr("Búsqueda automática de actualizaciones cada 24 horas.")));
+        auto* backup_btn = new QPushButton(tr("Crear copia de seguridad..."));
+        auto* restore_btn = new QPushButton(tr("Restaurar copia de seguridad..."));
+        for (QPushButton* b : {backup_btn, restore_btn}) {
+            b->setAccessibleName(b->text());
+            QObject::connect(b, &QPushButton::clicked, &dialog, [&] {
+                QMessageBox::information(&dialog, tr("Copia de seguridad"),
+                    tr("Las copias de seguridad aún no están disponibles en "
+                       "la nueva interfaz."));
+            });
+            sys_form->addRow(b);
+        }
+        auto* sys_players = new QWidget;
+        auto* players_form = new QFormLayout(sys_players);
+        auto* sys_seek = new QComboBox;
+        for (int sec = 1; sec <= 30; ++sec) {
+            sys_seek->addItem(sec == 1 ? tr("1 segundo") : tr("%1 segundos").arg(sec), sec);
+        }
+        sys_seek->setAccessibleName(tr("Salto de Control+AvPág y Control+RePág"));
+        {
+            const int cur = qBound(1, sy0.value(QStringLiteral("seek_seconds")).toInt(5), 30);
+            sys_seek->setCurrentIndex(sys_seek->findData(cur));
+        }
+        players_form->addRow(
+            tr("Salto de adelantar y retroceder (Ctrl+AvPág / Ctrl+RePág):"), sys_seek);
+        auto* sys_perf = new QWidget;
+        auto* perf_form = new QFormLayout(sys_perf);
+        auto* perf_buffer = new QComboBox;
+        perf_buffer->setAccessibleName(tr("Búfer de reproducción local"));
+        for (int ms : {50, 75, 100, 150, 250, 500, 1000, 2000}) {
+            perf_buffer->addItem(tr("%1 milisegundos").arg(ms), ms);
+        }
+        {
+            const int at = perf_buffer->findData(audio0.value(QStringLiteral("audio_buffer_ms")).toInt(100));
+            perf_buffer->setCurrentIndex(at >= 0 ? at : 2);
+        }
+        auto* perf_profile = new QComboBox;
+        perf_profile->addItem(tr("Bajo consumo"), QStringLiteral("low"));
+        perf_profile->addItem(tr("Equilibrado"), QStringLiteral("balanced"));
+        perf_profile->addItem(tr("Alto rendimiento"), QStringLiteral("high"));
+        {
+            const int at = perf_profile->findData(
+                audio0.value(QStringLiteral("performance_profile")).toString(QStringLiteral("balanced")));
+            perf_profile->setCurrentIndex(at >= 0 ? at : 1);
+        }
+        QObject::connect(perf_profile, &QComboBox::currentIndexChanged, perf_buffer,
+                         [perf_profile, perf_buffer](int) {
+            const QString k = perf_profile->currentData().toString();
+            const int ms = k == QStringLiteral("low") ? 250 : k == QStringLiteral("high") ? 50 : 100;
+            perf_buffer->setCurrentIndex(perf_buffer->findData(ms));
+        });
+        perf_form->addRow(tr("Perfil de rendimiento:"), perf_profile);
+        perf_form->addRow(tr("Búfer de reproducción local:"), perf_buffer);
+        auto* perf_mmcss = new QCheckBox(tr("Activar prioridad multimedia en Windows"));
+        perf_mmcss->setChecked(audio0.value(QStringLiteral("audio_mmcss_enabled")).toBool(true));
+        perf_form->addRow(perf_mmcss);
+        sys_tabs->addTab(sys_start, tr("Opciones de inicio y actualización"));
+        sys_tabs->addTab(sys_players, tr("Reproductores"));
+        sys_tabs->addTab(sys_perf, tr("Rendimiento y estabilidad"));
+        tabs->addTab(sys_tabs, tr("Sistema"));
+        tabs->addTab(new QWidget, tr("Plugins VST"));
+
+
 
         auto* buttons = new QDialogButtonBox(
             QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
@@ -3989,10 +4371,67 @@ private:
         tkfades[QStringLiteral("out")] = tk_fade_out->value();
         toks[QStringLiteral("fades")] = tkfades;
         ta[QStringLiteral("toks")] = toks;
+        audio[QStringLiteral("audio_buffer_ms")] = perf_buffer->currentData().toInt();
+        audio[QStringLiteral("local_latency_v2")] = true;
+        audio[QStringLiteral("performance_profile")] = perf_profile->currentData().toString();
+        audio[QStringLiteral("audio_mmcss_enabled")] = perf_mmcss->isChecked();
+        QJsonObject end_warning = ew0;
+        end_warning[QStringLiteral("beep_volume")] = ew_beep->value();
+        end_warning[QStringLiteral("enabled")] = ew_enabled->isChecked();
+        end_warning[QStringLiteral("seconds")] = digits_value(ew_seconds, 1, 99);
+        const QString ew_m = ew_mode->currentData().toString();
+        end_warning[QStringLiteral("mode")] = ew_m;
+        end_warning[QStringLiteral("speech")] = ew_m != QStringLiteral("beep");
+        end_warning[QStringLiteral("beep")] =
+            ew_m == QStringLiteral("beep") || ew_m == QStringLiteral("beep_voice");
+        QJsonObject event_warning = ev0;
+        event_warning[QStringLiteral("beep_volume")] = ev_beep->value();
+        event_warning[QStringLiteral("mode")] = ev_mode->currentData().toString();
+        event_warning[QStringLiteral("enabled")] = ev_enabled->isChecked();
+        event_warning[QStringLiteral("lead")] = duration_value(ev_lead);
+        event_warning[QStringLiteral("interval")] = duration_value(ev_interval);
+        QJsonObject ad_warnings = ad0;
+        ad_warnings[QStringLiteral("beep_volume")] = ad_beep->value();
+        ad_warnings[QStringLiteral("mode")] = ad_mode->currentData().toString();
+        ad_warnings[QStringLiteral("enabled")] = ad_enabled->isChecked();
+        ad_warnings[QStringLiteral("count")] = ad_count->value();
+        QJsonArray starts_out, durs_out;
+        for (int i = 0; i < 4; ++i) {
+            starts_out.append(digits_value(ad_start[i], 0, 59));
+            durs_out.append(digits_value(ad_dur[i], 1, 59));
+        }
+        ad_warnings[QStringLiteral("starts")] = starts_out;
+        ad_warnings[QStringLiteral("durations")] = durs_out;
+        ad_warnings[QStringLiteral("prewarning")] = duration_value(ad_pre);
+        ad_warnings[QStringLiteral("interval")] = duration_value(ad_interval);
+        QJsonObject fades = fd0;
+        fades[QStringLiteral("enabled")] = fd_enabled->isChecked();
+        fades[QStringLiteral("in")] = fd_in->value();
+        fades[QStringLiteral("out")] = fd_out->value();
+        fades[QStringLiteral("overlap")] = fd_overlap->value();
+        fades[QStringLiteral("curve")] = fd_curve->currentData().toString();
+        fades[QStringLiteral("trim_silence")] = fd_trim->isChecked();
+        fades[QStringLiteral("silence_db")] = fd_db->value();
+        QJsonObject autointros = ai0;
+        autointros[QStringLiteral("enabled")] = ai_enabled->isChecked();
+        QJsonObject system = sy0;
+        system[QStringLiteral("start_minimized")] = sys_min->isChecked();
+        system[QStringLiteral("tray")] = sys_tray->isChecked();
+        system[QStringLiteral("tray_on_close")] = sys_close->currentIndex() == 1;
+        system[QStringLiteral("playlist_autoplay")] = sys_autoplay->isChecked();
+        system[QStringLiteral("seek_seconds")] = sys_seek->currentData().toInt();
+        system[QStringLiteral("development_updates")] = sys_dev->isChecked();
+        system.remove(QStringLiteral("update_interval"));
         QJsonObject sections;
         sections[QStringLiteral("audio")] = audio;
         sections[QStringLiteral("recorder")] = recorder;
         sections[QStringLiteral("time_announcement")] = ta;
+        sections[QStringLiteral("end_warning")] = end_warning;
+        sections[QStringLiteral("event_warning")] = event_warning;
+        sections[QStringLiteral("ad_warnings")] = ad_warnings;
+        sections[QStringLiteral("fades")] = fades;
+        sections[QStringLiteral("autointros")] = autointros;
+        sections[QStringLiteral("system")] = system;
         QString err;
         if (!save_sections(sections, &err)) {
             QMessageBox::warning(this, tr("Configuración"), err);
