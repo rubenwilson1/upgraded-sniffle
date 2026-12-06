@@ -1780,14 +1780,14 @@ class BroadcastMasterBus:
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
                 try:
-                    record_mix = mix_sources(wet, destination="recording")
+                    record_mix = mix_sources(wet if getattr(self.recorder, "processed", True) else dry, destination="recording")
                     if "recording" in remote_outputs and not event_active:
                         if not native_mix_add(record_mix, remote_outputs["recording"], 1.0):
                             record_mix += remote_outputs["recording"]
                     if "recording" in monitor_remote_outputs:
                         if not native_mix_add(record_mix, monitor_remote_outputs["recording"], 1.0):
                             record_mix += monitor_remote_outputs["recording"]
-                    if self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
+                    if getattr(self.recorder, "processed", True) and self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
                         record_mix = self.vst_recording.process(record_mix)
                     self.recorder.write_audio(clip_audio(record_mix))
                 except Exception as exc:
@@ -2148,6 +2148,7 @@ class MultiDeckAudioEngine:
         self.rot_manager = RotFileManager()
         self.recorder = LocalRecorder()
         self.recorder.use_vst = True
+        self.recorder.processed = True
         self.dsp = ChannelEffectsBank()
         self.dtmf = DTMFGenerator()
         self.master_bus = BroadcastMasterBus(self.recorder, sample_rate=44100, block_size=1024)
@@ -2536,6 +2537,7 @@ class ConfigManager:
                 "format": audio_engine.recorder.format,
                 "bitrate": audio_engine.recorder.bitrate,
                 "use_vst": audio_engine.recorder.use_vst,
+                "processed": getattr(audio_engine.recorder, "processed", True),
                 "split_enabled": audio_engine.recorder.split_enabled,
                 "split_interval_minutes": audio_engine.recorder.split_interval_minutes,
             },
@@ -2692,6 +2694,7 @@ class ConfigManager:
         audio_engine.recorder.format = rec.get("format", audio_engine.recorder.format)
         audio_engine.recorder.bitrate = int(rec.get("bitrate", audio_engine.recorder.bitrate))
         audio_engine.recorder.use_vst = bool(rec.get("use_vst", True))
+        audio_engine.recorder.processed = bool(rec.get("processed", True))
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
@@ -4300,6 +4303,12 @@ class AudioSettingsDialog(QDialog):
         l_rec.addRow(QLabel("Carpeta de Grabación:"), hb_dir)
         l_rec.addRow("Formato de Grabación:", self.combo_rec_format)
         l_rec.addRow("Calidad / Bitrate:", self.combo_rec_bitrate)
+        self.combo_rec_processed = QComboBox()
+        self.combo_rec_processed.setAccessibleName("Tipo de grabación")
+        self.combo_rec_processed.addItem("Procesada", True)
+        self.combo_rec_processed.addItem("Plana, sin efectos ni VST", False)
+        self.combo_rec_processed.setCurrentIndex(0 if getattr(rec, "processed", True) else 1)
+        l_rec.addRow("Tipo de grabación:", self.combo_rec_processed)
         self.chk_rec_vst = QCheckBox("Procesar grabación mediante VST")
         self.chk_rec_vst.setChecked(rec.use_vst if rec else True)
         self.chk_rec_vst.setAccessibleName("Procesar grabación mediante VST")
@@ -5467,6 +5476,7 @@ class AudioSettingsDialog(QDialog):
         if self.combo_rec_bitrate.currentData() is not None:
             audio_engine.recorder.bitrate = self.combo_rec_bitrate.currentData()
         audio_engine.recorder.use_vst = self.chk_rec_vst.isChecked()
+        audio_engine.recorder.processed = bool(self.combo_rec_processed.currentData())
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
