@@ -19,6 +19,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QElapsedTimer>
 #include <QFile>
@@ -351,6 +352,85 @@ QString normalize_random_folder(QString folder, const QString& base_dir) {
 
 // Expande un .m3u (con recursión en listas anidadas, máximo 16) como la app
 // actual. Las marcas #SRB-TONE se omiten: el shell aún no gestiona tonos.
+// Tonos DTMF/MF: espejo de virtual_spec de player.py y del diálogo
+// DTMFGeneratorDialog de main_app.py. La entrada en lista es
+// [SRB-TONE:{json compacto}] y en un m3u se guarda como comentario
+// #SRB-TONE:{json}.
+
+// Valida una entrada [SRB-TONE:...] y, si freqs no es nulo, devuelve las
+// frecuencias de cada tono (1 por MF, 2 por DTMF), como virtual_spec.
+bool tone_spec_freqs(const QString& entry, QVector<QVector<double>>* freqs) {
+    if (!entry.startsWith(QStringLiteral("[SRB-TONE:")) ||
+        !entry.endsWith(QLatin1Char(']'))) return false;
+    const QJsonDocument doc = QJsonDocument::fromJson(
+        entry.mid(10, entry.size() - 11).toUtf8());
+    if (!doc.isObject()) return false;
+    const QJsonObject spec = doc.object();
+    const QString kind = spec.value(QStringLiteral("kind")).toString();
+    if (kind != QStringLiteral("MF") && kind != QStringLiteral("DTMF")) {
+        return false;
+    }
+    const double duration =
+        spec.value(QStringLiteral("duration")).toDouble(-1);
+    const double pause = spec.value(QStringLiteral("pause")).toDouble(-1);
+    const double volume = spec.value(QStringLiteral("volume")).toDouble(-1);
+    if (duration < 0.001 || duration > 60 || pause < 0 || pause > 60 ||
+        volume < 0 || volume > 100) return false;
+    const QString seq =
+        spec.value(QStringLiteral("sequence")).toString().toUpper();
+    QVector<QVector<double>> out;
+    if (kind == QStringLiteral("MF")) {
+        const QStringList parts =
+            seq.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+        if (parts.isEmpty() || parts.size() > 128) return false;
+        for (const QString& part : parts) {
+            bool ok = false;
+            QString cleaned = part.trimmed();
+            cleaned.replace(QLatin1Char(','), QLatin1Char('.'));
+            const double f = cleaned.toDouble(&ok);
+            if (!ok || f < 5 || f > 100) return false;
+            out.append({f});
+        }
+    } else {
+        static const char* kGrid[4] = {"123A", "456B", "789C", "*0#D"};
+        static const double kRows[4] = {697, 770, 852, 941};
+        static const double kCols[4] = {1209, 1336, 1477, 1633};
+        if (seq.isEmpty() || seq.size() > 128) return false;
+        for (const QChar ch : seq) {
+            bool found = false;
+            for (int r = 0; r < 4 && !found; ++r) {
+                for (int c = 0; c < 4; ++c) {
+                    if (ch == QLatin1Char(kGrid[r][c])) {
+                        out.append({kRows[r], kCols[c]});
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found) return false;
+        }
+    }
+    if (out.isEmpty()) return false;
+    if (freqs) *freqs = out;
+    return true;
+}
+
+// Construye la entrada [SRB-TONE:{json}] con JSON compacto, como
+// _restore_m3u_tone de la app actual.
+QString tone_entry(const QString& kind, const QString& sequence,
+                   double duration_s, double pause_s, int volume, bool zero) {
+    QJsonObject spec;
+    spec[QStringLiteral("kind")] = kind;
+    spec[QStringLiteral("sequence")] = sequence.trimmed().toUpper();
+    spec[QStringLiteral("duration")] = duration_s;
+    spec[QStringLiteral("pause")] = pause_s;
+    spec[QStringLiteral("volume")] = volume;
+    spec[QStringLiteral("zero")] = zero;
+    const QByteArray raw = QJsonDocument(spec).toJson(QJsonDocument::Compact);
+    return QStringLiteral("[SRB-TONE:") + QString::fromUtf8(raw) +
+           QStringLiteral("]");
+}
+
 void expand_m3u_into(const QString& path, QSet<QString>& active,
                      QStringList* result, QString* error) {
     const QString key = QDir(path).absolutePath();
@@ -367,7 +447,20 @@ void expand_m3u_into(const QString& path, QSet<QString>& active,
     const QStringList lines = content.split(QLatin1Char('\n'));
     for (QString line : lines) {
         line = line.trimmed();
-        if (line.startsWith(QStringLiteral("#SRB-TONE:"))) continue;
+        if (line.startsWith(QStringLiteral("#SRB-TONE:"))) {
+            // Restaurar el tono con JSON compacto, como _restore_m3u_tone;
+            // las entradas inválidas se omiten.
+            const QJsonDocument doc =
+                QJsonDocument::fromJson(line.mid(10).toUtf8());
+            if (doc.isObject()) {
+                const QByteArray raw =
+                    QJsonDocument(doc.object()).toJson(QJsonDocument::Compact);
+                const QString entry = QStringLiteral("[SRB-TONE:") +
+                    QString::fromUtf8(raw) + QStringLiteral("]");
+                if (tone_spec_freqs(entry, nullptr)) entries.append(entry);
+            }
+            continue;
+        }
         if (line.isEmpty() || line.startsWith(QLatin1Char('#'))) continue;
         while (line.size() > 1 && line.startsWith(QLatin1Char('"')) &&
                line.endsWith(QLatin1Char('"'))) {
@@ -475,7 +568,15 @@ bool write_playlist_file(const QString& path, const QStringList& entries,
     } else {
         out += "#EXTM3U\n";
         for (const QString& entry : entries) {
-            out += clean_playlist_entry(entry).toUtf8() + '\n';
+            QString cleaned = clean_playlist_entry(entry);
+            if (cleaned.startsWith(QStringLiteral("[SRB-TONE:")) &&
+                cleaned.endsWith(QLatin1Char(']'))) {
+                // En disco los tonos van como comentario #SRB-TONE:,
+                // como en la app actual.
+                cleaned = QStringLiteral("#SRB-TONE:") +
+                    cleaned.mid(10, cleaned.size() - 11);
+            }
+            out += cleaned.toUtf8() + '\n';
         }
     }
     QSaveFile f(path);
@@ -1555,7 +1656,11 @@ private:
         connect(pisadores_action, &QAction::triggered, this,
                 [this] { manage_pisadores(); });
         menu_tools->addAction(pisadores_action);
-        add_placeholder(menu_tools, tr("Generador de tonos DTMF y MF..."));
+        auto* tones_action =
+            new QAction(tr("Generador de tonos DTMF y MF..."), this);
+        connect(tones_action, &QAction::triggered, this,
+                [this] { manage_tone_generator(); });
+        menu_tools->addAction(tones_action);
 
         QMenu* menu_help = bar->addMenu(tr("&Ayuda"));
         menu_help->setAccessibleName(tr("Menú Ayuda"));
@@ -1807,6 +1912,278 @@ private:
     // páginas, editar cada slot (nombre, archivo o carpeta, volúmenes) y
     // quitar asignaciones. Sin botón de probar: el shell aún no reproduce.
     void set_profile_name(const QString& name) { profile_name_ = name; }
+
+    // Ajustes del generador de tonos, en config.tone_generator como la
+    // app actual (los ajustes de dispositivo se conservan aunque el shell
+    // aún no reproduce audio).
+    QJsonObject tone_settings() const {
+        int64_t needed = srb_session_config_json(session_, nullptr, 0);
+        if (needed >= 0) return {};
+        std::vector<char> buf(static_cast<size_t>(-needed));
+        const int64_t wrote =
+            srb_session_config_json(session_, buf.data(), -needed);
+        if (wrote < 0) return {};
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            QByteArray(buf.data(), static_cast<int>(wrote)));
+        if (!doc.isObject()) return {};
+        return doc.object().value(QStringLiteral("tone_generator")).toObject();
+    }
+
+    bool save_tone_settings(const QJsonObject& settings, QString* error) {
+        int64_t needed = srb_session_config_json(session_, nullptr, 0);
+        if (needed >= 0) {
+            *error = tr("la configuración está vacía");
+            return false;
+        }
+        std::vector<char> buf(static_cast<size_t>(-needed));
+        const int64_t wrote =
+            srb_session_config_json(session_, buf.data(), -needed);
+        if (wrote < 0) {
+            *error = tr("no se pudo leer la configuración");
+            return false;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            QByteArray(buf.data(), static_cast<int>(wrote)));
+        if (!doc.isObject()) {
+            *error = tr("la configuración no es un objeto JSON");
+            return false;
+        }
+        QJsonObject config = doc.object();
+        config[QStringLiteral("tone_generator")] = settings;
+        const QByteArray raw =
+            QJsonDocument(config).toJson(QJsonDocument::Compact);
+        char err[256] = {0};
+        if (!srb_session_config_set_json(session_, raw.constData(),
+                                         static_cast<size_t>(raw.size()),
+                                         err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        if (!srb_session_config_save(session_, config_path_.toUtf8().constData(),
+                                     2, err, sizeof(err))) {
+            *error = QString::fromUtf8(err);
+            return false;
+        }
+        return true;
+    }
+
+    // Generador de tonos DTMF y MF, espejo de DTMFGeneratorDialog de la
+    // app actual. Sin preescucha ni selector de dispositivo: el shell aún
+    // no reproduce audio.
+    void manage_tone_generator() {
+        const QJsonObject saved = tone_settings();
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Generador de tonos DTMF y MF"));
+        dialog.setAccessibleName(dialog.windowTitle());
+        auto* form = new QFormLayout(&dialog);
+        auto* kind = new QComboBox(&dialog);
+        kind->setAccessibleName(tr("Sistema de tonos"));
+        kind->addItems({QStringLiteral("DTMF"), QStringLiteral("MF")});
+        kind->setCurrentText(
+            saved.value(QStringLiteral("kind")).toString(QStringLiteral("DTMF")));
+        form->addRow(tr("Sistema de tonos:"), kind);
+        auto* sequence = new QLineEdit(
+            saved.value(QStringLiteral("dtmf")).toString(), &dialog);
+        sequence->setMaxLength(128);
+        sequence->setAccessibleName(
+            tr("Secuencia DTMF (0-9, A-D, * y #)"));
+        form->addRow(tr("Secuencia DTMF (0-9, A-D, * y #)"), sequence);
+        auto* mf_sequence = new QLineEdit(
+            saved.value(QStringLiteral("mf")).toString(), &dialog);
+        mf_sequence->setMaxLength(128);
+        mf_sequence->setAccessibleName(
+            tr("Secuencia MF en Hz (separar con punto y coma)"));
+        form->addRow(tr("Secuencia MF en Hz (separar con punto y coma)"),
+                     mf_sequence);
+        auto* duration = new QSpinBox(&dialog);
+        duration->setRange(20, 5000);
+        duration->setValue(saved.value(QStringLiteral("duration")).toInt(250));
+        duration->setAccessibleName(tr("Duración de tono (ms)"));
+        form->addRow(tr("Duración de tono (ms):"), duration);
+        auto* pause = new QSpinBox(&dialog);
+        pause->setRange(0, 5000);
+        pause->setValue(saved.value(QStringLiteral("pause")).toInt(100));
+        pause->setAccessibleName(tr("Pausa entre tonos (ms)"));
+        form->addRow(tr("Pausa entre tonos (ms):"), pause);
+        auto* volume = new QSpinBox(&dialog);
+        volume->setRange(0, 100);
+        volume->setValue(saved.value(QStringLiteral("volume")).toInt(100));
+        volume->setAccessibleName(tr("Volumen (%)"));
+        form->addRow(tr("Volumen (%):"), volume);
+        auto* mf_duration = new QDoubleSpinBox(&dialog);
+        mf_duration->setDecimals(2);
+        mf_duration->setRange(2.0, 60.0);
+        mf_duration->setValue(
+            saved.value(QStringLiteral("mf_duration")).toDouble(3.0));
+        mf_duration->setAccessibleName(tr("Duración MF (segundos)"));
+        form->addRow(tr("Duración MF (segundos):"), mf_duration);
+        auto* mf_pause = new QDoubleSpinBox(&dialog);
+        mf_pause->setDecimals(2);
+        mf_pause->setRange(0.0, 60.0);
+        mf_pause->setValue(
+            saved.value(QStringLiteral("mf_pause")).toDouble(1.0));
+        mf_pause->setAccessibleName(tr("Pausa MF (segundos)"));
+        form->addRow(tr("Pausa MF (segundos):"), mf_pause);
+        auto* zero_fade =
+            new QCheckBox(tr("Excluir fundidos (fundido 0)"), &dialog);
+        zero_fade->setChecked(
+            saved.value(QStringLiteral("zero_fade")).toBool(true));
+        form->addRow(zero_fade);
+
+        auto select_kind = [&] {
+            const bool mf = kind->currentText() == QStringLiteral("MF");
+            sequence->setEnabled(!mf);
+            mf_sequence->setEnabled(mf);
+            duration->setEnabled(!mf);
+            pause->setEnabled(!mf);
+            mf_duration->setEnabled(mf);
+            mf_pause->setEnabled(mf);
+        };
+        QObject::connect(kind, &QComboBox::currentTextChanged, &dialog,
+                         [&](const QString&) { select_kind(); });
+        select_kind();
+
+        auto current_settings = [&] {
+            QJsonObject s;
+            s[QStringLiteral("kind")] = kind->currentText();
+            s[QStringLiteral("dtmf")] = sequence->text();
+            s[QStringLiteral("mf")] = mf_sequence->text();
+            s[QStringLiteral("duration")] = duration->value();
+            s[QStringLiteral("pause")] = pause->value();
+            s[QStringLiteral("volume")] = volume->value();
+            s[QStringLiteral("mf_duration")] = mf_duration->value();
+            s[QStringLiteral("mf_pause")] = mf_pause->value();
+            // El dispositivo elegido en la app actual se conserva.
+            s[QStringLiteral("device")] =
+                saved.value(QStringLiteral("device")).toInt(-2);
+            s[QStringLiteral("zero_fade")] = zero_fade->isChecked();
+            return s;
+        };
+        auto save = [&] {
+            QString err;
+            if (!save_tone_settings(current_settings(), &err)) {
+                QMessageBox::warning(&dialog, tr("Tonos"), err);
+                return false;
+            }
+            return true;
+        };
+        auto build_entry = [&]() -> QString {
+            const bool mf = kind->currentText() == QStringLiteral("MF");
+            const QString seq =
+                (mf ? mf_sequence : sequence)->text().trimmed().toUpper();
+            const double dur =
+                mf ? mf_duration->value() : duration->value() / 1000.0;
+            const double pau =
+                mf ? mf_pause->value() : pause->value() / 1000.0;
+            const QString entry = tone_entry(kind->currentText(), seq, dur,
+                                             pau, volume->value(),
+                                             zero_fade->isChecked());
+            if (!tone_spec_freqs(entry, nullptr)) {
+                if (mf) {
+                    QMessageBox::warning(&dialog, tr("MF"),
+                        tr("Introduzca frecuencias de 5 a 100 Hz separadas "
+                           "por punto y coma."));
+                } else {
+                    QMessageBox::warning(&dialog, tr("Secuencia inválida"),
+                        tr("Escriba una secuencia válida para el sistema "
+                           "seleccionado."));
+                }
+                return QString();
+            }
+            return entry;
+        };
+
+        auto* insert_btn = new QPushButton(
+            tr("Insertar en la lista Principal"), &dialog);
+        insert_btn->setAutoDefault(false);
+        QObject::connect(insert_btn, &QPushButton::clicked, &dialog, [&] {
+            const QString entry = build_entry();
+            if (entry.isEmpty()) return;
+            if (!save()) return;
+            insert_generated_entry(entry);
+            announce(tr("Tono insertado en la lista Principal"));
+            dialog.accept();
+        });
+        form->addRow(insert_btn);
+        auto* save_btn =
+            new QPushButton(tr("Guardar configuración"), &dialog);
+        save_btn->setAutoDefault(false);
+        QObject::connect(save_btn, &QPushButton::clicked, &dialog, [&] {
+            if (save()) announce(tr("Configuración de tonos guardada"));
+        });
+        form->addRow(save_btn);
+        auto* close_btn = new QPushButton(tr("Cerrar"), &dialog);
+        close_btn->setAutoDefault(false);
+        QObject::connect(close_btn, &QPushButton::clicked, &dialog,
+                         &QDialog::reject);
+        form->addRow(close_btn);
+        dialog.exec();
+    }
+
+    // Roundtrip de tonos DTMF/MF sin diálogos (modo --selftest):
+    // validación de entradas [SRB-TONE:...] y conservación en m3u.
+    QString tone_selftest() {
+        QVector<QVector<double>> freqs;
+        const QString dtmf = tone_entry(QStringLiteral("DTMF"),
+            QStringLiteral("12A#*0"), 0.25, 0.1, 100, true);
+        if (!tone_spec_freqs(dtmf, &freqs) || freqs.size() != 6 ||
+            freqs.at(0) != QVector<double>({697, 1209}) ||
+            freqs.at(2) != QVector<double>({697, 1633}) ||
+            freqs.at(3) != QVector<double>({941, 1477}) ||
+            freqs.at(4) != QVector<double>({941, 1209}) ||
+            freqs.at(5) != QVector<double>({941, 1336})) {
+            return QStringLiteral("fallo: entrada DTMF (%1)").arg(dtmf);
+        }
+        freqs.clear();
+        const QString mf = tone_entry(QStringLiteral("MF"),
+            QStringLiteral("90;50,5"), 3.0, 1.0, 80, false);
+        if (!tone_spec_freqs(mf, &freqs) || freqs.size() != 2 ||
+            freqs.at(0) != QVector<double>({90.0}) ||
+            freqs.at(1) != QVector<double>({50.5})) {
+            return QStringLiteral("fallo: entrada MF (%1)").arg(mf);
+        }
+        // Inválidas: tecla fuera del teclado, frecuencia fuera de rango,
+        // duración o volumen fuera de rango, secuencia vacía, JSON roto.
+        if (tone_spec_freqs(tone_entry(QStringLiteral("DTMF"),
+                QStringLiteral("12E"), 0.25, 0.1, 100, true), nullptr) ||
+            tone_spec_freqs(tone_entry(QStringLiteral("MF"),
+                QStringLiteral("4"), 3.0, 1.0, 100, true), nullptr) ||
+            tone_spec_freqs(tone_entry(QStringLiteral("MF"),
+                QStringLiteral("101"), 3.0, 1.0, 100, true), nullptr) ||
+            tone_spec_freqs(tone_entry(QStringLiteral("DTMF"),
+                QStringLiteral("1"), 61.0, 0.1, 100, true), nullptr) ||
+            tone_spec_freqs(tone_entry(QStringLiteral("DTMF"),
+                QStringLiteral("1"), 0.25, 0.1, 101, true), nullptr) ||
+            tone_spec_freqs(tone_entry(QStringLiteral("DTMF"), QString(),
+                0.25, 0.1, 100, true), nullptr) ||
+            tone_spec_freqs(QStringLiteral("[SRB-TONE:{json roto}]"),
+                            nullptr)) {
+            return QStringLiteral("fallo: validacion de tonos");
+        }
+        // Conservación en m3u: la entrada de tono sobrevive ida y vuelta
+        // como comentario #SRB-TONE:.
+        const QString dir = QDir::temp().filePath(
+            QStringLiteral("srb_shell_tone_test"));
+        QDir().mkpath(dir);
+        const QString m3u = QDir(dir).filePath(QStringLiteral("tonos.m3u"));
+        QString err;
+        const QStringList entries = {dtmf, mf};
+        if (!write_playlist_file(m3u, entries, &err)) {
+            QDir(dir).removeRecursively();
+            return QStringLiteral("fallo: escribir m3u (%1)").arg(err);
+        }
+        const QStringList back = read_playlist_file(m3u, &err);
+        QFile::remove(m3u);
+        QDir(dir).removeRecursively();
+        if (!err.isEmpty()) {
+            return QStringLiteral("fallo: leer m3u con tonos (%1)").arg(err);
+        }
+        if (back != entries) {
+            return QStringLiteral("fallo: m3u con tonos (%1)")
+                .arg(back.join(QStringLiteral("|")));
+        }
+        return QStringLiteral("ok");
+    }
 
     // Gestión de perfiles (Ctrl+N), espejo de _manage_profiles de la app
     // actual: crear perfil limpio, abrir el seleccionado en una instancia
@@ -2818,6 +3195,7 @@ int main(int argc, char** argv) {
             ts << "lista=" << window.playlist_selftest() << "\n";
             ts << "listas=" << window.files_selftest() << "\n";
             ts << "perfiles=" << window.profiles_selftest() << "\n";
+            ts << "tonos=" << window.tone_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
