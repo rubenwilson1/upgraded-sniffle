@@ -94,7 +94,7 @@ class VSTBridge:
                         result = exchange(item) if exchange is not None else self._exchange_python(item)
                     self.responses.put_nowait(result)
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             self.last_error = f"{type(exc).__name__}: {exc}"
             self.failed = True
             try:
@@ -311,7 +311,7 @@ class VSTBridge:
             try:
                 self.process.kill()
             except OSError:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 pass
         nb, self._nb = self._nb, None
         if nb is not None:

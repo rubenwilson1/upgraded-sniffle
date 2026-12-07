@@ -68,7 +68,7 @@ class PersistentURLStreamManager:
             try:
                 stop_ffmpeg(process, timeout=None)
             except OSError:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 pass
 
     def shutdown(self):
@@ -269,7 +269,7 @@ class PersistentURLStreamManager:
                 if self._fade_requested.is_set():
                     self.stop_event.set()
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 logging.exception("Error en retransmisión o detector de tonos tras %.2f s", time.monotonic() - started)
                 if self._fade_requested.is_set():
                     self.stop_event.set()
@@ -284,7 +284,7 @@ class PersistentURLStreamManager:
                     try:
                         stop_ffmpeg(proc)
                     except Exception:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         pass
                 if reader_thread is not None:
                     reader_thread.join(timeout=.2)

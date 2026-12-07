@@ -242,7 +242,7 @@ class Encoder:
                         raise BrokenPipeError('FFmpeg PCM pipe closed')
                     view = view[written:]
         except Exception as e:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             if self._op_lock.acquire(blocking=False):
                 try:
                     if not self._stop_event.is_set() and self._ffmpeg_proc is proc:
@@ -290,7 +290,7 @@ class Encoder:
                                 return
                             view = view[n:]
                 except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     pass
             def read():
                 tail = b""
@@ -310,12 +310,12 @@ class Encoder:
                                         self.decoded_peak_levels = levels
                                         self.decoded_peak_time = time.monotonic()
                 except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     pass
             threading.Thread(target=feed, daemon=True).start()
             threading.Thread(target=read, daemon=True).start()
         except Exception:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             self._stop_peak_monitor()
 
     def _stop_peak_monitor(self, expected=None):
@@ -338,7 +338,7 @@ class Encoder:
                     try:
                         pipe.close()
                     except Exception:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         pass
             threading.Thread(target=cleanup, daemon=True).start()
 
@@ -386,7 +386,7 @@ class Encoder:
                 sock.sendall(encoded)
                 monitor_block(encoded)
         except Exception as e:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             if self._op_lock.acquire(blocking=False):
                 try:
                     if not self._stop_event.is_set() and self._ffmpeg_proc is proc:
@@ -411,7 +411,7 @@ class Encoder:
                         from server import integrated_server
                         integrated_server.ensure_running_for_encoder(self)
                     except Exception:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         pass
 
                 content_type = "audio/mpeg" if self.codec == "MP3" else "audio/aacp"
@@ -457,7 +457,7 @@ class Encoder:
 
                 return True, f"Encoder '{self.name}' conectado ({self.codec} {self.bitrate} kbps)"
             except Exception as e:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 self.disconnect(manual=False)
                 self.last_error = str(e)
                 logging.getLogger(__name__).error("Fallo de encoder %s: %s (errno=%s)", self.server_type, type(e).__name__, getattr(e, "errno", None))
@@ -613,7 +613,7 @@ class Encoder:
             if pcm_data is not None:
                 self.send_pcm(pcm_data)
         except Exception as e:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             self.last_error = str(e)
             logging.getLogger(__name__).error("Fallo de encoder %s: %s (errno=%s)", self.server_type, type(e).__name__, getattr(e, "errno", None))
             self.disconnect(manual=False)
@@ -639,7 +639,7 @@ class Encoder:
                 except queue.Full:
                     pass
         except Exception as e:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             if self._op_lock.acquire(blocking=False):
                 try:
                     if self._pcm_queue is pending and self.is_connected:
@@ -679,12 +679,12 @@ class Encoder:
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
                 except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     pass
                 try:
                     sock.close()
                 except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     pass
 
             proc = self._ffmpeg_proc
@@ -700,7 +700,7 @@ class Encoder:
                             try:
                                 pipe.close()
                             except Exception:
-                                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                                 pass
 
             cur = threading.current_thread()
@@ -788,7 +788,7 @@ class EncoderManager:
                 from server import integrated_server
                 integrated_server.stop_for_encoder(enc)
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 pass
             self.save()
 
@@ -843,7 +843,7 @@ class EncoderManager:
                     with urllib.request.urlopen(req,timeout=4) as response:
                         response.read(1024)
                 except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     print(f"No se pudieron actualizar los metadatos del encoder {enc.name}")
 
     def send_audio(self, audio_chunk, dry=None):
@@ -879,7 +879,7 @@ class EncoderManager:
                 os.replace(tmp, path)
                 return True
             except Exception as e:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 print(f"Error guardando encoders_config.json: {e}")
                 return False
 
@@ -900,7 +900,7 @@ class EncoderManager:
             except FileNotFoundError:
                 continue
             except Exception as e:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 print(f"Error cargando encoders_config.json: {e}")
         return False
 
@@ -1158,7 +1158,7 @@ class EncoderEditDialog(QDialog):
             try:
                 max_l = int(self.txt_max_listeners.text().strip())
             except ValueError:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 max_l = 0
             if max_l < 1:
                 QMessageBox.warning(
@@ -1241,7 +1241,7 @@ class EncoderEditDialog(QDialog):
             else:
                 integrated_server.stop_for_encoder(enc)
         except Exception:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             pass
         finally:
             enc._manual_disconnect = not enc.auto_connect

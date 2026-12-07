@@ -65,13 +65,13 @@ class VSTChain:
                         new.append(bridge)
                         break
                     except Exception:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         bridge.close()
                         if attempt == 2:
                             raise
                         time.sleep(attempt + 1)
             except Exception as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 if bridge is not None:
                     bridge.close()
                 errors.append((entry.get("path", ""), str(exc)))

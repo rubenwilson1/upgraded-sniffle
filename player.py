@@ -26,7 +26,7 @@ def _enter_audio_mmcss():
         handle = avrt.AvSetMmThreadCharacteristicsW('Audio', c.byref(index))
         return (avrt, handle) if handle else None
     except Exception:
-        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         return None
 
 import numpy as np
@@ -229,7 +229,7 @@ def preload_audio_file(path, max_mb=16):
         stat = os.stat(path)
         key = (os.path.abspath(path), stat.st_mtime_ns, stat.st_size)
     except OSError:
-        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         return
     with _preload_lock:
         if _preload_cache and (_preload_cache[0] != key or _preload_cache[1].nbytes > max_bytes):
@@ -255,7 +255,7 @@ def preload_audio_file(path, max_mb=16):
                     generation = _preload_generation
                 # Retain the bounded single-file cache until consumed or replaced.
         except Exception:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             pass
         finally:
             with _preload_lock:
@@ -371,12 +371,12 @@ def read_audio_file(file_path):
                 _preload_cache = None
                 return data, rate
     except OSError:
-        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         pass
     try:
         return sf.read(file_path, dtype='float32')
     except Exception as original:
-        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         if not os.path.isfile(file_path):
             raise
         errors = [str(original)]
@@ -384,7 +384,7 @@ def read_audio_file(file_path):
             try:
                 return _decode_mp3_lame(file_path)
             except Exception as fallback:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 errors.append(str(fallback))
         try:
             exe = find_ffmpeg()
@@ -399,7 +399,7 @@ def read_audio_file(file_path):
                 raise RuntimeError("Archivo sin audio")
             return data, 44100
         except Exception as fallback:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             raise RuntimeError("; ".join(errors + [str(fallback)])) from fallback
 
 
@@ -524,7 +524,7 @@ def get_audio_duration_seconds(file_path: str) -> float:
             media_probe_native.remember(file_path, value)
             return value
     except Exception:
-        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         pass
     return 0.0
 
@@ -551,7 +551,7 @@ def pick_random_audio_from_folder(folder_path: str):
             return None
         return random.choice(candidates)
     except Exception:
-        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         return None
 
 
@@ -751,7 +751,7 @@ class AudioPlayerDeck:
                     else:
                         candidate.close()
                 except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     if file_stream is not None:
                         file_stream.close()
                         file_stream = None
@@ -893,7 +893,7 @@ class AudioPlayerDeck:
                         try:
                             chunk = engine.dsp.process_master(chunk, sample_rate=samplerate)
                         except Exception:
-                            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                             pass
 
                     chunk = ensure_stereo_float32(chunk)
@@ -933,7 +933,7 @@ class AudioPlayerDeck:
                     completed_normally = timeline.finish()
 
             except Exception as e:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 print(f"Error en reproducción: {e}")
                 if on_error is not None and my_token == self._play_token and not stop_requested.is_set():
                     on_error(str(e))
@@ -958,7 +958,7 @@ class AudioPlayerDeck:
                         local_stream.stop()
                         local_stream.close()
                     except Exception:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         pass
 
                 with self._stream_lock:

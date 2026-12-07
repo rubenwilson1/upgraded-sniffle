@@ -725,7 +725,7 @@ class AudioDevicesConfig:
                 if dev['max_output_channels'] > 0:
                     devs.append((idx, f"{idx}: {dev['name']}"))
         except Exception:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             pass
         return devs
 
@@ -736,7 +736,7 @@ class AudioDevicesConfig:
                 if dev['max_input_channels'] > 0:
                     devs.append((idx, f"{idx}: {dev['name']}"))
         except Exception:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             pass
         return devs
 
@@ -1058,7 +1058,7 @@ class DTMFGenerator:
                     out_info = sd.query_devices(target_dev, 'output')
                     ch_out = min(2, max(1, int(out_info.get('max_output_channels', 2))))
                 except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     ch_out = 2
 
                 out_data = audio[:, np.newaxis] if ch_out == 1 else stereo
@@ -1072,7 +1072,7 @@ class DTMFGenerator:
                 stream.start()
                 stream.write(np.ascontiguousarray(out_data, dtype=np.float32))
             except Exception as e:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 print(f"Error reproduciendo tono DTMF {key}: {e}")
             finally:
                 if stream is not None:
@@ -1080,7 +1080,7 @@ class DTMFGenerator:
                         stream.stop()
                         stream.close()
                     except Exception:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         pass
         threading.Thread(target=_run, daemon=True).start()
 
@@ -1162,7 +1162,7 @@ class DTMFGeneratorDialog(QDialog):
                 if not frequencies or len(frequencies)>16 or any(not 5 <= f <= 100 for f in frequencies):
                     raise ValueError()
             except ValueError:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 QMessageBox.warning(self, "MF", "Introduzca frecuencias de 5 a 100 Hz separadas por punto y coma.")
                 return None, None
             sr = self.dtmf.sample_rate
@@ -1245,7 +1245,7 @@ class DTMFGeneratorDialog(QDialog):
                             break
                         stream.write(audio[offset:offset+1024, np.newaxis])
             except Exception as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 print(f"Error de tonos: {exc}")
         self.worker = threading.Thread(target=play, daemon=True)
         self.worker.start()
@@ -1263,7 +1263,7 @@ class DTMFGeneratorDialog(QDialog):
             self._save()
             self.accept()
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             QMessageBox.warning(self, "Error al insertar", str(exc))
 
 
@@ -1304,7 +1304,7 @@ class RotFileManager:
                     track_path = candidate
             return track_path
         except Exception as e:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             print(f"Error leyendo archivo .rot {rot_path}: {e}")
             return None
 
@@ -1587,7 +1587,7 @@ class BroadcastMasterBus:
                     try:
                         self._output(name, None)
                     except Exception:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     time.sleep(0.1)
                     continue
                 try:
@@ -1597,7 +1597,7 @@ class BroadcastMasterBus:
                 try:
                     self._output(name, mix)
                 except Exception as exc:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     print(f"Salida física {name}: {exc}")
         finally:
             pipe = self._output_pipes.pop(name, None)
@@ -1613,7 +1613,7 @@ class BroadcastMasterBus:
                     if isinstance(existing[2], NativePlaybackQueue):
                         existing[2].update_stats(self._output_stats[name])
                 except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     pass
 
     def _output(self, name, mix):
@@ -1634,7 +1634,7 @@ class BroadcastMasterBus:
                 if isinstance(existing[2], NativePlaybackQueue):
                     existing[2].update_stats(self._output_stats[name])
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 pass
             self._outputs.pop(name, None)
             existing = None
@@ -1703,12 +1703,12 @@ class BroadcastMasterBus:
                 existing = (device, stream, q)
                 self._outputs[name] = existing
             except Exception as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 if stream is not None:
                     try:
                         stream.close()
                     except Exception:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         pass
                 self._output_retry[(name, device)] = time.monotonic() + 5
                 print(f"Salida {name}: {exc}")
@@ -1731,7 +1731,7 @@ class BroadcastMasterBus:
             try:
                 self._output_pipes[name] = NativePipe(self._physical_queues[name], existing[2])
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 self._output_pipes[name] = None  # seguir con el bucle Python
 
     @staticmethod
@@ -2589,7 +2589,7 @@ class BroadcastMasterBus:
                     gain_clip_inplace(output, gain)
                     self._queue_physical_output(name, output)
                 except Exception as exc:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     print(f"Error de salida {name}: {exc}")
             if self.recorder and self.recorder.is_recording:
                 try:
@@ -2610,7 +2610,7 @@ class BroadcastMasterBus:
                             record_mix = self.vst_recording.process(record_mix)
                         self.recorder.write_audio(clip_audio(record_mix))
                 except Exception as exc:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     print(exc)
             try:
                 connected = [enc for enc in encoder_manager.encoders if enc.is_connected]
@@ -2658,7 +2658,7 @@ class BroadcastMasterBus:
                     else:
                         encoder_manager.send_audio(mix, dry=dry_mix)
             except Exception as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 print(exc)
 
     def stop(self):
@@ -2792,7 +2792,7 @@ class RealtimeHardwarePassThrough:
                             audio = delayed
                         variants = {"none": base, "delay": delayed, "reverb": reverbed}
                     except Exception as exc:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         print(f"Efectos de canal: {exc}")
 
                 if self.engine and self.engine.master_bus:
@@ -2823,7 +2823,7 @@ class RealtimeHardwarePassThrough:
                 in_sr = int(in_info.get('default_samplerate', 44100))
                 ch_in = min(2, max(1, int(in_info.get('max_input_channels', 1))))
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 in_sr = 44100
                 ch_in = 1
 
@@ -2832,7 +2832,7 @@ class RealtimeHardwarePassThrough:
                 out_sr = int(out_info.get('default_samplerate', 44100))
                 ch_out = min(2, max(1, int(out_info.get('max_output_channels', 2))))
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 out_sr = 44100
                 ch_out = 2
 
@@ -2951,7 +2951,7 @@ class RealtimeHardwarePassThrough:
                     self._out_stream.start()
                 self._in_stream.start()
             except Exception as e:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 print(f"Error iniciando entrada {self.name}: {e}")
                 self.is_active = False
                 self._worker_stop.set()
@@ -2970,7 +2970,7 @@ class RealtimeHardwarePassThrough:
                     s.stop()
                     s.close()
                 except Exception:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     pass
         self._in_stream = None
         self._out_stream = None
@@ -3062,7 +3062,7 @@ class MultiDeckAudioEngine:
                 if folder == root or (rule.get("recursive", True) and os.path.commonpath([folder,root]) == root):
                     matches.append((len(root),rule))
             except ValueError:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 continue
         return max(matches,key=lambda item:item[0])[1] if matches else None
 
@@ -3084,7 +3084,7 @@ class MultiDeckAudioEngine:
                 if os.path.commonpath([root,os.path.normcase(os.path.abspath(path))]) == root:
                     return "Otros contenidos"
             except ValueError:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 pass
         rule = self.folder_rule(path)
         return rule["type"] if rule else "Música"
@@ -3243,7 +3243,7 @@ class MultiDeckAudioEngine:
             try:
                 self.recorder.stop_recording()
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 pass
         encoder_manager.stop_auto_connect()
         encoder_manager.disconnect_all()
@@ -3295,7 +3295,7 @@ class ConfigManager:
                 if isinstance(prev.get("playlist"), list):
                     existing_playlist = prev["playlist"]
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 pass
 
         data = {
@@ -3449,7 +3449,7 @@ class ConfigManager:
             os.replace(tmp_path, path)
             return True
         except Exception as e:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             print(f"Error guardando configuración JSON: {e}")
             return False
 
@@ -3461,7 +3461,7 @@ class ConfigManager:
             with open(path, "r", encoding="utf-8") as f:
                 data = native_json.loads(f.read())
         except Exception as e:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             print(f"Error leyendo configuración JSON: {e}")
             return []
 
@@ -3896,7 +3896,7 @@ class RadioScheduler(QDialog):
         try:
             self.parent()._execute_immediate_event(ev)
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             QMessageBox.warning(self, "Error al ejecutar evento", str(exc))
         else:
             accessibility.speak_player("Evento ejecutado", interrupt=True)
@@ -4898,7 +4898,7 @@ class AudioSettingsDialog(QDialog):
             os.replace(path + ".tmp", path)
             QMessageBox.information(self, "Copia de seguridad", "Copia creada correctamente. Contiene contraseñas: guárdela en un lugar seguro.")
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             QMessageBox.warning(self, "Error de copia de seguridad", str(exc))
 
     def _restore_data_backup(self):
@@ -4915,7 +4915,7 @@ class AudioSettingsDialog(QDialog):
             QMessageBox.information(self, "Restauración preparada", "Cierre completamente el programa y vuelva a abrirlo para aplicar la copia.")
             self.reject()
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             QMessageBox.warning(self, "Error de restauración", str(exc))
 
     def _manage_time_exclusions(self, rules, toks=False):
@@ -5096,7 +5096,7 @@ class AudioSettingsDialog(QDialog):
             try:
                 devices = list(sd.query_devices())
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 devices = []
         selectable = getattr(parent, "_settings_selectable_devices", None)
         if selectable is None:
@@ -5878,7 +5878,7 @@ class AudioSettingsDialog(QDialog):
         try:
             devices = list(sd.query_devices())
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             QMessageBox.warning(self, "Dispositivos de audio", str(exc))
             return
         outputs = [self.combo_principal, self.combo_monitor, self.combo_master2_device_id, self.combo_monitor2_device_id, self.preview_device]
@@ -6025,7 +6025,7 @@ class AudioSettingsDialog(QDialog):
                     self.vst_entries.append({"path": path, "bits": bits, "enabled": False})
                 refresh()
             except Exception as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 QMessageBox.warning(self, "Plugin VST", str(exc))
         def change(action):
             i = self.vst_list.currentRow()
@@ -6746,7 +6746,7 @@ class AudioSettingsDialog(QDialog):
                             pass
                 audio_engine.system_settings["autostart"] = self.system_autostart.isChecked()
             except OSError as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 QMessageBox.warning(self, "Inicio con Windows", str(exc))
         audio_engine.time_announcement_folder = self.txt_time_ann_dir.text().strip()
         audio_engine.time_announcement_format = self.time_ann_format.currentData()
@@ -6962,7 +6962,7 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             self._settings_audio_devices = list(sd.query_devices())
         except Exception:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             self._settings_audio_devices = []
         self._settings_selectable_devices = _selectable_audio_devices(self._settings_audio_devices) if self._settings_audio_devices else []
         self.audio_engine = MultiDeckAudioEngine()
@@ -7382,7 +7382,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 for name, elapsed in self._startup_marks:
                     f.write(f"{name}: {elapsed:.3f} s\n")
         except OSError:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             pass
 
     def _duration_worker_loop(self):
@@ -7396,7 +7396,7 @@ class RadioAutomationMainWindow(QMainWindow):
             try:
                 dur = get_audio_duration_seconds(file_path)
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 dur = 0.0
             if not self._duration_stop.is_set():
                 self._duration_bridge.duration_ready.emit(file_path, float(dur))
@@ -9579,7 +9579,7 @@ class RadioAutomationMainWindow(QMainWindow):
                             use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
             self._send_event_metadata(ev)
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             accessibility.speak_player(f"Error en evento superpuesto: {exc}", interrupt=True)
 
     def _hidden_event_active(self):
@@ -9731,14 +9731,14 @@ class RadioAutomationMainWindow(QMainWindow):
                     temp_path = None
                 self.podcast_ready.emit((ev, path, ""))
             except Exception as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 self.podcast_ready.emit((ev, "", str(exc)))
             finally:
                 if temp_path:
                     try:
                         os.unlink(temp_path)
                     except OSError:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         pass
         threading.Thread(target=worker, daemon=True).start()
 
@@ -10023,7 +10023,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.list_tracks.add_track_path(entry, insert_row=row)
                     self._refresh_playlist_schedule()
             except Exception as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 accessibility.speak_player(f"Error en evento: {exc}", interrupt=True)
             if self._pending_scheduled_events:
                 self._execute_scheduled_event(self._pending_scheduled_events.popleft())
@@ -10174,13 +10174,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     try:
                         self._update_retry_at = max(now + 60, float(exc.headers.get("X-RateLimit-Reset", now + 3600)), now + float(exc.headers.get("Retry-After", "0"))) + 5
                     except ValueError:
-                        logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                         self._update_retry_at = now + 3600
                     self.update_result.emit((manual, False, "", "Límite de consultas de GitHub alcanzado. Se reanudará automáticamente cuando se restablezca.", []))
                 else:
                     self.update_result.emit((manual, False, "", str(exc), []))
             except Exception as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 self.update_result.emit((manual, False, "", str(exc), []))
         threading.Thread(target=worker, daemon=True).start()
 
@@ -10253,7 +10253,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     raise ValueError("La suma SHA-256 no coincide")
                 self.update_downloaded.emit((path, None))
             except Exception as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 if folder:
                     shutil.rmtree(folder, ignore_errors=True)
                 self.update_downloaded.emit((None, str(exc)))
@@ -10285,7 +10285,7 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Reiniciando", interrupt=False)
             self._exit_application()
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             QMessageBox.warning(self, "Error de instalación", str(exc))
 
     def _stop_tone_detector(self, preserve_events=False):
@@ -10295,7 +10295,7 @@ class RadioAutomationMainWindow(QMainWindow):
             try:
                 stream.close()
             except Exception:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 pass
         self._tone_input = []
         self.audio_engine.master_bus.remote_tone_callbacks = {}
@@ -10341,7 +10341,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 try:
                     low_detectors.append((rule, LowMFSequenceDetector(parse_low_mf(rule["code"]), cfg.get("mf_duration",2.0), cfg.get("mf_gap",5.0), sr, min(cfg["threshold"], -50) if remote_source else cfg["threshold"])))
                 except ValueError:
-                    logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                    logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     continue
         sample_clock = [0.0]
         dtmf_rules = [(rule, DTMFDetector(rule["code"], sr, duration_ms=cfg["duration"], gap_ms=cfg["gap"], threshold=cfg["threshold"])) for rule in rules if rule["kind"] == "DTMF"]
@@ -10418,7 +10418,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 raise
             self._tone_input.append(stream)
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             accessibility.speak_player(f"Error de detector de línea {line}: "+str(exc),interrupt=True)
 
     def _clear_event_tones(self, index=None):
@@ -10727,7 +10727,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if any(i!=index and r["kind"]==kind.currentText() and r["code"]==value for i,r in enumerate(rules)):
                     raise ValueError()
             except ValueError:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 QMessageBox.warning(dlg,"Detector","Secuencia inválida, duplicada o con prefijo ambiguo.")
                 return
             rule=dict(kind=kind.currentText(),code=value,action=action.currentText(),line=line.value())
@@ -11674,7 +11674,7 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             self._save_pisadores()
         except OSError:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             accessibility.speak_player("No se pudo guardar la página activa", interrupt=True)
         accessibility.speak_player(self._pisador_pages[index]["name"], interrupt=True)
 
@@ -11807,7 +11807,7 @@ class RadioAutomationMainWindow(QMainWindow):
             try:
                 self._save_pisadores()
             except OSError as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 QMessageBox.warning(self, "Pisadores", str(exc))
 
     def _save_rotation(self):
@@ -11931,7 +11931,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             self._playlist_replace(entries, path, target)
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             QMessageBox.warning(self, "Abrir lista", str(exc))
 
     def _playlist_entries(self, target):
@@ -11987,7 +11987,7 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Lista guardada: " + os.path.basename(path), interrupt=True)
             return True
         except Exception as exc:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             QMessageBox.warning(self, "Guardar lista", str(exc))
             return False
 
@@ -12113,7 +12113,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             with open(os.path.join(BASE_DIR, "historial_cambios.txt"), encoding="utf-8-sig") as f:
                 initial = f.read() + "\n\n" + initial
         except OSError:
-            logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             pass
         history.setPlainText(initial)
         layout.addWidget(history)
@@ -12182,7 +12182,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 if not 1 <= duration <= 86400:
                     raise ValueError()
             except ValueError:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 QMessageBox.warning(dialog, "Duración", "Introduzca entre 1 y 86400 segundos.")
                 return
             dialog.accept()
@@ -12339,7 +12339,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 subprocess.Popen(args + ["--profile", name], cwd=os.path.join(PROFILES_ROOT, name), env=env)
                 dlg.accept()
             except OSError as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 QMessageBox.warning(dlg, "Perfil", str(exc))
         def create():
             name, ok = QInputDialog.getText(dlg, "Nuevo perfil", "Nombre del perfil:")
@@ -12352,7 +12352,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             try:
                 os.mkdir(os.path.join(PROFILES_ROOT, name))
             except OSError as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 QMessageBox.warning(dlg, "Perfil", str(exc))
                 return
             launch(name)
@@ -12387,7 +12387,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 listing.takeItem(listing.row(item))
                 accessibility.speak_player("Perfil eliminado: " + name, interrupt=True)
             except OSError as exc:
-                logging.getLogger(__name__).error("Error interno: %s en línea %s", sys.exc_info()[0].__name__, sys.exc_info()[2].tb_lineno if sys.exc_info()[2] else "?")
+                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 QMessageBox.warning(dlg, "Eliminar perfil", str(exc))
             finally:
                 lock.unlock()
