@@ -5752,6 +5752,8 @@ class AudioSettingsDialog(QDialog):
             spin.setAccessibleName(label)
             l_time_ann.addRow(label + " (segundos)", spin)
             self.time_fade_fields[key] = spin
+        tab_toks = QWidget()
+        l_toks = QFormLayout(tab_toks)
         toks = parent.audio_engine.toks_settings
         for key, label in (("in", "Fundido de entrada de toks"), ("out", "Fundido de salida de toks")):
             spin = QDoubleSpinBox()
@@ -5759,7 +5761,7 @@ class AudioSettingsDialog(QDialog):
             spin.setDecimals(2)
             spin.setValue(toks.get("fades", {}).get(key, 0))
             spin.setAccessibleName(label)
-            l_time_ann.addRow(label + " (segundos)", spin)
+            l_toks.addRow(label + " (segundos)", spin)
             self.toks_fade_fields[key] = spin
         self.toks_half = QCheckBox("Emitir toks a los 29:55")
         self.toks_half.setChecked(toks["half"])
@@ -5780,25 +5782,24 @@ class AudioSettingsDialog(QDialog):
         self.toks_volume.setRange(0, 100)
         self.toks_volume.setValue(toks["volume"])
         self.toks_volume.setAccessibleName("Volumen de toks en porcentaje")
-        l_time_ann.addRow(self.toks_half)
-        l_time_ann.addRow(self.toks_hour)
+        l_toks.addRow(self.toks_half)
+        l_toks.addRow(self.toks_hour)
         self.toks_fade_stop = QCheckBox("Desvanecer y detener la reproducción antes de los toks")
         self.toks_fade_stop.setChecked(bool(toks.get("fade_stop", False)))
-        l_time_ann.addRow(self.toks_fade_stop)
+        l_toks.addRow(self.toks_fade_stop)
         self.toks_previous_duration = QDoubleSpinBox()
         self.toks_previous_duration.setRange(0.0, 55.0)
         self.toks_previous_duration.setDecimals(1)
         self.toks_previous_duration.setSingleStep(0.1)
         self.toks_previous_duration.setValue(float(toks.get("previous_fade_duration", 5.0)))
         self.toks_previous_duration.setAccessibleName("Duración del fundido previo a los toks en segundos")
-        l_time_ann.addRow("Duración del fundido previo (segundos):", self.toks_previous_duration)
-        l_time_ann.addRow("Archivo de toks horarios:", toks_row)
-        l_time_ann.addRow("Volumen de toks (%):", self.toks_volume)
+        l_toks.addRow("Duración del fundido previo (segundos):", self.toks_previous_duration)
+        l_toks.addRow("Archivo de toks horarios:", toks_row)
+        l_toks.addRow("Volumen de toks (%):", self.toks_volume)
         self.toks_exclusions = json.loads(json.dumps(toks.get("exclusions", [])))
         toks_exclusions_button = QPushButton("Gestionar exclusiones de toks horarios")
         toks_exclusions_button.clicked.connect(lambda: self._manage_time_exclusions(self.toks_exclusions, True))
-        l_time_ann.addRow(toks_exclusions_button)
-        self.tabs.addTab(tab_time_ann, "Locuciones Horarias")
+        l_toks.addRow(toks_exclusions_button)
         from presentador_ui import PresenterManagerPanel
         def _presenter_saved():
             try:
@@ -5809,7 +5810,12 @@ class AudioSettingsDialog(QDialog):
         self.presenter_panel = PresenterManagerPanel(
             self, parent.audio_engine.presenter_settings.setdefault("rules", []), _presenter_saved,
             lambda text: accessibility.speak_player(text, interrupt=True))
-        self.tabs.addTab(self.presenter_panel, "Presentador")
+        locuciones_tabs = QTabWidget()
+        locuciones_tabs.setAccessibleName("Subpestañas de Locuciones")
+        locuciones_tabs.addTab(tab_time_ann, "Locuciones horarias")
+        locuciones_tabs.addTab(tab_toks, "Tocks horarios")
+        locuciones_tabs.addTab(self.presenter_panel, "Presentador automático")
+        self.tabs.addTab(locuciones_tabs, "Locuciones")
         access_tab = QWidget()
         access_form = QFormLayout(access_tab)
         warning = parent.audio_engine.end_warning
