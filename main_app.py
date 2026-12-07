@@ -605,6 +605,12 @@ except OSError:
 LEGACY_INSERT_ACTIONS = ("Insertar pista aleatoria", "Insertar rotación (.rot)")
 
 
+def without_fade_out(params):
+    """(fade_in, fade_out, overlap) con el fundido de salida a 0."""
+    fade_in, _fade_out, overlap = params
+    return (fade_in, 0.0, overlap)
+
+
 def play_instead_of_insert(ev):
     """Los eventos no tocan la lista Principal: las acciones antiguas de insertar pista suenan por
     la via de eventos, como "Reproducir Archivo". Carpeta (aleatoria) o .rot (con su modo
@@ -9628,6 +9634,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if played:
             deck = self.audio_engine.player_principal
             self._automatic_time_playback = (deck, deck._play_token)
+            self._drop_hourly_fade_out_for_events()
         return played
 
     def _finish_deferred_hourly_announcement(self):
@@ -9672,6 +9679,25 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._pending_scheduled_events.appendleft(ev)
             else:
                 self._pending_scheduled_events.append(ev)
+        self._drop_hourly_fade_out_for_events()
+
+    def _drop_hourly_fade_out_for_events(self):
+        """Con eventos en cola detrás de la locución horaria, la locución no baja de volumen
+        al final: el evento arranca en cuanto acaba (sin bache de fundido)."""
+        if not self._pending_scheduled_events:
+            return False
+        state = getattr(self, "_automatic_time_playback", None)
+        if state is None:
+            return False
+        deck, token = state
+        if not deck.is_playing or deck._play_token != token:
+            return False
+        fade_in, fade_out, overlap = deck.fade_parameters
+        if not fade_out:
+            return False
+        deck.fade_parameters = without_fade_out(deck.fade_parameters)
+        logging.getLogger("programme").warning("Locución horaria: fundido de salida quitado (hay eventos en cola)")
+        return True
 
     def _programme_track_busy(self):
         return bool(any(deck.is_playing for deck in self.audio_engine.principal_decks)
