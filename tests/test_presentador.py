@@ -128,6 +128,17 @@ class PresentadorTests(unittest.TestCase):
             self.assertIsNotNone(p.pick_song_presenter([r], "/m/a.mp3", 0, 600, state=st))
             self.assertEqual(p.normalize_rule({"songs": {"every": "x"}})["songs"]["every"], 1)
 
+    def test_autointro_migration_and_all_day(self):
+        s = {"rules": [{"name": "a"}, {"name": "b", "schedules": []}]}
+        self.assertEqual(p.migrate_autointro_rules(s), 1)
+        self.assertEqual(s["rules"][1]["schedules"], [])
+        a = s["rules"][0]
+        for wd in range(7):
+            for m in (0, 720, 1438, 1439):
+                self.assertTrue(p.schedule_active(a, wd, m))
+        self.assertFalse(p.schedule_active(s["rules"][1], 0, 600))
+        self.assertEqual(p.migrate_autointro_rules(s), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

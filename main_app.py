@@ -3729,6 +3729,8 @@ class ConfigManager:
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.folder_fades = data.get("folder_fades", [])
         audio_engine.intro_settings.update(data.get("autointros", {}))
+        if presentador.migrate_autointro_rules(audio_engine.intro_settings):
+            logging.getLogger(__name__).info("AutoIntros: perfiles antiguos migrados con franja de todos los días 00:00-23:59")
         raw_presenters = data.get("presenters", {})
         audio_engine.presenter_settings = {"rules": [presentador.normalize_rule(r) for r in (raw_presenters.get("rules", []) if isinstance(raw_presenters, dict) else []) if isinstance(r, dict)]}
         ta = data.get("time_announcement", {})
@@ -5927,7 +5929,7 @@ class AudioSettingsDialog(QDialog):
             if title == "AutoIntros":
                 self.intro_rules = [dict(rule) for rule in settings.get("rules", [])]
                 if "rules" not in settings and settings.get("music") and settings.get("folder"):
-                    self.intro_rules.append(dict(settings, name="AutoIntro existente", enabled=True, recursive=True))
+                    self.intro_rules.append(dict(settings, name="AutoIntro existente", enabled=True, recursive=True, schedules=[dict(presentador.ALL_DAY_SCHEDULE)]))
                 manage = QPushButton("Gestionar AutoIntros...")
                 manage.clicked.connect(self._intro_rules_dialog)
                 form.addRow(manage)
@@ -6497,7 +6499,7 @@ class AudioSettingsDialog(QDialog):
             enabled.setChecked(old.get("enabled", True))
             form.addRow(enabled)
             from presentador_ui import ScheduleManagerWidget
-            form.addRow(QLabel("Horarios del perfil. Sin ninguna franja, el perfil actúa a cualquier hora."))
+            form.addRow(QLabel("Horarios del perfil. Sin ninguna franja, el perfil no actúa nunca. Para todas las horas, una franja de todos los días de 00:00 a 23:59."))
             schedule_widget = ScheduleManagerWidget(sub, old.get("schedules", []), "Franjas horarias del perfil de AutoIntro")
             form.addRow(schedule_widget)
             recursive = QCheckBox("Incluir subcarpetas")
@@ -8360,8 +8362,10 @@ class RadioAutomationMainWindow(QMainWindow):
             folder = rule.get("folder", "")
             if not rule.get("enabled", True) or not music:
                 continue
-            if rule.get("schedules") and not presentador.schedule_active(rule, datetime.datetime.now().weekday(), datetime.datetime.now().hour * 60 + datetime.datetime.now().minute):
-                continue
+            if "schedules" in rule:
+                now_dt = datetime.datetime.now()
+                if not presentador.schedule_active(rule, now_dt.weekday(), now_dt.hour * 60 + now_dt.minute):
+                    continue  # sin franjas o fuera de ellas: no actúa
             roots = {os.path.normcase(os.path.abspath(music)), os.path.normcase(os.path.realpath(music))}
             for root in roots:
                 for track_path in track_paths:

@@ -87,6 +87,8 @@ def schedule_active(rule, weekday, minutes):
     pertenece al día siguiente."""
     for item in rule.get("schedules", []):
         start, end = parse_hhmm(item["start"]), parse_hhmm(item["end"])
+        if end == 1439:  # "23:59" cubre hasta el final del día
+            end = 1440
         if start is None or end is None:
             continue
         days = item.get("days", [])
@@ -158,6 +160,8 @@ def schedule_remaining(rule, weekday, minutes):
     best = None
     for item in rule.get("schedules", []):
         start, end = parse_hhmm(item["start"]), parse_hhmm(item["end"])
+        if end == 1439:  # "23:59" cubre hasta el final del día
+            end = 1440
         if start is None or end is None or start == end:
             continue
         days = item.get("days", [])
@@ -306,3 +310,19 @@ def render_with_background(voice_path, background_path, out_path, background_gai
     np.clip(out, -1.0, 1.0, out=out)
     sf.write(out_path, out, rate, subtype="PCM_16", format="WAV")
     return True
+
+
+ALL_DAY_SCHEDULE = {"days": [0, 1, 2, 3, 4, 5, 6], "start": "00:00", "end": "23:59"}
+
+
+def migrate_autointro_rules(settings):
+    """Los perfiles de AutoIntro sin clave de horarios (anteriores a los horarios)
+    reciben una franja de todos los días 00:00-23:59 para seguir actuando igual.
+    Un perfil con la lista de horarios vacía no actúa nunca. Devuelve cuántos
+    perfiles migró."""
+    migrated = 0
+    for rule in settings.get("rules", []) or []:
+        if isinstance(rule, dict) and "schedules" not in rule:
+            rule["schedules"] = [dict(ALL_DAY_SCHEDULE, days=list(ALL_DAY_SCHEDULE["days"]))]
+            migrated += 1
+    return migrated
