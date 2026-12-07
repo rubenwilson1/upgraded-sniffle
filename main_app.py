@@ -8275,11 +8275,13 @@ class RadioAutomationMainWindow(QMainWindow):
             if selected:
                 selected.setData(Qt.UserRole + 20, None)
         if err_msg or not track_text:
+            self._mark_event_entry_played(curr_row)
             accessibility.speak_player(err_msg or "Elemento de audio inválido", interrupt=True)
             self._handle_auto_track_failure(count, auto_advance)
             return
 
         if not (os.path.exists(track_text) or virtual_spec(track_text) is not None or track_text.lower().startswith(('http://', 'https://', 'ftp://'))):
+            self._mark_event_entry_played(curr_row)
             accessibility.speak_player(f"Archivo no encontrado: {os.path.basename(track_text)}", interrupt=True)
             self._handle_auto_track_failure(count, auto_advance)
             return
@@ -8425,6 +8427,13 @@ class RadioAutomationMainWindow(QMainWindow):
         self._set_deck_status(1, "Detenido")
         self._refresh_playlist_schedule()
         accessibility.speak_player("Detenido - Reproductor Principal", interrupt=True)
+
+    def _mark_event_entry_played(self, row):
+        """Una entrada de evento que no se puede reproducir tambien cuenta como usada: se quita en el
+        siguiente avance y no se reintenta en cada vuelta de la lista."""
+        item = self.list_tracks.item(row) if 0 <= row < self.list_tracks.count() else None
+        if item is not None and item.data(self.EVENT_ENTRY_ROLE):
+            item.setData(self.EVENT_PLAYED_ROLE, True)
 
     def _event_insert_row(self):
         """Fila donde un evento inserta su pista: justo despues de la que suena o, si no suena

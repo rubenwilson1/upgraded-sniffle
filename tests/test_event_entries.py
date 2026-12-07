@@ -131,3 +131,19 @@ class InsertarYArrancar(unittest.TestCase):
         i = self.src.index("elif inserted_entry and not self._programme_track_busy():")
         self.assertIn("self._next_track_deck(1, auto_advance=True)", self.src[i:i + 900])
         self.assertIn("inserted_entry = False", self.src[i - 8000:i])
+
+
+class EntradaQueFalla(unittest.TestCase):
+    src = open("main_app.py", encoding="utf-8").read()
+
+    def test_fallo_de_reproduccion_marca_la_entrada(self):
+        self.assertEqual(self.src.count("self._mark_event_entry_played(curr_row)"), 2)
+        tree = ast.parse(self.src)
+        node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_mark_event_entry_played")
+        ns = {}
+        exec(textwrap.dedent(ast.get_source_segment(self.src, node)), ns)
+        item = FakeItem("ev", 1, 0)
+        item.setData = lambda role, value: item.d.__setitem__(role, value)
+        lw = SimpleNamespace(count=lambda: 1, item=lambda i: item)
+        ns["_mark_event_entry_played"](SimpleNamespace(list_tracks=lw, EVENT_ENTRY_ROLE=ROLE, EVENT_PLAYED_ROLE=PLAYED), 0)
+        self.assertTrue(item.d[PLAYED])
