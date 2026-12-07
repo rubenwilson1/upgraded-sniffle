@@ -58,7 +58,7 @@ class _ScheduleDialog(QDialog):
             form.addRow(box)
             self.days.append(box)
         self.start = QLineEdit(item.get("start", ""), self)
-        self.start.setAccessibleName("Hora de inicio, formato horas dos puntos minutos")
+        self.start.setAccessibleName("Hora de inicio, formato horas dos puntos minutos. Puede escribir varias separadas por coma, por ejemplo 08:00,14:00; todas tendrán la misma duración que la primera")
         self.end = QLineEdit(item.get("end", ""), self)
         self.end.setAccessibleName("Hora de fin, formato horas dos puntos minutos")
         form.addRow("Inicio (HH:MM):", self.start)
@@ -72,18 +72,38 @@ class _ScheduleDialog(QDialog):
         if not any(b.isChecked() for b in self.days):
             QMessageBox.warning(self, "Franja horaria", "Marca al menos un día.")
             return
-        if presentador.parse_hhmm(self.start.text()) is None or presentador.parse_hhmm(self.end.text()) is None:
-            QMessageBox.warning(self, "Franja horaria", "Escribe las horas como HH:MM, por ejemplo 08:30.")
+        if self._starts() is None or presentador.parse_hhmm(self.end.text()) is None:
+            QMessageBox.warning(self, "Franja horaria", "Escribe las horas como HH:MM, por ejemplo 08:30. En el inicio puedes escribir varias separadas por coma, por ejemplo 08:00,14:00.")
             return
-        if presentador.parse_hhmm(self.start.text()) == presentador.parse_hhmm(self.end.text()):
+        if self._starts()[0] == presentador.parse_hhmm(self.end.text()):
             QMessageBox.warning(self, "Franja horaria", "El inicio y el fin no pueden ser iguales.")
             return
         self.accept()
 
+    def _starts(self):
+        values = []
+        for part in self.start.text().replace(";", ",").split(","):
+            v = presentador.parse_hhmm(part)
+            if v is None:
+                return None
+            if v not in values:
+                values.append(v)
+        return values or None
+
+    def values(self):
+        """Una franja por cada inicio; todas con la duración de la primera."""
+        starts = self._starts()
+        e = presentador.parse_hhmm(self.end.text())
+        duration = (e - starts[0]) % 1440
+        days = [i for i, b in enumerate(self.days) if b.isChecked()]
+        out = []
+        for s in starts:
+            end = (s + duration) % 1440
+            out.append({"days": list(days), "start": f"{s // 60:02d}:{s % 60:02d}", "end": f"{end // 60:02d}:{end % 60:02d}"})
+        return out
+
     def value(self):
-        s, e = presentador.parse_hhmm(self.start.text()), presentador.parse_hhmm(self.end.text())
-        return {"days": [i for i, b in enumerate(self.days) if b.isChecked()],
-                "start": f"{s // 60:02d}:{s % 60:02d}", "end": f"{e // 60:02d}:{e % 60:02d}"}
+        return self.values()[0]
 
 
 def schedule_label(item):
@@ -174,7 +194,9 @@ class PresenterRuleDialog(QDialog):
     def _add_schedule(self):
         dlg = _ScheduleDialog(self, {"days": [0, 1, 2, 3, 4]})
         if dlg.exec() == QDialog.Accepted:
-            self.schedules.append(dlg.value())
+            for item in dlg.values():
+                if item not in self.schedules:
+                    self.schedules.append(item)
             self._refresh_schedules()
 
     def _edit_schedule(self):
