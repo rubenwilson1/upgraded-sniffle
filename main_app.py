@@ -8426,6 +8426,14 @@ class RadioAutomationMainWindow(QMainWindow):
         self._refresh_playlist_schedule()
         accessibility.speak_player("Detenido - Reproductor Principal", interrupt=True)
 
+    def _event_insert_row(self):
+        """Fila donde un evento inserta su pista: justo despues de la que suena o, si no suena
+        ninguna (p. ej. tras la locucion horaria), justo despues de la ultima que sono, para que
+        sea la siguiente. Antes, sin pista sonando, se iba al final de la lista."""
+        count = self.list_tracks.count()
+        base = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
+        return base + 1 if 0 <= base < count else count
+
     EVENT_ENTRY_ROLE = Qt.UserRole + 31
     EVENT_PLAYED_ROLE = Qt.UserRole + 32
 
@@ -9982,6 +9990,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
 
         if action in ("Emitir secuencia DTMF", "Iniciar retransmisión", "Detener retransmisión", "Insertar pista aleatoria", "Insertar rotación (.rot)"):
+            inserted_entry = False
             try:
                 if action == "Emitir secuencia DTMF":
                     gen = DTMFGenerator()
@@ -10070,16 +10079,23 @@ class RadioAutomationMainWindow(QMainWindow):
                             entry = self.audio_engine.rot_manager.get_next_track_from_rot(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
                             if not entry or not os.path.isfile(entry):
                                 raise ValueError("Posición de rotación no disponible")
-                    row = self._playing_row + 1 if self._playing_row >= 0 else self.list_tracks.count()
+                    row = self._event_insert_row()
                     added = self.list_tracks.add_track_path(entry, insert_row=row)
                     if added is not None:
                         added.setData(self.EVENT_ENTRY_ROLE, True)
+                        inserted_entry = True
                     self._refresh_playlist_schedule()
             except Exception as exc:
                 logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 accessibility.speak_player(f"Error en evento: {exc}", interrupt=True)
             if self._pending_scheduled_events:
                 self._execute_scheduled_event(self._pending_scheduled_events.popleft())
+            elif inserted_entry and not self._programme_track_busy():
+                # El evento solo inserta: si no hay nada sonando, hay que arrancar la siguiente pista
+                # (la insertada). Antes el turno de "siguiente pista" se gastaba en el evento y el
+                # programa se quedaba parado hasta la siguiente señal (informativo tras la locución).
+                logging.getLogger("programme").warning("Evento %s: arranco la pista insertada", ev.get("name"))
+                self._next_track_deck(1, auto_advance=True)
             return
 
         if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:

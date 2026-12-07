@@ -104,3 +104,30 @@ class Codigo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InsertarYArrancar(unittest.TestCase):
+    src = open("main_app.py", encoding="utf-8").read()
+
+    def _row(self, playing, current, count):
+        tree = ast.parse(self.src)
+        node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_event_insert_row")
+        ns = {}
+        exec(textwrap.dedent(ast.get_source_segment(self.src, node)), ns)
+        lw = SimpleNamespace(count=lambda: count, currentRow=lambda: current)
+        return ns["_event_insert_row"](SimpleNamespace(list_tracks=lw, _playing_row=playing))
+
+    def test_suena_pista_va_detras(self):
+        self.assertEqual(self._row(2, 2, 5), 3)
+
+    def test_sin_pista_sonando_va_detras_de_la_ultima(self):
+        # tras la locucion horaria: la siguiente que se reproduce es la insertada
+        self.assertEqual(self._row(-1, 2, 5), 3)
+
+    def test_sin_seleccion_va_al_final(self):
+        self.assertEqual(self._row(-1, -1, 5), 5)
+
+    def test_tras_insertar_arranca_la_siguiente(self):
+        i = self.src.index("elif inserted_entry and not self._programme_track_busy():")
+        self.assertIn("self._next_track_deck(1, auto_advance=True)", self.src[i:i + 900])
+        self.assertIn("inserted_entry = False", self.src[i - 8000:i])
