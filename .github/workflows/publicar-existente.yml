@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16045268152'
-          run-id: '47787328586'
+          artifact-ids: '16050492040'
+          run-id: '47797531864'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.261-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.261-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.261. Los eventos ya no tocan la lista Principal: Insertar aleatoria y rotación suenan por la vía de eventos. Guardar rotación acepta pistas aleatorias. Trazas completas en el log." --prerelease --latest=false
+          gh release create v1.70.263-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.263-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.263. Rotaciones: la posición es la real del archivo .rot, desde 1, se guarda entre reinicios y avanza con cada reproducción; se quita Continuar rotación. Se quita Eliminar pista seleccionada del catálogo de eventos; los eventos antiguos siguen funcionando." --prerelease --latest=false
