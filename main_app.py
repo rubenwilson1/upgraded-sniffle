@@ -1280,6 +1280,38 @@ class DTMFGeneratorDialog(QDialog):
             QMessageBox.warning(self, "Error al insertar", str(exc))
 
 
+def rotation_tracks_from_entries(entries, clean=lambda e: e):
+    """Pistas de audio para un .rot. Una carpeta aleatoria ([ALEATORIA]carpeta) o una carpeta
+    se guarda como línea de carpeta (se resuelve a un audio al reproducir). Devuelve (pistas, entradas_no_validas)."""
+    tracks, invalid = [], []
+    for entry in entries:
+        p = clean(entry)
+        folder = None
+        if p.startswith(RANDOM_PREFIX):
+            folder = p[len(RANDOM_PREFIX):].split("?", 1)[0].strip()
+        elif p.lower().startswith("file://"):
+            from urllib.parse import urlsplit, unquote
+            url = urlsplit(p)
+            p = unquote(url.path)
+            if url.netloc and url.netloc.lower() != "localhost":
+                p = "//" + url.netloc + p
+            elif os.name == "nt" and len(p) > 2 and p[0] == "/" and p[2] == ":":
+                p = p[1:]
+        if folder is None and os.path.isdir(p):
+            folder = p
+        if folder is not None:
+            # Se guarda la carpeta tal cual; la rotación elige un audio de ella al reproducir.
+            if os.path.isdir(folder):
+                tracks.append(os.path.abspath(folder))
+            else:
+                invalid.append(entry)
+        elif os.path.isfile(p) and os.path.splitext(p)[1].lower() in VALID_AUDIO_EXTENSIONS - {".rot"}:
+            tracks.append(os.path.abspath(p))
+        else:
+            invalid.append(entry)
+    return tracks, invalid
+
+
 # -------------------------------------------------------------
 # 6. GESTOR DE ROTACIONES (.rot)
 # -------------------------------------------------------------
@@ -8172,6 +8204,12 @@ class RadioAutomationMainWindow(QMainWindow):
             resolved = self.audio_engine.rot_manager.get_next_track_from_rot(track_text, rot_position, rot_random)
             if not resolved:
                 return None, True, "Archivo de rotación vacío o inaccesible"
+            if resolved.startswith(RANDOM_PREFIX):
+                resolved = resolved[len(RANDOM_PREFIX):].split("?", 1)[0].strip()
+            if os.path.isdir(resolved):
+                resolved = pick_random_audio_from_folder(resolved)
+                if not resolved:
+                    return None, True, "La carpeta de la rotación no contiene archivos de audio válidos"
             return resolved, True, ""
 
         return track_text, is_random, ""
@@ -9084,7 +9122,7 @@ class RadioAutomationMainWindow(QMainWindow):
             "Archivos de Rotación (*.rot);;Todos los archivos (*.*)"
         )
         if file_path:
-            track = self.audio_engine.rot_manager.get_next_track_from_rot(file_path)
+            track, _random, _err = self._resolve_playable_path(file_path)
             if track and (os.path.exists(track) or virtual_spec(track) is not None):
                 if self.audio_engine.player_sintonias.is_playing:
                     self.audio_engine.player_sintonias.stop()
@@ -11875,25 +11913,13 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _playlist_write_rotation(self, path, target):
         entries = self._playlist_entries(target)
-        tracks = []
-        for entry in entries:
-            p = self._clean_playlist_entry(entry)
-            if p.lower().startswith("file://"):
-                from urllib.parse import urlsplit, unquote
-                url = urlsplit(p)
-                p = unquote(url.path)
-                if url.netloc and url.netloc.lower() != "localhost":
-                    p = "//" + url.netloc + p
-                elif os.name == "nt" and len(p) > 2 and p[0] == "/" and p[2] == ":":
-                    p = p[1:]
-            if os.path.isfile(p) and os.path.splitext(p)[1].lower() in VALID_AUDIO_EXTENSIONS - {".rot"}:
-                tracks.append(os.path.abspath(p))
-            else:
-                logging.getLogger("programme").warning("Entrada ROT no válida: original=%r normalizada=%r existe=%s", entry, p, os.path.isfile(p))
+        tracks, invalid = rotation_tracks_from_entries(entries, self._clean_playlist_entry)
+        for entry in invalid:
+            logging.getLogger("programme").warning("Entrada ROT no válida: original=%r existe=%s", entry, os.path.exists(str(entry)))
         if not tracks:
             QMessageBox.warning(self, "Guardar rotaciones", "No hay pistas de audio válidas en el reproductor seleccionado.")
             return False
-        if len(tracks) != len(entries):
+        if invalid:
             QMessageBox.warning(self, "Guardar rotaciones", "La rotación contiene entradas especiales o archivos no disponibles. Elimina esas entradas antes de guardar como ROT.")
             return False
         try:

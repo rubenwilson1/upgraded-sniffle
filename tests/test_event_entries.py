@@ -158,3 +158,34 @@ class EntradaQueFalla(unittest.TestCase):
         lw = SimpleNamespace(count=lambda: 1, item=lambda i: item)
         ns["_mark_event_entry_played"](SimpleNamespace(list_tracks=lw, EVENT_ENTRY_ROLE=ROLE, EVENT_PLAYED_ROLE=PLAYED), 0)
         self.assertTrue(item.d[PLAYED])
+
+
+class RotationFromRandomFolderTests(unittest.TestCase):
+    def _fn(self):
+        src = open("main_app.py", encoding="utf-8").read()
+        for node in ast.parse(src).body:
+            if isinstance(node, ast.FunctionDef) and node.name == "rotation_tracks_from_entries":
+                ns = {"os": __import__("os"), "RANDOM_PREFIX": "[ALEATORIA]",
+                      "VALID_AUDIO_EXTENSIONS": {".mp3", ".wav", ".rot"}}
+                exec(ast.get_source_segment(src, node), ns)
+                return ns["rotation_tracks_from_entries"]
+        raise AssertionError("falta rotation_tracks_from_entries")
+
+    def test_random_folder_entry_is_kept_as_folder(self):
+        import tempfile, os
+        fn = self._fn()
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "a.mp3"); open(f, "w").close()
+            tracks, invalid = fn(["[ALEATORIA]" + d, f, d])
+            self.assertEqual(invalid, [])
+            self.assertEqual(tracks, [os.path.abspath(d), os.path.abspath(f), os.path.abspath(d)])
+
+    def test_missing_folder_and_rot_are_invalid(self):
+        fn = self._fn()
+        tracks, invalid = fn(["[ALEATORIA]/no/existe", "x.rot"])
+        self.assertEqual(tracks, [])
+        self.assertEqual(len(invalid), 2)
+
+    def test_rot_resolves_folder_line_at_play(self):
+        src = open("main_app.py", encoding="utf-8").read()
+        self.assertIn("if os.path.isdir(resolved):\n                resolved = pick_random_audio_from_folder(resolved)", src)
