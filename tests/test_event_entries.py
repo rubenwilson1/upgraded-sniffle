@@ -93,9 +93,6 @@ class Codigo(unittest.TestCase):
         j = self.src.index("def _write_playlist_session", i)
         self.assertIn("EVENT_ENTRY_ROLE", self.src[i:j])
 
-    def test_insercion_marca_la_entrada(self):
-        self.assertIn("added.setData(self.EVENT_ENTRY_ROLE, True)", self.src)
-
     def test_sonar_marca_y_parar_limpia(self):
         self.assertIn("_played.setData(self.EVENT_PLAYED_ROLE, True)", self.src)
         i = self.src.index("def _stop_deck")
@@ -106,31 +103,45 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class InsertarYArrancar(unittest.TestCase):
+class EventosNoInsertan(unittest.TestCase):
     src = open("main_app.py", encoding="utf-8").read()
 
-    def _row(self, playing, current, count):
+    def _fn(self):
         tree = ast.parse(self.src)
-        node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_event_insert_row")
-        ns = {}
+        node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "play_instead_of_insert")
+        ns = {"LEGACY_INSERT_ACTIONS": ("Insertar pista aleatoria", "Insertar rotación (.rot)")}
         exec(textwrap.dedent(ast.get_source_segment(self.src, node)), ns)
-        lw = SimpleNamespace(count=lambda: count, currentRow=lambda: current)
-        return ns["_event_insert_row"](SimpleNamespace(list_tracks=lw, _playing_row=playing))
+        return ns["play_instead_of_insert"]
 
-    def test_suena_pista_va_detras(self):
-        self.assertEqual(self._row(2, 2, 5), 3)
+    def test_aleatoria_suena_por_la_via_de_eventos(self):
+        ev = {"name": "boletín", "action": "Insertar pista aleatoria", "param": "C:/carpeta", "immediate": False}
+        out = self._fn()(ev)
+        self.assertEqual(out["action"], "Reproducir Archivo de Audio...")
+        self.assertEqual((out["param"], out["immediate"], out["name"]), ("C:/carpeta", False, "boletín"))
+        self.assertEqual(ev["action"], "Insertar pista aleatoria")  # el evento guardado no cambia
 
-    def test_sin_pista_sonando_va_detras_de_la_ultima(self):
-        # tras la locucion horaria: la siguiente que se reproduce es la insertada
-        self.assertEqual(self._row(-1, 2, 5), 3)
+    def test_rotacion_conserva_modo_y_posicion(self):
+        ev = {"action": "Insertar rotación (.rot)", "param": "x.rot", "rot_mode": "Aleatoria", "rot_position": 3}
+        out = self._fn()(ev)
+        self.assertEqual((out["action"], out["rot_mode"], out["rot_position"]),
+                         ("Reproducir Archivo de Audio...", "Aleatoria", 3))
 
-    def test_sin_seleccion_va_al_final(self):
-        self.assertEqual(self._row(-1, -1, 5), 5)
+    def test_otras_acciones_no_se_tocan(self):
+        ev = {"action": "Reproducir Archivo de Audio...", "param": "a.mp3"}
+        self.assertIs(self._fn()(ev), ev)
 
-    def test_tras_insertar_arranca_la_siguiente(self):
-        i = self.src.index("elif inserted_entry and not self._programme_track_busy():")
-        self.assertIn("self._next_track_deck(1, auto_advance=True)", self.src[i:i + 900])
-        self.assertIn("inserted_entry = False", self.src[i - 8000:i])
+    def test_los_tres_ejecutores_lo_aplican(self):
+        for name in ("_execute_scheduled_event", "_execute_immediate_event", "_execute_event_action"):
+            i = self.src.index("    def %s(self, ev):\n" % name)
+            self.assertIn("ev = play_instead_of_insert(ev)", self.src[i:i + 200])
+
+    def test_ningun_evento_inserta_en_la_lista(self):
+        self.assertFalse("add_track_path(entry, insert_row=row)\n                    if added" in self.src)
+        self.assertFalse("EVENT_ENTRY_ROLE, True" in self.src)
+        i = self.src.index("def _execute_event_action")
+        j = self.src.index("def _show_build_info", i)
+        self.assertFalse("add_track_path" in self.src[i:j])
+        self.assertFalse("list_tracks.add" in self.src[i:j])
 
 
 class EntradaQueFalla(unittest.TestCase):

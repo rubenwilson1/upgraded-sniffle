@@ -602,6 +602,19 @@ try:
 except OSError:
     pass
 
+LEGACY_INSERT_ACTIONS = ("Insertar pista aleatoria", "Insertar rotación (.rot)")
+
+
+def play_instead_of_insert(ev):
+    """Los eventos no tocan la lista Principal: las acciones antiguas de insertar pista suenan por
+    la via de eventos, como "Reproducir Archivo". Carpeta (aleatoria) o .rot (con su modo
+    aleatorio y posicion) los resuelve el mismo camino que ya usa "Reproducir Archivo".
+    Devuelve una copia; el evento guardado no se modifica."""
+    if isinstance(ev, dict) and ev.get("action") in LEGACY_INSERT_ACTIONS:
+        return dict(ev, action="Reproducir Archivo de Audio...", _legacy_action=ev.get("action"))
+    return ev
+
+
 def _thread_error(args):
     logging.getLogger("threads").error("Excepción en hilo %s: %s", args.thread.name if args.thread else "?", args.exc_type.__name__)
     threading.__excepthook__(args)
@@ -3951,9 +3964,9 @@ class RadioScheduler(QDialog):
         legacy_action = old.get("action", "")
         # Acciones retiradas del catálogo (siguen ejecutándose en eventos antiguos):
         # se muestran al editar para no cambiarlas al guardar.
-        if legacy_action in ("Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas", "Insertar pista aleatoria"):
+        if legacy_action in ("Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
             combo_action.addItem(legacy_action)
-        combo_action.setCurrentText("Reproducir Archivo de Audio..." if legacy_action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)") else old.get("action", combo_action.currentText()))
+        combo_action.setCurrentText("Reproducir Archivo de Audio..." if legacy_action in LEGACY_INSERT_ACTIONS + ("Reproducir rotación (.rot)",) else old.get("action", combo_action.currentText()))
         txt_file = QLineEdit(old.get("param", ""))
         btn_browse = QPushButton("Examinar...")
 
@@ -8435,14 +8448,6 @@ class RadioAutomationMainWindow(QMainWindow):
         if item is not None and item.data(self.EVENT_ENTRY_ROLE):
             item.setData(self.EVENT_PLAYED_ROLE, True)
 
-    def _event_insert_row(self):
-        """Fila donde un evento inserta su pista: justo despues de la que suena o, si no suena
-        ninguna (p. ej. tras la locucion horaria), justo despues de la ultima que sono, para que
-        sea la siguiente. Antes, sin pista sonando, se iba al final de la lista."""
-        count = self.list_tracks.count()
-        base = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
-        return base + 1 if 0 <= base < count else count
-
     EVENT_ENTRY_ROLE = Qt.UserRole + 31
     EVENT_PLAYED_ROLE = Qt.UserRole + 32
 
@@ -9663,6 +9668,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self.audio_engine.master_bus.scheduled_event_deck = self._hidden_event_playback
 
     def _execute_immediate_event(self, ev):
+        ev = play_instead_of_insert(ev)
         if self._event_wait_expired(ev) and not ev.get("_manual_dispatch"):
             logging.getLogger("programme").warning("Evento descartado antes de ejecutar: nombre=%s accion=%s motivo=tiempo de espera agotado", ev.get("name"), ev.get("action"))
             accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')}: tiempo de espera agotado. Evento descartado.", interrupt=False)
@@ -9824,6 +9830,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._execute_scheduled_event(ready)
 
     def _execute_scheduled_event(self, ev):
+        ev = play_instead_of_insert(ev)
         logging.getLogger("programme").warning("Evento solicitado: nombre=%s accion=%s inmediato=%s manual=%s espera=%s relay=%s dtmf=%s", ev.get("name"), ev.get("action"), ev.get("immediate"), ev.get("_manual_dispatch"), ev.get("_wait_for_tracks"), getattr(self, "relay_live", False), getattr(self, "_dtmf_active", False))
         if self._event_wait_expired(ev) and not ev.get("_manual_dispatch"):
             logging.getLogger("programme").warning("Evento descartado antes de ejecutar: nombre=%s accion=%s motivo=tiempo de espera agotado", ev.get("name"), ev.get("action"))
@@ -9956,6 +9963,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return False
 
     def _execute_event_action(self, ev):
+        ev = play_instead_of_insert(ev)
         self.audio_engine.master_bus.remote_previous_transition = None
         action = ev.get("action", "")
         param = ev.get("param", "")
@@ -9998,8 +10006,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 logging.getLogger(__name__).exception("Error en evento de línea de entrada")
             return
 
-        if action in ("Emitir secuencia DTMF", "Iniciar retransmisión", "Detener retransmisión", "Insertar pista aleatoria", "Insertar rotación (.rot)"):
-            inserted_entry = False
+        if action in ("Emitir secuencia DTMF", "Iniciar retransmisión", "Detener retransmisión"):
             try:
                 if action == "Emitir secuencia DTMF":
                     gen = DTMFGenerator()
@@ -10075,36 +10082,11 @@ class RadioAutomationMainWindow(QMainWindow):
                                 self._next_track_deck(1, auto_advance=True)
                             elif self.list_tracks.count():
                                 self._play_deck(1)
-                else:
-                    if action == "Insertar pista aleatoria":
-                        if not os.path.isdir(param):
-                            raise ValueError("Carpeta no disponible")
-                        entry = RANDOM_PREFIX + param
-                    else:
-                        if not os.path.isfile(param) or not param.lower().endswith(".rot"):
-                            raise ValueError("Rotación no disponible")
-                        entry = param
-                        if ev.get("rot_position", 0) or ev.get("rot_mode") == "Aleatoria":
-                            entry = self.audio_engine.rot_manager.get_next_track_from_rot(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
-                            if not entry or not os.path.isfile(entry):
-                                raise ValueError("Posición de rotación no disponible")
-                    row = self._event_insert_row()
-                    added = self.list_tracks.add_track_path(entry, insert_row=row)
-                    if added is not None:
-                        added.setData(self.EVENT_ENTRY_ROLE, True)
-                        inserted_entry = True
-                    self._refresh_playlist_schedule()
             except Exception as exc:
                 logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 accessibility.speak_player(f"Error en evento: {exc}", interrupt=True)
             if self._pending_scheduled_events:
                 self._execute_scheduled_event(self._pending_scheduled_events.popleft())
-            elif inserted_entry and not self._programme_track_busy():
-                # El evento solo inserta: si no hay nada sonando, hay que arrancar la siguiente pista
-                # (la insertada). Antes el turno de "siguiente pista" se gastaba en el evento y el
-                # programa se quedaba parado hasta la siguiente señal (informativo tras la locución).
-                logging.getLogger("programme").warning("Evento %s: arranco la pista insertada", ev.get("name"))
-                self._next_track_deck(1, auto_advance=True)
             return
 
         if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:
