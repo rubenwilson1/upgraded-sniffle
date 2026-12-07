@@ -46,6 +46,7 @@ import native_fx
 import native_scheduler
 import native_json
 import presentador
+from timelist import parse_two_digit_list, cartesian_pairs
 try:
     import native_audio_io as _native_audio_io
 except Exception:
@@ -4223,8 +4224,7 @@ class RadioScheduler(QDialog):
                 sub.setWindowTitle("Editar horario" if index >= 0 else "Añadir horario")
                 form = QFormLayout(sub)
                 hour_field = QLineEdit()
-                hour_field.setMaxLength(2)
-                hour_field.setAccessibleName("Hora, 2 dígitos, de 00 a 23")
+                hour_field.setAccessibleName("Hora, 2 dígitos, de 00 a 23; varias separadas por coma, por ejemplo 08,09,10")
                 second_field = QLineEdit()
                 second_field.setMaxLength(2)
                 second_field.setAccessibleName("Segundos, 2 dígitos, de 00 a 59")
@@ -4235,15 +4235,12 @@ class RadioScheduler(QDialog):
                     hour_field.setText(f"{old_h:02d}")
                     second_field.setText(f"{old_s:02d}")
                     minutes_field.setText(f"{old_m:02d}")
-                form.addRow("Hora (00 a 23):", hour_field)
+                form.addRow("Hora (00 a 23; varias separadas por coma, ej. 08,09,10):", hour_field)
                 form.addRow("Minutos (2 dígitos; varios separados por coma, ej. 15,45):", minutes_field)
                 form.addRow("Segundos (00 a 59):", second_field)
 
                 def parse_hour():
-                    text = hour_field.text().strip()
-                    if len(text) != 2 or not text.isdigit() or not 0 <= int(text) <= 23:
-                        return None
-                    return int(text)
+                    return parse_two_digit_list(hour_field.text(), 0, 23)
 
                 def parse_seconds():
                     text = second_field.text().strip()
@@ -4273,7 +4270,7 @@ class RadioScheduler(QDialog):
                 buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
                 def accept():
                     if parse_hour() is None:
-                        QMessageBox.warning(sub, "Hora", "Escriba la hora con 2 dígitos, de 00 a 23. Ejemplo: 08.")
+                        QMessageBox.warning(sub, "Hora", "Escriba la hora con 2 dígitos, de 00 a 23, o varias separadas por coma. Ejemplo: 08 o 08,09,10.")
                         hour_field.setFocus()
                         return
                     if parse_minutes() is None:
@@ -4293,8 +4290,8 @@ class RadioScheduler(QDialog):
                 form.addRow(buttons)
                 if sub.exec() == QDialog.Accepted:
                     days_chosen = [i for i,c in enumerate(checks) if c.isChecked()]
-                    new_rules = [{"time": f"{parse_hour():02d}:{minute:02d}:{parse_seconds():02d}", "days": list(days_chosen)}
-                                 for minute in parse_minutes()]
+                    new_rules = [{"time": f"{hour_value:02d}:{minute:02d}:{parse_seconds():02d}", "days": list(days_chosen)}
+                                 for hour_value, minute in cartesian_pairs(parse_hour(), parse_minutes())]
                     if index >= 0:
                         working[index:index + 1] = new_rules
                     else:
@@ -4302,7 +4299,7 @@ class RadioScheduler(QDialog):
                     working.sort(key=lambda r: r["time"])
                     refresh()
                     if len(new_rules) > 1:
-                        accessibility.speak_player(f"{len(new_rules)} horarios: " + ", ".join(r["time"][3:5] for r in new_rules) + " minutos", interrupt=True)
+                        accessibility.speak_player(f"{len(new_rules)} horarios: " + ", ".join(r["time"][:5] for r in new_rules), interrupt=True)
                     else:
                         accessibility.speak_player("Horario editado" if index >= 0 else "Horario añadido", interrupt=True)
             def remove():
@@ -5134,26 +5131,23 @@ class AudioSettingsDialog(QDialog):
                     sub.setWindowTitle("Editar horario" if index >= 0 else "Añadir horario")
                     fields = QFormLayout(sub)
                     hour = QLineEdit()
-                    hour.setMaxLength(2)
-                    hour.setAccessibleName("Hora, 2 dígitos, de 00 a 23")
+                    hour.setAccessibleName("Hora, 2 dígitos, de 00 a 23; varias separadas por coma, por ejemplo 08,09,10")
                     minute = QLineEdit()
-                    minute.setMaxLength(2)
-                    minute.setAccessibleName("Minuto, 2 dígitos, de 00 a 59")
+                    minute.setAccessibleName("Minuto, 2 dígitos, de 00 a 59; varios separados por coma, por ejemplo 15,45")
                     if index >= 0:
                         h, m = working_times[index]
                         hour.setText(f"{h:02d}")
                         minute.setText(f"{m:02d}")
-                    fields.addRow("Hora (00 a 23):", hour)
-                    fields.addRow("Minuto (2 dígitos):", minute)
+                    fields.addRow("Hora (00 a 23; varias separadas por coma, ej. 08,09,10):", hour)
+                    fields.addRow("Minuto (2 dígitos; varios separados por coma, ej. 15,45):", minute)
 
                     def accept_time():
-                        ht, mt = hour.text().strip(), minute.text().strip()
-                        if len(ht) != 2 or not ht.isdigit() or int(ht) > 23:
-                            QMessageBox.warning(sub, "Hora", "Escriba la hora con 2 dígitos, de 00 a 23. Ejemplo: 08.")
+                        if parse_two_digit_list(hour.text(), 0, 23) is None:
+                            QMessageBox.warning(sub, "Hora", "Escriba la hora con 2 dígitos, de 00 a 23, o varias separadas por coma. Ejemplo: 08 o 08,09,10.")
                             hour.setFocus()
                             return
-                        if len(mt) != 2 or not mt.isdigit() or int(mt) not in available:
-                            QMessageBox.warning(sub, "Minuto", "Escriba el minuto con 2 dígitos, entre los habilitados: " + ", ".join(f"{a:02d}" for a in available) + ".")
+                        if parse_two_digit_list(minute.text(), 0, 59, set(available)) is None:
+                            QMessageBox.warning(sub, "Minuto", "Escriba el minuto con 2 dígitos, o varios separados por coma, entre los habilitados: " + ", ".join(f"{a:02d}" for a in available) + ".")
                             minute.setFocus()
                             return
                         sub.accept()
@@ -5162,17 +5156,23 @@ class AudioSettingsDialog(QDialog):
                     buttons.rejected.connect(sub.reject)
                     fields.addRow(buttons)
                     if sub.exec() == QDialog.Accepted:
-                        pair = (int(hour.text()), int(minute.text()))
-                        if pair in working_times and (index < 0 or working_times[index] != pair):
-                            QMessageBox.warning(dlg, "Horarios", "Este horario ya existe.")
+                        pairs = cartesian_pairs(parse_two_digit_list(hour.text(), 0, 23), parse_two_digit_list(minute.text(), 0, 59, set(available)))
+                        others = [t for i, t in enumerate(working_times) if i != index]
+                        duplicated = [pair for pair in pairs if pair in others]
+                        if duplicated and len(duplicated) == len(pairs):
+                            QMessageBox.warning(dlg, "Horarios", "Este horario ya existe." if len(pairs) == 1 else "Todos estos horarios ya existen.")
                             return
+                        pairs = [pair for pair in pairs if pair not in others]
                         if index >= 0:
-                            working_times[index] = pair
+                            working_times[index:index + 1] = pairs
                         else:
-                            working_times.append(pair)
+                            working_times.extend(pairs)
                         working_times.sort()
                         refresh_times()
-                        accessibility.speak_player("Horario editado" if index >= 0 else "Horario añadido", interrupt=True)
+                        if len(pairs) > 1:
+                            accessibility.speak_player(f"{len(pairs)} horarios: " + ", ".join(f"{h:02d}:{m:02d}" for h, m in pairs), interrupt=True)
+                        else:
+                            accessibility.speak_player("Horario editado" if index >= 0 else "Horario añadido", interrupt=True)
                 def remove_time(*_):
                     rows = sorted(items.rows_to_act_on(), reverse=True)
                     if rows:
