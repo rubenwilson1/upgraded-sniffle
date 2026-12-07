@@ -326,3 +326,58 @@ def migrate_autointro_rules(settings):
             rule["schedules"] = [dict(ALL_DAY_SCHEDULE, days=list(ALL_DAY_SCHEDULE["days"]))]
             migrated += 1
     return migrated
+
+
+DEFAULT_AUTO_PISADOR = {
+    "name": "",
+    "enabled": True,
+    "folder": "",
+    "schedules": [],      # sin franjas no actúa nunca
+    "every_minutes": 10,  # cada cuántos minutos suena uno
+    "random": True,       # al azar (sin repetir el último) o en orden
+    "volume": 100,        # % de volumen del pisador
+    "music": 30,          # % que conserva la música mientras suena
+}
+
+
+def normalize_auto_pisador(raw):
+    item = copy.deepcopy(DEFAULT_AUTO_PISADOR)
+    if not isinstance(raw, dict):
+        return item
+    item["name"] = str(raw.get("name", ""))
+    item["enabled"] = bool(raw.get("enabled", True))
+    item["folder"] = str(raw.get("folder", ""))
+    item["random"] = bool(raw.get("random", True))
+    for key, low, high in (("every_minutes", 1, 240), ("volume", 0, 100), ("music", 0, 100)):
+        try:
+            item[key] = max(low, min(high, int(raw.get(key, item[key]))))
+        except (TypeError, ValueError):
+            pass
+    schedules = []
+    for s in raw.get("schedules", []) or []:
+        if isinstance(s, dict) and parse_hhmm(s.get("start", "")) is not None and parse_hhmm(s.get("end", "")) is not None:
+            days = sorted({int(d) for d in s.get("days", []) if str(d).isdigit() and 0 <= int(d) <= 6})
+            schedules.append({"days": days, "start": str(s["start"]), "end": str(s["end"])})
+    item["schedules"] = schedules
+    return item
+
+
+def auto_pisadores_due(profiles, now, state, now_ts):
+    """Perfiles de pisadores automáticos que tocan ahora: activos, dentro de
+    sus franjas (sin franjas nunca) y con al menos every_minutes desde el último
+    (o desde que arrancó el reloj). Marca el momento al devolverlos."""
+    last = state.setdefault("pisador_last", {})
+    weekday, minutes = now.weekday(), now.hour * 60 + now.minute
+    due = []
+    for profile in profiles:
+        name = profile.get("name", "")
+        if not profile.get("enabled", True) or not schedule_active(profile, weekday, minutes):
+            last.pop(name, None)  # al entrar en franja cuenta desde cero
+            continue
+        if name not in last:
+            last[name] = now_ts
+            continue
+        if now_ts - last[name] >= max(1, int(profile.get("every_minutes", 10))) * 60:
+            last[name] = now_ts
+            due.append(profile)
+    return due

@@ -3174,7 +3174,7 @@ class MultiDeckAudioEngine:
         self.fade_settings = {"curve": "fast", "enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
         self.folder_fades = []
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
-        self.presenter_settings = {"rules": []}
+        self.presenter_settings = {"rules": [], "pisadores": []}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
         self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6)
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
@@ -3732,7 +3732,8 @@ class ConfigManager:
         if presentador.migrate_autointro_rules(audio_engine.intro_settings):
             logging.getLogger(__name__).info("AutoIntros: perfiles antiguos migrados con franja de todos los días 00:00-23:59")
         raw_presenters = data.get("presenters", {})
-        audio_engine.presenter_settings = {"rules": [presentador.normalize_rule(r) for r in (raw_presenters.get("rules", []) if isinstance(raw_presenters, dict) else []) if isinstance(r, dict)]}
+        audio_engine.presenter_settings = {"rules": [presentador.normalize_rule(r) for r in (raw_presenters.get("rules", []) if isinstance(raw_presenters, dict) else []) if isinstance(r, dict)],
+                                           "pisadores": [presentador.normalize_auto_pisador(r) for r in (raw_presenters.get("pisadores", []) if isinstance(raw_presenters, dict) else []) if isinstance(r, dict)]}
         ta = data.get("time_announcement", {})
         audio_engine.toks_settings.update(ta.get("toks", {}))
         audio_engine.time_fades.update(ta.get("fades", {}))
@@ -5817,6 +5818,11 @@ class AudioSettingsDialog(QDialog):
         locuciones_tabs.addTab(tab_time_ann, "Locuciones horarias")
         locuciones_tabs.addTab(tab_toks, "Tocks horarios")
         locuciones_tabs.addTab(self.presenter_panel, "Presentador automático")
+        from presentador_ui import AutoPisadoresPanel
+        self.auto_pisadores_panel = AutoPisadoresPanel(
+            self, parent.audio_engine.presenter_settings.setdefault("pisadores", []), _presenter_saved,
+            lambda text: accessibility.speak_player(text, interrupt=True))
+        locuciones_tabs.addTab(self.auto_pisadores_panel, "Pisadores automáticos")
         self.locuciones_tabs = locuciones_tabs
         self.tabs.addTab(locuciones_tabs, "Locuciones")
         access_tab = QWidget()
@@ -8290,6 +8296,7 @@ class RadioAutomationMainWindow(QMainWindow):
         """Eventos por reloj del Presentador: intro de turno, aviso de pausa,
         vuelta de la pausa y despedida."""
         try:
+            self._auto_pisadores_tick()
             rules = self.audio_engine.presenter_settings.get("rules", [])
             if not rules:
                 return
@@ -8309,6 +8316,26 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._start_presenter_voice()
         except Exception:
             logging.getLogger("programme").exception("Presentador: error en el reloj")
+
+    def _auto_pisadores_tick(self):
+        """Pisadores automáticos: cada N minutos, dentro de las franjas del perfil,
+        suena uno de su carpeta sobre la música que esté en el aire."""
+        profiles = self.audio_engine.presenter_settings.get("pisadores", [])
+        if not profiles:
+            return
+        log = logging.getLogger("programme")
+        for profile in presentador.auto_pisadores_due(profiles, datetime.datetime.now(), self._presenter_state, time.time()):
+            e = self.audio_engine
+            if self.relay_live or not e.player_principal.is_playing or self._pisador_deck.is_playing or e.player_intro.is_playing:
+                log.info("Pisador automático %s: descartado, no hay música en el aire o ya suena otra locución", profile["name"])
+                continue
+            path = presentador.pick_file(os.path.expanduser(os.path.expandvars(profile.get("folder", ""))), self._presenter_state,
+                                         "pisador:" + profile["name"], profile.get("random", True))
+            if not path:
+                log.warning("Pisador automático %s: carpeta sin audios o no disponible", profile["name"])
+                continue
+            log.info("Pisador automático %s: %s (música al %d%%)", profile["name"], os.path.basename(path), profile["music"])
+            self._play_pisador_slot({"name": profile["name"], "path": path, "music": profile["music"], "volume": profile["volume"]})
 
     def _start_presenter_voice(self):
         e = self.audio_engine

@@ -496,3 +496,133 @@ class PresenterManagerDialog(QDialog):
         self.resize(520, 380)
         layout = QVBoxLayout(self)
         layout.addWidget(PresenterManagerPanel(self, rules, on_change, speak, on_close=self.accept))
+
+
+class _AutoPisadorDialog(QDialog):
+    def __init__(self, parent, item):
+        super().__init__(parent)
+        self.setWindowTitle("Pisador automático")
+        self.resize(520, 520)
+        self.item = presentador.normalize_auto_pisador(item)
+        i = self.item
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        layout.addLayout(form)
+        self.name = QLineEdit(i["name"], self)
+        self.name.setAccessibleName("Nombre del perfil de pisadores")
+        form.addRow("Nombre:", self.name)
+        self.enabled = QCheckBox("Perfil activo", self)
+        self.enabled.setChecked(i["enabled"])
+        form.addRow(self.enabled)
+        self.folder = _folder_row(self, form, "Carpeta de pisadores:", "Carpeta de pisadores", i["folder"])
+        self.every = QSpinBox(self)
+        self.every.setRange(1, 240)
+        self.every.setValue(i["every_minutes"])
+        self.every.setAccessibleName("Cada cuántos minutos suena un pisador")
+        form.addRow("Cada cuántos minutos suena uno:", self.every)
+        self.random = QCheckBox("Elegir el pisador al azar (si no, en orden)", self)
+        self.random.setChecked(i["random"])
+        form.addRow(self.random)
+        self.volume = _level_slider(self, form, "Volumen del pisador", i["volume"])
+        self.music = _level_slider(self, form, "Nivel de la música mientras suena el pisador", i["music"])
+        note = QLabel("Suena sobre la música cuando hay algo sonando en el aire. Sin ninguna franja horaria, el perfil no actúa nunca.", self)
+        note.setWordWrap(True)
+        form.addRow(note)
+        self.schedules = ScheduleManagerWidget(self, i["schedules"], "Franjas horarias del perfil de pisadores")
+        layout.addWidget(self.schedules)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _accept(self):
+        if not self.name.text().strip():
+            QMessageBox.warning(self, "Pisador automático", "Escribe un nombre para el perfil.")
+            return
+        self.accept()
+
+    def value(self):
+        return {"name": self.name.text().strip(), "enabled": self.enabled.isChecked(),
+                "folder": self.folder.text().strip(), "schedules": self.schedules.value(),
+                "every_minutes": self.every.value(), "random": self.random.isChecked(),
+                "volume": self.volume.value(), "music": self.music.value()}
+
+
+class AutoPisadoresPanel(QWidget):
+    """Gestor de pisadores automáticos. Espacio activa o desactiva el perfil."""
+
+    def __init__(self, parent, profiles, on_change, speak=None):
+        super().__init__(parent)
+        self.profiles = profiles
+        self.on_change = on_change
+        self.speak = speak or (lambda text: None)
+        layout = QVBoxLayout(self)
+        self.listing = QListWidget(self)
+        self.listing.setAccessibleName("Perfiles de pisadores automáticos")
+        self.listing.setAccessibleDescription("Pulsa espacio para activar o desactivar el perfil seleccionado")
+        self.listing.installEventFilter(self)
+        layout.addWidget(self.listing)
+        row = QHBoxLayout()
+        for text, slot, name in (("Añadir perfil...", self._add, "Añadir perfil de pisadores"),
+                                 ("Editar...", self._edit, "Editar perfil de pisadores"),
+                                 ("Eliminar", self._delete, "Eliminar perfil de pisadores")):
+            b = QPushButton(text, self)
+            b.setAccessibleName(name)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        layout.addLayout(row)
+        self._refresh()
+
+    def eventFilter(self, obj, event):
+        if obj is self.listing and event.type() == event.Type.KeyPress and event.key() == Qt.Key_Space:
+            self._toggle()
+            return True
+        return super().eventFilter(obj, event)
+
+    def _label(self, item):
+        return ("[ACTIVO] " if item.get("enabled", True) else "[DESACTIVADO] ") + item["name"] + \
+               f" - cada {item['every_minutes']} min" + ("" if item["schedules"] else " - sin franjas, no actúa")
+
+    def _refresh(self):
+        row = self.listing.currentRow()
+        self.listing.clear()
+        for item in self.profiles:
+            self.listing.addItem(self._label(item))
+        if self.profiles:
+            self.listing.setCurrentRow(max(0, min(row, len(self.profiles) - 1)))
+
+    def _toggle(self):
+        row = self.listing.currentRow()
+        if 0 <= row < len(self.profiles):
+            item = self.profiles[row]
+            item["enabled"] = not item.get("enabled", True)
+            self.on_change()
+            self._refresh()
+            self.speak(f"{item['name']} " + ("activado" if item["enabled"] else "desactivado"))
+
+    def _add(self):
+        dlg = _AutoPisadorDialog(self, presentador.normalize_auto_pisador({}))
+        if dlg.exec() == QDialog.Accepted:
+            self.profiles.append(presentador.normalize_auto_pisador(dlg.value()))
+            self.on_change()
+            self._refresh()
+            self.listing.setCurrentRow(len(self.profiles) - 1)
+
+    def _edit(self):
+        row = self.listing.currentRow()
+        if 0 <= row < len(self.profiles):
+            dlg = _AutoPisadorDialog(self, self.profiles[row])
+            if dlg.exec() == QDialog.Accepted:
+                self.profiles[row] = presentador.normalize_auto_pisador(dlg.value())
+                self.on_change()
+                self._refresh()
+
+    def _delete(self):
+        row = self.listing.currentRow()
+        if 0 <= row < len(self.profiles):
+            name = self.profiles[row]["name"]
+            if QMessageBox.question(self, "Eliminar perfil", f"¿Eliminar {name}?",
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                self.profiles.pop(row)
+                self.on_change()
+                self._refresh()

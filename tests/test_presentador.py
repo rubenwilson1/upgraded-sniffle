@@ -139,6 +139,20 @@ class PresentadorTests(unittest.TestCase):
         self.assertFalse(p.schedule_active(s["rules"][1], 0, 600))
         self.assertEqual(p.migrate_autointro_rules(s), 0)
 
+    def test_auto_pisadores(self):
+        import datetime as dt
+        prof = p.normalize_auto_pisador({"name": "p", "every_minutes": 10, "schedules": [{"days": [0], "start": "08:00", "end": "12:00"}]})
+        none = p.normalize_auto_pisador({"name": "q", "every_minutes": 1})
+        st = p.new_state()
+        t = lambda h, m: dt.datetime(2026, 12, 7, h, m)
+        self.assertEqual(p.auto_pisadores_due([prof, none], t(9, 0), st, 1000), [])  # primera pasada: empieza a contar
+        self.assertEqual(p.auto_pisadores_due([prof, none], t(9, 5), st, 1000 + 300), [])
+        self.assertEqual(p.auto_pisadores_due([prof, none], t(9, 10), st, 1000 + 600), [prof])  # q sin franjas nunca
+        self.assertEqual(p.auto_pisadores_due([prof, none], t(9, 11), st, 1000 + 660), [])
+        self.assertEqual(p.auto_pisadores_due([prof], t(12, 0), st, 1000 + 4000), [])  # fuera de franja: reinicia
+        self.assertEqual(p.auto_pisadores_due([prof], t(9, 0), st, 1000 + 9000), [])
+        self.assertEqual(p.normalize_auto_pisador({"every_minutes": "x", "volume": 500})["volume"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()
