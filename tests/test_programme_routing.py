@@ -331,6 +331,24 @@ class ProgrammeTests(unittest.TestCase):
                 getattr(obj, builder).assert_not_called()
 
 
+    def test_wait_limit_counts_wall_clock_after_freeze(self):
+        import time as real_time
+        expired = method('_event_wait_expired')
+        expired.__globals__['time'] = real_time
+        now = real_time.monotonic()
+        wall = real_time.time()
+        ev = {"wait_minutes": 1, "wait_seconds": 0, "_queued_at": now, "_queued_wall": wall}
+        self.assertFalse(expired(None, ev))
+        # Cuelgue o suspensión: el monotónico no avanzó pero el reloj de pared sí.
+        ev["_queued_wall"] = wall - 61
+        self.assertTrue(expired(None, ev))
+        # Monotónico avanzado.
+        ev2 = {"wait_minutes": 0, "wait_seconds": 30, "_queued_at": now - 31}
+        self.assertTrue(expired(None, ev2))
+        # Sin límite (0): nunca caduca, como hasta ahora.
+        ev3 = {"wait_minutes": 0, "wait_seconds": 0, "_queued_at": now - 99999, "_queued_wall": wall - 99999}
+        self.assertFalse(expired(None, ev3))
+
     def test_ducking_ramp_independent_speeds(self):
         ramp = method("_duck_ramp")
         self.assertEqual(ramp(1.0, .3, 0, 500, 480, 48000), (.3, .3))

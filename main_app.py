@@ -9388,7 +9388,16 @@ class RadioAutomationMainWindow(QMainWindow):
                 key = event_key(ev)
                 if key not in waiting:
                     waiting.add(key)
-                    unique_events.append(dict(ev, _queued_at=time.monotonic()))
+                    queued_ev = dict(ev, _queued_at=time.monotonic(), _queued_wall=time.time())
+                    if ev.get("immediate") and len(due_seconds) > 1:
+                        # Recuperado tras un cuelgue: cuenta desde su segundo programado real.
+                        for stamp in due_seconds:
+                            if native_scheduler.due_events([ev], stamp, None):
+                                lateness = max(0.0, (second_key - stamp).total_seconds())
+                                queued_ev["_queued_at"] -= lateness
+                                queued_ev["_queued_wall"] -= lateness
+                                break
+                    unique_events.append(queued_ev)
             matching_events = unique_events
             for ev in matching_events[:]:
                 if ev.get("kind") == "Superpuesto":
@@ -9466,6 +9475,7 @@ class RadioAutomationMainWindow(QMainWindow):
         for ev in events:
             ev = dict(ev)
             ev.setdefault("_queued_at", time.monotonic())
+            ev.setdefault("_queued_wall", time.time())
             if not ev.get("immediate") and ev.get("kind") != "Superpuesto" and "_wait_for_tracks" not in ev:
                 engine = getattr(self, "audio_engine", None)
                 if engine is not None:
@@ -9492,8 +9502,14 @@ class RadioAutomationMainWindow(QMainWindow):
     def _event_wait_expired(self, ev, now=None):
         limit = int(ev.get("wait_minutes", 0)) * 60 + int(ev.get("wait_seconds", 0))
         started = ev.get("_queued_at")
-        return bool(limit > 0 and started is not None and
-                    (time.monotonic() if now is None else now) - started >= limit)
+        if limit <= 0:
+            return False
+        # Reloj monotónico y reloj de pared: tras un cuelgue o una suspensión del
+        # equipo el monotónico puede no avanzar, y un evento caducado no debe sonar nunca.
+        if started is not None and (time.monotonic() if now is None else now) - started >= limit:
+            return True
+        wall = ev.get("_queued_wall")
+        return bool(wall is not None and time.time() - wall >= limit)
 
     def _check_pending_expiry(self):
         now = time.monotonic()
@@ -9501,6 +9517,7 @@ class RadioAutomationMainWindow(QMainWindow):
             kept = []
             for ev in queue:
                 ev.setdefault("_queued_at", now)
+                ev.setdefault("_queued_wall", time.time())
                 if not self._event_wait_expired(ev, now):
                     kept.append(ev)
                 else:
