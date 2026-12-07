@@ -46,7 +46,13 @@ struct Deck {
     // 0 = parado/cargado, 1 = sonando, 2 = terminado, 3 = error
     std::atomic<int> state{0};
     std::atomic<bool> stop_requested{false};
+    // Atenuación viva (ducking): ganancia objetivo y rampas en ms.
+    std::atomic<double> duck_target{1.0};
+    std::atomic<double> duck_down_ms{80.0};
+    std::atomic<double> duck_up_ms{150.0};
     std::thread worker;
+    void* outs[4] = {nullptr, nullptr, nullptr, nullptr};
+    double vols[4] = {0, 0, 0, 0};
     std::string error;
 
     ~Deck() { join(); }
@@ -60,47 +66,57 @@ struct Deck {
 
 Deck* deck(void* h) { return static_cast<Deck*>(h); }
 
-// Segundo destino opcional (Master 2): mismo audio con su propio volumen.
-void run(Deck* d, void* out, double volume, bool null_sink, void* out2, double volume2) {
+// Hasta kMaxSinks destinos (Master 1, Master 2, Monitor 1, Monitor 2): el
+// mismo audio con el volumen de cada uno y la atenuación (ducking) viva.
+constexpr int kMaxSinks = 4;
+
+void run(Deck* d, void* const* outs, const double* vols, int nsinks, bool null_sink) {
+    std::vector<float> src(kBlock * 2, 0.0f);
     std::vector<float> block(kBlock * 2, 0.0f);
-    std::vector<float> block2(kBlock * 2, 0.0f);
     std::int64_t total;
     {
         std::lock_guard<std::mutex> lock(d->mutex);
         total = static_cast<std::int64_t>(d->pcm.size() / 2);
     }
     std::int64_t pos = 0;
+    double duck = d->duck_target.load();
     while (!d->stop_requested.load()) {
         const std::int64_t left = total - pos;
         if (left <= 0) break;
         const unsigned long n = static_cast<unsigned long>(
             std::min<std::int64_t>(left, static_cast<std::int64_t>(kBlock)));
+        // Rampa lineal hacia el objetivo: 1.0 de excursión en down_ms (baja)
+        // o up_ms (sube), por muestra.
+        const double target = d->duck_target.load();
+        const double ms = target < duck ? d->duck_down_ms.load() : d->duck_up_ms.load();
+        const double step = ms <= 0.0 ? 1.0 : 1000.0 / (ms * kRate);
         {
             std::lock_guard<std::mutex> lock(d->mutex);
-            for (unsigned long i = 0; i < n * 2; ++i) {
-                const double s = static_cast<double>(d->pcm[pos * 2 + i]) * volume;
-                block[i] = static_cast<float>(s < -1.0 ? -1.0 : (s > 1.0 ? 1.0 : s));
-                if (out2) {
-                    const double s2 = static_cast<double>(d->pcm[pos * 2 + i]) * volume2;
-                    block2[i] = static_cast<float>(s2 < -1.0 ? -1.0 : (s2 > 1.0 ? 1.0 : s2));
-                }
-            }
-            if (n < kBlock) {
-                std::fill(block.begin() + n * 2, block.end(), 0.0f);
-                if (out2) std::fill(block2.begin() + n * 2, block2.end(), 0.0f);
+            for (unsigned long f = 0; f < n; ++f) {
+                if (duck < target) duck = std::min(target, duck + step);
+                else if (duck > target) duck = std::max(target, duck - step);
+                src[f * 2] = static_cast<float>(d->pcm[(pos + f) * 2] * duck);
+                src[f * 2 + 1] = static_cast<float>(d->pcm[(pos + f) * 2 + 1] * duck);
             }
         }
         if (!null_sink) {
-            // paOutputUnderflowed (-9981) lo contaba la app actual; aquí se
-            // ignora porque no hay bucle de emisión que lo registre.
-            (void)srb_audio_output_write(out, block.data(), kBlock);
-            if (out2) (void)srb_audio_output_write(out2, block2.data(), kBlock);
+            for (int k = 0; k < nsinks; ++k) {
+                if (!outs[k]) continue;
+                for (unsigned long i = 0; i < n * 2; ++i) {
+                    const double v = static_cast<double>(src[i]) * vols[k];
+                    block[i] = static_cast<float>(v < -1.0 ? -1.0 : (v > 1.0 ? 1.0 : v));
+                }
+                if (n < kBlock) std::fill(block.begin() + n * 2, block.end(), 0.0f);
+                // paOutputUnderflowed lo contaba la app actual; aquí se ignora.
+                (void)srb_audio_output_write(outs[k], block.data(), kBlock);
+            }
         }
         pos += n;
         d->position.store(pos);
     }
-    if (out) srb_audio_output_close(out, d->stop_requested.load() ? 1 : 0);
-    if (out2) srb_audio_output_close(out2, d->stop_requested.load() ? 1 : 0);
+    for (int k = 0; k < nsinks; ++k) {
+        if (outs[k]) srb_audio_output_close(outs[k], d->stop_requested.load() ? 1 : 0);
+    }
     if (d->stop_requested.load()) {
         d->state.store(0);
     } else {
@@ -148,62 +164,73 @@ extern "C" SRB_EXPORT int srb_deck_state(void* h) {
     return d ? d->state.load() : 0;
 }
 
-// device: índice PortAudio; -1 o -2 = predeterminado del sistema (-2 es el
-// bus de emisión en la app actual; el shell aún no tiene bus y usa el
-// predeterminado); -3 = sumidero nulo para pruebas (consume sin sonido).
-// device2 = -4: sin segundo destino. Si el segundo no abre, suena solo el
-// primero (un Master 2 caído no debe cortar la emisión).
-extern "C" SRB_EXPORT int srb_deck_play2(void* h, int device, double volume,
-                                         int device2, double volume2,
+// device: índice PortAudio; -1 o -2 = predeterminado del sistema; -3 =
+// sumidero nulo para pruebas; -4 = sin destino (solo para los opcionales).
+// El destino 0 (Master 1) es obligatorio. Los demás son opcionales: si no
+// abren o repiten un dispositivo ya abierto se omiten (un Master 2 o un
+// monitor caído no debe cortar la emisión).
+extern "C" SRB_EXPORT int srb_deck_playn(void* h, const int* devices,
+                                         const double* volumes, int count,
                                          char* err, std::size_t err_size) {
     Deck* d = deck(h);
-    if (!d) return -1;
+    if (!d || !devices || !volumes || count < 1) return -1;
+    if (count > kMaxSinks) count = kMaxSinks;
     d->join();
     d->position.store(0);
     d->stop_requested.store(false);
-    if (volume < 0.0) volume = 0.0;
-    const bool null_sink = device == -3;
-    void* out = nullptr;
+    const bool null_sink = devices[0] == -3;
+    for (int k = 0; k < kMaxSinks; ++k) { d->outs[k] = nullptr; d->vols[k] = 0.0; }
+    int opened_dev[kMaxSinks] = {-100, -100, -100, -100};
+    int nopen = 0;
     if (!null_sink) {
-        if (device < 0) device = srb_audio_default_output();
-        char open_err[256] = {0};
-        out = srb_audio_output_open(device, kRate, 2, kBlock, 0.05, 1,
-                                    open_err, sizeof(open_err));
-        if (!out || srb_audio_output_start(out, open_err, sizeof(open_err)) != 0) {
-            {
-                std::lock_guard<std::mutex> lock(d->mutex);
-                d->error = open_err[0] ? open_err
-                                       : "no se pudo abrir el dispositivo";
+        for (int k = 0; k < count; ++k) {
+            int dev = devices[k];
+            if (k > 0 && dev == -4) continue;
+            if (dev < 0) dev = srb_audio_default_output();
+            bool dup = false;
+            for (int j = 0; j < nopen; ++j) if (opened_dev[j] == dev) dup = true;
+            if (dup) continue;
+            char open_err[256] = {0};
+            void* out = srb_audio_output_open(dev, kRate, 2, kBlock, 0.05, 1,
+                                              open_err, sizeof(open_err));
+            if (out && srb_audio_output_start(out, open_err, sizeof(open_err)) != 0) {
+                srb_audio_output_close(out, 1);
+                out = nullptr;
             }
-            if (out) srb_audio_output_close(out, 1);
-            d->state.store(3);
-            if (err && err_size) {
-                std::snprintf(err, err_size, "%s", d->error.c_str());
+            if (!out) {
+                if (k == 0) {
+                    {
+                        std::lock_guard<std::mutex> lock(d->mutex);
+                        d->error = open_err[0] ? open_err
+                                               : "no se pudo abrir el dispositivo";
+                    }
+                    for (int j = 0; j < kMaxSinks; ++j) {
+                        if (d->outs[j]) srb_audio_output_close(d->outs[j], 1);
+                        d->outs[j] = nullptr;
+                    }
+                    d->state.store(3);
+                    if (err && err_size) std::snprintf(err, err_size, "%s", d->error.c_str());
+                    return -2;
+                }
+                continue;
             }
-            return -2;
+            d->outs[nopen] = out;
+            d->vols[nopen] = volumes[k] < 0.0 ? 0.0 : volumes[k];
+            opened_dev[nopen] = dev;
+            ++nopen;
         }
+    } else {
+        d->vols[0] = volumes[0] < 0.0 ? 0.0 : volumes[0];
+        nopen = 1;
     }
     d->state.store(1);
-    void* out2 = nullptr;
     try {
-        if (device2 != -4 && !null_sink) {
-            char open_err2[256] = {0};
-            int dev2 = device2 < 0 ? srb_audio_default_output() : device2;
-            const int dev1 = device < 0 ? srb_audio_default_output() : device;
-            if (dev2 != dev1) {
-                out2 = srb_audio_output_open(dev2, kRate, 2, kBlock, 0.05, 1,
-                                             open_err2, sizeof(open_err2));
-                if (out2 && srb_audio_output_start(out2, open_err2, sizeof(open_err2)) != 0) {
-                    srb_audio_output_close(out2, 1);
-                    out2 = nullptr;
-                }
-            }
-        }
-        if (volume2 < 0.0) volume2 = 0.0;
-        d->worker = std::thread(run, d, out, volume, null_sink, out2, volume2);
+        d->worker = std::thread(run, d, d->outs, d->vols, nopen, null_sink);
     } catch (...) {
-        if (out) srb_audio_output_close(out, 1);
-        if (out2) srb_audio_output_close(out2, 1);
+        for (int j = 0; j < kMaxSinks; ++j) {
+            if (d->outs[j]) srb_audio_output_close(d->outs[j], 1);
+            d->outs[j] = nullptr;
+        }
         d->state.store(3);
         std::lock_guard<std::mutex> lock(d->mutex);
         d->error = "no se pudo crear el hilo de reproducción";
@@ -213,9 +240,29 @@ extern "C" SRB_EXPORT int srb_deck_play2(void* h, int device, double volume,
     return 0;
 }
 
+extern "C" SRB_EXPORT int srb_deck_play2(void* h, int device, double volume,
+                                         int device2, double volume2,
+                                         char* err, std::size_t err_size) {
+    const int devs[2] = {device, device2};
+    const double vols[2] = {volume, volume2};
+    return srb_deck_playn(h, devs, vols, 2, err, err_size);
+}
+
 extern "C" SRB_EXPORT int srb_deck_play(void* h, int device, double volume,
                                         char* err, std::size_t err_size) {
     return srb_deck_play2(h, device, volume, -4, 0.0, err, err_size);
+}
+
+// Atenuación viva (ducking): ganancia objetivo 0..1 con rampas de bajada y
+// subida en ms. Vale también antes de reproducir (el deck arranca ya en el
+// objetivo) y se mantiene entre reproducciones.
+extern "C" SRB_EXPORT void srb_deck_set_duck(void* h, double target,
+                                             double down_ms, double up_ms) {
+    Deck* d = deck(h);
+    if (!d) return;
+    d->duck_down_ms.store(down_ms < 0 ? 0 : down_ms);
+    d->duck_up_ms.store(up_ms < 0 ? 0 : up_ms);
+    d->duck_target.store(target < 0 ? 0 : (target > 1 ? 1 : target));
 }
 
 extern "C" SRB_EXPORT void srb_deck_stop(void* h) {

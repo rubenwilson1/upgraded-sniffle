@@ -106,6 +106,8 @@ int64_t srb_deck_position(void*);
 int srb_deck_state(void*);
 int srb_deck_play(void*, int, double, char*, size_t);
 int srb_deck_play2(void*, int, double, int, double, char*, size_t);
+int srb_deck_playn(void*, const int*, const double*, int, char*, size_t);
+void srb_deck_set_duck(void*, double, double, double);
 void srb_deck_stop(void*);
 int64_t srb_deck_error(void*, char*, int64_t);
 // Enumeración de dispositivos (audio_io.cpp), para los ajustes de audio.
@@ -1346,6 +1348,16 @@ public:
             if (!typing_focus()) next_track();
         });
         pisador_player_ = srb_deck_create();
+        preview_player_ = srb_deck_create();
+        auto* duck_sc = new QShortcut(QKeySequence(QStringLiteral("M")), this);
+        connect(duck_sc, &QShortcut::activated, this, [this] {
+            if (!typing_focus()) toggle_manual_ducking();
+        });
+        auto* preview_sc =
+            new QShortcut(QKeySequence(QStringLiteral("Shift+P")), this);
+        connect(preview_sc, &QShortcut::activated, this, [this] {
+            if (!typing_focus()) toggle_preview();
+        });
 
         // Cartuchera: 1..0 reproduce el pisador de la página activa,
         // Ctrl+1..0 cambia de página y Escape lo detiene, como la app
@@ -1400,6 +1412,10 @@ public:
         if (pisador_player_) {
             srb_deck_stop(pisador_player_);
             srb_deck_destroy(pisador_player_);
+        }
+        if (preview_player_) {
+            srb_deck_stop(preview_player_);
+            srb_deck_destroy(preview_player_);
         }
         for (auto& slot : slots_) {
             if (slot.player) {
@@ -1692,24 +1708,13 @@ public:
         // Todos los reproductores salen por Master 1 (dispositivo y volumen
         // de salida configurados), como la app actual los manda al bus de
         // emisión; Master 2 y los monitores llegan con el bus (F6c).
-        int device = -1;
-        double gain = 1.0;
-        master_output(audio, &device, &gain);
         const QString track_key = deck == 0 ? QStringLiteral("principal_volume")
             : deck == 1 ? QStringLiteral("sintonias_volume")
                         : QStringLiteral("auxiliar_volume");
-        const double volume =
-            audio.value(track_key).toInt(100) / 100.0 * gain;
+        const double volume = audio.value(track_key).toInt(100) / 100.0;
         char err[256] = {0};
-        int device2 = -4;
-        double gain2 = 1.0;
-        master2_output(audio, &device2, &gain2);
-        const double volume2 =
-            audio.value(track_key).toInt(100) / 100.0 * gain2;
-        if (srb_deck_play2(slot.player, device, volume, device2, volume2,
-                           err, sizeof(err)) != 0) {
-            announce_invalid(deck);
-            slot.playing_row = -1;
+        apply_ducks(false);
+        if (play_all_outputs(slot.player, audio, volume, err, sizeof(err)) != 0) {
             return;
         }
         if (announce_it) {
@@ -1885,6 +1890,7 @@ public:
             name.isEmpty() ? QFileInfo(path).fileName() : name;
         pisador_pending_volume_ =
             slot.value(QStringLiteral("volume")).toInt(100) / 100.0;
+        pisador_music_ = slot.value(QStringLiteral("music")).toInt(30);
         const QString exe = find_ffmpeg();
         if (exe.isEmpty()) {
             announce(tr("Error reproduciendo pisador %1: %2")
@@ -1943,27 +1949,28 @@ public:
                          .arg(tr("audio inválido")));
             return;
         }
-        // Como la app actual, sale por el bus (-2): aquí, el dispositivo
-        // predeterminado hasta F6c. El ducking (volumen restante de
-        // Principal y Sintonías) llega con el bus.
+        // Sale por Master 1, Master 2 y los monitores activos; mientras
+        // suena, Principal y Sintonías bajan al "música %" del pisador.
         char err[256] = {0};
-        int pis_device = -1;
-        double pis_gain = 1.0;
-        master_output(config_object().value(QStringLiteral("audio")).toObject(),
-                      &pis_device, &pis_gain);
-        int pis_device2 = -4;
-        double pis_gain2 = 1.0;
-        master2_output(config_object().value(QStringLiteral("audio")).toObject(),
-                       &pis_device2, &pis_gain2);
-        if (srb_deck_play2(pisador_player_, pis_device,
-                           pisador_pending_volume_ * pis_gain,
-                           pis_device2, pisador_pending_volume_ * pis_gain2,
-                           err, sizeof(err)) != 0) {
+        if (play_all_outputs(pisador_player_,
+                             config_object().value(QStringLiteral("audio")).toObject(),
+                             pisador_pending_volume_, err, sizeof(err)) != 0) {
             announce(tr("Error reproduciendo pisador %1: %2")
                          .arg(pisador_playing_label_)
                          .arg(QString::fromUtf8(err)));
             return;
         }
+        apply_ducks(false);
+        if (!duck_timer_) {
+            duck_timer_ = new QTimer(this);
+            connect(duck_timer_, &QTimer::timeout, this, [this] {
+                if (!pisador_player_ || srb_deck_state(pisador_player_) != 1) {
+                    apply_ducks(false);
+                    duck_timer_->stop();
+                }
+            });
+        }
+        duck_timer_->start(40);
         announce(pisador_playing_label_);
         if (deck_poll_) deck_poll_->start(500);
     }
@@ -1976,6 +1983,7 @@ public:
         }
         if (pisador_timeout_) pisador_timeout_->stop();
         if (pisador_player_) srb_deck_stop(pisador_player_);
+        apply_ducks(false);
     }
 
     void stop_deck(int deck, bool announce_it) {
@@ -2476,6 +2484,257 @@ public:
         const int pct = audio.value(QStringLiteral("output_volumes"))
             .toObject().value(QStringLiteral("master2")).toInt(100);
         *gain = qBound(0, pct, 100) / 100.0;
+    }
+
+    // Monitor 1 / Monitor 2: copias del programa en su dispositivo. Sin
+    // activar o sin dispositivo (-2), no hay destino (-4). Monitor 1 usa
+    // el predeterminado (-1) si no se eligió otro.
+    static void monitor_output(const QJsonObject& audio, const QString& key,
+                               int* device, double* gain) {
+        const bool enabled =
+            audio.value(key + QStringLiteral("_enabled")).toBool(false);
+        const int dev = audio.value(key + QStringLiteral("_device_id"))
+            .toInt(key == QStringLiteral("monitor") ? -1 : -2);
+        *device = (!enabled || dev == -2) ? -4 : dev;
+        const int pct = audio.value(QStringLiteral("output_volumes"))
+            .toObject().value(key).toInt(100);
+        *gain = qBound(0, pct, 100) / 100.0;
+    }
+
+    // Reproduce un deck por todas las salidas activas (Master 1, Master 2,
+    // Monitor 1 y Monitor 2) con el volumen de cada una por `base`.
+    static int play_all_outputs(void* player, const QJsonObject& audio,
+                                double base, char* err, size_t err_size) {
+        int devs[4];
+        double vols[4];
+        double g = 1.0;
+        master_output(audio, &devs[0], &g);
+        vols[0] = base * g;
+        master2_output(audio, &devs[1], &g);
+        vols[1] = base * g;
+        monitor_output(audio, QStringLiteral("monitor"), &devs[2], &g);
+        vols[2] = base * g;
+        monitor_output(audio, QStringLiteral("monitor2"), &devs[3], &g);
+        vols[3] = base * g;
+        return srb_deck_playn(player, devs, vols, 4, err, err_size);
+    }
+
+    // Atenuación (ducking) de un deck: el pisador baja Principal y
+    // Sintonías al "música %" del pisador; el atenuador manual (tecla M)
+    // baja Principal, Sintonías y Auxiliar al porcentaje configurado.
+    static double duck_target_for(int deck, bool manual, double manual_pct,
+                                  bool pisador_playing, double pisador_music) {
+        double g = manual ? qBound(0.0, manual_pct, 100.0) / 100.0 : 1.0;
+        if (deck != 2 && pisador_playing) {
+            g *= qBound(0.0, pisador_music, 100.0) / 100.0;
+        }
+        return g;
+    }
+
+    QString atenuador_selftest() {
+        if (duck_target_for(0, false, 30, false, 30) != 1.0) {
+            return QStringLiteral("fallo: sin atenuar");
+        }
+        if (duck_target_for(0, true, 30, false, 30) != 0.3) {
+            return QStringLiteral("fallo: manual");
+        }
+        if (duck_target_for(1, false, 30, true, 40) != 0.4) {
+            return QStringLiteral("fallo: pisador");
+        }
+        if (qAbs(duck_target_for(0, true, 50, true, 40) - 0.2) > 1e-9) {
+            return QStringLiteral("fallo: ambos");
+        }
+        if (duck_target_for(2, false, 30, true, 40) != 1.0) {
+            return QStringLiteral("fallo: auxiliar con pisador");
+        }
+        if (duck_target_for(2, true, 30, true, 40) != 0.3) {
+            return QStringLiteral("fallo: auxiliar manual");
+        }
+        QJsonObject a;
+        a[QStringLiteral("monitor_enabled")] = true;
+        QJsonObject v;
+        v[QStringLiteral("monitor")] = 20;
+        a[QStringLiteral("output_volumes")] = v;
+        int dev = 0;
+        double gain = 0;
+        monitor_output(a, QStringLiteral("monitor"), &dev, &gain);
+        if (dev != -1 || gain != 0.2) return QStringLiteral("fallo: monitor1");
+        monitor_output(a, QStringLiteral("monitor2"), &dev, &gain);
+        if (dev != -4) return QStringLiteral("fallo: monitor2 apagado");
+        a[QStringLiteral("monitor2_enabled")] = true;
+        a[QStringLiteral("monitor2_device_id")] = 5;
+        monitor_output(a, QStringLiteral("monitor2"), &dev, &gain);
+        if (dev != 5 || gain != 1.0) return QStringLiteral("fallo: monitor2");
+        return QStringLiteral("ok");
+    }
+
+    void apply_ducks(bool manual_changed) {
+        const QJsonObject audio =
+            config_object().value(QStringLiteral("audio")).toObject();
+        const double pct =
+            audio.value(QStringLiteral("ducking_attenuation_pct")).toInt(30);
+        const bool pis = pisador_player_ &&
+                         srb_deck_state(pisador_player_) == 1;
+        const double down = manual_changed
+            ? audio.value(QStringLiteral("ducking_manual_down_ms")).toInt(80)
+            : 60.0;
+        const double up = manual_changed
+            ? audio.value(QStringLiteral("ducking_manual_up_ms")).toInt(150)
+            : 60.0;
+        for (int deck = 0; deck < 3; ++deck) {
+            if (!slots_[deck].player) continue;
+            srb_deck_set_duck(slots_[deck].player,
+                              duck_target_for(deck, manual_ducking_, pct, pis,
+                                              pisador_music_),
+                              down, up);
+        }
+    }
+
+    void stop_preview() {
+        if (preview_decode_) {
+            preview_decode_->kill();
+            preview_decode_->deleteLater();
+            preview_decode_ = nullptr;
+        }
+        if (preview_player_) srb_deck_stop(preview_player_);
+    }
+
+    void play_preview_pcm(std::vector<float>& pcm, const QString& label) {
+        const QJsonObject audio =
+            config_object().value(QStringLiteral("audio")).toObject();
+        const int dev = audio.value(QStringLiteral("preview_device_id")).toInt(-2);
+        const double vol = qBound(0, audio.value(QStringLiteral("output_volumes"))
+                                         .toObject()
+                                         .value(QStringLiteral("preview"))
+                                         .toInt(100), 100) / 100.0;
+        if (srb_deck_load(preview_player_, pcm.data(), int64_t(pcm.size() / 2)) < 0) {
+            announce(tr("No se pudo reproducir el archivo en preescucha"));
+            return;
+        }
+        char err[256] = {0};
+        const int devs[1] = {dev};
+        const double vols[1] = {vol};
+        if (srb_deck_playn(preview_player_, devs, vols, 1, err, sizeof(err)) != 0) {
+            announce(tr("No se pudo reproducir el archivo en preescucha"));
+            return;
+        }
+        announce(tr("Preescucha: %1").arg(label));
+    }
+
+    void toggle_preview() {
+        if (preview_player_ && (srb_deck_state(preview_player_) == 1 ||
+                                preview_decode_)) {
+            stop_preview();
+            announce(tr("Preescucha detenida"));
+            return;
+        }
+        QWidget* fw = QApplication::focusWidget();
+        int deck = -1;
+        for (int i = 0; i < 3; ++i) {
+            if (slots_[i].list && fw && (fw == slots_[i].list ||
+                                         slots_[i].list->isAncestorOf(fw))) {
+                deck = i;
+            }
+        }
+        if (deck < 0 || !slots_[deck].list->currentItem()) {
+            announce(tr("Seleccione una pista del reproductor activo"));
+            return;
+        }
+        const QJsonObject audio =
+            config_object().value(QStringLiteral("audio")).toObject();
+        const int dev = audio.value(QStringLiteral("preview_device_id")).toInt(-2);
+        bool occupied = false;
+        for (const QString& key : {QStringLiteral("principal"),
+                                   QStringLiteral("master2"),
+                                   QStringLiteral("monitor"),
+                                   QStringLiteral("monitor2")}) {
+            if (audio.value(key + QStringLiteral("_enabled")).toBool(false) &&
+                audio.value(key + QStringLiteral("_device_id")).toInt(-2) == dev) {
+                occupied = true;
+            }
+        }
+        if (!audio.value(QStringLiteral("preview_enabled")).toBool(false) ||
+            dev < 0 || occupied) {
+            announce(tr("Configure un dispositivo independiente de preescucha"));
+            return;
+        }
+        const QString raw = slots_[deck].list->currentItem()
+            ->data(Qt::UserRole).toString().trimmed();
+        if (raw.isEmpty()) {
+            announce(tr("Seleccione un archivo de audio para preescuchar"));
+            return;
+        }
+        std::vector<float> pcm;
+        QString label;
+        if (synth_silence(raw, &pcm)) {
+            play_preview_pcm(pcm, tr("Silencio"));
+            return;
+        }
+        if (synth_tone(raw, &pcm, &label)) {
+            play_preview_pcm(pcm, label);
+            return;
+        }
+        QString path = raw;
+        QString folder;
+        if (raw.startsWith(QStringLiteral("[ALEATORIA]"))) {
+            folder = raw.mid(QStringLiteral("[ALEATORIA]").size());
+        } else if (QFileInfo(raw).isDir()) {
+            folder = raw;
+        }
+        if (!folder.isEmpty()) path = pick_random_audio(folder);
+        const bool is_url = path.contains(QStringLiteral("://"));
+        if (path.isEmpty()) {
+            announce(tr("No hay audio disponible para preescuchar"));
+            return;
+        }
+        if (!is_url && !QFileInfo(path).isFile()) {
+            announce(tr("Seleccione un archivo de audio para preescuchar"));
+            return;
+        }
+        const QString exe = find_ffmpeg();
+        if (exe.isEmpty()) {
+            announce(tr("No se pudo reproducir el archivo en preescucha"));
+            return;
+        }
+        auto* proc = new QProcess(this);
+        preview_decode_ = proc;
+        QStringList args;
+        args << QStringLiteral("-nostdin") << QStringLiteral("-v")
+             << QStringLiteral("error");
+        if (is_url) args << QStringLiteral("-rw_timeout") << QStringLiteral("15000000");
+        args << QStringLiteral("-i") << path << QStringLiteral("-vn")
+             << QStringLiteral("-ac") << QStringLiteral("2")
+             << QStringLiteral("-ar") << QStringLiteral("44100")
+             << QStringLiteral("-f") << QStringLiteral("f32le")
+             << QStringLiteral("pipe:1");
+        const QString shown = track_label(path);
+        connect(proc,
+                QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this, proc, shown](int code, QProcess::ExitStatus) {
+                    if (proc != preview_decode_) {
+                        proc->deleteLater();
+                        return;
+                    }
+                    preview_decode_ = nullptr;
+                    const QByteArray out = proc->readAllStandardOutput();
+                    proc->deleteLater();
+                    if (code != 0 || out.size() < 8 || (out.size() % 8) ||
+                        out.size() > 400ll * 1024 * 1024) {
+                        announce(tr("No se pudo reproducir el archivo en preescucha"));
+                        return;
+                    }
+                    std::vector<float> data(size_t(out.size() / 4));
+                    std::memcpy(data.data(), out.constData(), size_t(out.size()));
+                    play_preview_pcm(data, shown);
+                });
+        proc->start(exe, args);
+    }
+
+    void toggle_manual_ducking() {
+        manual_ducking_ = !manual_ducking_;
+        apply_ducks(true);
+        announce(manual_ducking_ ? tr("Atenuador activado")
+                                 : tr("Atenuador desactivado"));
     }
 
     QString salida_selftest() {
@@ -6114,6 +6373,13 @@ public:
     };
     DeckSlot slots_[3];  // 0 Principal, 1 Sintonías, 2 Auxiliar
     QTimer* deck_poll_ = nullptr;
+    // Atenuación: tecla M (manual) y música restante bajo un pisador.
+    bool manual_ducking_ = false;
+    double pisador_music_ = 30.0;
+    QTimer* duck_timer_ = nullptr;
+    // Preescucha (Shift+P): un deck propio en su dispositivo independiente.
+    void* preview_player_ = nullptr;
+    QProcess* preview_decode_ = nullptr;
     // Deck que lleva el programa: 0 = Principal, 1 = Sintonías. El
     // Auxiliar es siempre independiente, como en la app actual.
     int programme_deck_ = 0;
@@ -6224,6 +6490,7 @@ int main(int argc, char** argv) {
             ts << "audio=" << window.audio_selftest() << "\n";
             ts << "oculto=" << window.nvda_hidden_selftest() << "\n";
             ts << "salida=" << window.salida_selftest() << "\n";
+            ts << "atenuador=" << window.atenuador_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
