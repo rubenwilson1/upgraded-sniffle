@@ -99,6 +99,7 @@ class NativeCycleDriver:
         if not self._h:
             raise RuntimeError("no se pudo crear el motor de ciclo nativo")
         self._sources = {}
+        self._pending_routes = {}
         self._dests = {}
         self._cbs = []
         self._hook_failed = False
@@ -132,6 +133,8 @@ class NativeCycleDriver:
             raise RuntimeError(f"no se pudo dar de alta la fuente {sid}")
         self._sources[sid] = slot
         self._flags_cache[sid] = flags
+        for didx, allowed in self._pending_routes.pop(sid, ()):
+            self._l.srb_cyc_set_route(self._h, didx, slot, allowed)
         return slot
 
     def source_ids(self):
@@ -226,7 +229,12 @@ class NativeCycleDriver:
         self._out_bufs = None  # nuevo destino: los borradores se reconstruyen en run
         if routes is not None:
             for sid, allowed in routes.items():
-                self._l.srb_cyc_set_route(self._h, idx, self._sources[sid], 1 if allowed else 0)
+                slot = self._sources.get(sid)
+                if slot is None:
+                    # la fuente aun no existe (driver recien creado): se aplica al darla de alta
+                    self._pending_routes.setdefault(sid, []).append((idx, 1 if allowed else 0))
+                else:
+                    self._l.srb_cyc_set_route(self._h, idx, slot, 1 if allowed else 0)
         return idx
 
     def dest_index(self, name):

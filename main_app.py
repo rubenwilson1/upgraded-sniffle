@@ -2226,6 +2226,11 @@ class BroadcastMasterBus:
         next_report = time.perf_counter() + 10
         reported = {}
         gain_scratch = np.empty((self.block_size, 2), dtype=np.float32)
+        # Valores iniciales: en el primer ciclo la bomba nativa los lee antes de calcularlos
+        # (UnboundLocalError en el error.log de Rubén: la bomba caia a Python y se cortaba el audio)
+        toks_gain = 1.0
+        previous_gain = 1.0
+        event_active = False
         while not self._stop_event.is_set():
             if time.perf_counter() >= next_report:
                 for name, stats in list(self._output_stats.items()):
