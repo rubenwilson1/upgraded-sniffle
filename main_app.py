@@ -45,6 +45,7 @@ except Exception:
 import native_fx
 import native_scheduler
 import native_json
+import presentador
 try:
     import native_audio_io as _native_audio_io
 except Exception:
@@ -3170,6 +3171,7 @@ class MultiDeckAudioEngine:
         self.fade_settings = {"curve": "fast", "enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
         self.folder_fades = []
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
+        self.presenter_settings = {"rules": []}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
         self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6)
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
@@ -3560,6 +3562,7 @@ class ConfigManager:
             "fades": audio_engine.fade_settings,
             "folder_fades": audio_engine.folder_fades,
             "autointros": audio_engine.intro_settings,
+            "presenters": audio_engine.presenter_settings,
             "time_announcement": {
                 "folder": audio_engine.time_announcement_folder,
                 "format": audio_engine.time_announcement_format,
@@ -3718,6 +3721,8 @@ class ConfigManager:
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.folder_fades = data.get("folder_fades", [])
         audio_engine.intro_settings.update(data.get("autointros", {}))
+        raw_presenters = data.get("presenters", {})
+        audio_engine.presenter_settings = {"rules": [presentador.normalize_rule(r) for r in (raw_presenters.get("rules", []) if isinstance(raw_presenters, dict) else []) if isinstance(r, dict)]}
         ta = data.get("time_announcement", {})
         audio_engine.toks_settings.update(ta.get("toks", {}))
         audio_engine.time_fades.update(ta.get("fades", {}))
@@ -8129,8 +8134,57 @@ class RadioAutomationMainWindow(QMainWindow):
         finally:
             self._crossfading = False
 
+    def _manage_presenters(self):
+        from presentador_ui import PresenterManagerDialog
+        e = self.audio_engine
+        rules = e.presenter_settings.setdefault("rules", [])
+        def changed():
+            try:
+                ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
+            except Exception:
+                logging.getLogger(__name__).exception("Presentador: no se pudo guardar la configuración")
+                QMessageBox.warning(self, "Presentador automático", "No se pudo guardar la configuración.")
+        PresenterManagerDialog(self, rules, changed, lambda text: accessibility.speak_player(text, interrupt=True)).exec()
+
+    def _presenter_intro(self, track, deck, token):
+        """Presentación de canciones del Presentador automático. True si un
+        locutor presenta esta canción (entonces no corre AutoIntro)."""
+        log = logging.getLogger("programme")
+        e = self.audio_engine
+        rules = e.presenter_settings.get("rules", [])
+        if not rules:
+            return False
+        now = datetime.datetime.now()
+        picked = presentador.pick_song_presenter(rules, track, now.weekday(), now.hour * 60 + now.minute,
+                                                 music_event_playing=self._hidden_event_active())
+        if picked is None:
+            return False
+        rule, path = picked
+        level = int(rule["songs"].get("level", 30))
+        self._presenter_owner = (deck, token)
+        self._presenter_path = path
+        self._presenter_level = level
+        log.info("Presentador %s: locución %s para %s (música al %d%%)", rule["name"], os.path.basename(path), os.path.basename(track), level)
+        QTimer.singleShot(1000, self._start_presenter_voice)
+        return True
+
+    def _start_presenter_voice(self):
+        e = self.audio_engine
+        owner = getattr(self, "_presenter_owner", None)
+        log = logging.getLogger("programme")
+        if not (owner and owner == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live):
+            log.info("Presentador: descartada, la canción ya no es la actual o hay retransmisión en directo")
+            return
+        bus = e.master_bus
+        bus.pisador_gain = self._presenter_level / 100
+        bus.pisador_source = e.player_intro
+        e.player_intro.play_track(self._presenter_path, -2, 100, engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
+                                  on_error=lambda error: logging.getLogger("programme").error("Presentador: %s", error))
+
     def _intro_on_music_started(self, deck, track, token):
         if deck is self.audio_engine.player_principal and deck._play_token == token and deck.is_playing and not self.relay_live:
+            if self._presenter_intro(track, deck, token):
+                return
             self._schedule_intro(track, deck, token)
         else:
             logging.getLogger("programme").info("AutoIntro: descartada, la pista ya no es la actual o hay retransmision en directo: %s", track)
@@ -11815,6 +11869,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self.act_record_menu = QAction("Iniciar grabación (R)", self, triggered=self._toggle_recording)
         menu_tools.addAction(self.act_record_menu)
+        menu_tools.addAction(QAction("Presentador automático...", self, triggered=self._manage_presenters))
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
         menu_tools.addAction(QAction("Detener pisador", self, shortcut=QKeySequence("Escape"), shortcutContext=Qt.WindowShortcut, triggered=self._stop_pisador))
         menu_tools.addAction(QAction("Guardar rotaciones...", self, triggered=self._save_rotation))

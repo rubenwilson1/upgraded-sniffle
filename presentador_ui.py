@@ -1,0 +1,353 @@
+"""Diálogos del Presentador automático (PySide6). La lógica vive en presentador.py."""
+import copy
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+)
+
+import presentador
+
+DAY_NAMES = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
+
+
+def _folder_row(parent, form, label, accessible, value):
+    row = QWidget(parent)
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(0, 0, 0, 0)
+    edit = QLineEdit(value, row)
+    edit.setAccessibleName(accessible)
+    button = QPushButton("Buscar carpeta...", row)
+    button.setAccessibleName("Buscar carpeta: " + accessible)
+
+    def browse():
+        folder = QFileDialog.getExistingDirectory(parent, accessible, edit.text())
+        if folder:
+            edit.setText(folder)
+    button.clicked.connect(browse)
+    layout.addWidget(edit)
+    layout.addWidget(button)
+    form.addRow(label, row)
+    return edit
+
+
+def _level_slider(parent, form, accessible, value):
+    slider = QSlider(Qt.Horizontal, parent)
+    slider.setRange(0, 100)
+    slider.setValue(int(value))
+    slider.setAccessibleName(accessible + ", porcentaje")
+    slider.setPageStep(10)
+    form.addRow(accessible + ":", slider)
+    return slider
+
+
+class _ScheduleDialog(QDialog):
+    def __init__(self, parent, item):
+        super().__init__(parent)
+        self.setWindowTitle("Franja horaria del locutor")
+        form = QFormLayout(self)
+        self.days = []
+        for i, name in enumerate(DAY_NAMES):
+            box = QCheckBox(name, self)
+            box.setChecked(i in item.get("days", []))
+            form.addRow(box)
+            self.days.append(box)
+        self.start = QLineEdit(item.get("start", ""), self)
+        self.start.setAccessibleName("Hora de inicio, formato horas dos puntos minutos")
+        self.end = QLineEdit(item.get("end", ""), self)
+        self.end.setAccessibleName("Hora de fin, formato horas dos puntos minutos")
+        form.addRow("Inicio (HH:MM):", self.start)
+        form.addRow("Fin (HH:MM):", self.end)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _accept(self):
+        if not any(b.isChecked() for b in self.days):
+            QMessageBox.warning(self, "Franja horaria", "Marca al menos un día.")
+            return
+        if presentador.parse_hhmm(self.start.text()) is None or presentador.parse_hhmm(self.end.text()) is None:
+            QMessageBox.warning(self, "Franja horaria", "Escribe las horas como HH:MM, por ejemplo 08:30.")
+            return
+        if presentador.parse_hhmm(self.start.text()) == presentador.parse_hhmm(self.end.text()):
+            QMessageBox.warning(self, "Franja horaria", "El inicio y el fin no pueden ser iguales.")
+            return
+        self.accept()
+
+    def value(self):
+        s, e = presentador.parse_hhmm(self.start.text()), presentador.parse_hhmm(self.end.text())
+        return {"days": [i for i, b in enumerate(self.days) if b.isChecked()],
+                "start": f"{s // 60:02d}:{s % 60:02d}", "end": f"{e // 60:02d}:{e % 60:02d}"}
+
+
+def schedule_label(item):
+    days = item.get("days", [])
+    if len(days) == 7:
+        text = "todos los días"
+    else:
+        text = ", ".join(DAY_NAMES[d] for d in days)
+    return f"{text}, de {item['start']} a {item['end']}"
+
+
+class PresenterRuleDialog(QDialog):
+    def __init__(self, parent, rule):
+        super().__init__(parent)
+        self.setWindowTitle("Configurar locutor")
+        self.resize(560, 520)
+        self.rule = presentador.normalize_rule(copy.deepcopy(rule))
+        layout = QVBoxLayout(self)
+        top = QFormLayout()
+        self.name = QLineEdit(self.rule["name"], self)
+        self.name.setAccessibleName("Nombre del locutor")
+        top.addRow("Nombre del locutor:", self.name)
+        self.enabled = QCheckBox("Locutor activo", self)
+        self.enabled.setChecked(self.rule["enabled"])
+        top.addRow(self.enabled)
+        layout.addLayout(top)
+        self.tabs = QTabWidget(self)
+        self.tabs.setAccessibleName("Apartados del locutor")
+        layout.addWidget(self.tabs)
+        self._build_songs()
+        self._build_schedules()
+        self._build_interactive()
+        self._build_shift_intro()
+        self._build_pause_call()
+        self._build_pause_return()
+        self._build_farewell()
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _page(self, title):
+        page = QWidget()
+        form = QFormLayout(page)
+        self.tabs.addTab(page, title)
+        return page, form
+
+    def _build_songs(self):
+        page, form = self._page("Presentación de canciones")
+        s = self.rule["songs"]
+        self.songs_folder = _folder_row(page, form, "Carpeta de locuciones del locutor:", "Carpeta de locuciones del locutor", s["folder"])
+        self.songs_own = _folder_row(page, form, "Carpeta de locuciones propias (tienen prioridad):", "Carpeta de locuciones propias con prioridad", s["own_folder"])
+        self.songs_level = _level_slider(page, form, "Nivel de la música mientras habla el locutor", s["level"])
+        self.songs_exclude = QCheckBox("No actuar cuando suena un evento con música, aunque coincida el nombre", page)
+        self.songs_exclude.setChecked(bool(s["exclude_music_events"]))
+        form.addRow(self.songs_exclude)
+        note = QLabel("La locución debe llamarse igual que la canción. Si falta, suena la canción sola.", page)
+        note.setWordWrap(True)
+        form.addRow(note)
+
+    def _build_schedules(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.tabs.addTab(page, "Horarios")
+        self.schedules = [dict(i) for i in self.rule["schedules"]]
+        self.schedule_list = QListWidget(page)
+        self.schedule_list.setAccessibleName("Franjas horarias del locutor")
+        layout.addWidget(self.schedule_list)
+        row = QHBoxLayout()
+        for text, slot, name in (("Añadir franja...", self._add_schedule, "Añadir franja horaria"),
+                                 ("Editar...", self._edit_schedule, "Editar franja horaria"),
+                                 ("Eliminar", self._del_schedule, "Eliminar franja horaria")):
+            b = QPushButton(text, page)
+            b.setAccessibleName(name)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        layout.addLayout(row)
+        self._refresh_schedules()
+
+    def _refresh_schedules(self):
+        row = self.schedule_list.currentRow()
+        self.schedule_list.clear()
+        for item in self.schedules:
+            self.schedule_list.addItem(schedule_label(item))
+        if self.schedules:
+            self.schedule_list.setCurrentRow(max(0, min(row, len(self.schedules) - 1)))
+
+    def _add_schedule(self):
+        dlg = _ScheduleDialog(self, {"days": [0, 1, 2, 3, 4]})
+        if dlg.exec() == QDialog.Accepted:
+            self.schedules.append(dlg.value())
+            self._refresh_schedules()
+
+    def _edit_schedule(self):
+        row = self.schedule_list.currentRow()
+        if 0 <= row < len(self.schedules):
+            dlg = _ScheduleDialog(self, self.schedules[row])
+            if dlg.exec() == QDialog.Accepted:
+                self.schedules[row] = dlg.value()
+                self._refresh_schedules()
+
+    def _del_schedule(self):
+        row = self.schedule_list.currentRow()
+        if 0 <= row < len(self.schedules):
+            self.schedules.pop(row)
+            self._refresh_schedules()
+
+    def _build_interactive(self):
+        page, form = self._page("Mensajes interactivos")
+        s = self.rule["interactive"]
+        self.int_folder = _folder_row(page, form, "Carpeta de mensajes del locutor:", "Carpeta de mensajes interactivos", s["folder"])
+        self.int_back = _folder_row(page, form, "Carpeta de fondos musicales:", "Carpeta de fondos musicales de los mensajes", s["backgrounds"])
+        self.int_every = QSpinBox(page)
+        self.int_every.setRange(1, 100)
+        self.int_every.setValue(int(s["every"]))
+        self.int_every.setAccessibleName("Cada cuántas canciones suena un mensaje")
+        form.addRow("Cada cuántas canciones:", self.int_every)
+        self.int_random = QCheckBox("Elegir el mensaje al azar", page)
+        self.int_random.setChecked(bool(s["random"]))
+        form.addRow(self.int_random)
+        self.int_level = _level_slider(page, form, "Nivel de la música durante el mensaje", s["level"])
+
+    def _build_shift_intro(self):
+        page, form = self._page("Intro de turno")
+        s = self.rule["shift_intro"]
+        self.shift_folder = _folder_row(page, form, "Carpeta de saludos:", "Carpeta de saludos de intro de turno", s["folder"])
+        self.shift_back = _folder_row(page, form, "Carpeta de fondos musicales:", "Carpeta de fondos musicales de la intro de turno", s["backgrounds"])
+        self.shift_random = QCheckBox("Elegir el fondo al azar", page)
+        self.shift_random.setChecked(bool(s["random"]))
+        form.addRow(self.shift_random)
+        self.shift_level = _level_slider(page, form, "Nivel de la música durante la intro de turno", s["level"])
+
+    def _build_pause_call(self):
+        page, form = self._page("Vamos a la pausa comercial")
+        s = self.rule["pause_call"]
+        self.pause_minute = QSpinBox(page)
+        self.pause_minute.setRange(0, 59)
+        self.pause_minute.setValue(int(s["minute"]))
+        self.pause_minute.setAccessibleName("Minuto de la pausa publicitaria. El aviso suena dos minutos antes")
+        form.addRow("Minuto de la pausa (el aviso suena 2 minutos antes):", self.pause_minute)
+        self.pause_folder = _folder_row(page, form, "Carpeta de avisos:", "Carpeta de avisos de pausa comercial", s["folder"])
+        self.pause_back = _folder_row(page, form, "Carpeta de fondos musicales:", "Carpeta de fondos musicales del aviso de pausa", s["backgrounds"])
+        self.pause_level = _level_slider(page, form, "Nivel de la música durante el aviso de pausa", s["level"])
+
+    def _build_pause_return(self):
+        page, form = self._page("Vuelta de la pausa")
+        s = self.rule["pause_return"]
+        self.ret_folder = _folder_row(page, form, "Carpeta de mensajes de vuelta:", "Carpeta de mensajes de vuelta de la pausa", s["folder"])
+        self.ret_back = _folder_row(page, form, "Carpeta de fondos musicales:", "Carpeta de fondos musicales de la vuelta de la pausa", s["backgrounds"])
+        self.ret_level = _level_slider(page, form, "Nivel de la música durante la vuelta de la pausa", s["level"])
+        note = QLabel("Suena al inicio de cada media hora (:00 y :30) dentro del horario, salvo si es inicio de turno.", page)
+        note.setWordWrap(True)
+        form.addRow(note)
+
+    def _build_farewell(self):
+        page, form = self._page("Despedida")
+        s = self.rule["farewell"]
+        self.bye_folder = _folder_row(page, form, "Carpeta de despedidas:", "Carpeta de despedidas", s["folder"])
+        self.bye_back = _folder_row(page, form, "Carpeta de fondos musicales:", "Carpeta de fondos musicales de la despedida", s["backgrounds"])
+        self.bye_level = _level_slider(page, form, "Nivel de la música durante la despedida", s["level"])
+        note = QLabel("Suena en la última pausa antes de desactivar al locutor.", page)
+        note.setWordWrap(True)
+        form.addRow(note)
+
+    def _accept(self):
+        if not self.name.text().strip():
+            QMessageBox.warning(self, "Locutor", "Escribe un nombre identificativo para el locutor.")
+            return
+        self.accept()
+
+    def value(self):
+        r = copy.deepcopy(self.rule)
+        r["name"] = self.name.text().strip()
+        r["enabled"] = self.enabled.isChecked()
+        r["schedules"] = [dict(i) for i in self.schedules]
+        r["songs"] = {"folder": self.songs_folder.text().strip(), "own_folder": self.songs_own.text().strip(),
+                      "level": self.songs_level.value(), "exclude_music_events": self.songs_exclude.isChecked()}
+        r["interactive"] = {"folder": self.int_folder.text().strip(), "backgrounds": self.int_back.text().strip(),
+                            "every": self.int_every.value(), "random": self.int_random.isChecked(),
+                            "level": self.int_level.value()}
+        r["shift_intro"] = {"folder": self.shift_folder.text().strip(), "backgrounds": self.shift_back.text().strip(),
+                            "random": self.shift_random.isChecked(), "level": self.shift_level.value()}
+        r["pause_call"] = {"minute": self.pause_minute.value(), "folder": self.pause_folder.text().strip(),
+                           "backgrounds": self.pause_back.text().strip(), "level": self.pause_level.value()}
+        r["pause_return"] = {"folder": self.ret_folder.text().strip(), "backgrounds": self.ret_back.text().strip(),
+                             "level": self.ret_level.value()}
+        r["farewell"] = {"folder": self.bye_folder.text().strip(), "backgrounds": self.bye_back.text().strip(),
+                         "level": self.bye_level.value()}
+        return r
+
+
+class PresenterManagerDialog(QDialog):
+    """Gestor de locutores. Espacio activa o desactiva el seleccionado."""
+
+    def __init__(self, parent, rules, on_change, speak=None):
+        super().__init__(parent)
+        self.setWindowTitle("Presentador automático")
+        self.resize(520, 380)
+        self.rules = rules
+        self.on_change = on_change
+        self.speak = speak or (lambda text: None)
+        layout = QVBoxLayout(self)
+        self.listing = QListWidget(self)
+        self.listing.setAccessibleName("Locutores")
+        self.listing.setAccessibleDescription("Pulsa espacio para activar o desactivar el locutor seleccionado")
+        self.listing.installEventFilter(self)
+        layout.addWidget(self.listing)
+        row = QHBoxLayout()
+        for text, slot, name in (("Añadir locutor...", self._add, "Añadir locutor"),
+                                 ("Editar...", self._edit, "Editar locutor"),
+                                 ("Eliminar", self._delete, "Eliminar locutor"),
+                                 ("Cerrar", self.accept, "Cerrar")):
+            b = QPushButton(text, self)
+            b.setAccessibleName(name)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        layout.addLayout(row)
+        self._refresh()
+
+    def eventFilter(self, obj, event):
+        if obj is self.listing and event.type() == event.Type.KeyPress and event.key() == Qt.Key_Space:
+            self._toggle()
+            return True
+        return super().eventFilter(obj, event)
+
+    def _label(self, rule):
+        return ("[ACTIVO] " if rule.get("enabled", True) else "[DESACTIVADO] ") + rule["name"]
+
+    def _refresh(self):
+        row = self.listing.currentRow()
+        self.listing.clear()
+        for rule in self.rules:
+            self.listing.addItem(self._label(rule))
+        if self.rules:
+            self.listing.setCurrentRow(max(0, min(row, len(self.rules) - 1)))
+
+    def _toggle(self):
+        row = self.listing.currentRow()
+        if 0 <= row < len(self.rules):
+            rule = self.rules[row]
+            rule["enabled"] = not rule.get("enabled", True)
+            self.on_change()
+            self._refresh()
+            self.speak(f"{rule['name']} " + ("activado" if rule["enabled"] else "desactivado"))
+
+    def _add(self):
+        dlg = PresenterRuleDialog(self, presentador.new_rule())
+        if dlg.exec() == QDialog.Accepted:
+            self.rules.append(dlg.value())
+            self.on_change()
+            self._refresh()
+            self.listing.setCurrentRow(len(self.rules) - 1)
+
+    def _edit(self):
+        row = self.listing.currentRow()
+        if 0 <= row < len(self.rules):
+            dlg = PresenterRuleDialog(self, self.rules[row])
+            if dlg.exec() == QDialog.Accepted:
+                self.rules[row] = dlg.value()
+                self.on_change()
+                self._refresh()
+
+    def _delete(self):
+        row = self.listing.currentRow()
+        if 0 <= row < len(self.rules):
+            name = self.rules[row]["name"]
+            if QMessageBox.question(self, "Eliminar locutor", f"¿Eliminar a {name}?",
+                                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+                self.rules.pop(row)
+                self.on_change()
+                self._refresh()

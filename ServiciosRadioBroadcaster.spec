@@ -5,7 +5,7 @@ from pathlib import Path
 root = Path(SPECPATH)
 datas = []
 binaries = [(str(root / name), ".") for name in ("ffmpeg.exe", "srb_audio.dll") if (root / name).is_file()]
-hiddenimports = ['accessible_output2', 'sounddevice', 'native_selfcheck', 'soundfile', 'numpy', 'win32com.client', 'pythoncom']
+hiddenimports = ['accessible_output2', 'sounddevice', 'native_selfcheck', 'presentador', 'presentador_ui', 'soundfile', 'numpy', 'win32com.client', 'pythoncom']
 tmp_ret = collect_all('accessible_output2')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('sounddevice')
