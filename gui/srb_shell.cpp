@@ -15,6 +15,7 @@
 #include <QApplication>
 #include <QAccessibleWidget>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
@@ -1765,6 +1766,68 @@ bool edit_encoder_dialog(QWidget* parent, QJsonObject& enc) {
     return true;
 }
 
+// "Servidores / Oyentes...": puntos de montaje de los encoders con servidor
+// integrado, tal como están configurados. El estado en línea y el número de
+// oyentes se ven en la aplicación actual (esta ventana no emite audio).
+void show_servers_dialog(QWidget* parent, const QJsonArray& encoders) {
+    QDialog dlg(parent);
+    dlg.setWindowTitle(QObject::tr("Servidores integrados configurados"));
+    dlg.resize(680, 420);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addWidget(new QLabel(QObject::tr(
+        "Puntos de montaje configurados (uno por cada encoder con servidor "
+        "integrado). El estado en línea y los oyentes se ven en la "
+        "aplicación actual."), &dlg));
+    auto* list = new QListWidget(&dlg);
+    list->setAccessibleName(QObject::tr("Puntos de montaje configurados"));
+    lay->addWidget(list);
+    QStringList urls;
+    for (const QJsonValue& v : encoders) {
+        const QJsonObject e = v.toObject();
+        if (e.value(QStringLiteral("server_type")).toString(
+                QStringLiteral("Servidor Integrado")) !=
+            QStringLiteral("Servidor Integrado")) {
+            continue;
+        }
+        QString mount = e.value(QStringLiteral("mount")).toString();
+        if (!mount.isEmpty() && !mount.startsWith(QLatin1Char('/'))) {
+            mount.prepend(QLatin1Char('/'));
+        }
+        const QString url = QStringLiteral("http://127.0.0.1:%1%2")
+            .arg(e.value(QStringLiteral("port")).toInt(8000)).arg(mount);
+        urls << url;
+        list->addItem(QStringLiteral("%1 | %2 | Oyentes máximos: %3 | %4")
+            .arg(url, e.value(QStringLiteral("name")).toString())
+            .arg(e.value(QStringLiteral("integrated_max_listeners"))
+                     .toInt(100))
+            .arg(e.value(QStringLiteral("http_auth_enabled")).toBool(false)
+                     ? QStringLiteral("HTTP Auth: SÍ")
+                     : QStringLiteral("Pública")));
+    }
+    if (urls.isEmpty()) {
+        list->addItem(QObject::tr("(No hay encoders con servidor integrado)"));
+    } else {
+        list->setCurrentRow(0);
+    }
+    auto* row = new QHBoxLayout;
+    auto* copy = new QPushButton(QObject::tr("Copiar URL seleccionada"), &dlg);
+    QObject::connect(copy, &QPushButton::clicked, &dlg, [&] {
+        const int r = list->currentRow();
+        if (r < 0 || r >= urls.size()) {
+            QMessageBox::information(&dlg, QObject::tr("Servidores"),
+                QObject::tr("Selecciona un punto de montaje."));
+            return;
+        }
+        QApplication::clipboard()->setText(urls.at(r));
+    });
+    auto* close = new QPushButton(QObject::tr("Cerrar"), &dlg);
+    QObject::connect(close, &QPushButton::clicked, &dlg, &QDialog::accept);
+    row->addWidget(copy);
+    row->addWidget(close);
+    lay->addLayout(row);
+    dlg.exec();
+}
+
 // Pestaña Encoders: lista, Añadir, Editar y Eliminar sobre el archivo.
 QWidget* make_encoders_page(QWidget* parent, const QString& json_path) {
     auto* page = new QWidget;
@@ -1819,9 +1882,15 @@ QWidget* make_encoders_page(QWidget* parent, const QString& json_path) {
         state->removeAt(r);
         if (persist()) refresh();
     });
+    auto* servers = new QPushButton(QObject::tr("Servidores / Oyentes..."), page);
+    servers->setAccessibleName(QObject::tr("Servidores y oyentes"));
+    QObject::connect(servers, &QPushButton::clicked, page, [=] {
+        show_servers_dialog(page, *state);
+    });
     row->addWidget(add);
     row->addWidget(edit);
     row->addWidget(del);
+    row->addWidget(servers);
     lay->addLayout(row);
     refresh();
     return page;
