@@ -4134,15 +4134,16 @@ class RadioScheduler(QDialog):
             child.setWindowTitle("Seleccionar días de la semana")
             layout = QVBoxLayout(child)
             checks = []
+            day_buttons = []
+            for label, indices in (("Todos los días", range(7)), ("Desmarcar todos", ())):
+                button = QPushButton(label)
+                button.clicked.connect(lambda checked=False, ids=tuple(indices): [c.setChecked(i in ids) for i,c in enumerate(checks)])
+                layout.addWidget(button)
             for i, name in enumerate(day_names):
                 check = QCheckBox(name)
                 check.setChecked(i in selected_days)
                 checks.append(check)
                 layout.addWidget(check)
-            for label, indices in (("Todos los días", range(7)), ("Desmarcar todos", ())):
-                button = QPushButton(label)
-                button.clicked.connect(lambda checked=False, ids=tuple(indices): [c.setChecked(i in ids) for i,c in enumerate(checks)])
-                layout.addWidget(button)
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             def accept_days():
                 if not any(c.isChecked() for c in checks):
@@ -4258,15 +4259,15 @@ class RadioScheduler(QDialog):
                             values.append(int(part))
                     return sorted(values)
                 checks = []
+                for label, indices in (("Todos los días", range(7)), ("Desmarcar todos", ())):
+                    button = QPushButton(label)
+                    button.clicked.connect(lambda checked=False, ids=tuple(indices): [c.setChecked(i in ids) for i,c in enumerate(checks)])
+                    form.addRow(button)
                 for d, name in enumerate(day_names):
                     check = QCheckBox(name)
                     check.setChecked(d in old_rule["days"])
                     form.addRow(check)
                     checks.append(check)
-                for label, indices in (("Todos los días", range(7)), ("Desmarcar todos", ())):
-                    button = QPushButton(label)
-                    button.clicked.connect(lambda checked=False, ids=tuple(indices): [c.setChecked(i in ids) for i,c in enumerate(checks)])
-                    form.addRow(button)
                 buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
                 def accept():
                     if parse_hour() is None:
@@ -5699,11 +5700,11 @@ class AudioSettingsDialog(QDialog):
                 checks_layout.addWidget(check)
                 checks.append(check)
             scroll.setWidget(page)
-            layout.addWidget(scroll)
             for label, state in (("Marcar todos", True), ("Desmarcar todos", False)):
                 button = QPushButton(label)
                 button.clicked.connect(lambda checked=False, value=state: [c.setChecked(value) for c in checks])
                 layout.addWidget(button)
+            layout.addWidget(scroll)
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             buttons.accepted.connect(dialog.accept)
             buttons.rejected.connect(dialog.reject)

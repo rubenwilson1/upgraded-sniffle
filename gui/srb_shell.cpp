@@ -4595,7 +4595,6 @@ private:
                 checks.append(c);
             }
             scroll->setWidget(page);
-            ml->addWidget(scroll);
             auto* all = new QPushButton(tr("Marcar todos"), &md);
             auto* none = new QPushButton(tr("Desmarcar todos"), &md);
             QObject::connect(all, &QPushButton::clicked, &md, [&] {
@@ -4606,6 +4605,7 @@ private:
             });
             ml->addWidget(all);
             ml->addWidget(none);
+            ml->addWidget(scroll);
             auto* bb = new QDialogButtonBox(
                 QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &md);
             QObject::connect(bb, &QDialogButtonBox::accepted, &md, &QDialog::accept);

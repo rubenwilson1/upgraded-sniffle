@@ -48,6 +48,10 @@ class _ScheduleDialog(QDialog):
         self.setWindowTitle("Franja horaria del locutor")
         form = QFormLayout(self)
         self.days = []
+        for label, state in (("Marcar todos los días", True), ("Desmarcar todos los días", False)):
+            button = QPushButton(label, self)
+            button.clicked.connect(lambda checked=False, v=state: [b.setChecked(v) for b in self.days])
+            form.addRow(button)
         for i, name in enumerate(DAY_NAMES):
             box = QCheckBox(name, self)
             box.setChecked(i in item.get("days", []))
