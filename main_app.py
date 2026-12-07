@@ -1316,33 +1316,93 @@ def rotation_tracks_from_entries(entries, clean=lambda e: e):
 # 6. GESTOR DE ROTACIONES (.rot)
 # -------------------------------------------------------------
 class RotFileManager:
-    def __init__(self):
+    """Posicion real de cada .rot: 1 en adelante, por archivo, guardada entre reinicios."""
+
+    def __init__(self, positions_path=None):
         self.rot_indices = {}
+        self.positions_path = positions_path
+        self.suspend_persist = False
+        self._loaded = False
+
+    @staticmethod
+    def _key(rot_path):
+        return os.path.normcase(os.path.abspath(rot_path))
+
+    def _path(self):
+        return self.positions_path or os.path.join(DATA_DIR, "rot_positions.json")
+
+    def _load(self):
+        if self._loaded:
+            return
+        self._loaded = True
+        try:
+            with open(self._path(), encoding="utf-8") as f:
+                data = json.load(f)
+            for key, value in data.items():
+                if isinstance(value, int) and value >= 0 and key not in self.rot_indices:
+                    self.rot_indices[key] = value
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def _persist(self):
+        if self.suspend_persist:
+            return
+        try:
+            data = {k: v for k, v in self.rot_indices.items() if isinstance(k, str)}
+            tmp = self._path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=1)
+            os.replace(tmp, self._path())
+        except OSError:
+            logging.getLogger(__name__).error("Error interno: no se pudo guardar rot_positions.json", exc_info=True)
+
+    @staticmethod
+    def _lines(rot_path):
+        with open(rot_path, "r", encoding="utf-8") as f:
+            return [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
+
+    def get_position(self, rot_path: str) -> int:
+        """Posicion real (1 en adelante) de la proxima pista que sonara."""
+        self._load()
+        try:
+            count = len(self._lines(rot_path))
+        except (OSError, UnicodeError):
+            count = 0
+        idx = self.rot_indices.get(self._key(rot_path), 0)
+        if count and idx >= count:
+            idx = 0
+        return idx + 1
+
+    def set_position(self, rot_path: str, position: int):
+        self._load()
+        self.rot_indices[self._key(rot_path)] = max(1, int(position)) - 1
+        self._persist()
+
+    def reset(self, rot_path: str):
+        self._load()
+        self.rot_indices.pop(self._key(rot_path), None)
+        self._persist()
 
     def get_next_track_from_rot(self, rot_path: str, position=0, random_order=False):
+        # "position" se conserva por compatibilidad con eventos antiguos y se ignora:
+        # la posicion real es la del archivo.
         if not os.path.exists(rot_path):
             return None
         try:
-            with open(rot_path, "r", encoding="utf-8") as f:
-                lines = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
+            self._load()
+            lines = self._lines(rot_path)
             if not lines:
                 return None
-            anchor = ("posicion", rot_path)
+            key = self._key(rot_path)
             if random_order:
                 idx = random.randrange(len(lines))
-            elif position and self.rot_indices.get(anchor) != position:
-                # La posicion elegida solo vale como punto de partida; despues la rotacion continua.
-                idx = position - 1
-                if not 0 <= idx < len(lines):
-                    return None
-                self.rot_indices[anchor] = position
             else:
-                idx = self.rot_indices.get(rot_path, 0)
-            if idx >= len(lines):
-                idx = 0
+                idx = self.rot_indices.get(key, 0)
+                if idx >= len(lines):
+                    idx = 0
+                self.rot_indices[key] = (idx + 1) % len(lines)
+                self._persist()
             track_path = lines[idx]
-            self.rot_indices[rot_path] = (idx + 1) % len(lines)
-
             if not os.path.isabs(track_path):
                 candidate = os.path.join(os.path.dirname(rot_path), track_path)
                 if os.path.exists(candidate):
@@ -4397,11 +4457,19 @@ class RadioScheduler(QDialog):
         block.toggled.connect(refresh_kind)
         refresh_kind()
         rot_position = QSpinBox()
-        rot_position.setRange(0, 1000000)
-        rot_position.setSpecialValueText("Continuar rotación")
-        rot_position.setValue(old.get("rot_position", 0))
-        rot_position.setAccessibleName("Posición inicial de la rotación")
-        rot_form.addRow("Posición inicial de la rotación:", rot_position)
+        rot_position.setRange(1, 1000000)
+        rot_position.setValue(1)
+        rot_position.setAccessibleName("Posición actual de la rotación")
+        rot_form.addRow("Posición actual de la rotación:", rot_position)
+        rot_real = {}
+
+        def load_rot_position(*args):
+            rp = txt_file.text().strip()
+            if rp.lower().endswith(".rot") and os.path.isfile(rp):
+                real = self.audio_engine.rot_manager.get_position(rp)
+                rot_real[rp] = real
+                rot_position.setValue(real)
+        load_rot_position()
         rot_mode = QComboBox()
         rot_mode.addItems(["En orden", "Aleatoria"])
         rot_mode.setCurrentText(old.get("rot_mode", "En orden"))
@@ -4413,6 +4481,7 @@ class RadioScheduler(QDialog):
         rot_mode.currentTextChanged.connect(refresh_rot_position)
         combo_action.currentTextChanged.connect(refresh_rot_position)
         txt_file.textChanged.connect(refresh_rot_position)
+        txt_file.editingFinished.connect(load_rot_position)
         refresh_rot_position()
         dtmf_enabled = QCheckBox("Activar detector de tonos DTMF o MF de desconexión")
         dtmf_code = QLineEdit("*")
@@ -4602,7 +4671,7 @@ class RadioScheduler(QDialog):
                 valid = os.path.isdir(p)
             elif action.startswith("Reproducir Archivo"):
                 valid = os.path.isfile(p)
-                if valid and p.lower().endswith(".rot") and rot_mode.currentText() == "En orden" and rot_position.value():
+                if valid and p.lower().endswith(".rot") and rot_mode.currentText() == "En orden":
                     try:
                         with open(p, encoding="utf-8") as f:
                             count = sum(1 for line in f if line.strip() and not line.strip().startswith("#"))
@@ -4651,8 +4720,11 @@ class RadioScheduler(QDialog):
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_duration_seconds=block_duration_seconds(), block_minutes=(block_duration_seconds() + 59) // 60, wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action="Descartar evento", expiry_bypass_lock=False)
             if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
-                event["rot_position"] = rot_position.value() if rot_mode.currentText() == "En orden" else 0
+                event["rot_position"] = 0
                 event["rot_mode"] = rot_mode.currentText()
+                # La posicion es la real del archivo: solo cambia si Rubén cambió el número.
+                if rot_mode.currentText() == "En orden" and p in rot_real and rot_position.value() != rot_real[p]:
+                    self.audio_engine.rot_manager.set_position(p, rot_position.value())
             if act == "Iniciar retransmisión":
                 event["relay_latency_ms"] = latency.currentData()
                 event["silence_enabled"] = silence_enabled.isChecked()
@@ -7753,10 +7825,13 @@ class RadioAutomationMainWindow(QMainWindow):
         if cached and cached[0] == raw and os.path.isfile(cached[1]):
             return cached[1]
         manager = self.audio_engine.rot_manager
+        manager._load()
         indices = dict(manager.rot_indices)
+        manager.suspend_persist = True
         try:
             path, _, error = self._resolve_playable_path(raw)
         finally:
+            manager.suspend_persist = False
             manager.rot_indices.clear()
             manager.rot_indices.update(indices)
         if path and not error and (os.path.isfile(path) or virtual_spec(path) is not None):
@@ -11925,8 +12000,7 @@ class RadioAutomationMainWindow(QMainWindow):
             with open(path + ".tmp", "w", encoding="utf-8") as f:
                 f.write("".join(p + "\n" for p in tracks))
             os.replace(path + ".tmp", path)
-            self.audio_engine.rot_manager.rot_indices.pop(path, None)
-            self.audio_engine.rot_manager.rot_indices.pop(("posicion", path), None)
+            self.audio_engine.rot_manager.reset(path)
             if target is self.deck_principal_list:
                 self._playlist_file = path
                 self._playlist_saved = tuple(entries)
