@@ -21,6 +21,7 @@ DEFAULT_RULE = {
         "own_folder": "",   # locuciones propias del usuario, con prioridad
         "level": 30,        # % que conserva la música mientras habla el locutor
         "exclude_music_events": True,
+        "every": 1,         # presenta una de cada N canciones (1 = todas)
     },
     "interactive": {"folder": "", "backgrounds": "", "every": 4, "random": True, "level": 30},
     "shift_intro": {"folder": "", "backgrounds": "", "random": True, "level": 30},
@@ -56,6 +57,10 @@ def normalize_rule(raw):
             for field, default in defaults.items():
                 value = raw[key].get(field, default)
                 rule[key][field] = value
+    try:
+        rule["songs"]["every"] = max(1, min(100, int(rule["songs"].get("every", 1))))
+    except (TypeError, ValueError):
+        rule["songs"]["every"] = 1
     for key in ("songs", "interactive", "shift_intro", "pause_call", "pause_return", "farewell"):
         level = rule[key].get("level")
         if level is not None:
@@ -127,14 +132,23 @@ def find_song_locution(rule, track_path):
     return _find_in_folder(songs.get("own_folder", ""), stem) or _find_in_folder(songs.get("folder", ""), stem)
 
 
-def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing=False):
+def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing=False, state=None):
     """Devuelve (regla, ruta de locución) del primer locutor activo que tenga
-    locución para la canción, o None."""
+    locución para la canción, o None. Con state, cada locutor presenta solo una
+    de cada N canciones con locución (songs.every; 1 = todas)."""
     for rule in active_rules(rules, weekday, minutes):
         if music_event_playing and rule.get("songs", {}).get("exclude_music_events", True):
             continue
         path = find_song_locution(rule, track_path)
         if path:
+            if state is not None:
+                every = max(1, int(rule.get("songs", {}).get("every", 1) or 1))
+                counts = state.setdefault("song_count", {})
+                n = counts.get(rule.get("name", ""), 0) + 1
+                if n < every:
+                    counts[rule.get("name", "")] = n
+                    continue
+                counts[rule.get("name", "")] = 0
             return rule, path
     return None
 

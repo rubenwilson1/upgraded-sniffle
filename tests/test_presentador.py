@@ -116,6 +116,18 @@ class PresentadorTests(unittest.TestCase):
             self.assertAlmostEqual(float(mid[0]), 0.5 + 0.2, delta=0.01)  # voz + fondo al 25%
             self.assertFalse(p.render_with_background(v, os.path.join(d, "no.wav"), o))
 
+    def test_songs_every_n(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "a.wav"), "wb").close()
+            r = self.rule()
+            r["songs"].update(folder=d, every=3)
+            st = p.new_state()
+            res = [p.pick_song_presenter([r], "/m/a.mp3", 0, 600, state=st) is not None for _ in range(6)]
+            self.assertEqual(res, [False, False, True, False, False, True])
+            r["songs"]["every"] = 1
+            self.assertIsNotNone(p.pick_song_presenter([r], "/m/a.mp3", 0, 600, state=st))
+            self.assertEqual(p.normalize_rule({"songs": {"every": "x"}})["songs"]["every"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

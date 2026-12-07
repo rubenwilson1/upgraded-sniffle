@@ -196,6 +196,11 @@ class PresenterRuleDialog(QDialog):
         self.songs_folder = _folder_row(page, form, "Carpeta de locuciones del locutor:", "Carpeta de locuciones del locutor", s["folder"])
         self.songs_own = _folder_row(page, form, "Carpeta de locuciones propias (tienen prioridad):", "Carpeta de locuciones propias con prioridad", s["own_folder"])
         self.songs_level = _level_slider(page, form, "Nivel de la música mientras habla el locutor", s["level"])
+        self.songs_every = QSpinBox(page)
+        self.songs_every.setRange(1, 100)
+        self.songs_every.setValue(int(s.get("every", 1)))
+        self.songs_every.setAccessibleName("Cada cuántas canciones presenta el locutor. 1 es todas, 2 una de cada dos")
+        form.addRow("Cada cuántas canciones presenta (1 = todas):", self.songs_every)
         self.songs_exclude = QCheckBox("No actuar cuando suena un evento con música, aunque coincida el nombre", page)
         self.songs_exclude.setChecked(bool(s["exclude_music_events"]))
         form.addRow(self.songs_exclude)
@@ -325,7 +330,8 @@ class PresenterRuleDialog(QDialog):
         r["enabled"] = self.enabled.isChecked()
         r["schedules"] = [dict(i) for i in self.schedules]
         r["songs"] = {"folder": self.songs_folder.text().strip(), "own_folder": self.songs_own.text().strip(),
-                      "level": self.songs_level.value(), "exclude_music_events": self.songs_exclude.isChecked()}
+                      "level": self.songs_level.value(), "exclude_music_events": self.songs_exclude.isChecked(),
+                      "every": self.songs_every.value()}
         r["interactive"] = {"folder": self.int_folder.text().strip(), "backgrounds": self.int_back.text().strip(),
                             "every": self.int_every.value(), "random": self.int_random.isChecked(),
                             "level": self.int_level.value()}

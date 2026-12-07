@@ -8232,7 +8232,7 @@ class RadioAutomationMainWindow(QMainWindow):
         state = self._presenter_state
         due = [r for r in presentador.active_rules(rules, weekday, minutes) if presentador.song_interactive_due(r, state)]
         picked = presentador.pick_song_presenter(rules, track, weekday, minutes,
-                                                 music_event_playing=self._hidden_event_active())
+                                                 music_event_playing=self._hidden_event_active(), state=state)
         if picked is not None:
             rule, path = picked
             level = int(rule["songs"].get("level", 30))
