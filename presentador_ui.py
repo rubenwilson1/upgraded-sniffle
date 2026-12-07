@@ -340,13 +340,12 @@ class PresenterRuleDialog(QDialog):
         return r
 
 
-class PresenterManagerDialog(QDialog):
-    """Gestor de locutores. Espacio activa o desactiva el seleccionado."""
+class PresenterManagerPanel(QWidget):
+    """Gestor de locutores. Espacio activa o desactiva el seleccionado. Sirve
+    como pestaña de la Configuración y dentro del diálogo del menú."""
 
-    def __init__(self, parent, rules, on_change, speak=None):
+    def __init__(self, parent, rules, on_change, speak=None, on_close=None):
         super().__init__(parent)
-        self.setWindowTitle("Presentador automático")
-        self.resize(520, 380)
         self.rules = rules
         self.on_change = on_change
         self.speak = speak or (lambda text: None)
@@ -360,7 +359,7 @@ class PresenterManagerDialog(QDialog):
         for text, slot, name in (("Añadir locutor...", self._add, "Añadir locutor"),
                                  ("Editar...", self._edit, "Editar locutor"),
                                  ("Eliminar", self._delete, "Eliminar locutor"),
-                                 ("Cerrar", self.accept, "Cerrar")):
+                                 *((("Cerrar", on_close, "Cerrar"),) if on_close else ())):
             b = QPushButton(text, self)
             b.setAccessibleName(name)
             b.clicked.connect(slot)
@@ -420,3 +419,14 @@ class PresenterManagerDialog(QDialog):
                 self.rules.pop(row)
                 self.on_change()
                 self._refresh()
+
+
+class PresenterManagerDialog(QDialog):
+    """Mismo gestor en una ventana propia (menú Herramientas)."""
+
+    def __init__(self, parent, rules, on_change, speak=None):
+        super().__init__(parent)
+        self.setWindowTitle("Presentador automático")
+        self.resize(520, 380)
+        layout = QVBoxLayout(self)
+        layout.addWidget(PresenterManagerPanel(self, rules, on_change, speak, on_close=self.accept))

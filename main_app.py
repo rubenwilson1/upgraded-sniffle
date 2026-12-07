@@ -5799,6 +5799,17 @@ class AudioSettingsDialog(QDialog):
         toks_exclusions_button.clicked.connect(lambda: self._manage_time_exclusions(self.toks_exclusions, True))
         l_time_ann.addRow(toks_exclusions_button)
         self.tabs.addTab(tab_time_ann, "Locuciones Horarias")
+        from presentador_ui import PresenterManagerPanel
+        def _presenter_saved():
+            try:
+                ConfigManager.save(parent.audio_engine, playlist_items=parent._get_playlist_items())
+            except Exception:
+                logging.getLogger(__name__).exception("Presentador: no se pudo guardar la configuración")
+                QMessageBox.warning(self, "Presentador automático", "No se pudo guardar la configuración.")
+        self.presenter_panel = PresenterManagerPanel(
+            self, parent.audio_engine.presenter_settings.setdefault("rules", []), _presenter_saved,
+            lambda text: accessibility.speak_player(text, interrupt=True))
+        self.tabs.addTab(self.presenter_panel, "Presentador")
         access_tab = QWidget()
         access_form = QFormLayout(access_tab)
         warning = parent.audio_engine.end_warning
