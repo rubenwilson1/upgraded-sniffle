@@ -6020,11 +6020,13 @@ class AudioSettingsDialog(QDialog):
             logs_layout.addRow(check)
             self.log_checks[key] = check
         logs_layout.addRow(QLabel("Los errores internos siempre se anotan, aunque desmarque todo."))
-        self.tabs.addTab(tab_logs, "Registros")
-        # Sistema primero y Registros justo después.
-        bar = self.tabs.tabBar()
-        bar.moveTab(self.tabs.indexOf(system_tabs), 0)
-        bar.moveTab(self.tabs.indexOf(tab_logs), 1)
+        # Registros y Accesibilidad son subpestañas de Sistema (antes de Plugins VST).
+        vst_index = system_tabs.indexOf(self._vst_placeholder)
+        system_tabs.insertTab(vst_index, tab_logs, "Registros")
+        self.tabs.removeTab(self.tabs.indexOf(access_sections))
+        system_tabs.insertTab(vst_index + 1, access_sections, "Accesibilidad")
+        # Sistema primero.
+        self.tabs.tabBar().moveTab(self.tabs.indexOf(system_tabs), 0)
         self.tabs.setCurrentIndex(0)
         self._live_volume_restore = []
         def bind_volume(slider, apply):

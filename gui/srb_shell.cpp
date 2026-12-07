@@ -5075,10 +5075,15 @@ private:
         QObject::connect(logs_none, &QPushButton::clicked, &dialog, [log_checks] {
             for (const auto& p : log_checks) p.second->setChecked(false);
         });
-        tabs->addTab(logs_tab, tr("Registros"));
-        // Sistema primero y Registros justo después.
+        // Registros y Accesibilidad son subpestañas de Sistema (antes de Plugins VST).
+        {
+            const int vst_i = sys_tabs->count() - 1;
+            sys_tabs->insertTab(vst_i, logs_tab, tr("Registros"));
+            tabs->removeTab(tabs->indexOf(acc_tabs));
+            sys_tabs->insertTab(vst_i + 1, acc_tabs, tr("Accesibilidad"));
+        }
+        // Sistema primero.
         tabs->tabBar()->moveTab(tabs->indexOf(sys_tabs), 0);
-        tabs->tabBar()->moveTab(tabs->indexOf(logs_tab), 1);
         tabs->setCurrentIndex(0);
 
 
