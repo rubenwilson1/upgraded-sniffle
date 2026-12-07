@@ -60,3 +60,26 @@ class HourlyFadeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EventMarksTests(unittest.TestCase):
+    def test_marks_log_three_points_with_elapsed(self):
+        import time as _t
+        src = open("main_app.py", encoding="utf-8").read()
+        ns = {"time": _t}
+        for node in ast.parse(src).body:
+            if isinstance(node, ast.FunctionDef) and node.name == "event_start_marks":
+                exec(ast.get_source_segment(src, node), ns)
+        lines = []
+        log = SimpleNamespace(warning=lambda fmt, *a: lines.append(fmt % a))
+        m = ns["event_start_marks"]("informativo", log)
+        m["called"](); m["opened"](); m["started"]()
+        self.assertEqual(len(lines), 3)
+        self.assertIn("reproducción pedida +", lines[0])
+        self.assertIn("archivo abierto +", lines[1])
+        self.assertIn("primer audio sonando +", lines[2])
+
+    def test_wired(self):
+        src = open("main_app.py", encoding="utf-8").read()
+        self.assertIn("on_opened=marks[\"opened\"], on_started=marks[\"started\"]", src)
+        self.assertIn("on_opened=None", open("player.py", encoding="utf-8").read())

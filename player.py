@@ -613,7 +613,7 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear"
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None
     ):
         stop_requested = threading.Event()
         with self._stream_lock:
@@ -843,6 +843,11 @@ class AudioPlayerDeck:
                         return
                     self._timeline = timeline
                     self.duration_seconds = total_frames / samplerate
+                if on_opened is not None:
+                    try:
+                        on_opened()
+                    except Exception:
+                        logging.getLogger(__name__).error("Error interno: on_opened", exc_info=True)
                 pos = 0
                 base = 0
                 block_size = 1024

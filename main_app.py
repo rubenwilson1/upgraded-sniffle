@@ -605,6 +605,20 @@ except OSError:
 LEGACY_INSERT_ACTIONS = ("Insertar pista aleatoria", "Insertar rotación (.rot)")
 
 
+def event_start_marks(name, log):
+    """Marcas de tiempo del arranque de un evento: pedido, archivo abierto y primer audio."""
+    t0 = [time.monotonic()]
+
+    def _mark(label):
+        def mark():
+            if label == "called":
+                t0[0] = time.monotonic()
+            log.warning("evento %s: %s +%d ms", name, {"called": "reproducción pedida", "opened": "archivo abierto", "started": "primer audio sonando"}[label],
+                        round((time.monotonic() - t0[0]) * 1000))
+        return mark
+    return {k: _mark(k) for k in ("called", "opened", "started")}
+
+
 def without_fade_out(params):
     """(fade_in, fade_out, overlap) con el fundido de salida a 0."""
     fade_in, _fade_out, overlap = params
@@ -8170,6 +8184,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._intro_timer.start(delay)
 
     def _on_deck_track_finished(self, deck_num, play_token=None):
+        if play_token is not None and (self._pending_scheduled_events or getattr(self, "_automatic_time_playback", None) is not None):
+            logging.getLogger("programme").warning("Fin de pista: deck=%s token=%s eventos_en_cola=%d", deck_num, play_token, len(self._pending_scheduled_events))
         if play_token is not None:
             for queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
                 for ev in queue:
@@ -10265,10 +10281,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
 
+                marks = event_start_marks(ev.get("name"), logging.getLogger("programme"))
+                marks["called"]()
                 self.audio_engine.player_principal.play_track(
                     resolved_path, -2, audio_config.principal_volume,
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
+                    on_opened=marks["opened"], on_started=marks["started"],
                     **(self._event_track_fades(resolved_path) if param.lower().endswith(".m3u") else
                        dict(trim_silence=self.audio_engine.should_trim_silence(resolved_path),
                             silence_db=self.audio_engine.fade_settings.get("silence_db", -50))),
