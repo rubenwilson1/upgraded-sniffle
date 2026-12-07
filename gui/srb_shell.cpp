@@ -790,7 +790,6 @@ QStringList event_actions() {
             QStringLiteral("Iniciar retransmisión"),
             QStringLiteral("Activar recepción remota"),
             QStringLiteral("Desactivar recepción remota"),
-            QStringLiteral("Desactivar todas las recepciones remotas"),
             QStringLiteral("Activar y desactivar línea de entrada")};
 }
 
