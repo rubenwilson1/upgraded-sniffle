@@ -4327,24 +4327,18 @@ class RadioScheduler(QDialog):
         if index is not None:
             wait_minutes.setValue(old.get("wait_minutes", 0))
             wait_seconds.setValue(old.get("wait_seconds", 0))
-        expiry = QComboBox()
-        expiry.addItems(["Descartar evento", "Reproducir inmediatamente"])
-        expiry.setCurrentText(old.get("expiry_action", "Descartar evento"))
         def refresh_expiry(*args):
             maximum = wait_minutes.value() == 60
             wait_seconds.setEnabled(not maximum)
             if maximum and wait_seconds.value():
                 wait_seconds.setValue(0)
-            active = wait_minutes.value() > 0 or wait_seconds.value() > 0
-            expiry.setEnabled(active)
         wait_minutes.valueChanged.connect(refresh_expiry)
         wait_seconds.valueChanged.connect(refresh_expiry)
-        expiry.currentTextChanged.connect(refresh_expiry)
         refresh_expiry()
         wait_form.addRow("Tiempo máximo de espera, minutos:", wait_minutes)
         wait_form.addRow("Tiempo máximo de espera, segundos:", wait_seconds)
         wait_form.addRow(QLabel("0 minutos y 0 segundos: sin límite"))
-        wait_form.addRow("Al superar el tiempo de espera:", expiry)
+        wait_form.addRow(QLabel("Pasado el tiempo de espera el evento se descarta y no suena."))
         def refresh_kind(*args):
             overlay = kind.currentText() == "Superpuesto"
             overlay_volume.setEnabled(overlay)
@@ -4606,7 +4600,7 @@ class RadioScheduler(QDialog):
             event.update(schedules=selected_schedules, emission_dates=list(selected_dates), days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
                          kind=kind.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
-                         block_duration_seconds=block_duration_seconds(), block_minutes=(block_duration_seconds() + 59) // 60, wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action=expiry.currentText(), expiry_bypass_lock=False)
+                         block_duration_seconds=block_duration_seconds(), block_minutes=(block_duration_seconds() + 59) // 60, wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action="Descartar evento", expiry_bypass_lock=False)
             if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
                 event["rot_position"] = rot_position.value() if rot_mode.currentText() == "En orden" else 0
                 event["rot_mode"] = rot_mode.currentText()

@@ -349,6 +349,31 @@ class ProgrammeTests(unittest.TestCase):
         ev3 = {"wait_minutes": 0, "wait_seconds": 0, "_queued_at": now - 99999, "_queued_wall": wall - 99999}
         self.assertFalse(expired(None, ev3))
 
+    def test_every_queue_discards_expired_events(self):
+        import time as real_time
+        from collections import deque
+        check = method('_check_pending_expiry')
+        expired = method('_event_wait_expired')
+        accessibility = Mock()
+        check.__globals__.update(time=real_time, accessibility=accessibility)
+        expired.__globals__['time'] = real_time
+        now = real_time.monotonic()
+        wall = real_time.time()
+        def ev(name, age=0, limit=300, hang=False):
+            # hang: el monotónico no avanzó pero el reloj de pared sí.
+            return {"name": name, "wait_minutes": limit // 60, "wait_seconds": limit % 60,
+                    "_queued_at": now - (0 if hang else age), "_queued_wall": wall - age}
+        obj = SimpleNamespace(
+            _blocked_events=deque([ev("bloq-viejo", 400), ev("bloq-ok", 10)]),
+            _pending_scheduled_events=deque([ev("pend-viejo", 301), ev("pend-suspension", 400, hang=True), ev("pend-ok", 299), ev("sin-limite", 99999, limit=0)]),
+            _dtmf_events=deque([ev("dtmf-viejo", 1000), ev("dtmf-ok", 1)]),
+        )
+        obj._event_wait_expired = lambda e, n=None: expired(obj, e, n)
+        check(obj)
+        self.assertEqual([e["name"] for e in obj._blocked_events], ["bloq-ok"])
+        self.assertEqual([e["name"] for e in obj._pending_scheduled_events], ["pend-ok", "sin-limite"])
+        self.assertEqual([e["name"] for e in obj._dtmf_events], ["dtmf-ok"])
+
     def test_ducking_ramp_independent_speeds(self):
         ramp = method("_duck_ramp")
         self.assertEqual(ramp(1.0, .3, 0, 500, 480, 48000), (.3, .3))
