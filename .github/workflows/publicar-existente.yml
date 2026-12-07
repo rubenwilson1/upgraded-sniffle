@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16070431675'
-          run-id: '47840018852'
+          artifact-ids: '16076640551'
+          run-id: '47853514450'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.272-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.272-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.272. Registros y Accesibilidad pasan a subpestañas de Sistema." --prerelease --latest=false
+          gh release create v1.70.273-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.273-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.273. Gestores de horarios: reglas con casilla, Espacio marca y desmarca, Suprimir elimina las marcadas." --prerelease --latest=false
