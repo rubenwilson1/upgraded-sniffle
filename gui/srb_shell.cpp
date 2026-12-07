@@ -1308,6 +1308,467 @@ QJsonObject pick_update_release(const QJsonArray& releases,
     return best;
 }
 
+// Encoders: espejo de la pestaña y del diálogo de la app actual
+// (stream_encoder.py). Edita encoders_config.json en la misma ruta que la
+// app Python. No conecta: la conexión sigue en la app actual.
+
+QString encoders_json_path(const QString& config_path,
+                           const QString& profile_name) {
+    const QByteArray over = qgetenv("SRB_PROFILE_DIR");
+    if (!over.isEmpty()) {
+        return QDir(QString::fromUtf8(over))
+            .filePath(QStringLiteral("encoders_config.json"));
+    }
+    if (!profile_name.isEmpty()) {
+        return QDir(QFileInfo(config_path).absolutePath())
+            .filePath(QStringLiteral("encoders_config.json"));
+    }
+#ifdef Q_OS_WIN
+    const QByteArray base = qgetenv("LOCALAPPDATA");
+    if (!base.isEmpty()) {
+        return QDir(QString::fromLocal8Bit(base))
+            .filePath(QStringLiteral(
+                "ServiciosRadioBroadcaster/encoders/encoders_config.json"));
+    }
+#endif
+    return QDir::home().filePath(QStringLiteral(
+        "ServiciosRadioBroadcaster/encoders/encoders_config.json"));
+}
+
+QJsonArray load_encoders_file(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QJsonArray();
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isArray()) return QJsonArray();
+    QJsonArray out;
+    for (const QJsonValue& v : doc.array()) {
+        if (!v.isObject()) return QJsonArray();
+        QJsonObject o = v.toObject();
+        // Shoutcast v1 guardado antes del marcador: el puerto llevaba +1.
+        if (o.value(QStringLiteral("server_type")).toString() ==
+                QStringLiteral("Shoutcast v1") &&
+            !o.value(QStringLiteral("sc_listen_port")).toBool(false) &&
+            o.value(QStringLiteral("port")).toInt(8000) > 1) {
+            o[QStringLiteral("port")] =
+                o.value(QStringLiteral("port")).toInt(8000) - 1;
+            o[QStringLiteral("sc_listen_port")] = true;
+        }
+        out.append(o);
+    }
+    return out;
+}
+
+bool save_encoders_file(const QString& path, const QJsonArray& arr) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    f.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+    return f.commit();
+}
+
+QString encoder_label(const QJsonObject& e) {
+    const QString type = e.value(QStringLiteral("server_type"))
+                             .toString(QStringLiteral("Servidor Integrado"));
+    const QString host = e.value(QStringLiteral("host")).toString();
+    const int port = e.value(QStringLiteral("port")).toInt(8000);
+    const QString mount = e.value(QStringLiteral("mount")).toString();
+    QString info;
+    if (type == QStringLiteral("Servidor Integrado")) {
+        info = QStringLiteral("Servidor Integrado :%1%2 | Máx: %3 | %4")
+            .arg(port).arg(mount)
+            .arg(e.value(QStringLiteral("integrated_max_listeners"))
+                     .toInt(100))
+            .arg(e.value(QStringLiteral("http_auth_enabled")).toBool(false)
+                     ? QStringLiteral("HTTP Auth: SÍ")
+                     : QStringLiteral("Pública"));
+    } else if (type == QStringLiteral("Shoutcast v1")) {
+        info = QStringLiteral("Shoutcast v1 %1:%2").arg(host).arg(port);
+    } else {
+        info = QStringLiteral("%1 %2:%3%4").arg(type, host).arg(port, 0, 10)
+                   .arg(mount);
+    }
+    return QStringLiteral("%1%2 - %3 %4 kbps (%5)")
+        .arg(e.value(QStringLiteral("auto_connect")).toBool(false)
+                 ? QStringLiteral("[Autoconectar] ") : QString(),
+             e.value(QStringLiteral("name")).toString(),
+             e.value(QStringLiteral("codec")).toString(QStringLiteral("MP3")))
+        .arg(e.value(QStringLiteral("bitrate")).toInt(128))
+        .arg(info);
+}
+
+// Usuario de autenticación HTTP de los oyentes.
+bool edit_listener_user_dialog(QWidget* parent, QString& user,
+                               QString& password) {
+    QDialog dlg(parent);
+    dlg.setWindowTitle(QObject::tr("Usuario de Autenticación HTTP"));
+    dlg.setAccessibleName(dlg.windowTitle());
+    auto* form = new QFormLayout(&dlg);
+    auto* u = new QLineEdit(user, &dlg);
+    u->setAccessibleName(QObject::tr("Usuario"));
+    auto* p = new QLineEdit(password, &dlg);
+    p->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+    p->setAccessibleName(QObject::tr("Contraseña"));
+    form->addRow(QObject::tr("Usuario:"), u);
+    form->addRow(QObject::tr("Contraseña:"), p);
+    auto* box = new QDialogButtonBox(
+        QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    QObject::connect(box, &QDialogButtonBox::accepted, &dlg, [&] {
+        if (u->text().trimmed().isEmpty()) {
+            QMessageBox::warning(&dlg, QObject::tr("Campo Obligatorio"),
+                                 QObject::tr("Introduce un nombre de usuario."));
+            return;
+        }
+        dlg.accept();
+    });
+    QObject::connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(box);
+    if (dlg.exec() != QDialog::Accepted) return false;
+    user = u->text().trimmed();
+    password = p->text();
+    return true;
+}
+
+// Diálogo "Configurar Encoder". Devuelve false si se cancela.
+bool edit_encoder_dialog(QWidget* parent, QJsonObject& enc) {
+    QDialog dlg(parent);
+    dlg.setWindowTitle(QObject::tr("Configurar Encoder"));
+    dlg.setAccessibleName(dlg.windowTitle());
+    auto* outer = new QVBoxLayout(&dlg);
+    auto* form = new QFormLayout;
+
+    auto* name = new QLineEdit(
+        enc.value(QStringLiteral("name")).toString(QStringLiteral("Nuevo Encoder")),
+        &dlg);
+    name->setAccessibleName(QObject::tr("Nombre del Encoder"));
+    auto* server = new QComboBox(&dlg);
+    server->setAccessibleName(QObject::tr("Tipo de Servidor"));
+    server->addItems({QStringLiteral("Servidor Integrado"),
+                      QStringLiteral("Icecast Externo"),
+                      QStringLiteral("Shoutcast v1")});
+    {
+        QString srv = enc.value(QStringLiteral("server_type"))
+                          .toString(QStringLiteral("Servidor Integrado"));
+        if (server->findText(srv) < 0) {
+            srv = srv.contains(QStringLiteral("icecast"), Qt::CaseInsensitive)
+                      ? QStringLiteral("Icecast Externo")
+                  : srv.contains(QStringLiteral("shoutcast"),
+                                 Qt::CaseInsensitive)
+                      ? QStringLiteral("Shoutcast v1")
+                      : QStringLiteral("Servidor Integrado");
+        }
+        server->setCurrentText(srv);
+    }
+    auto* host = new QLineEdit(
+        enc.value(QStringLiteral("host")).toString(QStringLiteral("127.0.0.1")),
+        &dlg);
+    host->setAccessibleName(QObject::tr("Host o dirección IP"));
+    auto* port = new QSpinBox(&dlg);
+    port->setRange(1, 65535);
+    port->setValue(enc.value(QStringLiteral("port")).toInt(8000));
+    port->setAccessibleName(QObject::tr("Puerto"));
+    auto* mount = new QLineEdit(
+        enc.value(QStringLiteral("mount")).toString(QStringLiteral("/live")),
+        &dlg);
+    mount->setAccessibleName(QObject::tr("Punto de montaje"));
+    auto* user = new QLineEdit(
+        enc.value(QStringLiteral("user")).toString(QStringLiteral("source")),
+        &dlg);
+    user->setAccessibleName(QObject::tr("Usuario de emisión"));
+    auto* pass = new QLineEdit(
+        enc.value(QStringLiteral("password")).toString(QStringLiteral("hackme")),
+        &dlg);
+    pass->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+    pass->setAccessibleName(QObject::tr("Contraseña de emisión"));
+    auto* codec = new QComboBox(&dlg);
+    codec->setAccessibleName(QObject::tr("Códec de audio"));
+    codec->addItems({QStringLiteral("MP3"), QStringLiteral("AAC+")});
+    codec->setCurrentText(
+        enc.value(QStringLiteral("codec")).toString(QStringLiteral("MP3")));
+    auto* bitrate = new QComboBox(&dlg);
+    bitrate->setAccessibleName(QObject::tr("Bitrate"));
+    for (int b : {32, 48, 64, 96, 128, 160, 192, 256, 320}) {
+        bitrate->addItem(QStringLiteral("%1 kbps").arg(b), b);
+    }
+    {
+        const int idx = bitrate->findData(
+            enc.value(QStringLiteral("bitrate")).toInt(128));
+        bitrate->setCurrentIndex(idx >= 0 ? idx : 4);
+    }
+    auto* channels = new QComboBox(&dlg);
+    channels->setAccessibleName(QObject::tr("Canales de emisión"));
+    channels->addItem(QObject::tr("Estéreo (2 canales)"), 2);
+    channels->addItem(QObject::tr("Mono (1 canal)"), 1);
+    channels->setCurrentIndex(
+        enc.value(QStringLiteral("channels")).toInt(2) == 1 ? 1 : 0);
+    auto* auto_connect = new QCheckBox(QObject::tr(
+        "Autoconectar al iniciar el programa y reconectar si se desconecta"),
+        &dlg);
+    auto_connect->setAccessibleName(QObject::tr(
+        "Autoconectar encoder al iniciar y reconectar automáticamente"));
+    auto_connect->setChecked(
+        enc.value(QStringLiteral("auto_connect")).toBool(false));
+    auto* processed = new QCheckBox(
+        QObject::tr("Aplicar procesamiento DSP y VST de emisión"), &dlg);
+    processed->setChecked(enc.value(QStringLiteral("processed")).toBool(true));
+    auto* volume = new QSlider(Qt::Horizontal, &dlg);
+    volume->setRange(0, 200);
+    volume->setValue(enc.value(QStringLiteral("volume")).toInt(100));
+    volume->setAccessibleName(
+        QObject::tr("Volumen independiente del encoder, porcentaje"));
+    volume->setEnabled(!processed->isChecked());
+    QObject::connect(processed, &QCheckBox::toggled, &dlg,
+                     [volume](bool on) { volume->setEnabled(!on); });
+    auto* metadata = new QCheckBox(
+        QObject::tr("Enviar metadatos de emisión"), &dlg);
+    metadata->setAccessibleName(QObject::tr("Enviar metadatos de emisión"));
+    metadata->setChecked(
+        enc.value(QStringLiteral("send_metadata")).toBool(true));
+
+    form->addRow(QObject::tr("Nombre del Encoder:"), name);
+    form->addRow(QObject::tr("Tipo de Servidor:"), server);
+    form->addRow(QObject::tr("Host / Dirección IP:"), host);
+    form->addRow(QObject::tr("Puerto:"), port);
+    form->addRow(QObject::tr("Punto de Montaje (Mount):"), mount);
+    form->addRow(QObject::tr("Usuario Emisión (Source):"), user);
+    form->addRow(QObject::tr("Contraseña Emisión:"), pass);
+    form->addRow(QObject::tr("Códec de Audio:"), codec);
+    form->addRow(QObject::tr("Bitrate:"), bitrate);
+    form->addRow(QObject::tr("Canales de emisión:"), channels);
+    form->addRow(auto_connect);
+    form->addRow(processed);
+    form->addRow(QObject::tr("Volumen independiente (0 a 200 %):"), volume);
+    form->addRow(metadata);
+    outer->addLayout(form);
+
+    auto* integrated = new QGroupBox(
+        QObject::tr("Opciones del Servidor Integrado"), &dlg);
+    auto* ilay = new QVBoxLayout(integrated);
+    auto* iform = new QFormLayout;
+    auto* max_listeners = new QSpinBox(&dlg);
+    max_listeners->setRange(1, 100000);
+    max_listeners->setValue(std::max(
+        1, enc.value(QStringLiteral("integrated_max_listeners")).toInt(100)));
+    max_listeners->setAccessibleName(QObject::tr(
+        "Cantidad máxima de oyentes permitidos (mínimo 1)"));
+    iform->addRow(QObject::tr("Máximo de oyentes permitidos (mín. 1):"),
+                  max_listeners);
+    ilay->addLayout(iform);
+    auto* http_auth = new QCheckBox(QObject::tr(
+        "Exigir Autenticación Básica HTTP (usuario y contraseña) a los "
+        "oyentes"), &dlg);
+    http_auth->setChecked(
+        enc.value(QStringLiteral("http_auth_enabled")).toBool(false));
+    ilay->addWidget(http_auth);
+    QJsonObject users = enc.value(QStringLiteral("http_auth_users")).toObject();
+    auto* user_list = new QListWidget(&dlg);
+    user_list->setAccessibleName(QObject::tr("Usuarios HTTP de los oyentes"));
+    ilay->addWidget(user_list);
+    auto refresh_users = [&users, user_list] {
+        const int row = user_list->currentRow();
+        user_list->clear();
+        QStringList keys = users.keys();
+        keys.sort();
+        for (const QString& k : keys) {
+            const int n = std::max<int>(4, users.value(k).toString().size());
+            user_list->addItem(QObject::tr("%1  (contraseña: %2)")
+                .arg(k, QString(n, QLatin1Char('*'))));
+        }
+        if (user_list->count() > 0) {
+            user_list->setCurrentRow(
+                std::max(0, std::min(row, user_list->count() - 1)));
+        }
+    };
+    auto selected_user = [&users, user_list]() -> QString {
+        QStringList keys = users.keys();
+        keys.sort();
+        const int row = user_list->currentRow();
+        return (row >= 0 && row < keys.size()) ? keys.at(row) : QString();
+    };
+    auto* ubox = new QHBoxLayout;
+    auto* uadd = new QPushButton(QObject::tr("Añadir Usuario..."), &dlg);
+    auto* uedit = new QPushButton(QObject::tr("Editar..."), &dlg);
+    uedit->setAccessibleName(QObject::tr("Editar usuario"));
+    auto* udel = new QPushButton(QObject::tr("Eliminar"), &dlg);
+    udel->setAccessibleName(QObject::tr("Eliminar usuario"));
+    QObject::connect(uadd, &QPushButton::clicked, &dlg, [&] {
+        QString u, p;
+        if (edit_listener_user_dialog(&dlg, u, p)) {
+            users[u] = p;
+            refresh_users();
+        }
+    });
+    QObject::connect(uedit, &QPushButton::clicked, &dlg, [&] {
+        const QString old = selected_user();
+        if (old.isEmpty()) return;
+        QString u = old, p = users.value(old).toString();
+        if (edit_listener_user_dialog(&dlg, u, p)) {
+            if (u != old) users.remove(old);
+            users[u] = p;
+            refresh_users();
+        }
+    });
+    QObject::connect(udel, &QPushButton::clicked, &dlg, [&] {
+        const QString old = selected_user();
+        if (old.isEmpty()) return;
+        users.remove(old);
+        refresh_users();
+    });
+    ubox->addWidget(uadd);
+    ubox->addWidget(uedit);
+    ubox->addWidget(udel);
+    ilay->addLayout(ubox);
+    outer->addWidget(integrated);
+    refresh_users();
+
+    auto set_row_visible = [form](QWidget* w, bool vis) {
+        w->setVisible(vis);
+        if (QWidget* lbl = form->labelForField(w)) lbl->setVisible(vis);
+    };
+    auto update_visibility = [=](const QString& type) {
+        const bool is_int = type == QStringLiteral("Servidor Integrado");
+        const bool is_ice = type == QStringLiteral("Icecast Externo");
+        const bool is_sc = type == QStringLiteral("Shoutcast v1");
+        set_row_visible(host, !is_int);
+        set_row_visible(mount, is_int || is_ice);
+        set_row_visible(user, is_ice);
+        set_row_visible(pass, is_ice || is_sc);
+        integrated->setVisible(is_int);
+    };
+    QObject::connect(server, &QComboBox::currentTextChanged, &dlg,
+                     update_visibility);
+    update_visibility(server->currentText());
+
+    auto* box = new QDialogButtonBox(
+        QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    QObject::connect(box, &QDialogButtonBox::accepted, &dlg, [&] {
+        if (name->text().trimmed().isEmpty()) {
+            QMessageBox::warning(&dlg, QObject::tr("Campo Obligatorio"),
+                                 QObject::tr("Ingresa un nombre para el encoder."));
+            return;
+        }
+        if (server->currentText() != QStringLiteral("Servidor Integrado") &&
+            host->text().trimmed().isEmpty()) {
+            QMessageBox::warning(&dlg, QObject::tr("Campo Obligatorio"),
+                QObject::tr("Ingresa la dirección o IP del servidor."));
+            return;
+        }
+        dlg.accept();
+    });
+    QObject::connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    outer->addWidget(box);
+
+    if (dlg.exec() != QDialog::Accepted) return false;
+
+    const QString type = server->currentText();
+    const bool is_int = type == QStringLiteral("Servidor Integrado");
+    if (enc.value(QStringLiteral("id")).toString().isEmpty()) {
+        enc[QStringLiteral("id")] =
+            QUuid::createUuid().toString(QUuid::WithoutBraces);
+    }
+    enc[QStringLiteral("name")] = name->text().trimmed();
+    enc[QStringLiteral("server_type")] = type;
+    enc[QStringLiteral("host")] =
+        is_int ? QStringLiteral("127.0.0.1") : host->text().trimmed();
+    enc[QStringLiteral("port")] = port->value();
+    enc[QStringLiteral("sc_listen_port")] = true;
+    QString mt = mount->text().trimmed();
+    if (mt.isEmpty()) mt = QStringLiteral("/live");
+    if (!mt.startsWith(QLatin1Char('/'))) mt.prepend(QLatin1Char('/'));
+    enc[QStringLiteral("mount")] = mt;
+    if (is_int) {
+        enc[QStringLiteral("user")] = QStringLiteral("source");
+        enc[QStringLiteral("password")] = QString();
+        enc[QStringLiteral("integrated_server_enabled")] = true;
+        enc[QStringLiteral("integrated_port")] = port->value();
+        enc[QStringLiteral("integrated_mount")] = mt;
+        enc[QStringLiteral("integrated_max_listeners")] =
+            std::max(1, max_listeners->value());
+        enc[QStringLiteral("http_auth_enabled")] = http_auth->isChecked();
+        enc[QStringLiteral("http_auth_users")] = users;
+        if (!enc.contains(QStringLiteral("integrated_bind_host"))) {
+            enc[QStringLiteral("integrated_bind_host")] =
+                QStringLiteral("0.0.0.0");
+        }
+    } else {
+        enc[QStringLiteral("user")] = user->text().trimmed();
+        enc[QStringLiteral("password")] = pass->text().trimmed();
+        enc[QStringLiteral("integrated_server_enabled")] = false;
+    }
+    enc[QStringLiteral("codec")] = codec->currentText();
+    enc[QStringLiteral("bitrate")] = bitrate->currentData().toInt();
+    enc[QStringLiteral("channels")] = channels->currentData().toInt();
+    enc[QStringLiteral("auto_connect")] = auto_connect->isChecked();
+    enc[QStringLiteral("processed")] = processed->isChecked();
+    enc[QStringLiteral("volume")] = volume->value();
+    enc[QStringLiteral("send_metadata")] = metadata->isChecked();
+    if (!enc.contains(QStringLiteral("sample_rate"))) {
+        enc[QStringLiteral("sample_rate")] = 44100;
+    }
+    return true;
+}
+
+// Pestaña Encoders: lista, Añadir, Editar y Eliminar sobre el archivo.
+QWidget* make_encoders_page(QWidget* parent, const QString& json_path) {
+    auto* page = new QWidget;
+    auto* lay = new QVBoxLayout(page);
+    auto* list = new QListWidget(page);
+    list->setAccessibleName(QObject::tr("Encoders"));
+    list->setAccessibleDescription(QObject::tr(
+        "Añadir, editar y eliminar encoders. La conexión se hace en la "
+        "aplicación actual."));
+    lay->addWidget(list);
+    auto* state = new QJsonArray(load_encoders_file(json_path));
+    QObject::connect(page, &QObject::destroyed, [state] { delete state; });
+    auto refresh = [list, state] {
+        const int row = list->currentRow();
+        list->clear();
+        for (const QJsonValue& v : *state) {
+            list->addItem(encoder_label(v.toObject()));
+        }
+        if (list->count() > 0) {
+            list->setCurrentRow(std::max(0, std::min(row, list->count() - 1)));
+        }
+    };
+    auto persist = [json_path, state, parent]() -> bool {
+        if (save_encoders_file(json_path, *state)) return true;
+        QMessageBox::warning(parent, QObject::tr("Encoders"),
+            QObject::tr("No se pudo guardar encoders_config.json."));
+        return false;
+    };
+    auto* row = new QHBoxLayout;
+    auto* add = new QPushButton(QObject::tr("Añadir Encoder..."), page);
+    auto* edit = new QPushButton(QObject::tr("Editar..."), page);
+    edit->setAccessibleName(QObject::tr("Editar encoder"));
+    auto* del = new QPushButton(QObject::tr("Eliminar"), page);
+    del->setAccessibleName(QObject::tr("Eliminar encoder"));
+    QObject::connect(add, &QPushButton::clicked, page, [=] {
+        QJsonObject e;
+        if (!edit_encoder_dialog(page, e)) return;
+        state->append(e);
+        if (persist()) refresh();
+    });
+    QObject::connect(edit, &QPushButton::clicked, page, [=] {
+        const int r = list->currentRow();
+        if (r < 0 || r >= state->size()) return;
+        QJsonObject e = state->at(r).toObject();
+        if (!edit_encoder_dialog(page, e)) return;
+        state->replace(r, e);
+        if (persist()) refresh();
+    });
+    QObject::connect(del, &QPushButton::clicked, page, [=] {
+        const int r = list->currentRow();
+        if (r < 0 || r >= state->size()) return;
+        state->removeAt(r);
+        if (persist()) refresh();
+    });
+    row->addWidget(add);
+    row->addWidget(edit);
+    row->addWidget(del);
+    lay->addLayout(row);
+    refresh();
+    return page;
+}
+
 class ShellWindow : public QMainWindow {
 public:
     explicit ShellWindow(const QString& config_path)
@@ -3971,8 +4432,9 @@ private:
                   500);
         tabs->addTab(duck, tr("Ducking"));
 
-        // Encoders: pestaña vacía por ahora, como la app actual.
-        tabs->addTab(new QWidget, tr("Encoders"));
+        // Encoders: lista y edición del archivo de encoders.
+        tabs->addTab(make_encoders_page(&dialog, encoders_json_path(config_path_, profile_name_)),
+                     tr("Encoders"));
 
         // Grabador Local, como la app actual.
         const QJsonObject cfg0 = config_object();
