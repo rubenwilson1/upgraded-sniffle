@@ -323,11 +323,12 @@ class ProgrammeTests(unittest.TestCase):
         for name, attr, builder in (("_ensure_vst_tab", "_vst_placeholder", "_build_vst_tab"),
                                     ("_ensure_encoder_tab", "_encoder_placeholder", "_build_encoder_tab")):
             fn = method(name)
-            obj = SimpleNamespace(tabs=Mock())
+            obj = SimpleNamespace(tabs=Mock(), _system_tabs=Mock())
             setattr(obj, builder, Mock())
             for placeholder in (object(), None):
                 setattr(obj, attr, placeholder)
                 obj.tabs.widget.return_value = object()
+                obj._system_tabs.widget.return_value = object()
                 fn(obj, 0)
                 getattr(obj, builder).assert_not_called()
 

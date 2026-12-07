@@ -599,6 +599,8 @@ try:
     os.makedirs(_log_dir, exist_ok=True)
     _log_handler = RotatingFileHandler(os.path.join(_log_dir, "error.log"), maxBytes=5*1024*1024, backupCount=3, encoding="utf-8")
     _log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    import logcats
+    _log_handler.addFilter(logcats.CategoryFilter())
     logging.getLogger().addHandler(_log_handler)
     logging.getLogger().setLevel(logging.WARNING)
 except OSError:
@@ -3718,6 +3720,11 @@ class ConfigManager:
         audio_engine.tone_generator_settings.update(data.get("tone_generator", {}))
         audio_engine.event_categories = sorted(set(data.get("event_categories", [])) - {"Todas las categorías", "Todos"})
         audio_engine.system_settings.update(data.get("system", {}))
+        try:
+            import logcats
+            logcats.set_enabled(audio_engine.system_settings.get("log_categories"))
+        except Exception:
+            pass
         audio_engine.master_bus.remote_audio.load_config(data.get("remote_audio", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.folder_fades = data.get("folder_fades", [])
@@ -5439,7 +5446,9 @@ class AudioSettingsDialog(QDialog):
         refresh_devices = QPushButton("Actualizar dispositivos de audio")
         refresh_devices.clicked.connect(self._refresh_audio_devices)
         l_mics_main.addWidget(refresh_devices)
-        self.tabs.addTab(tab_mics, "Micrófonos")
+        entradas_tabs = QTabWidget()
+        entradas_tabs.setAccessibleName("Apartados de Entradas")
+        entradas_tabs.addTab(tab_mics, "Micrófonos")
 
         # 4. Líneas de Entrada (1-3)
         tab_lines = QWidget()
@@ -5513,7 +5522,8 @@ class AudioSettingsDialog(QDialog):
         refresh_devices = QPushButton("Actualizar dispositivos de audio")
         refresh_devices.clicked.connect(self._refresh_audio_devices)
         l_lines_main.addWidget(refresh_devices)
-        self.tabs.addTab(tab_lines, "Líneas de Entrada")
+        entradas_tabs.addTab(tab_lines, "Líneas de Entrada")
+        self.tabs.addTab(entradas_tabs, "Entradas")
 
         tab_performance = QWidget()
         performance_layout = QFormLayout(tab_performance)
@@ -5991,7 +6001,31 @@ class AudioSettingsDialog(QDialog):
         self.tabs.setAccessibleName("Categorías de configuración")
         self.tabs.setCurrentIndex(0)
         self._vst_placeholder = QWidget()
-        self.tabs.addTab(self._vst_placeholder, "Plugins VST")
+        system_tabs.addTab(self._vst_placeholder, "Plugins VST")
+        self._system_tabs = system_tabs
+        # Pestaña de registros: qué se anota en error.log (los errores siempre).
+        import logcats
+        tab_logs = QWidget()
+        logs_layout = QFormLayout(tab_logs)
+        self.log_checks = {}
+        current_logs = self.engine.system_settings.get("log_categories") or {}
+        log_buttons = []
+        for label, state in (("Marcar todos los registros", True), ("Desmarcar todos los registros", False)):
+            button = QPushButton(label)
+            button.clicked.connect(lambda checked=False, v=state: [c.setChecked(v) for c in self.log_checks.values()])
+            logs_layout.addRow(button)
+        for key, label in logcats.CATEGORIES:
+            check = QCheckBox("Anotar: " + label)
+            check.setChecked(bool(current_logs.get(key, True)))
+            logs_layout.addRow(check)
+            self.log_checks[key] = check
+        logs_layout.addRow(QLabel("Los errores internos siempre se anotan, aunque desmarque todo."))
+        self.tabs.addTab(tab_logs, "Registros")
+        # Sistema primero y Registros justo después.
+        bar = self.tabs.tabBar()
+        bar.moveTab(self.tabs.indexOf(system_tabs), 0)
+        bar.moveTab(self.tabs.indexOf(tab_logs), 1)
+        self.tabs.setCurrentIndex(0)
         self._live_volume_restore = []
         def bind_volume(slider, apply):
             initial = slider.value()
@@ -6024,7 +6058,7 @@ class AudioSettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         dialog_layout.addWidget(buttons)
         self.tabs.currentChanged.connect(self._ensure_encoder_tab)
-        self.tabs.currentChanged.connect(self._ensure_vst_tab)
+        system_tabs.currentChanged.connect(self._ensure_vst_tab)
         self.setUpdatesEnabled(True)
 
     def _refresh_audio_devices(self):
@@ -6111,13 +6145,14 @@ class AudioSettingsDialog(QDialog):
 
 
     def _ensure_vst_tab(self, index):
-        if self.tabs.widget(index) is not self._vst_placeholder or self._vst_placeholder is None:
+        container = self._system_tabs
+        if self._vst_placeholder is None or container.widget(index) is not self._vst_placeholder:
             return
         placeholder = self._vst_placeholder
         self._vst_placeholder = None
         self._build_vst_tab()
-        tabs = self.tabs.widget(self.tabs.count() - 1)
-        self.tabs.removeTab(index)
+        tabs = container.widget(container.count() - 1)
+        container.removeTab(index)
         placeholder.deleteLater()
         for group in [tabs] + tabs.findChildren(QTabWidget):
             group.setTabPosition(QTabWidget.TabPosition.North)
@@ -6126,7 +6161,7 @@ class AudioSettingsDialog(QDialog):
             group.tabBar().setAccessibleName(group.accessibleName() or "Pestañas de configuración")
             group.setUsesScrollButtons(False)
             group.tabBar().setElideMode(Qt.ElideRight)
-        self.tabs.setCurrentWidget(tabs)
+        container.setCurrentWidget(tabs)
 
     def _build_vst_tab(self):
         tabs = QTabWidget()
@@ -6383,15 +6418,16 @@ class AudioSettingsDialog(QDialog):
         encoder_timer.setInterval(500)
         tabs.addTab(encoder_monitor, "Picos de encoders")
 
-        self.tabs.addTab(tabs, "Plugins VST")
+        self._system_tabs.addTab(tabs, "Plugins VST")
         def sync_meter_timers(*args):
             for page, clock in ((monitor, timer), (encoder_monitor, encoder_timer)):
-                if self.isVisible() and self.tabs.currentWidget() is tabs and tabs.currentWidget() is page:
+                if self.isVisible() and self.tabs.currentWidget() is self._system_tabs and self._system_tabs.currentWidget() is tabs and tabs.currentWidget() is page:
                     if not clock.isActive():
                         clock.start()
                 else:
                     clock.stop()
         self.tabs.currentChanged.connect(sync_meter_timers)
+        self._system_tabs.currentChanged.connect(sync_meter_timers)
         tabs.currentChanged.connect(sync_meter_timers)
         self.finished.connect(lambda *_: (timer.stop(), encoder_timer.stop()))
 
@@ -6886,6 +6922,9 @@ class AudioSettingsDialog(QDialog):
         audio_engine.system_settings["seek_seconds"] = int(self.system_seek_seconds.currentData())
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
         audio_engine.system_settings.pop("update_interval", None)
+        import logcats
+        audio_engine.system_settings["log_categories"] = {key: check.isChecked() for key, check in self.log_checks.items()}
+        logcats.set_enabled(audio_engine.system_settings["log_categories"])
         if (sys.platform == "win32" and PROFILE_NAME is None
                 and self.system_autostart.isChecked() != audio_engine.system_settings.get("autostart", False)):
             try:

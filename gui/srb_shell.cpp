@@ -50,6 +50,8 @@
 #include <QScrollArea>
 #include <QSlider>
 #include <QSystemTrayIcon>
+#include <QPair>
+#include <QTabBar>
 #include <QTabWidget>
 #include <memory>
 #include <utility>
@@ -4258,6 +4260,8 @@ private:
              QStringLiteral("Ctrl+Shift+3"), QStringLiteral("Ctrl+Shift+4")},
             {QStringLiteral("Ctrl+Shift+5"), QStringLiteral("Ctrl+Shift+6"),
              QStringLiteral("Ctrl+Shift+7"), QStringLiteral("Ctrl+Shift+8")}};
+        auto* entradas = new QTabWidget;
+        entradas->setAccessibleName(tr("Apartados de Entradas"));
         for (int kind = 0; kind < 2; ++kind) {
             const bool is_mic = kind == 0;
             auto* tab = new QWidget;
@@ -4360,9 +4364,10 @@ private:
                        "de audio."));
             });
             tab_layout->addWidget(refresh_in);
-            tabs->addTab(tab, is_mic ? tr("Micrófonos")
-                                     : tr("Líneas de Entrada"));
+            entradas->addTab(tab, is_mic ? tr("Micrófonos")
+                                         : tr("Líneas de Entrada"));
         }
+        tabs->addTab(entradas, tr("Entradas"));
 
         // Ducking, como la app actual (la casilla "Atenuación manual con M"
         // está oculta allí; aquí no se crea).
@@ -5038,8 +5043,43 @@ private:
         sys_tabs->addTab(sys_start, tr("Opciones de inicio y actualización"));
         sys_tabs->addTab(sys_players, tr("Reproductores"));
         sys_tabs->addTab(sys_perf, tr("Rendimiento y estabilidad"));
+        sys_tabs->addTab(new QWidget, tr("Plugins VST"));
         tabs->addTab(sys_tabs, tr("Sistema"));
-        tabs->addTab(new QWidget, tr("Plugins VST"));
+        // Registros: qué se anota en error.log. Los errores siempre se anotan.
+        auto* logs_tab = new QWidget;
+        auto* logs_form = new QFormLayout(logs_tab);
+        const QJsonObject log0 = sy0.value(QStringLiteral("log_categories")).toObject();
+        QList<QPair<QString, QCheckBox*>> log_checks;
+        auto* logs_all = new QPushButton(tr("Marcar todos los registros"));
+        auto* logs_none = new QPushButton(tr("Desmarcar todos los registros"));
+        logs_form->addRow(logs_all);
+        logs_form->addRow(logs_none);
+        const QPair<QString, QString> log_cats[] = {
+            {QStringLiteral("audio"), tr("Audio y motor")},
+            {QStringLiteral("eventos"), tr("Eventos y planificador")},
+            {QStringLiteral("encoders"), tr("Encoders y emisión")},
+            {QStringLiteral("remoto"), tr("Remoto")},
+            {QStringLiteral("vst"), tr("Plugins VST")},
+            {QStringLiteral("reproductores"), tr("Reproductores y listas")}};
+        for (const auto& cat : log_cats) {
+            auto* cb = new QCheckBox(tr("Anotar: %1").arg(cat.second));
+            cb->setChecked(log0.value(cat.first).toBool(true));
+            logs_form->addRow(cb);
+            log_checks.append({cat.first, cb});
+        }
+        logs_form->addRow(new QLabel(
+            tr("Los errores internos siempre se anotan, aunque desmarque todo.")));
+        QObject::connect(logs_all, &QPushButton::clicked, &dialog, [log_checks] {
+            for (const auto& p : log_checks) p.second->setChecked(true);
+        });
+        QObject::connect(logs_none, &QPushButton::clicked, &dialog, [log_checks] {
+            for (const auto& p : log_checks) p.second->setChecked(false);
+        });
+        tabs->addTab(logs_tab, tr("Registros"));
+        // Sistema primero y Registros justo después.
+        tabs->tabBar()->moveTab(tabs->indexOf(sys_tabs), 0);
+        tabs->tabBar()->moveTab(tabs->indexOf(logs_tab), 1);
+        tabs->setCurrentIndex(0);
 
 
 
@@ -5211,6 +5251,13 @@ private:
         system[QStringLiteral("seek_seconds")] = sys_seek->currentData().toInt();
         system[QStringLiteral("development_updates")] = sys_dev->isChecked();
         system.remove(QStringLiteral("update_interval"));
+        {
+            QJsonObject logcats;
+            for (const auto& p : log_checks) {
+                logcats[p.first] = p.second->isChecked();
+            }
+            system[QStringLiteral("log_categories")] = logcats;
+        }
         QJsonObject sections;
         sections[QStringLiteral("audio")] = audio;
         sections[QStringLiteral("recorder")] = recorder;
