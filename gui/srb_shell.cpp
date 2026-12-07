@@ -1896,6 +1896,138 @@ QWidget* make_encoders_page(QWidget* parent, const QString& json_path) {
     return page;
 }
 
+// Plugins VST: arquitectura del DLL (cabecera PE). 32, 64 o 0 con el motivo.
+int vst_pe_bits(const QString& path, QString* error) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        *error = QObject::tr("No se puede abrir el archivo.");
+        return 0;
+    }
+    const QByteArray head = f.read(64);
+    if (head.size() < 64 || head[0] != 'M' || head[1] != 'Z') {
+        *error = QObject::tr("No es un ejecutable PE de Windows");
+        return 0;
+    }
+    uint32_t offset = 0;
+    std::memcpy(&offset, head.constData() + 60, 4);
+    if (!f.seek(offset)) {
+        *error = QObject::tr("Cabecera PE inválida");
+        return 0;
+    }
+    const QByteArray pe = f.read(6);
+    if (pe.size() < 6 || pe[0] != 'P' || pe[1] != 'E' || pe[2] != 0 ||
+        pe[3] != 0) {
+        *error = QObject::tr("Cabecera PE inválida");
+        return 0;
+    }
+    uint16_t machine = 0;
+    std::memcpy(&machine, pe.constData() + 4, 2);
+    if (machine == 0x14c) return 32;
+    if (machine == 0x8664) return 64;
+    *error = QObject::tr("Arquitectura no compatible");
+    return 0;
+}
+
+// Subpestaña "Plugins" de Plugins VST: lista marcable, Añadir, Eliminar,
+// Subir y Bajar sobre el arreglo "plugins". Los parámetros del plugin, el
+// estado real y los medidores se ven en la aplicación actual (necesitan el
+// puente VST en marcha).
+QWidget* make_vst_plugins_page(QWidget* parent, QJsonArray* plugins) {
+    auto* page = new QWidget;
+    auto* lay = new QVBoxLayout(page);
+    auto* list = new QListWidget(page);
+    list->setAccessibleName(QObject::tr("Plugins VST registrados"));
+    lay->addWidget(list);
+    auto refresh = [list, plugins] {
+        const int row = list->currentRow();
+        const QSignalBlocker blocker(list);
+        list->clear();
+        for (const QJsonValue& v : *plugins) {
+            const QJsonObject p = v.toObject();
+            auto* item = new QListWidgetItem(
+                QStringLiteral("%1, %2 bits")
+                    .arg(QFileInfo(p.value(QStringLiteral("path")).toString())
+                             .fileName())
+                    .arg(p.value(QStringLiteral("bits")).toInt()));
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+            item->setCheckState(p.value(QStringLiteral("enabled")).toBool(false)
+                                    ? Qt::Checked : Qt::Unchecked);
+            list->addItem(item);
+        }
+        if (list->count() > 0) {
+            list->setCurrentRow(std::max(0, std::min(row, list->count() - 1)));
+        }
+    };
+    QObject::connect(list, &QListWidget::itemChanged, page,
+                     [list, plugins](QListWidgetItem* item) {
+        const int i = list->row(item);
+        if (i < 0 || i >= plugins->size()) return;
+        QJsonObject p = plugins->at(i).toObject();
+        p[QStringLiteral("enabled")] = item->checkState() == Qt::Checked;
+        plugins->replace(i, p);
+    });
+    auto* row = new QHBoxLayout;
+    auto* add = new QPushButton(QObject::tr("Añadir plugin"), page);
+    auto* del = new QPushButton(QObject::tr("Eliminar plugin"), page);
+    auto* up = new QPushButton(QObject::tr("Subir plugin"), page);
+    auto* down = new QPushButton(QObject::tr("Bajar plugin"), page);
+    row->addWidget(add);
+    row->addWidget(del);
+    row->addWidget(up);
+    row->addWidget(down);
+    QObject::connect(add, &QPushButton::clicked, page, [=] {
+        const QString path = QFileDialog::getOpenFileName(
+            parent, QObject::tr("Seleccionar plugin VST"), QString(),
+            QObject::tr("Plugins (*.dll *.vst3)"));
+        if (path.isEmpty()) return;
+        QString err;
+        const int bits = vst_pe_bits(path, &err);
+        if (bits == 0) {
+            QMessageBox::warning(parent, QObject::tr("Plugin VST"), err);
+            return;
+        }
+        for (const QJsonValue& v : *plugins) {
+            if (QDir::cleanPath(v.toObject().value(QStringLiteral("path"))
+                                    .toString())
+                    .compare(QDir::cleanPath(path), Qt::CaseInsensitive) == 0) {
+                refresh();
+                return;
+            }
+        }
+        QJsonObject p;
+        p[QStringLiteral("path")] = path;
+        p[QStringLiteral("bits")] = bits;
+        p[QStringLiteral("enabled")] = false;
+        plugins->append(p);
+        refresh();
+        list->setCurrentRow(list->count() - 1);
+    });
+    QObject::connect(del, &QPushButton::clicked, page, [=] {
+        const int i = list->currentRow();
+        if (i < 0 || i >= plugins->size()) return;
+        plugins->removeAt(i);
+        refresh();
+    });
+    auto move = [=](int delta) {
+        const int i = list->currentRow();
+        const int j = i + delta;
+        if (i < 0 || i >= plugins->size() || j < 0 || j >= plugins->size()) {
+            return;
+        }
+        const QJsonValue a = plugins->at(i);
+        const QJsonValue b = plugins->at(j);
+        plugins->replace(i, b);
+        plugins->replace(j, a);
+        refresh();
+        list->setCurrentRow(j);
+    };
+    QObject::connect(up, &QPushButton::clicked, page, [move] { move(-1); });
+    QObject::connect(down, &QPushButton::clicked, page, [move] { move(1); });
+    lay->addLayout(row);
+    refresh();
+    return page;
+}
+
 class ShellWindow : public QMainWindow {
 public:
     explicit ShellWindow(const QString& config_path)
@@ -5168,7 +5300,35 @@ private:
         sys_tabs->addTab(sys_start, tr("Opciones de inicio y actualización"));
         sys_tabs->addTab(sys_players, tr("Reproductores"));
         sys_tabs->addTab(sys_perf, tr("Rendimiento y estabilidad"));
-        sys_tabs->addTab(new QWidget, tr("Plugins VST"));
+        const QJsonObject vst0 = cfg1.value(QStringLiteral("vst")).toObject();
+        auto* vst_plugins = new QJsonArray(vst0.value(QStringLiteral("plugins")).toArray());
+        QObject::connect(&dialog, &QObject::destroyed, [vst_plugins] { delete vst_plugins; });
+        auto* vst_tabs = new QTabWidget;
+        vst_tabs->setAccessibleName(tr("Apartados de plugins VST"));
+        vst_tabs->addTab(make_vst_plugins_page(&dialog, vst_plugins), tr("Plugins"));
+        auto* vst_bridge = new QWidget;
+        auto* vst_form = new QFormLayout(vst_bridge);
+        auto* vst_enabled = new QCheckBox(tr("Activar VST experimental en emisión y grabación"));
+        vst_enabled->setChecked(vst0.value(QStringLiteral("enabled")).toBool(false));
+        vst_form->addRow(vst_enabled);
+        auto* vst_in = new QSpinBox;
+        auto* vst_out = new QSpinBox;
+        vst_in->setRange(-24, 18);
+        vst_out->setRange(-24, 18);
+        vst_in->setSuffix(QStringLiteral(" dB"));
+        vst_out->setSuffix(QStringLiteral(" dB"));
+        vst_in->setValue(vst0.value(QStringLiteral("input_db")).toInt(0));
+        vst_out->setValue(vst0.value(QStringLiteral("output_db")).toInt(0));
+        vst_in->setAccessibleName(tr("Ganancia de entrada VST"));
+        vst_out->setAccessibleName(tr("Ganancia de salida VST"));
+        vst_form->addRow(tr("Ganancia de entrada VST"), vst_in);
+        vst_form->addRow(tr("Ganancia de salida VST"), vst_out);
+        auto* vst_note = new QLabel(tr(
+            "Los parámetros de cada plugin, el estado real y los medidores de picos se ven en la aplicación actual. Las salidas físicas tienen una casilla VST independiente en Salidas, Enrrutado."));
+        vst_note->setWordWrap(true);
+        vst_form->addRow(vst_note);
+        vst_tabs->addTab(vst_bridge, tr("Puente VST"));
+        sys_tabs->addTab(vst_tabs, tr("Plugins VST"));
         tabs->addTab(sys_tabs, tr("Sistema"));
         // Registros: qué se anota en error.log. Los errores siempre se anotan.
         auto* logs_tab = new QWidget;
@@ -5388,7 +5548,13 @@ private:
             }
             system[QStringLiteral("log_categories")] = logcats;
         }
+        QJsonObject vst = vst0;
+        vst[QStringLiteral("enabled")] = vst_enabled->isChecked();
+        vst[QStringLiteral("plugins")] = *vst_plugins;
+        vst[QStringLiteral("input_db")] = vst_in->value();
+        vst[QStringLiteral("output_db")] = vst_out->value();
         QJsonObject sections;
+        sections[QStringLiteral("vst")] = vst;
         sections[QStringLiteral("audio")] = audio;
         sections[QStringLiteral("recorder")] = recorder;
         sections[QStringLiteral("time_announcement")] = ta;
