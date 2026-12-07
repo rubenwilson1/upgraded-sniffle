@@ -154,6 +154,66 @@ def schedule_label(item):
     return f"{text}, de {item['start']} a {item['end']}"
 
 
+class ScheduleManagerWidget(QWidget):
+    """Gestor de franjas horarias (días y horas) con lista marcable: Espacio
+    marca, Suprimir elimina las marcadas. Lo usan los AutoIntros."""
+
+    def __init__(self, parent, schedules, accessible="Franjas horarias"):
+        super().__init__(parent)
+        self.schedules = [dict(i) for i in schedules]
+        layout = QVBoxLayout(self)
+        self.schedule_list = MarkableList(self)
+        self.schedule_list.setSelectionMode(QListWidget.ExtendedSelection)
+        self.schedule_list.delete_pressed.connect(self._del)
+        self.schedule_list.setAccessibleName(accessible)
+        layout.addWidget(self.schedule_list)
+        row = QHBoxLayout()
+        for text, slot, name in (("Añadir franja...", self._add, "Añadir franja horaria"),
+                                 ("Editar...", self._edit, "Editar franja horaria"),
+                                 ("Eliminar", self._del, "Eliminar franja horaria")):
+            b = QPushButton(text, self)
+            b.setAccessibleName(name)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        layout.addLayout(row)
+        self._refresh()
+
+    def value(self):
+        return [dict(i) for i in self.schedules]
+
+    def _refresh(self):
+        row = self.schedule_list.currentRow()
+        self.schedule_list.clear()
+        for item in self.schedules:
+            self.schedule_list.add_marked_item(schedule_label(item))
+        if self.schedules:
+            self.schedule_list.setCurrentRow(max(0, min(row, len(self.schedules) - 1)))
+
+    def _add(self):
+        dlg = _ScheduleDialog(self, {"days": [0, 1, 2, 3, 4]})
+        if dlg.exec() == QDialog.Accepted:
+            for item in dlg.values():
+                if item not in self.schedules:
+                    self.schedules.append(item)
+            self._refresh()
+
+    def _edit(self):
+        row = self.schedule_list.currentRow()
+        if 0 <= row < len(self.schedules):
+            dlg = _ScheduleDialog(self, self.schedules[row])
+            if dlg.exec() == QDialog.Accepted:
+                self.schedules[row] = dlg.value()
+                self._refresh()
+
+    def _del(self):
+        rows = sorted(self.schedule_list.rows_to_act_on(), reverse=True)
+        for row in rows:
+            if 0 <= row < len(self.schedules):
+                self.schedules.pop(row)
+        if rows:
+            self._refresh()
+
+
 class PresenterRuleDialog(QDialog):
     def __init__(self, parent, rule):
         super().__init__(parent)

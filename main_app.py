@@ -5815,6 +5815,7 @@ class AudioSettingsDialog(QDialog):
         locuciones_tabs.addTab(tab_time_ann, "Locuciones horarias")
         locuciones_tabs.addTab(tab_toks, "Tocks horarios")
         locuciones_tabs.addTab(self.presenter_panel, "Presentador automático")
+        self.locuciones_tabs = locuciones_tabs
         self.tabs.addTab(locuciones_tabs, "Locuciones")
         access_tab = QWidget()
         access_form = QFormLayout(access_tab)
@@ -5965,7 +5966,10 @@ class AudioSettingsDialog(QDialog):
                 button.clicked.connect(self._folder_fades_dialog)
                 form.addRow(button)
             setattr(self, "fade_fields" if title == "Fundidos" else "intro_fields", fields)
-            self.tabs.addTab(tab, title)
+            if title == "AutoIntros":
+                self.locuciones_tabs.addTab(tab, "Auto intros")
+            else:
+                self.tabs.addTab(tab, title)
 
         device_tabs = QTabWidget()
         device_tabs.setAccessibleName("Dispositivos de salida")
@@ -6492,6 +6496,10 @@ class AudioSettingsDialog(QDialog):
             enabled = QCheckBox("Activar perfil")
             enabled.setChecked(old.get("enabled", True))
             form.addRow(enabled)
+            from presentador_ui import ScheduleManagerWidget
+            form.addRow(QLabel("Horarios del perfil. Sin ninguna franja, el perfil actúa a cualquier hora."))
+            schedule_widget = ScheduleManagerWidget(sub, old.get("schedules", []), "Franjas horarias del perfil de AutoIntro")
+            form.addRow(schedule_widget)
             recursive = QCheckBox("Incluir subcarpetas")
             recursive.setChecked(old.get("recursive", True))
             form.addRow(recursive)
@@ -6515,7 +6523,7 @@ class AudioSettingsDialog(QDialog):
             if sub.exec() == QDialog.Accepted:
                 rule = {k: v.text().strip() for k, v in fields.items()}
                 rule.update({k: v.value() for k, v in numbers.items()})
-                rule.update(enabled=enabled.isChecked(), recursive=recursive.isChecked())
+                rule.update(enabled=enabled.isChecked(), recursive=recursive.isChecked(), schedules=schedule_widget.value())
                 if index < 0:
                     rules.append(rule)
                 else:
@@ -8351,6 +8359,8 @@ class RadioAutomationMainWindow(QMainWindow):
             music = rule.get("music", "")
             folder = rule.get("folder", "")
             if not rule.get("enabled", True) or not music:
+                continue
+            if rule.get("schedules") and not presentador.schedule_active(rule, datetime.datetime.now().weekday(), datetime.datetime.now().hour * 60 + datetime.datetime.now().minute):
                 continue
             roots = {os.path.normcase(os.path.abspath(music)), os.path.normcase(os.path.realpath(music))}
             for root in roots:
