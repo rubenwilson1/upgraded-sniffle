@@ -3940,13 +3940,15 @@ class RadioScheduler(QDialog):
             "Iniciar retransmisión",
             "Activar recepción remota",
             "Desactivar recepción remota",
-            "Activar todas las recepciones remotas",
             "Desactivar todas las recepciones remotas",
-            "Activar y desactivar línea de entrada",
-            "Insertar pista aleatoria"
+            "Activar y desactivar línea de entrada"
         ])
 
         legacy_action = old.get("action", "")
+        # Acciones retiradas del catálogo (siguen ejecutándose en eventos antiguos):
+        # se muestran al editar para no cambiarlas al guardar.
+        if legacy_action in ("Activar todas las recepciones remotas", "Insertar pista aleatoria"):
+            combo_action.addItem(legacy_action)
         combo_action.setCurrentText("Reproducir Archivo de Audio..." if legacy_action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)") else old.get("action", combo_action.currentText()))
         txt_file = QLineEdit(old.get("param", ""))
         btn_browse = QPushButton("Examinar...")
