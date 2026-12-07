@@ -1741,9 +1741,22 @@ class BroadcastMasterBus:
                     logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     pass
 
+    def _remote_monitor_uses_output(self, name):
+        try:
+            receivers = self.remote_audio.receivers
+            for index in tuple(self.remote_monitor_slots):
+                receiver = receivers[index]
+                if receiver.enabled and name in receiver.monitor_destinations:
+                    return True
+        except Exception:
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+        return False
+
     def _output(self, name, mix):
         device = audio_config.output_device(name)
-        if device == -2 and mix is not None and name in audio_config.output_routes:
+        if device == -2 and name in audio_config.output_routes and (mix is not None or self._remote_monitor_uses_output(name)):
+            # Una salida desactivada en general sigue abierta mientras un monitor remoto la usa:
+            # con la cola nativa el bucle llama con mix=None y antes la cerraba cada 0,1 s.
             device = getattr(audio_config, name + '_device_id', -2)
         existing = self._outputs.get(name)
         buffer_ms = audio_config.audio_buffer_ms
