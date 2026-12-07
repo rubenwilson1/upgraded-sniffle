@@ -7286,11 +7286,22 @@ class RadioAutomationMainWindow(QMainWindow):
         decks = []
         for target in (self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
             principal = target is self.deck_principal_list
+            entries = self._playlist_entries(target)
+            row = target.currentRow()
+            if principal:
+                # Las pistas insertadas por eventos no se guardan: tras reiniciar no deben reaparecer.
+                skip = [i for i in range(self.list_tracks.count())
+                        if self.list_tracks.item(i).data(self.EVENT_ENTRY_ROLE)]
+                if skip:
+                    entries = [e for i, e in enumerate(entries) if i not in skip]
+                    row = max(0, row - sum(1 for i in skip if i < row)) if row >= 0 else row
+                    if entries:
+                        row = min(row, len(entries) - 1)
             decks.append({
-                "entries": self._playlist_entries(target),
+                "entries": entries,
                 "path": self._playlist_file if principal else getattr(target, "_playlist_path", None),
                 "saved": list(self._playlist_saved if principal else getattr(target, "_saved_entries", ())),
-                "row": target.currentRow(),
+                "row": row,
             })
         return {"version": 1, "decks": decks,
                 "queue": [],  # La cola es temporal; no restaurar solicitudes antiguas.
@@ -8281,6 +8292,9 @@ class RadioAutomationMainWindow(QMainWindow):
         kind_label = "Pista aleatoria" if is_random else "Pista"
 
         self._playing_row = curr_row
+        _played = self.list_tracks.item(curr_row) if 0 <= curr_row < self.list_tracks.count() else None
+        if _played is not None and _played.data(self.EVENT_ENTRY_ROLE):
+            _played.setData(self.EVENT_PLAYED_ROLE, True)
         self._playing_start_dt = now
         self._playing_duration_sec = dur_sec
 
@@ -8405,6 +8419,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._overlay_decks.clear()
         self.audio_engine.stop_principal()
         self._playing_row = -1
+        self._drop_played_event_entry(self.list_tracks.count(), self.list_tracks.currentRow())
         self._playing_start_dt = None
         self._playing_duration_sec = 0.0
         self._set_deck_status(1, "Detenido")
@@ -8412,23 +8427,36 @@ class RadioAutomationMainWindow(QMainWindow):
         accessibility.speak_player("Detenido - Reproductor Principal", interrupt=True)
 
     EVENT_ENTRY_ROLE = Qt.UserRole + 31
+    EVENT_PLAYED_ROLE = Qt.UserRole + 32
 
     def _drop_played_event_entry(self, count, curr_row):
-        """Las pistas que inserta un evento ("Insertar pista aleatoria" / rotacion) suenan una vez:
-        al pasar a la siguiente se quitan de la lista. Antes se quedaban y, al dar la vuelta la
-        lista, el informativo volvia a sonar fuera de su hora y se acumulaba una entrada por hora."""
+        """Las pistas que inserta un evento ("Insertar pista aleatoria" / rotacion) no son de la lista:
+        suenan una vez y se quitan (al terminar, al saltar, al parar). Antes se quedaban y, al dar la
+        vuelta la lista, el informativo volvia a sonar fuera de hora y se acumulaba una por hora.
+        Devuelve (total, fila actual) ya ajustados."""
         lw = self.list_tracks
-        if 0 <= curr_row < count and curr_row == self._playing_row:
-            item = lw.item(curr_row)
-            if item is not None and item.data(self.EVENT_ENTRY_ROLE):
-                lw.takeItem(curr_row)
-                count -= 1
-                self._playing_row = -1
-                if count > 0:
-                    curr_row = (curr_row - 1) % count
-                    lw.setCurrentRow(curr_row)
-                else:
-                    curr_row = -1
+        remove = []
+        for i in range(count):
+            item = lw.item(i)
+            if item is None or not item.data(self.EVENT_ENTRY_ROLE):
+                continue
+            if i == self._playing_row or item.data(self.EVENT_PLAYED_ROLE):
+                remove.append(i)
+        if not remove:
+            return count, curr_row
+        cur_removed = curr_row in remove
+        kept_before = curr_row - sum(1 for i in remove if i < curr_row)
+        for i in reversed(remove):
+            lw.takeItem(i)
+        count -= len(remove)
+        if self._playing_row in remove:
+            self._playing_row = -1
+        elif self._playing_row > 0:
+            self._playing_row -= sum(1 for i in remove if i < self._playing_row)
+        if count <= 0:
+            return 0, -1
+        curr_row = (kept_before - 1) % count if cur_removed else kept_before
+        lw.setCurrentRow(curr_row)
         return count, curr_row
 
     def _next_track_deck(self, deck_num, auto_advance: bool = False):
