@@ -7181,6 +7181,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self._intro_timer.setSingleShot(True)
         self._intro_timer.timeout.connect(self._start_intro)
         self.intro_music_started.connect(self._intro_on_music_started, Qt.QueuedConnection)
+        self._presenter_state = presentador.new_state()
+        self._presenter_pending = None
+        self._presenter_timer = QTimer(self)
+        self._presenter_timer.timeout.connect(self._presenter_tick)
+        self._presenter_timer.start(5000)
         self.scheduler_window = None
         self._last_clock_minute = None
         self._duration_cache = {}
@@ -8197,38 +8202,101 @@ class RadioAutomationMainWindow(QMainWindow):
         PresenterManagerDialog(self, rules, changed, lambda text: accessibility.speak_player(text, interrupt=True)).exec()
 
     def _presenter_intro(self, track, deck, token):
-        """Presentación de canciones del Presentador automático. True si un
-        locutor presenta esta canción (entonces no corre AutoIntro)."""
+        """Presentador automático al empezar una canción: presentación de la
+        canción o, si toca, un mensaje interactivo. True si un locutor habla
+        (entonces no corre AutoIntro)."""
         log = logging.getLogger("programme")
         e = self.audio_engine
         rules = e.presenter_settings.get("rules", [])
         if not rules:
             return False
         now = datetime.datetime.now()
-        picked = presentador.pick_song_presenter(rules, track, now.weekday(), now.hour * 60 + now.minute,
+        weekday, minutes = now.weekday(), now.hour * 60 + now.minute
+        state = self._presenter_state
+        due = [r for r in presentador.active_rules(rules, weekday, minutes) if presentador.song_interactive_due(r, state)]
+        picked = presentador.pick_song_presenter(rules, track, weekday, minutes,
                                                  music_event_playing=self._hidden_event_active())
-        if picked is None:
-            return False
-        rule, path = picked
-        level = int(rule["songs"].get("level", 30))
-        self._presenter_owner = (deck, token)
-        self._presenter_path = path
-        self._presenter_level = level
-        log.info("Presentador %s: locución %s para %s (música al %d%%)", rule["name"], os.path.basename(path), os.path.basename(track), level)
-        QTimer.singleShot(1000, self._start_presenter_voice)
-        return True
+        if picked is not None:
+            rule, path = picked
+            level = int(rule["songs"].get("level", 30))
+            self._presenter_pending = {"owner": (deck, token), "path": path, "background": None, "level": level}
+            log.info("Presentador %s: locución %s para %s (música al %d%%)", rule["name"], os.path.basename(path), os.path.basename(track), level)
+            QTimer.singleShot(1000, self._start_presenter_voice)
+            return True
+        if self._hidden_event_active():
+            due = [r for r in due if not r["songs"].get("exclude_music_events", True)]
+        for rule in due:
+            clip = self._presenter_clip(rule, "interactive")
+            if clip:
+                clip["owner"] = (deck, token)
+                self._presenter_pending = clip
+                log.info("Presentador %s: mensaje interactivo %s (música al %d%%)", rule["name"], os.path.basename(clip["path"]), clip["level"])
+                QTimer.singleShot(1000, self._start_presenter_voice)
+                return True
+        return False
+
+    def _presenter_clip(self, rule, kind):
+        """Prepara el audio de un apartado: voz de su carpeta (al azar o en orden)
+        y, si hay fondos musicales, la mezcla en un WAV temporal."""
+        log = logging.getLogger("programme")
+        section = rule.get(kind, {})
+        state = self._presenter_state
+        key = f"{rule.get('name', '')}:{kind}"
+        voice = presentador.pick_file(section.get("folder", ""), state, key, section.get("random", True))
+        if not voice:
+            log.info("Presentador %s: %s sin audio en su carpeta", rule.get("name", ""), kind)
+            return None
+        path = voice
+        bg = presentador.pick_file(section.get("backgrounds", ""), state, key + ":fondo", True)
+        if bg:
+            out = os.path.join(tempfile.gettempdir(), f"srb_presentador_{kind}.wav")
+            try:
+                if presentador.render_with_background(voice, bg, out):
+                    path = out
+                else:
+                    log.warning("Presentador %s: no se pudo leer el fondo %s, suena la voz sola", rule.get("name", ""), os.path.basename(bg))
+            except Exception:
+                log.exception("Presentador: error al mezclar el fondo")
+        return {"owner": None, "path": path, "background": bg, "level": int(section.get("level", 30))}
+
+    def _presenter_tick(self):
+        """Eventos por reloj del Presentador: intro de turno, aviso de pausa,
+        vuelta de la pausa y despedida."""
+        try:
+            rules = self.audio_engine.presenter_settings.get("rules", [])
+            if not rules:
+                return
+            log = logging.getLogger("programme")
+            for rule, kind in presentador.clock_events(rules, datetime.datetime.now(), self._presenter_state):
+                label = {"shift_intro": "intro de turno", "pause_call": "aviso de pausa",
+                         "pause_return": "vuelta de la pausa", "farewell": "despedida"}[kind]
+                section = {"shift_intro": "shift_intro", "pause_call": "pause_call",
+                           "pause_return": "pause_return", "farewell": "farewell"}[kind]
+                if self.relay_live or self.audio_engine.player_intro.is_playing:
+                    log.info("Presentador %s: %s descartada, hay retransmisión en directo o ya habla otra locución", rule["name"], label)
+                    continue
+                clip = self._presenter_clip(rule, section)
+                if clip:
+                    self._presenter_pending = clip
+                    log.info("Presentador %s: %s con %s (música al %d%%)", rule["name"], label, os.path.basename(clip["path"]), clip["level"])
+                    self._start_presenter_voice()
+        except Exception:
+            logging.getLogger("programme").exception("Presentador: error en el reloj")
 
     def _start_presenter_voice(self):
         e = self.audio_engine
-        owner = getattr(self, "_presenter_owner", None)
+        pending = getattr(self, "_presenter_pending", None)
         log = logging.getLogger("programme")
-        if not (owner and owner == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live):
+        if not pending:
+            return
+        owner = pending.get("owner")
+        if self.relay_live or (owner is not None and not (owner == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing)):
             log.info("Presentador: descartada, la canción ya no es la actual o hay retransmisión en directo")
             return
         bus = e.master_bus
-        bus.pisador_gain = self._presenter_level / 100
+        bus.pisador_gain = pending["level"] / 100
         bus.pisador_source = e.player_intro
-        e.player_intro.play_track(self._presenter_path, -2, 100, engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
+        e.player_intro.play_track(pending["path"], -2, 100, engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                                   on_error=lambda error: logging.getLogger("programme").error("Presentador: %s", error))
 
     def _intro_on_music_started(self, deck, track, token):

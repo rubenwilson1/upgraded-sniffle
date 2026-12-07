@@ -1,11 +1,13 @@
 """Presentador automático: lógica pura (sin Qt) de reglas de locutor.
 
 Cada locutor es una regla con nombre, horarios y la configuración de siete
-apartados. En la v1 suenan Horarios y Presentación de canciones; los demás
-apartados guardan su configuración y todavía no suenan.
+apartados. En la v2 suenan todos: presentación de canciones y mensajes
+interactivos al empezar una canción; intro de turno, aviso de pausa, vuelta de
+la pausa y despedida por reloj.
 """
 import copy
 import os
+import random
 import re
 
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".alac", ".aiff", ".aif")
@@ -135,3 +137,158 @@ def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing
         if path:
             return rule, path
     return None
+
+
+def schedule_remaining(rule, weekday, minutes):
+    """Minutos que faltan para que termine la franja activa, o None."""
+    best = None
+    for item in rule.get("schedules", []):
+        start, end = parse_hhmm(item["start"]), parse_hhmm(item["end"])
+        if start is None or end is None or start == end:
+            continue
+        days = item.get("days", [])
+        left = None
+        if start < end:
+            if weekday in days and start <= minutes < end:
+                left = end - minutes
+        else:
+            if weekday in days and minutes >= start:
+                left = 1440 - minutes + end
+            elif (weekday - 1) % 7 in days and minutes < end:
+                left = end - minutes
+        if left is not None and (best is None or left > best):
+            best = left
+    return best
+
+
+def list_audio(folder):
+    if not folder or not os.path.isdir(folder):
+        return []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    return [os.path.join(folder, n) for n in names
+            if os.path.splitext(n)[1].lower() in AUDIO_EXTENSIONS and os.path.isfile(os.path.join(folder, n))]
+
+
+def pick_file(folder, state, key, randomize=True, rng=None):
+    """Elige un archivo de la carpeta: al azar (sin repetir el último si hay más
+    de uno) o en orden. None si la carpeta no tiene audio."""
+    files = list_audio(folder)
+    if not files:
+        return None
+    last = state.setdefault("last", {}).get(key)
+    if randomize:
+        options = [f for f in files if f != last] or files
+        choice = (rng or random).choice(options)
+    else:
+        index = state.setdefault("index", {}).get(key, -1) + 1
+        index %= len(files)
+        state["index"][key] = index
+        choice = files[index]
+    state["last"][key] = choice
+    return choice
+
+
+def new_state():
+    return {"was_active": {}, "fired": set(), "songs_since": {}, "last": {}, "index": {}}
+
+
+def clock_events(rules, now, state):
+    """Eventos por reloj que tocan ahora: lista de (regla, tipo) con tipo
+    'shift_intro', 'pause_call', 'pause_return' o 'farewell'. Cada uno se
+    dispara una sola vez. La primera pasada solo toma nota de quién está en
+    horario, para no saludar al arrancar la aplicación a mitad de turno."""
+    weekday, minutes = now.weekday(), now.hour * 60 + now.minute
+    day = now.strftime("%Y-%m-%d")
+    first = not state["was_active"]
+    events = []
+    for rule in rules:
+        name = rule.get("name", "")
+        active = bool(rule.get("enabled", True)) and schedule_active(rule, weekday, minutes)
+        was = state["was_active"].get(name, False)
+        state["was_active"][name] = active
+        if not active:
+            continue
+        started_now = not was and not first
+        if started_now:
+            events.append((rule, "shift_intro"))
+            state["fired"].add(f"shift:{name}:{day}:{minutes}")
+        if now.minute in (0, 30):
+            key = f"ret:{name}:{day}:{minutes}"
+            if key not in state["fired"] and not started_now and f"shift:{name}:{day}:{minutes}" not in state["fired"]:
+                state["fired"].add(key)
+                events.append((rule, "pause_return"))
+        call_minute = (int(rule["pause_call"].get("minute", 0)) - 2) % 60
+        if now.minute == call_minute:
+            key = f"call:{name}:{day}:{now.hour}"
+            if key not in state["fired"]:
+                state["fired"].add(key)
+                left = schedule_remaining(rule, weekday, minutes)
+                if left is not None and left <= 60:
+                    events.append((rule, "farewell"))
+                else:
+                    events.append((rule, "pause_call"))
+    if len(state["fired"]) > 400:
+        state["fired"] = {k for k in state["fired"] if day in k}
+    return events
+
+
+def song_interactive_due(rule, state):
+    """Cuenta una canción para el locutor activo; True cuando toca mensaje
+    interactivo (cada N canciones). Reinicia la cuenta al tocar."""
+    name = rule.get("name", "")
+    count = state["songs_since"].get(name, 0) + 1
+    every = max(1, int(rule.get("interactive", {}).get("every", 4)))
+    if count >= every and list_audio(rule["interactive"].get("folder", "")):
+        state["songs_since"][name] = 0
+        return True
+    state["songs_since"][name] = count
+    return False
+
+
+def render_with_background(voice_path, background_path, out_path, background_gain=0.25, tail_seconds=1.5):
+    """Mezcla la voz sobre un fondo musical y escribe un WAV. El fondo entra con
+    un fundido corto, dura lo que la voz más una cola y sale con fundido. Si el
+    fondo no se puede leer devuelve False y quien llama usa la voz sola."""
+    import numpy as np
+    import soundfile as sf
+    try:
+        voice, rate = sf.read(voice_path, dtype="float32", always_2d=True)
+        if background_path:
+            need = int(len(voice) + tail_seconds * rate)
+            with sf.SoundFile(background_path) as bg_file:
+                bg_rate = bg_file.samplerate
+                frames = int(need * bg_rate / rate) + 1
+                bg = bg_file.read(frames, dtype="float32", always_2d=True)
+        else:
+            return False
+    except Exception:
+        return False
+    if not len(bg) or not len(voice):
+        return False
+
+    def stereo(a):
+        if a.shape[1] == 1:
+            return np.repeat(a, 2, axis=1)
+        return a[:, :2]
+
+    voice, bg = stereo(voice), stereo(bg)
+    if bg_rate != rate:
+        n = int(len(bg) * rate / bg_rate)
+        x = np.linspace(0, len(bg) - 1, n)
+        bg = np.stack([np.interp(x, np.arange(len(bg)), bg[:, ch]) for ch in (0, 1)], axis=1).astype(np.float32)
+    total = int(len(voice) + tail_seconds * rate)
+    bg = bg[:total]
+    out = np.zeros((total, 2), dtype=np.float32)
+    out[:len(bg)] += bg * background_gain
+    fade_in, fade_out = min(len(bg), int(0.3 * rate)), min(len(bg), int(1.0 * rate))
+    if fade_in:
+        out[:fade_in] *= np.linspace(0, 1, fade_in, dtype=np.float32)[:, None]
+    if fade_out:
+        out[len(bg) - fade_out:len(bg)] *= np.linspace(1, 0, fade_out, dtype=np.float32)[:, None]
+    out[:len(voice)] += voice
+    np.clip(out, -1.0, 1.0, out=out)
+    sf.write(out_path, out, rate, subtype="PCM_16", format="WAV")
+    return True

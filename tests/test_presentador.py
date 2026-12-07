@@ -64,6 +64,58 @@ class PresentadorTests(unittest.TestCase):
         self.assertEqual(r["pause_call"]["minute"], 0)
         self.assertEqual(p.normalize_rule("basura")["name"], "")
 
+    def test_clock_events(self):
+        import datetime as dt
+        r = self.rule()
+        r["pause_call"]["minute"] = 20  # aviso a :18
+        st = p.new_state()
+        mon = lambda h, m: dt.datetime(2026, 12, 7, h, m, 0)  # lunes
+        self.assertEqual(p.clock_events([r], mon(7, 59), st), [])  # fuera de horario
+        self.assertEqual([k for _, k in p.clock_events([r], mon(8, 0), st)], ["shift_intro"])  # entra: sin vuelta a las :00
+        self.assertEqual(p.clock_events([r], mon(8, 0), st), [])  # una sola vez
+        self.assertEqual([k for _, k in p.clock_events([r], mon(8, 18), st)], ["pause_call"])
+        self.assertEqual([k for _, k in p.clock_events([r], mon(8, 30), st)], ["pause_return"])
+        self.assertEqual([k for _, k in p.clock_events([r], mon(9, 0), st)], ["pause_return"])
+        self.assertEqual(p.clock_events([r], mon(9, 0), st), [])
+        # ultimo aviso antes de las 12:00: despedida en lugar de aviso
+        self.assertEqual([k for _, k in p.clock_events([r], mon(11, 18), st)], ["farewell"])
+        self.assertEqual([k for _, k in p.clock_events([r], mon(10, 18), st)], ["pause_call"])
+
+    def test_clock_events_no_saluda_al_arrancar(self):
+        import datetime as dt
+        r = self.rule()
+        st = p.new_state()
+        self.assertEqual(p.clock_events([r], dt.datetime(2026, 12, 7, 9, 10), st), [])
+        self.assertEqual(p.clock_events([r], dt.datetime(2026, 12, 7, 9, 11), st), [])
+
+    def test_interactive_every_n_and_pick_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in ("a.wav", "b.wav", "c.txt"):
+                open(os.path.join(d, n), "wb").close()
+            r = self.rule()
+            r["interactive"].update(folder=d, every=3)
+            st = p.new_state()
+            self.assertEqual([p.song_interactive_due(r, st) for _ in range(6)], [False, False, True, False, False, True])
+            seq = [os.path.basename(p.pick_file(d, st, "x", randomize=False)) for _ in range(3)]
+            self.assertEqual(seq, ["a.wav", "b.wav", "a.wav"])
+            seen = {p.pick_file(d, st, "y") for _ in range(6)}
+            self.assertEqual(len(seen), 2)
+            self.assertIsNone(p.pick_file(os.path.join(d, "nada"), st, "z"))
+
+    def test_render_with_background(self):
+        import numpy as np, soundfile as sf
+        with tempfile.TemporaryDirectory() as d:
+            v, b, o = (os.path.join(d, n) for n in ("v.wav", "b.wav", "o.wav"))
+            sf.write(v, np.full((22050, 1), 0.5, dtype=np.float32), 22050)
+            sf.write(b, np.full((96000, 2), 0.8, dtype=np.float32), 48000)
+            self.assertTrue(p.render_with_background(v, b, o))
+            data, rate = sf.read(o, always_2d=True)
+            self.assertEqual(rate, 22050)
+            self.assertAlmostEqual(len(data) / rate, 2.5, places=1)
+            mid = data[int(0.5 * rate)]
+            self.assertAlmostEqual(float(mid[0]), 0.5 + 0.2, delta=0.01)  # voz + fondo al 25%
+            self.assertFalse(p.render_with_background(v, os.path.join(d, "no.wav"), o))
+
 
 if __name__ == "__main__":
     unittest.main()
