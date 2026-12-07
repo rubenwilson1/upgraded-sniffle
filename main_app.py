@@ -3985,7 +3985,6 @@ class RadioScheduler(QDialog):
         combo_action.addItems([
             "Reproducir Archivo de Audio...",
             "Reproducir podcast (RSS)",
-            "Eliminar Pista Seleccionada",
             "Emitir secuencia DTMF",
             "Iniciar retransmisión",
             "Activar recepción remota",
@@ -3996,7 +3995,7 @@ class RadioScheduler(QDialog):
         legacy_action = old.get("action", "")
         # Acciones retiradas del catálogo (siguen ejecutándose en eventos antiguos):
         # se muestran al editar para no cambiarlas al guardar.
-        if legacy_action in ("Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
+        if legacy_action in ("Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas", "Eliminar Pista Seleccionada"):
             combo_action.addItem(legacy_action)
         combo_action.setCurrentText("Reproducir Archivo de Audio..." if legacy_action in LEGACY_INSERT_ACTIONS + ("Reproducir rotación (.rot)",) else old.get("action", combo_action.currentText()))
         txt_file = QLineEdit(old.get("param", ""))

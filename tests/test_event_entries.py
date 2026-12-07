@@ -189,3 +189,13 @@ class RotationFromRandomFolderTests(unittest.TestCase):
     def test_rot_resolves_folder_line_at_play(self):
         src = open("main_app.py", encoding="utf-8").read()
         self.assertIn("if os.path.isdir(resolved):\n                resolved = pick_random_audio_from_folder(resolved)", src)
+
+
+class CatalogRemovedActionTests(unittest.TestCase):
+    def test_eliminar_pista_not_in_catalog_but_kept_for_legacy(self):
+        src = open("main_app.py", encoding="utf-8").read()
+        a = src.index("combo_action.addItems([")
+        block = src[a:src.index("])", a)]
+        self.assertNotIn("Eliminar Pista Seleccionada", block)
+        self.assertIn('"Eliminar Pista Seleccionada"):\n            combo_action.addItem(legacy_action)', src)
+        self.assertIn('elif "Eliminar Pista" in action:', src)

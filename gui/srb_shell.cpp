@@ -785,7 +785,6 @@ QString event_detail(const QJsonObject& ev) {
 QStringList event_actions() {
     return {QStringLiteral("Reproducir Archivo de Audio..."),
             QStringLiteral("Reproducir podcast (RSS)"),
-            QStringLiteral("Eliminar Pista Seleccionada"),
             QStringLiteral("Emitir secuencia DTMF"),
             QStringLiteral("Iniciar retransmisión"),
             QStringLiteral("Activar recepción remota"),
