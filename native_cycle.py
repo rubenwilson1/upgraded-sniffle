@@ -351,7 +351,7 @@ class NativeCycleDriver:
         has_env_ptr = has_env
         if slot_order is None:
             slot_arr = None
-            nslots = 0
+            nslots = -1  # todas las ranuras; una lista vacia significa ninguna
         else:
             slots = tuple(slot_order)[:RECEIVER_COUNT]
             slot_arr = (_I * max(1, len(slots)))(*slots)

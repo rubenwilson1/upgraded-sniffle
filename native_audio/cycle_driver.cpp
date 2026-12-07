@@ -133,7 +133,7 @@ struct CycParams {
     const double* env_duration = nullptr;
     const int* env_entering = nullptr;
     const int* slot_order = nullptr;
-    int nslots = 0;
+    int nslots = -1;  // -1: todas las ranuras; 0: ninguna (nada monitorizado)
 };
 struct CycParamsStore {
     int tok_active = 0, event_active = 0, mic_open = 0;
@@ -147,7 +147,7 @@ struct CycParamsStore {
     double env_duration[kReceivers] = {};
     int env_entering[kReceivers] = {};
     int slot_order[kReceivers] = {};
-    int nslots = 0;
+    int nslots = -1;  // -1: todas; 0: ninguna
 };
 
 struct CycleDriver {
@@ -581,9 +581,14 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     srb_rm_route(d->rm, d->rcfg, kReceivers, d->blocks.data(), auto_mask, toks_gain, d->rate,
                  d->masks.data(), d->route_ptr.data(), ndest);
     int slots_buf[kReceivers];
-    if (!slot_order || nslots <= 0) {
+    // nslots < 0 (o lista ausente con nslots > 0): todas las ranuras.
+    // nslots == 0: ninguna ranura monitorizada. Antes una lista vacia se leia
+    // como "todas" y el monitor no se podia desactivar.
+    if (nslots < 0 || (!slot_order && nslots > 0)) {
         for (int i = 0; i < kReceivers; ++i) slots_buf[i] = i;
         slot_order = slots_buf; nslots = kReceivers;
+    } else if (!slot_order) {
+        slot_order = slots_buf; nslots = 0;
     }
     srb_rm_monitor(d->rm, d->rcfg, d->prefade_ptr.data(), slot_order, nslots, d->masks.data(),
                    event_active, d->mon_ptr.data(), ndest);
@@ -808,7 +813,7 @@ extern "C" SRB_EXPORT void srb_cyc_set_params(
         c.env_duration[i] = env_duration ? env_duration[i] : 0.0;
         c.env_entering[i] = env_entering ? env_entering[i] : 0;
     }
-    c.nslots = (nslots > 0 && nslots <= kReceivers) ? nslots : 0;
+    c.nslots = nslots < 0 ? -1 : (nslots <= kReceivers ? nslots : kReceivers);
     for (int i = 0; i < c.nslots; ++i) c.slot_order[i] = slot_order[i];
     d->pump_cfg_set = true;
 }
@@ -840,7 +845,7 @@ static void pump_main(CycleDriver* d) {
             prm.has_env = c.has_env; prm.env_elapsed = c.env_elapsed;
             prm.env_duration = c.env_duration; prm.env_entering = c.env_entering;
         }
-        prm.slot_order = c.nslots ? c.slot_order : nullptr;
+        prm.slot_order = c.nslots > 0 ? c.slot_order : nullptr;
         prm.nslots = c.nslots;
         cycle_exec(d, prm, nullptr, 0, nullptr);
     }

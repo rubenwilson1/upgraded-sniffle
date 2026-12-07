@@ -255,6 +255,31 @@ class CycleDriverTest(unittest.TestCase):
         self.assertTrue(any(np.abs(x).max() > 0.01 for x in salidas_a))
         da.close(); db.close()
 
+    def test_monitor_sin_ranuras_no_suena(self):
+        """Con la lista de ranuras monitorizadas vacia no se monitoriza ningun receptor
+        (antes una lista vacia se leia como todas y el monitor no se podia desactivar)."""
+        def ciclo(slot_order):
+            d = NativeCycleDriver.open(FRAMES, RATE)
+            d.add_dest("principal", KIND_PHYSICAL)
+            r = RemoteAudioRouter().receivers[0]
+            r.enabled = True
+            r.muted = True
+            r.automatic_active = False
+            r.volume = 1.0
+            r.monitor_destinations = {"principal"}
+            d.receiver_config(0, r, ["principal"])
+            rng = np.random.default_rng(3)
+            pico = 0.0
+            for _ in range(30):
+                d.receiver_receive(0, rng.uniform(-0.5, 0.5, (FRAMES, 2)).astype(np.float32))
+                out = d.run(auto_mask=d.mask_of(["principal"]), slot_order=slot_order)
+                pico = max(pico, float(np.abs(out["principal"]).max()))
+            d.close()
+            return pico
+        self.assertLess(ciclo(()), 1e-6)
+        self.assertGreater(ciclo((0,)), 0.01)
+        self.assertGreater(ciclo(tuple(range(10))), 0.01)
+
     def test_salida_acoplada(self):
         """H11c: el destino con cola acoplada recibe el bloque y cuenta descartes."""
         from native_mixer import NativeBusQueue, _lib as mixer_lib
