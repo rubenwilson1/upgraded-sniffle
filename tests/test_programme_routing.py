@@ -34,6 +34,7 @@ class ProgrammeTests(unittest.TestCase):
             audio_engine=SimpleNamespace(master_bus=SimpleNamespace(remote_audio=SimpleNamespace(receivers=[]))),
             _play_deck=Mock(), _play_sintonias=Mock(return_value=True))
         obj._prune_priority_queue = lambda: method('_prune_priority_queue')(obj)
+        obj._drop_played_event_entry = lambda count, row: (count, row)  # cubierto en test_event_entries
         return obj
     def test_principal_wrap(self):
         obj = self.principal(2)

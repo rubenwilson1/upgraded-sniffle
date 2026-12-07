@@ -8411,6 +8411,26 @@ class RadioAutomationMainWindow(QMainWindow):
         self._refresh_playlist_schedule()
         accessibility.speak_player("Detenido - Reproductor Principal", interrupt=True)
 
+    EVENT_ENTRY_ROLE = Qt.UserRole + 31
+
+    def _drop_played_event_entry(self, count, curr_row):
+        """Las pistas que inserta un evento ("Insertar pista aleatoria" / rotacion) suenan una vez:
+        al pasar a la siguiente se quitan de la lista. Antes se quedaban y, al dar la vuelta la
+        lista, el informativo volvia a sonar fuera de su hora y se acumulaba una entrada por hora."""
+        lw = self.list_tracks
+        if 0 <= curr_row < count and curr_row == self._playing_row:
+            item = lw.item(curr_row)
+            if item is not None and item.data(self.EVENT_ENTRY_ROLE):
+                lw.takeItem(curr_row)
+                count -= 1
+                self._playing_row = -1
+                if count > 0:
+                    curr_row = (curr_row - 1) % count
+                    lw.setCurrentRow(curr_row)
+                else:
+                    curr_row = -1
+        return count, curr_row
+
     def _next_track_deck(self, deck_num, auto_advance: bool = False):
         if auto_advance and getattr(self, "_programme_deck", 1) != 1:
             return
@@ -8433,6 +8453,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if count == 0 and not getattr(self, "_priority_queue", []):
             return
         curr_row = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
+        count, curr_row = self._drop_played_event_entry(count, curr_row)
+        if count == 0 and not getattr(self, "_priority_queue", []):
+            return
         queue = getattr(self, "_priority_queue", [])
         while queue and queue[0][0] not in (1, 2):
             queue.pop(0)
@@ -10020,7 +10043,9 @@ class RadioAutomationMainWindow(QMainWindow):
                             if not entry or not os.path.isfile(entry):
                                 raise ValueError("Posición de rotación no disponible")
                     row = self._playing_row + 1 if self._playing_row >= 0 else self.list_tracks.count()
-                    self.list_tracks.add_track_path(entry, insert_row=row)
+                    added = self.list_tracks.add_track_path(entry, insert_row=row)
+                    if added is not None:
+                        added.setData(self.EVENT_ENTRY_ROLE, True)
                     self._refresh_playlist_schedule()
             except Exception as exc:
                 logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
