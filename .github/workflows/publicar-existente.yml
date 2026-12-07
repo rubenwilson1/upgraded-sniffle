@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16055221041'
-          run-id: '47807683391'
+          artifact-ids: '16060360007'
+          run-id: '47814709758'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.265-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.265-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.265. La locución horaria no baja de volumen al final si hay eventos en cola detrás. Marcas de log en el arranque de eventos: reproducción pedida, archivo abierto, primer audio sonando, y fin de pista." --prerelease --latest=false
+          gh release create v1.70.266-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.266-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.266. Nueva interfaz C++: pestaña Encoders con lista, añadir, editar y eliminar; no conecta, la conexión sigue en la app actual." --prerelease --latest=false
