@@ -4168,7 +4168,8 @@ class RadioScheduler(QDialog):
             child.setWindowTitle("Fechas de emisión")
             layout = QVBoxLayout(child)
             layout.addWidget(QLabel("Las fechas completas sustituyen a los días de la semana."))
-            dates = QListWidget()
+            dates = MarkableList()
+            dates.setSelectionMode(QListWidget.ExtendedSelection)
             dates.setAccessibleName("Fechas de emisión seleccionadas")
             layout.addWidget(dates)
             field = QDateEdit(QDate.currentDate())
@@ -4179,9 +4180,8 @@ class RadioScheduler(QDialog):
             def refresh_dates():
                 dates.clear()
                 for value in sorted(chosen):
-                    item = QListWidgetItem(QDate.fromString(value, "yyyy-MM-dd").toString("dd/MM/yyyy"))
+                    item = dates.add_marked_item(QDate.fromString(value, "yyyy-MM-dd").toString("dd/MM/yyyy"))
                     item.setData(Qt.UserRole, value)
-                    dates.addItem(item)
             def change_date(edit=False):
                 item = dates.currentItem()
                 if edit and item is None:
@@ -4190,11 +4190,14 @@ class RadioScheduler(QDialog):
                     chosen.discard(item.data(Qt.UserRole))
                 chosen.add(field.date().toString("yyyy-MM-dd"))
                 refresh_dates()
-            def remove_date():
-                item = dates.currentItem()
-                if item:
-                    chosen.discard(item.data(Qt.UserRole))
+            def remove_date(*_):
+                rows = dates.rows_to_act_on()
+                if rows:
+                    for r in rows:
+                        chosen.discard(dates.item(r).data(Qt.UserRole))
                     refresh_dates()
+                    accessibility.speak_player("Fecha eliminada" if len(rows) == 1 else f"{len(rows)} fechas eliminadas", interrupt=True)
+            dates.delete_pressed.connect(remove_date)
             def select_date(item):
                 if item:
                     field.setDate(QDate.fromString(item.data(Qt.UserRole), "yyyy-MM-dd"))
@@ -4215,7 +4218,8 @@ class RadioScheduler(QDialog):
             child = QDialog(settings_dialog)
             child.setWindowTitle("Gestionar horarios del evento")
             layout = QVBoxLayout(child)
-            listing = QListWidget()
+            listing = MarkableList()
+            listing.setSelectionMode(QListWidget.ExtendedSelection)
             listing.setAccessibleName("Horarios del evento")
             layout.addWidget(listing)
             working = json.loads(json.dumps(selected_schedules))
@@ -4223,7 +4227,7 @@ class RadioScheduler(QDialog):
                 row = listing.currentRow()
                 listing.clear()
                 for rule in working:
-                    listing.addItem(rule["time"] + " - " + ", ".join(day_names[d] for d in rule["days"]))
+                    listing.add_marked_item(rule["time"] + " - " + ", ".join(day_names[d] for d in rule["days"]))
                 if working:
                     listing.setCurrentRow(max(0, min(row, len(working)-1)))
             def edit(index):
@@ -4310,10 +4314,14 @@ class RadioScheduler(QDialog):
                         accessibility.speak_player(f"{len(new_rules)} horarios: " + ", ".join(r["time"][:5] for r in new_rules), interrupt=True)
                     else:
                         accessibility.speak_player("Horario editado" if index >= 0 else "Horario añadido", interrupt=True)
-            def remove():
-                if listing.currentRow() >= 0:
-                    working.pop(listing.currentRow())
+            def remove(*_):
+                rows = sorted(listing.rows_to_act_on(), reverse=True)
+                if rows:
+                    for r in rows:
+                        working.pop(r)
                     refresh()
+                    accessibility.speak_player("Horario eliminado" if len(rows) == 1 else f"{len(rows)} horarios eliminados", interrupt=True)
+            listing.delete_pressed.connect(remove)
             for label, callback in (("Añadir horario", lambda: edit(-1)), ("Editar horario", lambda: edit(listing.currentRow()) if listing.currentRow() >= 0 else None), ("Eliminar horario", remove)):
                 button = QPushButton(label)
                 button.clicked.connect(callback)

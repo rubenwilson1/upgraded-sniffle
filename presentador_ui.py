@@ -1,7 +1,7 @@
 """Diálogos del Presentador automático (PySide6). La lógica vive en presentador.py."""
 import copy
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
@@ -40,6 +40,45 @@ def _level_slider(parent, form, accessible, value):
     slider.setPageStep(10)
     form.addRow(accessible + ":", slider)
     return slider
+
+
+class MarkableList(QListWidget):
+    """Lista de selección múltiple: Espacio marca o desmarca, Suprimir elimina lo marcado."""
+    delete_pressed = Signal()
+
+    def event(self, event):
+        if event.type() == QEvent.ShortcutOverride and event.key() == Qt.Key_Delete and not event.modifiers():
+            event.accept()
+            return True
+        return super().event(event)
+
+    def add_marked_item(self, text):
+        item = QListWidgetItem(text)
+        item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+        item.setCheckState(Qt.Unchecked)
+        self.addItem(item)
+        return item
+
+    def rows_to_act_on(self):
+        rows = [i for i in range(self.count()) if self.item(i).checkState() == Qt.Checked]
+        if not rows:
+            rows = sorted({self.row(item) for item in self.selectedItems()})
+        if not rows and self.currentRow() >= 0:
+            rows = [self.currentRow()]
+        return rows
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Delete and not event.modifiers():
+            self.delete_pressed.emit()
+            event.accept()
+            return
+        if event.key() == Qt.Key_Space and not event.modifiers():
+            item = self.currentItem()
+            if item is not None:
+                item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class _ScheduleDialog(QDialog):
@@ -169,7 +208,9 @@ class PresenterRuleDialog(QDialog):
         layout = QVBoxLayout(page)
         self.tabs.addTab(page, "Horarios")
         self.schedules = [dict(i) for i in self.rule["schedules"]]
-        self.schedule_list = QListWidget(page)
+        self.schedule_list = MarkableList(page)
+        self.schedule_list.setSelectionMode(QListWidget.ExtendedSelection)
+        self.schedule_list.delete_pressed.connect(self._del_schedule)
         self.schedule_list.setAccessibleName("Franjas horarias del locutor")
         layout.addWidget(self.schedule_list)
         row = QHBoxLayout()
@@ -187,7 +228,7 @@ class PresenterRuleDialog(QDialog):
         row = self.schedule_list.currentRow()
         self.schedule_list.clear()
         for item in self.schedules:
-            self.schedule_list.addItem(schedule_label(item))
+            self.schedule_list.add_marked_item(schedule_label(item))
         if self.schedules:
             self.schedule_list.setCurrentRow(max(0, min(row, len(self.schedules) - 1)))
 
@@ -208,9 +249,11 @@ class PresenterRuleDialog(QDialog):
                 self._refresh_schedules()
 
     def _del_schedule(self):
-        row = self.schedule_list.currentRow()
-        if 0 <= row < len(self.schedules):
-            self.schedules.pop(row)
+        rows = sorted(self.schedule_list.rows_to_act_on(), reverse=True)
+        if rows:
+            for row in rows:
+                if 0 <= row < len(self.schedules):
+                    self.schedules.pop(row)
             self._refresh_schedules()
 
     def _build_interactive(self):

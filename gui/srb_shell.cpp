@@ -50,6 +50,9 @@
 #include <QScrollArea>
 #include <QSlider>
 #include <QSystemTrayIcon>
+#include <algorithm>
+#include <functional>
+#include <QKeyEvent>
 #include <QPair>
 #include <QTabBar>
 #include <QTabWidget>
@@ -161,6 +164,51 @@ private:
     QLibrary lib_;
     TestIfRunning test_if_running_ = nullptr;
     SpeakText speak_text_ = nullptr;
+};
+
+// Lista de selección múltiple para los gestores de horarios: cada fila lleva
+// casilla, Espacio la marca o desmarca y Suprimir llama a on_delete.
+class MarkableList : public QListWidget {
+public:
+    using QListWidget::QListWidget;
+    std::function<void()> on_delete;
+    QListWidgetItem* add_marked(const QString& text) {
+        auto* item = new QListWidgetItem(text);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(Qt::Unchecked);
+        addItem(item);
+        return item;
+    }
+    // Filas marcadas; si no hay, las seleccionadas; si no, la actual.
+    QList<int> rows_to_act_on() const {
+        QList<int> rows;
+        for (int i = 0; i < count(); ++i) {
+            if (item(i)->checkState() == Qt::Checked) rows.append(i);
+        }
+        if (rows.isEmpty()) {
+            for (auto* it : selectedItems()) rows.append(row(it));
+        }
+        if (rows.isEmpty() && currentRow() >= 0) rows.append(currentRow());
+        std::sort(rows.begin(), rows.end());
+        return rows;
+    }
+protected:
+    void keyPressEvent(QKeyEvent* e) override {
+        if (e->key() == Qt::Key_Delete && e->modifiers() == Qt::NoModifier) {
+            if (on_delete) on_delete();
+            e->accept();
+            return;
+        }
+        if (e->key() == Qt::Key_Space && e->modifiers() == Qt::NoModifier) {
+            if (auto* it = currentItem()) {
+                it->setCheckState(it->checkState() == Qt::Checked
+                                      ? Qt::Unchecked : Qt::Checked);
+            }
+            e->accept();
+            return;
+        }
+        QListWidget::keyPressEvent(e);
+    }
 };
 
 // Nombre del día (0 = lunes, como en la app actual).
@@ -874,10 +922,11 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
         scheds.append(s);
     }
 
-    auto* sched_list = new QListWidget(&dialog);
+    auto* sched_list = new MarkableList(&dialog);
+    sched_list->setSelectionMode(QAbstractItemView::ExtendedSelection);
     sched_list->setAccessibleName(QObject::tr("Horarios del evento"));
     for (const QJsonValue& v : scheds) {
-        sched_list->addItem(schedule_label(v.toObject()));
+        sched_list->add_marked(schedule_label(v.toObject()));
     }
     form->addRow(QObject::tr("Horarios:"), sched_list);
 
@@ -887,7 +936,7 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
         QObject::tr("Añadir un horario con la hora y los días actuales"));
     auto* remove_sched = new QPushButton(QObject::tr("Quitar horario"), &dialog);
     remove_sched->setAccessibleName(
-        QObject::tr("Quitar el horario seleccionado"));
+        QObject::tr("Quitar los horarios marcados, o el seleccionado si no hay ninguno marcado"));
     sched_buttons->addWidget(add_sched);
     sched_buttons->addWidget(remove_sched);
     form->addRow(sched_buttons);
@@ -931,22 +980,29 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
         }
         sched[QStringLiteral("days")] = days;
         scheds.append(sched);
-        sched_list->addItem(schedule_label(sched));
+        sched_list->add_marked(schedule_label(sched));
         sched_list->setCurrentRow(static_cast<int>(scheds.size()) - 1);
     });
-    QObject::connect(remove_sched, &QPushButton::clicked, &dialog, [&] {
-        const int row = sched_list->currentRow();
-        if (row < 0 || row >= scheds.size()) return;
+    auto remove_marked = [&] {
+        QList<int> rows = sched_list->rows_to_act_on();
+        if (rows.isEmpty()) return;
         // Que el cambio de selección no vuelque el editor sobre otro horario.
         editing_row = -1;
-        scheds.removeAt(row);
-        delete sched_list->takeItem(row);
+        const int first = rows.first();
+        for (int k = rows.size() - 1; k >= 0; --k) {
+            const int row = rows[k];
+            if (row < 0 || row >= scheds.size()) continue;
+            scheds.removeAt(row);
+            delete sched_list->takeItem(row);
+        }
         if (sched_list->count() > 0) {
-            const int next = row < sched_list->count()
-                ? row : sched_list->count() - 1;
+            const int next = first < sched_list->count()
+                ? first : sched_list->count() - 1;
             sched_list->setCurrentRow(next);
         }
-    });
+    };
+    QObject::connect(remove_sched, &QPushButton::clicked, &dialog, remove_marked);
+    sched_list->on_delete = remove_marked;
     sched_list->setCurrentRow(0);  // carga el primer horario en el editor
 
     auto* wait_min = new QSpinBox(&dialog);
