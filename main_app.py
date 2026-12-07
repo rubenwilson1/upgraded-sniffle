@@ -12639,6 +12639,10 @@ if __name__ == "__main__":
     if not profile_lock.tryLock(0):
         QMessageBox.warning(None, "Perfil en uso", "Este perfil ya está abierto o no se puede bloquear.")
         sys.exit(1)
+    # Marcas de arranque y cierre en el error.log (nivel WARNING): sin ellas no se ve si el programa se reinicio
+    import atexit
+    logging.getLogger("programme").warning("Arranque del programa: pid=%s", os.getpid())
+    atexit.register(lambda: logging.getLogger("programme").warning("Cierre del programa: pid=%s", os.getpid()))
     accessibility_forms = AccessibleForms(app)
     app.installEventFilter(accessibility_forms)
     if "--selfcheck" in sys.argv:
