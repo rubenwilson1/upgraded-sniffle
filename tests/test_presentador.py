@@ -162,8 +162,13 @@ class PresentadorTests(unittest.TestCase):
             r = {"songs": {"own_folder": musica, "folder": voz}}
             self.assertIsNone(p.find_song_locution(r, cancion))
             loc = os.path.join(voz, "Tema.mp3")
-            open(loc, "wb").close()
+            with open(loc, "wb") as fh:
+                fh.write(b"locucion corta")
             self.assertEqual(p.find_song_locution(r, cancion), loc)
+            # Copia de la canción (mismo nombre y tamaño) en otra carpeta: tampoco vale.
+            with open(cancion, "wb") as fh:
+                fh.write(b"locucion corta")
+            self.assertIsNone(p.find_song_locution(r, cancion))
 
 
 if __name__ == "__main__":

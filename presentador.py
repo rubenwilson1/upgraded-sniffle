@@ -126,6 +126,15 @@ def _find_in_folder(folder, stem):
     return None
 
 
+def _is_copy(candidate, track_path):
+    """Copia de la propia canción (mismo nombre de archivo y mismo tamaño)."""
+    try:
+        return (os.path.basename(candidate).casefold() == os.path.basename(track_path).casefold()
+                and os.path.getsize(candidate) == os.path.getsize(track_path))
+    except OSError:
+        return False
+
+
 def find_song_locution(rule, track_path):
     """Locución para la canción: primero la carpeta propia del usuario, luego
     la del locutor, por el mismo nombre de archivo (sin extensión)."""
@@ -136,7 +145,7 @@ def find_song_locution(rule, track_path):
         found = _find_in_folder(songs.get(key, ""), stem)
         # Si la carpeta contiene la propia canción (mismo archivo), no es una locución:
         # sonaría la canción otra vez, con retraso.
-        if found and os.path.normcase(os.path.realpath(found)) != me:
+        if found and os.path.normcase(os.path.realpath(found)) != me and not _is_copy(found, track_path):
             return found
     return None
 

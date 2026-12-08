@@ -8389,7 +8389,7 @@ class RadioAutomationMainWindow(QMainWindow):
         key = f"{rule.get('name', '')}:{kind}"
         voice = presentador.pick_file(section.get("folder", ""), state, key, section.get("random", True))
         if not voice:
-            log.info("Presentador %s: %s sin audio en su carpeta", rule.get("name", ""), kind)
+            log.warning("Presentador %s: %s sin audio en su carpeta", rule.get("name", ""), kind)
             return None
         path = voice
         bg = presentador.pick_file(section.get("backgrounds", ""), state, key + ":fondo", True)
@@ -8419,12 +8419,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 section = {"shift_intro": "shift_intro", "pause_call": "pause_call",
                            "pause_return": "pause_return", "farewell": "farewell"}[kind]
                 if self.relay_live or self.audio_engine.player_intro.is_playing:
-                    log.info("Presentador %s: %s descartada, hay retransmisión en directo o ya habla otra locución", rule["name"], label)
+                    log.warning("Presentador %s: %s descartada, hay retransmisión en directo o ya habla otra locución", rule["name"], label)
                     continue
                 clip = self._presenter_clip(rule, section)
                 if clip:
                     self._presenter_pending = clip
-                    log.info("Presentador %s: %s con %s (música al %d%%)", rule["name"], label, os.path.basename(clip["path"]), clip["level"])
+                    log.warning("Presentador %s: %s con %s (música al %d%%)", rule["name"], label, os.path.basename(clip["path"]), clip["level"])
                     self._start_presenter_voice()
         except Exception:
             logging.getLogger("programme").exception("Presentador: error en el reloj")
@@ -8439,14 +8439,14 @@ class RadioAutomationMainWindow(QMainWindow):
         for profile in presentador.auto_pisadores_due(profiles, datetime.datetime.now(), self._presenter_state, time.time()):
             e = self.audio_engine
             if self.relay_live or not e.player_principal.is_playing or self._pisador_deck.is_playing or e.player_intro.is_playing:
-                log.info("Pisador automático %s: descartado, no hay música en el aire o ya suena otra locución", profile["name"])
+                log.warning("Pisador automático %s: descartado, no hay música en el aire o ya suena otra locución", profile["name"])
                 continue
             path = presentador.pick_file(os.path.expanduser(os.path.expandvars(profile.get("folder", ""))), self._presenter_state,
                                          "pisador:" + profile["name"], profile.get("random", True))
             if not path:
                 log.warning("Pisador automático %s: carpeta sin audios o no disponible", profile["name"])
                 continue
-            log.info("Pisador automático %s: %s (música al %d%%)", profile["name"], os.path.basename(path), profile["music"])
+            log.warning("Pisador automático %s: %s (música al %d%%)", profile["name"], os.path.basename(path), profile["music"])
             self._play_pisador_slot({"name": profile["name"], "path": path, "music": profile["music"], "volume": profile["volume"]})
 
     def _start_presenter_voice(self):
@@ -8457,7 +8457,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         owner = pending.get("owner")
         if self.relay_live or (owner is not None and not (owner == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing)):
-            log.info("Presentador: descartada, la canción ya no es la actual o hay retransmisión en directo")
+            log.warning("Presentador: descartada, la canción ya no es la actual o hay retransmisión en directo")
             return
         # Cada locución suena una sola vez: si el aviso de inicio de canción llega dos
         # veces (o el temporizador se repite) no se reinicia la voz encima de sí misma.
@@ -8465,9 +8465,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if owner is not None:
             marker = (id(owner[0]), owner[1], pending["path"])
             if getattr(self, "_presenter_last_voice", None) == marker:
-                log.info("Presentador: locución repetida para la misma canción, descartada")
+                log.warning("Presentador: locución repetida para la misma canción, descartada")
                 return
             self._presenter_last_voice = marker
+        log.warning("Presentador: reproduce %s por el reproductor de intros (música al %d%%)", pending["path"], pending["level"])
         bus = e.master_bus
         bus.pisador_gain = pending["level"] / 100
         bus.pisador_source = e.player_intro
