@@ -11620,7 +11620,12 @@ class RadioAutomationMainWindow(QMainWindow):
         # vacia de ranuras significaba "todas"); se retira al terminar el evento.
         auto_mon = bus.__dict__.setdefault("_remote_monitor_auto", set())
         if active:
-            if router.receivers[index].monitor_destinations and index not in bus.remote_monitor_slots:
+            # Solo las salidas que el receptor automatico no alimenta ya: monitorizar una
+            # salida activa mezclaria el audio dos veces (duplicado).
+            routed = {n for n in audio_config.output_routes if audio_config.output_device(n) != -2}
+            routed.update(f"encoder:{enc.id}" for enc in encoder_manager.encoders)
+            routed.add("recording")
+            if (set(router.receivers[index].monitor_destinations) - routed) and index not in bus.remote_monitor_slots:
                 bus.remote_monitor_slots.add(index)
                 auto_mon.add(index)
         elif index in auto_mon:
