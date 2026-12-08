@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16173156569'
-          run-id: '48071155551'
+          artifact-ids: '16177625263'
+          run-id: '48075309488'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.301-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.301-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.301. Corrige que los tonos horarios no sonaran al dispararse en :29:55 y :59:55." --prerelease --latest=false
+          gh release create v1.70.303-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.303-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.303. El aviso Parámetro inválido del planificador ahora indica qué parámetro falla." --prerelease --latest=false
