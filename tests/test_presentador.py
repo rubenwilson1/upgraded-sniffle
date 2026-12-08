@@ -153,6 +153,18 @@ class PresentadorTests(unittest.TestCase):
         self.assertEqual(p.auto_pisadores_due([prof], t(9, 0), st, 1000 + 9000), [])
         self.assertEqual(p.normalize_auto_pisador({"every_minutes": "x", "volume": 500})["volume"], 100)
 
+    def test_locucion_no_es_la_propia_cancion(self):
+        with tempfile.TemporaryDirectory() as d:
+            musica = os.path.join(d, "musica"); voz = os.path.join(d, "voz")
+            os.makedirs(musica); os.makedirs(voz)
+            cancion = os.path.join(musica, "Tema.mp3")
+            open(cancion, "wb").close()
+            r = {"songs": {"own_folder": musica, "folder": voz}}
+            self.assertIsNone(p.find_song_locution(r, cancion))
+            loc = os.path.join(voz, "Tema.mp3")
+            open(loc, "wb").close()
+            self.assertEqual(p.find_song_locution(r, cancion), loc)
+
 
 if __name__ == "__main__":
     unittest.main()

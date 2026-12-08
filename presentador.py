@@ -131,7 +131,14 @@ def find_song_locution(rule, track_path):
     la del locutor, por el mismo nombre de archivo (sin extensión)."""
     stem = os.path.splitext(os.path.basename(track_path))[0]
     songs = rule.get("songs", {})
-    return _find_in_folder(songs.get("own_folder", ""), stem) or _find_in_folder(songs.get("folder", ""), stem)
+    me = os.path.normcase(os.path.realpath(track_path))
+    for key in ("own_folder", "folder"):
+        found = _find_in_folder(songs.get(key, ""), stem)
+        # Si la carpeta contiene la propia canción (mismo archivo), no es una locución:
+        # sonaría la canción otra vez, con retraso.
+        if found and os.path.normcase(os.path.realpath(found)) != me:
+            return found
+    return None
 
 
 def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing=False, state=None):
