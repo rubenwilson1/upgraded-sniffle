@@ -5186,18 +5186,9 @@ private:
         const QJsonObject ta0 =
             cfg0.value(QStringLiteral("time_announcement")).toObject();
         QJsonObject toks0 = ta0.value(QStringLiteral("toks")).toObject();
-        if (!toks0.value(QStringLiteral("generated")).toInt(0)) {
-            // Migración: antes el tono horario era un archivo; ahora es el
-            // tono clásico generado. Sin archivo válido no sonaban toks:
-            // se mantiene (casillas desmarcadas) hasta que se activen.
-            const QString old_file =
-                toks0.value(QStringLiteral("file")).toString().trimmed();
-            if (old_file.isEmpty() || !QFileInfo(old_file).isFile()) {
-                toks0[QStringLiteral("half")] = false;
-                toks0[QStringLiteral("hour")] = false;
-            }
-        }
         toks0.remove(QStringLiteral("file"));
+        toks0.remove(QStringLiteral("half"));
+        toks0.remove(QStringLiteral("hour"));
         const QJsonObject tfades0 = ta0.value(QStringLiteral("fades")).toObject();
         const QJsonObject tkfades0 = toks0.value(QStringLiteral("fades")).toObject();
         auto* ta_tab = new QWidget;
@@ -5352,14 +5343,8 @@ private:
             ta_tab, 30, 2, tkfades0.value(QStringLiteral("out")).toDouble(0),
             tr("Fundido de salida de toks"));
         ta_form->addRow(tr("Fundido de salida de toks (segundos)"), tk_fade_out);
-        auto* toks_half = new QCheckBox(tr("Emitir toks a los 29:55"), ta_tab);
-        toks_half->setChecked(toks0.value(QStringLiteral("half")).toBool(true));
-        auto* toks_hour = new QCheckBox(tr("Emitir toks a los 59:55"), ta_tab);
-        toks_hour->setChecked(toks0.value(QStringLiteral("hour")).toBool(true));
         // Volumen del tono horario: oculto, se conserva el nivel guardado.
         const int toks_volume_value = toks0.value(QStringLiteral("volume")).toInt(100);
-        ta_form->addRow(toks_half);
-        ta_form->addRow(toks_hour);
         auto* toks_fade_stop = new QCheckBox(
             tr("Desvanecer y detener la reproducción antes de los toks"), ta_tab);
         toks_fade_stop->setChecked(
@@ -5900,8 +5885,8 @@ private:
         tfades[QStringLiteral("overlap")] = ta_advance->value();
         ta[QStringLiteral("fades")] = tfades;
         QJsonObject toks = toks0;
-        toks[QStringLiteral("half")] = toks_half->isChecked();
-        toks[QStringLiteral("hour")] = toks_hour->isChecked();
+        toks.remove(QStringLiteral("half"));
+        toks.remove(QStringLiteral("hour"));
         toks.remove(QStringLiteral("file"));
         toks[QStringLiteral("generated")] = 1;
         toks.remove(QStringLiteral("pips_freq"));
