@@ -3160,7 +3160,7 @@ class MultiDeckAudioEngine:
         self.player_hora = AudioPlayerDeck("Hora", deck_num=4)
         self.player_toks = AudioPlayerDeck("Toks", deck_num=90)
         self.player_preview = AudioPlayerDeck("Preescucha", deck_num=91)
-        self.toks_settings = {"volume": 100, "fade_stop": False, "generated": 1}
+        self.toks_settings = {"half": True, "hour": True, "volume": 100, "fade_stop": False, "generated": 1}
 
         self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, INPUT_COUNT + 1)}
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, INPUT_COUNT + 1)}
@@ -3740,9 +3740,12 @@ class ConfigManager:
         # tono clásico generado. Quien no tenía archivo válido no oía toks:
         # se mantiene así (casillas desmarcadas) hasta que los active.
         _tk = audio_engine.toks_settings
+        if not ta.get("toks", {}).get("generated"):
+            _old = str(_tk.get("file", "") or "")
+            if not (_old and os.path.isfile(_old)):
+                _tk["half"] = False
+                _tk["hour"] = False
         _tk["generated"] = 1
-        _tk.pop("half", None)
-        _tk.pop("hour", None)
         _tk.pop("file", None)
         # Tono horario fijo (1000 Hz, pitidos de 100 ms): no se configura.
         _tk.pop("pips_freq", None)
@@ -5129,7 +5132,7 @@ class AudioSettingsDialog(QDialog):
                 day_layout.addWidget(check)
                 day_checks.append(check)
             form.addRow("Días de la semana:", day_group)
-            available = ([29, 59] if toks else sorted(set(self.auto_minutes)))
+            available = ([m for m, key in ((29, "half"), (59, "hour")) if self.engine.toks_settings.get(key, True)] if toks else sorted(set(self.auto_minutes)))
             schedules = sorted({(int(h), int(m)) for h, m in old.get("schedules", [(h, m) for h in old.get("hours", []) for m in old.get("minutes", [29, 59] if toks else range(60))])})
             def manage_schedules():
                 dlg = QDialog(editor)
@@ -7003,7 +7006,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.automatic_time_exclusions = self.auto_exclusions
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
         audio_engine.time_fades = {"curve": "linear", "enabled": True, "in": self.time_fade_fields["in"].value(), "out": self.time_fade_fields["out"].value(), "overlap": self.time_advance.value()}
-        audio_engine.toks_settings = {"volume": self.toks_volume.value(), "generated": 1, "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked(), "previous_fade_duration": self.toks_previous_duration.value(), "fades": {k: v.value() for k, v in self.toks_fade_fields.items()}}
+        audio_engine.toks_settings = {"half": bool(audio_engine.toks_settings.get("half", True)), "hour": bool(audio_engine.toks_settings.get("hour", True)), "volume": self.toks_volume.value(), "generated": 1, "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked(), "previous_fade_duration": self.toks_previous_duration.value(), "fades": {k: v.value() for k, v in self.toks_fade_fields.items()}}
 
         ConfigManager.save(audio_engine, playlist_items=playlist_items)
         accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
@@ -9773,7 +9776,7 @@ class RadioAutomationMainWindow(QMainWindow):
         bus = self.audio_engine.master_bus
         # Arm the fade ahead of time; the audio mixer follows a monotonic deadline
         # independently of the GUI clock tick at second 50.
-        toks_due = now.minute in (29, 59)
+        toks_due = (now.minute == 29 and toks.get("half", True)) or (now.minute == 59 and toks.get("hour", True))
         if toks_due and now.second < 55 and toks.get("fade_stop", False):
             rules = native_scheduler.rules_match(toks.get("exclusions", []), now.hour, now.minute, now.weekday(), (29, 59))
             if not self._event_lock and True and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
@@ -9797,7 +9800,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 due_seconds = [previous_second + datetime.timedelta(seconds=n) for n in range(1, elapsed + 1)]
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
-        if any(stamp.second == 55 and stamp.minute in (29, 59) for stamp in due_seconds):
+        if any(stamp.second == 55 and ((stamp.minute == 29 and toks.get("half", True)) or (stamp.minute == 59 and toks.get("hour", True))) for stamp in due_seconds):
             matching_rules = native_scheduler.rules_match(toks.get("exclusions", []), now.hour, now.minute, now.weekday(), (29, 59))
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)

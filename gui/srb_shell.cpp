@@ -5186,9 +5186,16 @@ private:
         const QJsonObject ta0 =
             cfg0.value(QStringLiteral("time_announcement")).toObject();
         QJsonObject toks0 = ta0.value(QStringLiteral("toks")).toObject();
+        if (!toks0.value(QStringLiteral("generated")).toInt(0)) {
+            // Migración: sin archivo válido antes no sonaban toks; se mantiene.
+            const QString old_file =
+                toks0.value(QStringLiteral("file")).toString().trimmed();
+            if (old_file.isEmpty() || !QFileInfo(old_file).isFile()) {
+                toks0[QStringLiteral("half")] = false;
+                toks0[QStringLiteral("hour")] = false;
+            }
+        }
         toks0.remove(QStringLiteral("file"));
-        toks0.remove(QStringLiteral("half"));
-        toks0.remove(QStringLiteral("hour"));
         const QJsonObject tfades0 = ta0.value(QStringLiteral("fades")).toObject();
         const QJsonObject tkfades0 = toks0.value(QStringLiteral("fades")).toObject();
         auto* ta_tab = new QWidget;
@@ -5885,8 +5892,7 @@ private:
         tfades[QStringLiteral("overlap")] = ta_advance->value();
         ta[QStringLiteral("fades")] = tfades;
         QJsonObject toks = toks0;
-        toks.remove(QStringLiteral("half"));
-        toks.remove(QStringLiteral("hour"));
+        // half y hour: ocultos; se conservan los valores guardados (vienen de toks0).
         toks.remove(QStringLiteral("file"));
         toks[QStringLiteral("generated")] = 1;
         toks.remove(QStringLiteral("pips_freq"));
