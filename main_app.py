@@ -1441,19 +1441,6 @@ class RotFileManager:
 # -------------------------------------------------------------
 # 7. BUS MEZCLADOR MAESTRO (GRABACIÓN + STREAMING SIN COLISIONES)
 # -------------------------------------------------------------
-REMOTE_BUFFER_MS_DEFAULT = 400
-
-
-def remote_buffer_frames(remote_audio, source_id, sample_rate):
-    """Objetivo de búfer (muestras) del receptor 'remote:N', según su ajuste en ms."""
-    ms = REMOTE_BUFFER_MS_DEFAULT
-    try:
-        index = int(str(source_id).split(":", 1)[1]) - 1
-        ms = int(remote_audio.receivers[index].buffer_ms)
-    except (IndexError, ValueError, AttributeError, TypeError):
-        pass
-    return sample_rate * max(150, min(3000, ms)) // 1000
-
 class BroadcastMasterBus:
     @staticmethod
     def _toks_fade_gain(deadline, now, duration=5.0):
@@ -1582,8 +1569,15 @@ class BroadcastMasterBus:
                 buf.append(chunk)
                 limit = self.sample_rate // 2
                 if remote:
-                    limit = max(limit + self.sample_rate // 10,
-                                remote_buffer_frames(self.remote_audio, source_id, self.sample_rate) + self.sample_rate * 35 // 100)
+                    try:
+                        buffer_ms = int(getattr(self, "remote_audio").receivers[int(str(source_id).split(":", 1)[1]) - 1].buffer_ms)
+                    except (IndexError, ValueError, AttributeError, TypeError):
+                        buffer_ms = None
+                    if buffer_ms is not None:
+                        limit = max(limit + self.sample_rate // 10,
+                                    self.sample_rate * max(150, min(3000, buffer_ms)) // 1000 + self.sample_rate * 35 // 100)
+                    else:
+                        limit += self.sample_rate // 10
                 if remote and buf.frames > limit:
                     logging.getLogger(__name__).warning('Desbordamiento de buffer remoto %s', source_id)
                     self._remote_primed.discard(source_id)
@@ -1630,7 +1624,12 @@ class BroadcastMasterBus:
     def _pop_remote_frames(self, sid, buf):
         available = buf.frames if isinstance(buf, (AudioChunkBuffer, NativeAudioQueue)) else sum(len(chunk) for chunk in buf)
         # Objetivo de búfer del receptor: ajuste "Búfer del receptor" (ms), por defecto 400.
-        target = remote_buffer_frames(self.remote_audio, sid, self.sample_rate)
+        try:
+            buffer_ms = int(getattr(self, "remote_audio").receivers[int(str(sid).split(":", 1)[1]) - 1].buffer_ms)
+        except (IndexError, ValueError, AttributeError, TypeError):
+            buffer_ms = None
+        target = (self.sample_rate * max(150, min(3000, buffer_ms)) // 1000 if buffer_ms is not None
+                  else self.block_size * 4 + self.sample_rate * 150 // 1000)
         status, count = remote_jitter_plan(available, target, self.block_size, sid in self._remote_primed)
         if status == 0:
             return None
