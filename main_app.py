@@ -8447,6 +8447,15 @@ class RadioAutomationMainWindow(QMainWindow):
         if self.relay_live or (owner is not None and not (owner == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing)):
             log.info("Presentador: descartada, la canción ya no es la actual o hay retransmisión en directo")
             return
+        # Cada locución suena una sola vez: si el aviso de inicio de canción llega dos
+        # veces (o el temporizador se repite) no se reinicia la voz encima de sí misma.
+        self._presenter_pending = None
+        if owner is not None:
+            marker = (id(owner[0]), owner[1], pending["path"])
+            if getattr(self, "_presenter_last_voice", None) == marker:
+                log.info("Presentador: locución repetida para la misma canción, descartada")
+                return
+            self._presenter_last_voice = marker
         bus = e.master_bus
         bus.pisador_gain = pending["level"] / 100
         bus.pisador_source = e.player_intro
