@@ -4741,6 +4741,8 @@ class RadioScheduler(QDialog):
                 return
             action = combo_action.currentText()
             p = txt_file.text().strip()
+            if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'":
+                p = p[1:-1].strip()  # ruta pegada con comillas ("Copiar como ruta")
             valid = True
             reason = ""
             if action == "Emitir secuencia DTMF":
@@ -4772,9 +4774,14 @@ class RadioScheduler(QDialog):
                 valid = os.path.isdir(p)
                 reason = "La carpeta no existe: " + p
             elif action.startswith("Reproducir Archivo"):
-                valid = os.path.isfile(p)
+                remote_ok = p.lower().startswith(("http://", "https://", "ftp://", "ftps://")) and bool(urllib.parse.urlsplit(p).netloc)
+                try:
+                    virtual_ok = virtual_spec(p) is not None
+                except (ValueError, KeyError, TypeError):
+                    virtual_ok = False
+                valid = os.path.isfile(p) or remote_ok or virtual_ok
                 reason = "El archivo no existe: " + p
-                if valid and p.lower().endswith(".rot") and rot_mode.currentText() == "En orden":
+                if valid and p.lower().endswith(".rot") and os.path.isfile(p) and rot_mode.currentText() == "En orden":
                     try:
                         with open(p, encoding="utf-8") as f:
                             count = sum(1 for line in f if line.strip() and not line.strip().startswith("#"))
@@ -4810,6 +4817,8 @@ class RadioScheduler(QDialog):
             n = txt_name.text().strip()
             act = combo_action.currentText()
             p = txt_file.text().strip()
+            if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'":
+                p = p[1:-1].strip()
             if act in ("Activar recepción remota", "Desactivar recepción remota"):
                 p = remote_slot.currentData()
             event = {"id": event_id, "time": t, "name": n, "action": act, "param": p}
