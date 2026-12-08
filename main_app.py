@@ -8585,10 +8585,14 @@ class RadioAutomationMainWindow(QMainWindow):
             engine = self.audio_engine
             deck = next((d for d in [*engine.principal_decks, engine.player_sintonias, engine.player_auxiliar] if d.deck_num == deck_num), None)
             if deck is None or deck._play_token != play_token:
+                if self._pending_scheduled_events:
+                    logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=token cambiado o deck desconocido (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
                 return
         if deck_num == 2 and getattr(self, "_programme_deck", 1) != 2:
             return
         if deck_num in (1, 2, 5) and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
+            if self._pending_scheduled_events:
+                logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=receptor remoto automático activo (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             return
         if deck_num in (1, 2, 5) and getattr(self, "_immediate_fade_active", False):
             return
@@ -8614,6 +8618,8 @@ class RadioAutomationMainWindow(QMainWindow):
             interrupted_programme = bool(self._hidden_event_playback) or getattr(self, "_automatic_time_playback", None) is not None
             if getattr(self, "_programme_deck", 1) == 2 and not interrupted_programme:
                 # A retired Principal deck must never advance Sintonías.
+                if self._pending_scheduled_events:
+                    logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=programa en Sintonías (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
                 return
             if self._hidden_event_playback and getattr(self, "_event_m3u_remaining", None):
                 if self._continue_event_m3u():
@@ -8629,6 +8635,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._dtmf_next()
                 return
             if self.relay_live:
+                if self._pending_scheduled_events:
+                    logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=retransmisión en curso (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
                 return
             if self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
                 next_ev = self._pending_scheduled_events.popleft()
@@ -9015,10 +9023,14 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if auto_advance and deck_num == 1:
             if self._event_lock or self._dtmf_active:
+                if self._pending_scheduled_events:
+                    logging.getLogger("programme").warning("Avance detenido con eventos en cola (%d): motivo=bloqueo=%s dtmf=%s", len(self._pending_scheduled_events), bool(self._event_lock), self._dtmf_active)
                 return
             if self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
                 if not self._programme_track_busy():
                     self._execute_scheduled_event(self._pending_scheduled_events.popleft())
+                else:
+                    logging.getLogger("programme").warning("Avance detenido con eventos en cola (%d): motivo=programa ocupado", len(self._pending_scheduled_events))
                 return
         self._prune_priority_queue()
         count = self.list_tracks.count()
@@ -10406,6 +10418,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # All delayed non-overlay events must respect active programme playback.
         if (not overlay and not ev.get("immediate") and not ev.get("_manual_dispatch") and not ev.get("_crossfade_dispatch")
                 and (self._programme_track_busy() or self._automatic_remote_busy() or ev.get("_wait_for_tracks"))):
+            logging.getLogger("programme").warning("Evento recolocado: nombre=%s motivo=ocupado programa=%s remoto=%s espera=%s", ev.get("name"), self._programme_track_busy(), self._automatic_remote_busy(), ev.get("_wait_for_tracks"))
             self._queue_pending_events([ev], front=True)
             return
         if not overlay and self._event_lock:
