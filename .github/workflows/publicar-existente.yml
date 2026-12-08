@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16170246061'
-          run-id: '48063487795'
+          artifact-ids: '16172107183'
+          run-id: '48067549423'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.299-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.299-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.299. Ganancias VST en caliente en todas las cadenas, ganancia de salida fuera de la protección de picos, protección de picos en encoders y servidor remoto, exclusiones de toks con minutos 29 y 59, horarios por lista en el editor de eventos del shell." --prerelease --latest=false
+          gh release create v1.70.300-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.300-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.300. Casilla Activar tonos horarios al principio de los tonos; desmarcada, el resto de ajustes de tonos queda deshabilitado." --prerelease --latest=false
