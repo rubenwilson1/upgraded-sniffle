@@ -5111,9 +5111,22 @@ private:
         tabs->addTab(duck, tr("Ducking"));
 
         // Encoders: lista y edición del archivo de encoders.
-        tabs->addTab(make_encoders_page(&dialog, encoders_json_path(config_path_, profile_name_),
+        auto* red_tabs = new QTabWidget;
+        red_tabs->setAccessibleName(tr("Apartados de Red"));
+        red_tabs->addTab(make_encoders_page(&dialog, encoders_json_path(config_path_, profile_name_),
                              QDir(QFileInfo(config_path_).absolutePath()).filePath(QStringLiteral("server_config.json"))),
-                     tr("Encoders"));
+                         tr("Encoders"));
+        {
+            auto* dns_page = new QWidget;
+            auto* dns_lay = new QVBoxLayout(dns_page);
+            auto* dns_note = new QLabel(tr(
+                "DNS dinámico: el gestor de proveedores se añadirá en la próxima versión."));
+            dns_note->setWordWrap(true);
+            dns_lay->addWidget(dns_note);
+            dns_lay->addStretch(1);
+            red_tabs->addTab(dns_page, tr("DNS dinámico"));
+        }
+        tabs->addTab(red_tabs, tr("Red"));
 
         // Grabador Local, como la app actual.
         const QJsonObject cfg0 = config_object();

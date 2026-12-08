@@ -5604,8 +5604,20 @@ class AudioSettingsDialog(QDialog):
         duck_spin("ducking_voice_up_ms", "Automática: tiempo de subida", 0, 10000, " ms")
         self.tabs.addTab(tab_att, "Ducking")
 
+        # Red: Encoders (se construye al abrir la pestaña) y DNS dinámico.
+        red_tabs = QTabWidget()
+        red_tabs.setAccessibleName("Apartados de Red")
         self._encoder_placeholder = QWidget()
-        self.tabs.addTab(self._encoder_placeholder, "Encoders")
+        red_tabs.addTab(self._encoder_placeholder, "Encoders")
+        dns_page = QWidget()
+        dns_layout = QVBoxLayout(dns_page)
+        dns_note = QLabel("DNS dinámico: el gestor de proveedores se añadirá en la próxima versión.")
+        dns_note.setWordWrap(True)
+        dns_layout.addWidget(dns_note)
+        dns_layout.addStretch(1)
+        red_tabs.addTab(dns_page, "DNS dinámico")
+        self._red_tabs = red_tabs
+        self.tabs.addTab(red_tabs, "Red")
 
         # 7. Grabador Local
         tab_rec = QWidget()
@@ -6133,14 +6145,16 @@ class AudioSettingsDialog(QDialog):
 
     def _ensure_encoder_tab(self, index):
         placeholder = self._encoder_placeholder
-        if placeholder is None or self.tabs.widget(index) is not placeholder:
+        if placeholder is None or self.tabs.widget(index) is not self._red_tabs:
             return
         self._encoder_placeholder = None
         page = self._build_encoder_tab()
-        self.tabs.insertTab(index, page, "Encoders")
-        self.tabs.removeTab(self.tabs.indexOf(placeholder))
+        red = self._red_tabs
+        pos = red.indexOf(placeholder)
+        red.insertTab(pos, page, "Encoders")
+        red.removeTab(red.indexOf(placeholder))
         placeholder.deleteLater()
-        self.tabs.setCurrentWidget(page)
+        red.setCurrentWidget(page)
 
     def _build_encoder_tab(self):
         # 6. Encoders y Servidores Integrados
