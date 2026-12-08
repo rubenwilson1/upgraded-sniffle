@@ -8476,17 +8476,18 @@ class RadioAutomationMainWindow(QMainWindow):
                                   on_error=lambda error: logging.getLogger("programme").error("Presentador: %s", error))
 
     def _intro_on_music_started(self, deck, track, token):
+        logging.getLogger("programme").warning("Canción empezada: %s (deck %s, token %s)", track, getattr(deck, "deck_num", "?"), token)
         if deck is self.audio_engine.player_principal and deck._play_token == token and deck.is_playing and not self.relay_live:
             if self._presenter_intro(track, deck, token):
                 return
             self._schedule_intro(track, deck, token)
         else:
-            logging.getLogger("programme").info("AutoIntro: descartada, la pista ya no es la actual o hay retransmision en directo: %s", track)
+            logging.getLogger("programme").warning("AutoIntro: descartada, la pista ya no es la actual o hay retransmision en directo: %s", track)
 
     def _start_intro(self):
         e = self.audio_engine
         if not (getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live):
-            logging.getLogger("programme").info("AutoIntro: descartada al empezar, la pista cambio o hay retransmision en directo")
+            logging.getLogger("programme").warning("AutoIntro: descartada al empezar, la pista cambio o hay retransmision en directo")
         if getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live:
             e.player_intro.play_track(self._intro_path, -2, int(self._intro_volume), engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                                       on_error=lambda error: logging.getLogger("programme").error("AutoIntro: %s", error))
@@ -8499,7 +8500,7 @@ class RadioAutomationMainWindow(QMainWindow):
         cfg = e.intro_settings
         log = logging.getLogger("programme")
         if not cfg.get("enabled", False):
-            log.info("AutoIntro: descartada, AutoIntros desactivado")
+            log.warning("AutoIntro: descartada, AutoIntros desactivado")
             return
         if not os.path.isfile(track):
             log.warning("AutoIntro: pista local no encontrada: %s", track)
@@ -8529,7 +8530,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         rule = max(matches, key=lambda item: item[0])[1]
         if random.random() * 100 >= float(rule.get("chance", 100)):
-            log.info("AutoIntro: descartada por probabilidad (%s%%) en %s", rule.get("chance", 100), track)
+            log.warning("AutoIntro: descartada por probabilidad (%s%%) en %s", rule.get("chance", 100), track)
             return
         folder = rule.get("folder", "")
         if not os.path.isdir(folder):
@@ -8539,6 +8540,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not intro:
             log.error("AutoIntro: no se encontró audio en %s", folder)
             return
+        log.warning("AutoIntro: regla elegida para %s, intro %s (volumen %s, retardo %s s)", track, intro, rule.get("volume", 80), rule.get("delay", 0))
         self._intro_owner = (deck, token)
         self._intro_path = intro
         self._intro_volume = rule.get("volume", 80)
