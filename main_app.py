@@ -10360,11 +10360,34 @@ class RadioAutomationMainWindow(QMainWindow):
             if self.audio_engine.recorder.is_recording:
                 self._toggle_recording()
 
+    @staticmethod
+    def _event_scheduled_elapsed(ev):
+        """Segundos desde la hora programada del evento (0 si no la tiene).
+        Usa el mayor de los relojes monotónico y de pared, como la espera."""
+        values = []
+        queued = ev.get("_queued_at")
+        if queued is not None:
+            values.append(time.monotonic() - queued)
+        wall = ev.get("_queued_wall")
+        if wall is not None:
+            values.append(time.time() - wall)
+        return max(0.0, *values) if values else 0.0
+
     def _protect_event(self, ev, owner):
         if ev.get("block"):
             duration = max(0, int(ev.get("block_duration_seconds", int(ev.get("block_minutes", 0)) * 60)))
-            self._event_lock = (owner, None if owner == "relay" else owner._play_token,
-                                time.monotonic() + duration if duration else None)
+            deadline = None
+            if duration:
+                # El plazo cuenta desde la hora PROGRAMADA del evento, no desde
+                # que suena. Sin hora programada (ejecutado a mano desde la
+                # lista) cuenta desde que empieza.
+                elapsed = self._event_scheduled_elapsed(ev)
+                remaining = duration - elapsed
+                if remaining <= 0:
+                    logging.getLogger("programme").warning("Bloqueo no activado: nombre=%s ya pasó el plazo desde la hora programada (%.1fs de %ss)", ev.get("name"), elapsed, duration)
+                    return
+                deadline = time.monotonic() + remaining
+            self._event_lock = (owner, None if owner == "relay" else owner._play_token, deadline)
             accessibility.speak_player("Bloqueo de eventos activado", interrupt=False)
 
     def _event_track_fades(self, path):
