@@ -6009,7 +6009,7 @@ class AudioSettingsDialog(QDialog):
         system_form.addRow(self.system_start_minimized)
         self.system_playlist_autoplay = QCheckBox("Iniciar automáticamente la lista principal al abrir el programa")
         self.system_playlist_autoplay.setChecked(self.engine.system_settings.get("playlist_autoplay", False))
-        system_form.addRow(self.system_playlist_autoplay)
+        self.system_playlist_autoplay.setAccessibleName("Iniciar automáticamente la lista principal al abrir el programa")
         self.system_seek_seconds = QComboBox()
         for sec in range(1, 31):
             self.system_seek_seconds.addItem(f"{sec} segundo" if sec == 1 else f"{sec} segundos", sec)
@@ -6028,6 +6028,7 @@ class AudioSettingsDialog(QDialog):
         system_form.addRow(restore_button)
         players_tab = QWidget()
         players_form = QFormLayout(players_tab)
+        players_form.addRow(self.system_playlist_autoplay)
         players_form.addRow("Salto de adelantar y retroceder (Ctrl+AvPág / Ctrl+RePág):", self.system_seek_seconds)
         system_tabs = QTabWidget()
         system_tabs.setAccessibleName("Apartados de Sistema")

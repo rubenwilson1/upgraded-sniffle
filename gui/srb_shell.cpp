@@ -5637,7 +5637,7 @@ private:
         auto* sys_autoplay = new QCheckBox(
             tr("Iniciar automáticamente la lista principal al abrir el programa"));
         sys_autoplay->setChecked(sy0.value(QStringLiteral("playlist_autoplay")).toBool(false));
-        sys_form->addRow(sys_autoplay);
+        sys_autoplay->setAccessibleName(sys_autoplay->text());
         auto* sys_dev = new QCheckBox(tr("Activar canal de desarrollo (usuarios avanzados)"));
         sys_dev->setChecked(sy0.value(QStringLiteral("development_updates")).toBool(false));
         sys_dev->setAccessibleDescription(
@@ -5657,6 +5657,7 @@ private:
         }
         auto* sys_players = new QWidget;
         auto* players_form = new QFormLayout(sys_players);
+        players_form->addRow(sys_autoplay);
         auto* sys_seek = new QComboBox;
         for (int sec = 1; sec <= 30; ++sec) {
             sys_seek->addItem(sec == 1 ? tr("1 segundo") : tr("%1 segundos").arg(sec), sec);
