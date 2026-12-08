@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16201799792'
-          run-id: '48137133047'
+          artifact-ids: '16221872375'
+          run-id: '48166268081'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.309-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.309-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.309. Audio remoto: ajuste Búfer del receptor (milisegundos) en cada receptor, por defecto 400. El editor de eventos acepta direcciones remotas y rutas entre comillas en Reproducir archivo." --prerelease --latest=false
+          gh release create v1.70.311-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.311-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.311. Los receptores lanzados por el planificador vuelven a oírse en el monitor, el ajuste Búfer del receptor se aplica también en el motor nativo y la segunda carpeta del presentador se llama Carpeta de música." --prerelease --latest=false
