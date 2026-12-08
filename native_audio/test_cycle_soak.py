@@ -63,6 +63,8 @@ class Soak(unittest.TestCase):
             raise unittest.SkipTest("sin biblioteca nativa")
         rng = np.random.default_rng(20261205)
         router = RemoteAudioRouter()
+        for _r in router.receivers:
+            _r.buffer_ms = None  # objetivo antiguo (4 bloques + 150 ms)
         sids = ["deck_1_Principal", "deck_3_Auxiliar", "mic_1", "line_1", "relay", "hora"]
         out_names = ["principal", "monitor"]
         enc_names = ["encoder:1", "encoder:2"]

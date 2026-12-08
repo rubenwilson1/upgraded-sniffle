@@ -167,6 +167,7 @@ struct CycleDriver {
     std::deque<float> recv_buf[kReceivers];  // muestras L/R consecutivas (jitter, no bloques)
     void* raq[kReceivers] = {};              // cola nativa acoplada por receptor (H11b), prestada
     SrbRmSource rsrc[kReceivers] = {};
+    std::size_t rbuf_frames[kReceivers] = {};  // objetivo de búfer por receptor (0 = 4 bloques + 150 ms)
     int stopping[kReceivers] = {};           // fundido de salida pedido por la UI
     std::vector<float> raw_in;               // borrador de lectura (hasta frames+16)*2
     std::vector<float> gap_buf;              // borrador de hueco
@@ -405,6 +406,13 @@ extern "C" SRB_EXPORT void srb_cyc_receiver_config(void* h, int i, int enabled, 
     srb_rr_config(d->rr, i, enabled, muted, automatic_active, volume, silence_enabled,
                   silence_db, silence_seconds, fade_in, fade_out);
 }
+// Objetivo de búfer del receptor, en fotogramas (0 = valor por defecto antiguo).
+extern "C" SRB_EXPORT void srb_cyc_receiver_buffer(void* h, int i, std::size_t frames) {
+    auto* d = drv(h);
+    if (!d || i < 0 || i >= kReceivers) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    d->rbuf_frames[i] = frames;
+}
 extern "C" SRB_EXPORT void srb_cyc_receiver_reset(void* h, int i) {
     auto* d = drv(h);
     if (!d || i < 0 || i >= kReceivers) return;
@@ -509,8 +517,10 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
             }
         }
     }
-    const std::size_t target = frames * 4 + static_cast<std::size_t>(d->rate) * 150 / 1000;
+    const std::size_t default_target = frames * 4 + static_cast<std::size_t>(d->rate) * 150 / 1000;
     for (int i = 0; i < kReceivers; ++i) {
+        std::size_t target = default_target;
+        { std::lock_guard<std::mutex> lock(d->m); if (d->rbuf_frames[i] > 0) target = d->rbuf_frames[i]; }
         d->has_block[i] = false; d->has_prefade[i] = false;
         d->blocks[i] = nullptr; d->prefade_ptr[i] = nullptr;
         SrbRmReceiverCfg c;

@@ -227,6 +227,7 @@ class CycleDriverTest(unittest.TestCase):
         for d in (da, db):
             d.add_dest("principal", KIND_PHYSICAL)
             r = RemoteAudioRouter().receivers[0]
+            r.buffer_ms = None  # objetivo antiguo (4 bloques + 150 ms)
             r.enabled = True
             r.muted = False
             r.automatic_active = True
@@ -262,6 +263,7 @@ class CycleDriverTest(unittest.TestCase):
             d = NativeCycleDriver.open(FRAMES, RATE)
             d.add_dest("principal", KIND_PHYSICAL)
             r = RemoteAudioRouter().receivers[0]
+            r.buffer_ms = None  # objetivo antiguo (4 bloques + 150 ms)
             r.enabled = True
             r.muted = True
             r.automatic_active = False
@@ -279,6 +281,35 @@ class CycleDriverTest(unittest.TestCase):
         self.assertLess(ciclo(()), 1e-6)
         self.assertGreater(ciclo((0,)), 0.01)
         self.assertGreater(ciclo(tuple(range(10))), 0.01)
+
+    def test_buffer_por_receptor_nativo(self):
+        """El ajuste Búfer del receptor (ms) manda en el objetivo del ciclo nativo."""
+        def primer_sonido(buffer_ms):
+            d = NativeCycleDriver.open(FRAMES, RATE)
+            d.add_dest("principal", KIND_PHYSICAL)
+            r = RemoteAudioRouter().receivers[0]
+            r.buffer_ms = None  # objetivo antiguo (4 bloques + 150 ms)
+            r.enabled = True
+            r.muted = False
+            r.automatic_active = False
+            r.volume = 1.0
+            r.monitor_destinations = {"principal"}
+            if buffer_ms is not None:
+                r.buffer_ms = buffer_ms
+            d.receiver_config(0, r, ["principal"])
+            rng = np.random.default_rng(5)
+            primero = None
+            for n in range(400):
+                d.receiver_receive(0, rng.uniform(-0.5, 0.5, (FRAMES, 2)).astype(np.float32))
+                out = d.run(auto_mask=d.mask_of(["principal"]), slot_order=(0,))
+                if primero is None and float(np.abs(out["principal"]).max()) > 0.01:
+                    primero = n
+            d.close()
+            return primero
+        corto = primer_sonido(150)
+        largo = primer_sonido(1500)
+        self.assertIsNotNone(corto)
+        self.assertTrue(largo is None or largo > corto)
 
     def test_salida_acoplada(self):
         """H11c: el destino con cola acoplada recibe el bloque y cuenta descartes."""
@@ -505,6 +536,8 @@ class CycleDriverTest(unittest.TestCase):
         _setup_driver(drv, toks_music)
         rng = np.random.default_rng(20261206)
         router = RemoteAudioRouter()
+        for _r in router.receivers:
+            _r.buffer_ms = None  # objetivo antiguo (4 bloques + 150 ms)
         router.server_enabled = True
         router.send_sources = {"deck_1_Principal", "mic_1", "remote:2"}
         out_names = ["principal", "monitor"]

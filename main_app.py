@@ -11544,6 +11544,7 @@ class RadioAutomationMainWindow(QMainWindow):
         receiver = bus.remote_audio.receivers[index]
         if index in bus.remote_monitor_slots:
             bus.remote_monitor_slots.discard(index)
+            getattr(bus, "_remote_monitor_auto", set()).discard(index)
             accessibility.speak_player(f"Monitor remoto {index+1} desactivado", interrupt=True)
         elif receiver.monitor_destinations:
             # Keep the monitor request armed while the asynchronous receiver connects.
@@ -11615,6 +11616,20 @@ class RadioAutomationMainWindow(QMainWindow):
         if active and not router.receivers[index].enabled:
             router.set_receiver_automatic(index, False)
             return
+        # Un receptor lanzado por el planificador se monitoriza solo (antes la lista
+        # vacia de ranuras significaba "todas"); se retira al terminar el evento.
+        auto_mon = bus.__dict__.setdefault("_remote_monitor_auto", set())
+        if active:
+            if router.receivers[index].monitor_destinations and index not in bus.remote_monitor_slots:
+                bus.remote_monitor_slots.add(index)
+                auto_mon.add(index)
+        elif index in auto_mon:
+            auto_mon.discard(index)
+            bus.remote_monitor_slots.discard(index)
+        try:
+            self._refresh_remote_monitor_buttons()
+        except Exception:
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         if active:
             if not was_active:
                 self._remote_resume_programme = bool(e.player_principal.is_playing or e.player_sintonias.is_playing or self._silence_timer.isActive())

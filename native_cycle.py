@@ -36,6 +36,7 @@ _SIG = {
     "srb_cyc_set_server_hook": (None, [ctypes.c_void_p, _HOOK, ctypes.c_void_p]),
     "srb_cyc_attach_receiver": (_I, [ctypes.c_void_p, _I, ctypes.c_void_p]),
     "srb_cyc_receiver_config": (None, [ctypes.c_void_p, _I, _I, _I, _I, _D, _U64, _I, _D, _D, _D, _D]),
+    "srb_cyc_receiver_buffer": (None, [ctypes.c_void_p, _I, _SZ]),
     "srb_cyc_receiver_reset": (None, [ctypes.c_void_p, _I]),
     "srb_cyc_receiver_receive": (_I, [ctypes.c_void_p, _I, _F, _SZ]),
     "srb_cyc_receiver_stopping": (None, [ctypes.c_void_p, _I, _I]),
@@ -110,6 +111,7 @@ class NativeCycleDriver:
         # reconstruido empieza vacio).
         self._flags_cache = {}
         self._rcv_cfg_cache = [None] * RECEIVER_COUNT
+        self._rcv_buf_cache = [None] * RECEIVER_COUNT
         self._rcv_stop_cache = [None] * RECEIVER_COUNT
         self._server_cfg_key = None
         # Borradores persistentes de salida (H11f): un array por destino reutilizado
@@ -293,6 +295,11 @@ class NativeCycleDriver:
         self._server_cfg_key = key
 
     def receiver_config(self, i, receiver, monitor_names=()):
+        buffer_ms = getattr(receiver, "buffer_ms", None)
+        if buffer_ms is not None and self._rcv_buf_cache[i] != buffer_ms:
+            frames = int(self.rate * max(150, min(3000, int(buffer_ms))) // 1000)
+            self._l.srb_cyc_receiver_buffer(self._h, i, frames)
+            self._rcv_buf_cache[i] = buffer_ms
         monitor_mask = self.mask_of(monitor_names)
         key = (bool(receiver.enabled), bool(receiver.muted), bool(receiver.automatic_active),
                float(receiver.volume), monitor_mask, bool(receiver.silence_enabled),
