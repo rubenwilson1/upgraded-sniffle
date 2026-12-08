@@ -5208,6 +5208,13 @@ private:
                 toks0[QStringLiteral("hour")] = false;
             }
         }
+        if (!toks0.contains(QStringLiteral("enabled"))) {
+            // Quien ya tenía tonos activos los conserva; el resto, desactivado.
+            toks0[QStringLiteral("enabled")] =
+                !toks0.isEmpty() &&
+                (toks0.value(QStringLiteral("half")).toBool(true) ||
+                 toks0.value(QStringLiteral("hour")).toBool(true));
+        }
         toks0.remove(QStringLiteral("file"));
         const QJsonObject tfades0 = ta0.value(QStringLiteral("fades")).toObject();
         const QJsonObject tkfades0 = toks0.value(QStringLiteral("fades")).toObject();
@@ -5355,6 +5362,10 @@ private:
             tr("Fundido de salida de locuciones"));
         ta_form->addRow(tr("Fundido de salida de locuciones (segundos)"),
                         ta_fade_out);
+        auto* toks_enabled = new QCheckBox(tr("Activar tonos horarios"), ta_tab);
+        toks_enabled->setChecked(
+            toks0.value(QStringLiteral("enabled")).toBool(false));
+        ta_form->addRow(toks_enabled);
         auto* tk_fade_in = make_dspin(
             ta_tab, 30, 2, tkfades0.value(QStringLiteral("in")).toDouble(0),
             tr("Fundido de entrada de toks"));
@@ -5908,6 +5919,13 @@ private:
         // half y hour: ocultos; se conservan los valores guardados (vienen de toks0).
         toks.remove(QStringLiteral("file"));
         toks[QStringLiteral("generated")] = 1;
+        toks[QStringLiteral("enabled")] = toks_enabled->isChecked();
+        if (toks_enabled->isChecked() &&
+            !toks.value(QStringLiteral("half")).toBool(true) &&
+            !toks.value(QStringLiteral("hour")).toBool(true)) {
+            toks[QStringLiteral("half")] = true;
+            toks[QStringLiteral("hour")] = true;
+        }
         toks.remove(QStringLiteral("pips_freq"));
         toks.remove(QStringLiteral("pips_ms"));
         toks[QStringLiteral("volume")] = toks_volume_value;
