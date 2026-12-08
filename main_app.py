@@ -8256,6 +8256,23 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         self._prune_priority_queue()
         hourly = getattr(self, "_time_fade_token", None) == (e.player_principal, e.player_principal._play_token)
+        if (hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
+                and not self._event_lock and not self.relay_live and not getattr(self, "_dtmf_active", False)
+                and self._pending_scheduled_events and not e.scheduler_paused
+                and e.time_fades.get("overlap", 0) > 0):
+            # Tras la locución horaria con un evento en cola: el evento arranca en el
+            # otro deck durante el solape, como una canción; si espera al final, el
+            # arranque en frío del archivo deja un bache.
+            next_ev = self._pending_scheduled_events.popleft()
+            self._hidden_event_playback = None
+            self._automatic_time_playback = None
+            self._time_fade_token = None
+            self._crossfading = True
+            try:
+                self._execute_scheduled_event(dict(next_ev, _crossfade_dispatch=True))
+            finally:
+                self._crossfading = False
+            return
         if hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing and not self._event_lock and not self.relay_live and not self._pending_scheduled_events and (self.list_tracks.count() or self.deck_sintonias_list.count() or getattr(self, "_priority_queue", [])) and e.time_fades.get("overlap", 0) > 0:
             queue = getattr(self, "_priority_queue", [])
             if queue and queue[0][0] == 1 and getattr(self, "_programme_deck", 1) == 2:
@@ -9681,6 +9698,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
                 else:
                     self.audio_engine.stop_principal()
+            elif self._crossfading:
+                # Evento de locución horaria en solape: arranca en el otro deck.
+                e = self.audio_engine
+                e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
             self._time_fade_token = None
             if not hidden:
                 self._set_deck_status(1, filename, "En emisión", dur_sec, play_time_str, False)
@@ -10383,7 +10404,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         overlay = ev.get("kind") == "Superpuesto"
         # All delayed non-overlay events must respect active programme playback.
-        if (not overlay and not ev.get("immediate") and not ev.get("_manual_dispatch")
+        if (not overlay and not ev.get("immediate") and not ev.get("_manual_dispatch") and not ev.get("_crossfade_dispatch")
                 and (self._programme_track_busy() or self._automatic_remote_busy() or ev.get("_wait_for_tracks"))):
             self._queue_pending_events([ev], front=True)
             return
@@ -10674,6 +10695,14 @@ class RadioAutomationMainWindow(QMainWindow):
                             self.audio_engine.master_bus.clear_source(other.source_id)
                     self.audio_engine.player_intro.stop()
                     self.audio_engine.master_bus.clear_source(self.audio_engine.player_intro.source_id)
+                elif self._crossfading:
+                    # Solape (p. ej. tras la locución horaria): el evento arranca en el
+                    # otro deck de Principal y la locución termina su cola en el suyo.
+                    e = self.audio_engine
+                    self._intro_timer.stop()
+                    e.player_intro.stop()
+                    e.master_bus.clear_source(e.player_intro.source_id)
+                    e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
                 else:
                     self.audio_engine.stop_principal()
                 # Preserve the programme cursor while the scheduled file plays.
@@ -10687,7 +10716,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
                     on_opened=marks["opened"], on_started=marks["started"],
-                    **(self._event_track_fades(resolved_path) if param.lower().endswith(".m3u") else
+                    **(self._event_track_fades(resolved_path) if param.lower().endswith(".m3u") or self._crossfading else
                        dict(trim_silence=self.audio_engine.should_trim_silence(resolved_path),
                             silence_db=self.audio_engine.fade_settings.get("silence_db", -50))),
                 )
