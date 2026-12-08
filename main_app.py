@@ -1441,6 +1441,8 @@ class RotFileManager:
 # -------------------------------------------------------------
 # 7. BUS MEZCLADOR MAESTRO (GRABACIÓN + STREAMING SIN COLISIONES)
 # -------------------------------------------------------------
+REMOTE_JITTER_MARGIN_MS = 300
+
 class BroadcastMasterBus:
     @staticmethod
     def _toks_fade_gain(deadline, now, duration=5.0):
@@ -1569,7 +1571,7 @@ class BroadcastMasterBus:
                 buf.append(chunk)
                 limit = self.sample_rate // 2
                 if remote:
-                    limit += self.sample_rate // 10
+                    limit += self.sample_rate * (REMOTE_JITTER_MARGIN_MS - 150) // 1000 + self.sample_rate // 10
                 if remote and buf.frames > limit:
                     logging.getLogger(__name__).warning('Desbordamiento de buffer remoto %s', source_id)
                     self._remote_primed.discard(source_id)
@@ -1615,8 +1617,9 @@ class BroadcastMasterBus:
 
     def _pop_remote_frames(self, sid, buf):
         available = buf.frames if isinstance(buf, (AudioChunkBuffer, NativeAudioQueue)) else sum(len(chunk) for chunk in buf)
-        # Add 150 ms of receiver jitter margin, independent of local output latency.
-        target = self.block_size * 4 + self.sample_rate * 150 // 1000
+        # Margen de 300 ms contra el jitter de red del receptor (antes 150 ms; 
+        # subido por microcortes), independiente de la latencia de salida local.
+        target = self.block_size * 4 + self.sample_rate * REMOTE_JITTER_MARGIN_MS // 1000
         status, count = remote_jitter_plan(available, target, self.block_size, sid in self._remote_primed)
         if status == 0:
             return None
