@@ -9787,6 +9787,11 @@ class RadioAutomationMainWindow(QMainWindow):
             self._last_vst_peak_notice = now
             accessibility.speak_player("Aviso de pico VST. " + "; ".join(notices), interrupt=False)
 
+    @staticmethod
+    def _toks_virtual_path(toks):
+        import json as _json
+        return "[SRB-PIPS:" + _json.dumps({"freq": 1000, "duration": 100, "volume": 100}, separators=(",", ":")) + "]"
+
     def _on_clock_tick(self):
         if time.monotonic() >= getattr(self, "_m3u_prefetch_at", 0):
             self._m3u_prefetch_at = time.monotonic() + 300
