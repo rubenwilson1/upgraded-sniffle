@@ -20,6 +20,7 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -66,6 +67,7 @@
 #include <QSpinBox>
 #include <QRandomGenerator>
 #include <QStandardPaths>
+#include <QTextCursor>
 #include <QTextEdit>
 #include <QThread>
 #include <QStatusBar>
@@ -2028,6 +2030,101 @@ QWidget* make_vst_plugins_page(QWidget* parent, QJsonArray* plugins) {
     return page;
 }
 
+static QString help_manual_text() {
+    return QString::fromUtf8(
+    R"SRBX(SERVICIOS RADIO BROADCASTER
+
+1.
+Reproducción
+Tab permite recorrer los controles.
+Selecciona una pista en Principal, Sintonías o Auxiliar.
+P reproduce y S detiene el reproductor enfocado.
+N avanza en Principal.
+Suprimir elimina la pista seleccionada de la lista, no del disco.
+O añade archivos al reproductor enfocado.
+Ctrl+L añade una pista aleatoria de una carpeta.
+Ctrl+J anuncia la duración de las pistas marcadas con Espacio.
+F5 abre el generador de silencio.
+Ctrl+Suprimir vacía la lista enfocada.
+Espacio marca pistas.
+Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
+
+2.
+Listas
+Lista > Gestionar listas: Ctrl+Mayús+N crea una lista nueva.
+Ctrl+Mayús+O abre M3U.
+Ctrl+S guarda.
+Ctrl+Mayús+S guarda como.
+Las acciones afectan al reproductor enfocado y Nuevo y Abrir solicitan guardar cambios pendientes.
+
+Herramientas > Guardar rotaciones permite guardar las pistas de audio de Principal en un archivo ROT, sin cambiar la lista M3U.
+Las entradas especiales y archivos no disponibles se omiten previa confirmación.
+
+3.
+Audio
+Ctrl+O abre Configuración.
+Activa los dispositivos de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha según tus necesidades.
+Ajusta sus volúmenes independientes.
+En Salidas, Enrrutado, selecciona las entradas y efectos de cada salida.
+Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
+Ctrl+Mayús+1 a 4 activa o desactiva los micrófonos 1 a 4.
+Ctrl+Mayús+5 a 8 controla las líneas de entrada 1 a 4.
+M alterna la atenuación manual.
+
+4.
+Emisión y grabación
+En Configuración, Encoders, crea o edita una conexión y establece servidor, puerto, credenciales, códec y bitrate.
+Elige si recibe procesamiento DSP y VST.
+R inicia o detiene la grabación local.
+
+5.
+Procesamiento
+Configura el DSP general y los efectos de entrada.
+En VST añade plugins compatibles y activa el procesamiento.
+Selecciona VST por salida en Salidas, Enrrutado.
+Evita ganancias excesivas que produzcan saturación.
+
+6.
+Automatización
+F2 abre el planificador.
+Añade eventos con hora, acción y categoría; selecciona Reproducir Archivo de Audio para emitir audio, ROT o listas M3U; edita o ejecuta manualmente un evento seleccionado.
+F3 alterna la pausa del planificador.
+H reproduce una locución horaria en segundo plano.
+La retransmisión por URL se inicia y detiene mediante eventos del planificador.
+Los eventos de retransmisión admiten detección de tonos DTMF o MF.
+F4 abre el generador DTMF.
+
+7.
+Comandos adicionales
+Mayús+P: preescucha.
+Ctrl+Mayús+P: ejecutar evento pendiente.
+Mayús+T: anunciar pista actual.
+Números 1 a 0: reproducir pisadores.
+Ctrl+1 a Ctrl+0: cambiar página de pisadores.
+Configuración > Sistema: búsqueda automática de actualizaciones cada 24 horas.
+La búsqueda manual sigue disponible.
+
+8.
+Ayuda
+Consulta el historial de cambios, busca actualizaciones o contacta con radio@serviciosderadio.com.
+)SRBX");
+}
+
+static QString help_history_text() {
+    return QString::fromUtf8(
+    R"SRBX(Novedades incorporadas recientemente
+
+- Volumen independiente de Master 1, Master 2, Monitor 1, Monitor 2 y preescucha.
+- Selección de procesamiento DSP y VST por encoder.
+- Preamplificación manual de micrófonos y líneas.
+- Anuncios de estado de casillas de verificación.
+- Ajustes de búfer de retransmisión.
+- Planificador con edición, categorías y ejecución manual.
+- Detección de tonos DTMF y MF.
+- Puentes VST de 32 y 64 bits.
+- Menú Ayuda al final, historial y contacto por correo.)SRBX");
+}
+
 class ShellWindow : public QMainWindow {
 public:
     explicit ShellWindow(const QString& config_path)
@@ -3816,6 +3913,25 @@ private:
         connect(update_action, &QAction::triggered, this,
                 [this] { check_updates(); });
         menu_help->addAction(update_action);
+        auto* build_action = new QAction(tr("Acerca de..."), this);
+        connect(build_action, &QAction::triggered, this,
+                [this] { show_build_info(); });
+        menu_help->insertAction(update_action, build_action);
+        auto* manual_action = new QAction(tr("Manual de ayuda..."), this);
+        manual_action->setShortcut(QKeySequence(QStringLiteral("F1")));
+        connect(manual_action, &QAction::triggered, this,
+                [this] { show_help_manual(); });
+        menu_help->addAction(manual_action);
+        auto* history_action = new QAction(tr("Historial de cambios..."), this);
+        connect(history_action, &QAction::triggered, this,
+                [this] { show_change_history(); });
+        menu_help->addAction(history_action);
+        auto* mail_action = new QAction(tr("Contactar por e-mail..."), this);
+        connect(mail_action, &QAction::triggered, this, [] {
+            QDesktopServices::openUrl(
+                QUrl(QStringLiteral("mailto:radio@serviciosderadio.com")));
+        });
+        menu_help->addAction(mail_action);
         QAction* about = new QAction(tr("Acerca de la nueva interfaz"), this);
         connect(about, &QAction::triggered, this, [this] {
             QMessageBox::information(this, tr("Nueva interfaz"),
@@ -6451,6 +6567,68 @@ public:
         }
         QMessageBox::information(this, tr("Recepciones de audio remoto"),
                                  tr("Recepciones guardadas."));
+    }
+
+    // Ayuda: mismos textos y comportamiento que la app actual.
+    void show_text_dialog(const QString& title, const QString& accessible,
+                          const QString& text, int w, int h) {
+        QDialog dialog(this);
+        dialog.setWindowTitle(title);
+        dialog.resize(w, h);
+        auto* lay = new QVBoxLayout(&dialog);
+        auto* view = new QPlainTextEdit(&dialog);
+        view->setLineWrapMode(QPlainTextEdit::NoWrap);
+        view->setReadOnly(true);
+        view->setTextInteractionFlags(Qt::TextSelectableByKeyboard |
+                                      Qt::TextSelectableByMouse);
+        view->setFocusPolicy(Qt::StrongFocus);
+        view->setTabChangesFocus(true);
+        view->setAccessibleName(accessible);
+        view->setPlainText(text);
+        lay->addWidget(view);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                         &QDialog::reject);
+        lay->addWidget(buttons);
+        view->moveCursor(QTextCursor::Start);
+        QTimer::singleShot(0, view, [view] { view->setFocus(); });
+        dialog.exec();
+    }
+
+    void show_help_manual() {
+        show_text_dialog(tr("Manual de ayuda - Servicios Radio Broadcaster"),
+                         tr("Manual de ayuda"), help_manual_text(), 700, 500);
+    }
+
+    void show_change_history() {
+        QString text;
+        QFile f(QDir(QCoreApplication::applicationDirPath())
+                    .filePath(QStringLiteral("historial_cambios.txt")));
+        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            text = QString::fromUtf8(f.readAll()) + QStringLiteral("\n\n");
+        }
+        text += help_history_text();
+        show_text_dialog(tr("Historial de cambios - Servicios Radio Broadcaster"),
+                         tr("Historial de cambios"), text, 640, 480);
+    }
+
+    void show_build_info() {
+        QString message = tr("Compilación sin información de rama y revisión.");
+        QFile f(QDir(QCoreApplication::applicationDirPath())
+                    .filePath(QStringLiteral("build_info.json")));
+        if (f.open(QIODevice::ReadOnly)) {
+            const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            if (o.contains(QStringLiteral("version")) &&
+                o.contains(QStringLiteral("branch")) &&
+                o.contains(QStringLiteral("commit"))) {
+                message = tr("Versión: %1\nRama: %2\nRevisión: %3")
+                              .arg(o.value(QStringLiteral("version")).toString(),
+                                   o.value(QStringLiteral("branch")).toString(),
+                                   o.value(QStringLiteral("commit")).toString());
+            }
+        }
+        QMessageBox::information(
+            this, tr("Acerca de Servicios Radio Broadcaster"), message);
     }
 
     void manage_pisadores() {
