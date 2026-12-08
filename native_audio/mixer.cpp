@@ -2029,8 +2029,17 @@ SRB_EXPORT void srb_relay_pacer_wait(void* p, std::size_t frames, int mode) {
 extern "C" SRB_EXPORT int srb_remote_jitter_plan(std::size_t available, std::size_t target,
     std::size_t block, int primed, std::size_t* count) {
     if (!primed && available < target) return 0;
+    // Ajuste de reloj del receptor: zona muerta de +-2205 muestras (50 ms) y,
+    // fuera de ella, 1 muestra por bloque como mucho (0,1 %, unos 2 cents, sin
+    // vibrato audible). Solo si el desvio pasa de 150 ms mas se recupera mas
+    // deprisa (hasta 12). Antes era proporcional y variaba el tono cada bloque.
     const auto delta = static_cast<double>(available) - static_cast<double>(target);
-    const auto correction = static_cast<int>(std::clamp(delta * 0.008, -12.0, 12.0));
+    const double excess = std::fabs(delta) - 2205.0;
+    int correction = 0;
+    if (excess > 0.0) {
+        const int shift = static_cast<int>(std::min(12.0, 1.0 + std::max(0.0, excess - 4410.0) * 0.008));
+        correction = delta < 0.0 ? -shift : shift;
+    }
     *count = correction < 0 ? block - static_cast<std::size_t>(-correction) : block + correction;
     return available < *count ? -1 : 1;
 }

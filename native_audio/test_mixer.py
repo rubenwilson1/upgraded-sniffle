@@ -2146,7 +2146,7 @@ class NativeMixerTests(unittest.TestCase):
                 self.assertEqual(first.shape, (480,2))
                 self.assertEqual(first[0,0], 0)
                 self.assertAlmostEqual(float(first[-1,0]), .5)
-                self.assertLess(buf.frames, 9600-480)
+                self.assertLessEqual(buf.frames, 9600-480)  # dentro de la zona muerta no se estira
                 blocks = [first]
                 for _ in range(30):
                     block = bus._pop_remote_frames(sid, buf)

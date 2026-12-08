@@ -1733,7 +1733,10 @@ def remote_jitter_plan(available, target, block, primed):
     if fn is None or block < 12:
         if not primed and available < target:
             return 0, 0
-        count = block + max(-12, min(12, int((available - target) * .008)))
+        delta = available - target
+        excess = abs(delta) - 2205
+        shift = min(12, int(1 + max(0, excess - 4410) * .008)) if excess > 0 else 0
+        count = block + (-shift if delta < 0 else shift)
         return (-1 if available < count else 1), count
     z = ctypes.c_size_t
     if not getattr(fn, "_srb_signature_ready", False):
