@@ -4289,8 +4289,10 @@ class RadioScheduler(QDialog):
                     return int(text)
 
                 def parse_minutes():
-                    parts = [p.strip() for p in minutes_field.text().replace(";", ",").split(",")]
+                    parts = [p.strip() for p in minutes_field.text().replace(";", ",").split(",") if p.strip()]
                     values = []
+                    if not parts:
+                        return None
                     for part in parts:
                         if len(part) != 2 or not part.isdigit() or not 0 <= int(part) <= 59:
                             return None

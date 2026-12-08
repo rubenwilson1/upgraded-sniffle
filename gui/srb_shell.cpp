@@ -259,6 +259,7 @@ QList<int> parse_two_digit_list(const QString& text, int low, int high,
                                   .split(QLatin1Char(','));
     for (const QString& raw : parts) {
         const QString part = raw.trimmed();
+        if (part.isEmpty()) continue;  // coma al final o doble ("12,")
         if (part.size() != 2 || !part.at(0).isDigit() || !part.at(1).isDigit())
             return {};
         const int n = part.toInt();
@@ -267,7 +268,7 @@ QList<int> parse_two_digit_list(const QString& text, int low, int high,
         if (!values.contains(n)) values.append(n);
     }
     std::sort(values.begin(), values.end());
-    return values;
+    return values;  // vacía si solo había comas o espacios
 }
 
 QString schedule_label(const QJsonObject& sched) {

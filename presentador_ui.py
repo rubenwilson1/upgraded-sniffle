@@ -137,6 +137,8 @@ class _ScheduleDialog(QDialog):
     def _starts(self):
         values = []
         for part in self.start.text().replace(";", ",").split(","):
+            if not part.strip():
+                continue  # coma al final o doble
             v = presentador.parse_hhmm(part)
             if v is None:
                 return None

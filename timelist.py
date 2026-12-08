@@ -7,6 +7,8 @@ def parse_two_digit_list(text, low, high, allowed=None):
     values = []
     for part in str(text).replace(";", ",").split(","):
         part = part.strip()
+        if not part:
+            continue  # coma al final, al principio o doble ("12," o "08,,09")
         if len(part) != 2 or not part.isdigit():
             return None
         number = int(part)
