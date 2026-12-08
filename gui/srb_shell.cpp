@@ -5356,14 +5356,6 @@ private:
         toks_half->setChecked(toks0.value(QStringLiteral("half")).toBool(true));
         auto* toks_hour = new QCheckBox(tr("Emitir toks a los 59:55"), ta_tab);
         toks_hour->setChecked(toks0.value(QStringLiteral("hour")).toBool(true));
-        auto* toks_freq = new QSpinBox(ta_tab);
-        toks_freq->setRange(20, 20000);
-        toks_freq->setValue(toks0.value(QStringLiteral("pips_freq")).toInt(1000));
-        toks_freq->setAccessibleName(tr("Frecuencia del tono horario en hercios"));
-        auto* toks_pip_ms = new QSpinBox(ta_tab);
-        toks_pip_ms->setRange(10, 190);
-        toks_pip_ms->setValue(toks0.value(QStringLiteral("pips_ms")).toInt(100));
-        toks_pip_ms->setAccessibleName(tr("Duración de cada pitido corto en milisegundos. El pitido largo dura cinco veces más"));
         auto* toks_volume = new QSpinBox(ta_tab);
         toks_volume->setRange(0, 100);
         toks_volume->setValue(toks0.value(QStringLiteral("volume")).toInt(100));
@@ -5381,8 +5373,6 @@ private:
             tr("Duración del fundido previo a los toks en segundos"));
         toks_prev->setSingleStep(0.1);
         ta_form->addRow(tr("Duración del fundido previo (segundos):"), toks_prev);
-        ta_form->addRow(tr("Frecuencia del tono horario (Hz):"), toks_freq);
-        ta_form->addRow(tr("Duración del pitido corto (ms, el largo dura 5 veces):"), toks_pip_ms);
         ta_form->addRow(tr("Volumen de toks (%):"), toks_volume);
         auto* toks_excl_btn = new QPushButton(
             tr("Gestionar exclusiones de toks horarios"), ta_tab);
@@ -5917,8 +5907,8 @@ private:
         toks[QStringLiteral("hour")] = toks_hour->isChecked();
         toks.remove(QStringLiteral("file"));
         toks[QStringLiteral("generated")] = 1;
-        toks[QStringLiteral("pips_freq")] = toks_freq->value();
-        toks[QStringLiteral("pips_ms")] = toks_pip_ms->value();
+        toks.remove(QStringLiteral("pips_freq"));
+        toks.remove(QStringLiteral("pips_ms"));
         toks[QStringLiteral("volume")] = toks_volume->value();
         toks[QStringLiteral("fade_stop")] = toks_fade_stop->isChecked();
         toks[QStringLiteral("previous_fade_duration")] = toks_prev->value();

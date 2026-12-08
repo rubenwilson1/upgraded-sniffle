@@ -3160,7 +3160,7 @@ class MultiDeckAudioEngine:
         self.player_hora = AudioPlayerDeck("Hora", deck_num=4)
         self.player_toks = AudioPlayerDeck("Toks", deck_num=90)
         self.player_preview = AudioPlayerDeck("Preescucha", deck_num=91)
-        self.toks_settings = {"half": True, "hour": True, "volume": 100, "fade_stop": False, "pips_freq": 1000, "pips_ms": 100, "generated": 1}
+        self.toks_settings = {"half": True, "hour": True, "volume": 100, "fade_stop": False, "generated": 1}
 
         self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, INPUT_COUNT + 1)}
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, INPUT_COUNT + 1)}
@@ -3747,11 +3747,9 @@ class ConfigManager:
                 _tk["hour"] = False
             _tk["generated"] = 1
         _tk.pop("file", None)
-        try:
-            _tk["pips_freq"] = max(20, min(20000, int(_tk.get("pips_freq", 1000))))
-            _tk["pips_ms"] = max(10, min(190, int(_tk.get("pips_ms", 100))))
-        except (TypeError, ValueError):
-            _tk["pips_freq"], _tk["pips_ms"] = 1000, 100
+        # Tono horario fijo (1000 Hz, pitidos de 100 ms): no se configura.
+        _tk.pop("pips_freq", None)
+        _tk.pop("pips_ms", None)
         audio_engine.time_fades.update(ta.get("fades", {}))
         audio_engine.time_announcement_folder = ta.get("folder", "")
         audio_engine.time_announcement_format = 12 if ta.get("format") == 12 else 24
@@ -5796,16 +5794,6 @@ class AudioSettingsDialog(QDialog):
         self.toks_previous_duration.setValue(float(toks.get("previous_fade_duration", 5.0)))
         self.toks_previous_duration.setAccessibleName("Duración del fundido previo a los toks en segundos")
         l_toks.addRow("Duración del fundido previo (segundos):", self.toks_previous_duration)
-        self.toks_freq = QSpinBox()
-        self.toks_freq.setRange(20, 20000)
-        self.toks_freq.setValue(int(toks.get("pips_freq", 1000)))
-        self.toks_freq.setAccessibleName("Frecuencia del tono horario en hercios")
-        self.toks_pip_ms = QSpinBox()
-        self.toks_pip_ms.setRange(10, 190)
-        self.toks_pip_ms.setValue(int(toks.get("pips_ms", 100)))
-        self.toks_pip_ms.setAccessibleName("Duración de cada pitido corto en milisegundos. El pitido largo dura cinco veces más")
-        l_toks.addRow("Frecuencia del tono horario (Hz):", self.toks_freq)
-        l_toks.addRow("Duración del pitido corto (ms, el largo dura 5 veces):", self.toks_pip_ms)
         l_toks.addRow("Volumen de toks (%):", self.toks_volume)
         self.toks_exclusions = json.loads(json.dumps(toks.get("exclusions", [])))
         toks_exclusions_button = QPushButton("Gestionar exclusiones de toks horarios")
@@ -6772,7 +6760,7 @@ class AudioSettingsDialog(QDialog):
     @staticmethod
     def _toks_virtual_path(toks):
         import json as _json
-        return "[SRB-PIPS:" + _json.dumps({"freq": int(toks.get("pips_freq", 1000)), "duration": int(toks.get("pips_ms", 100)), "volume": 100}, separators=(",", ":")) + "]"
+        return "[SRB-PIPS:" + _json.dumps({"freq": 1000, "duration": 100, "volume": 100}, separators=(",", ":")) + "]"
 
     def _encoder_check_changed(self, item):
         """Clic en la casilla con el ratón: conecta o desconecta según su estado."""
@@ -7024,7 +7012,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.automatic_time_exclusions = self.auto_exclusions
         audio_engine.time_announcement_enabled = self.chk_time_ann_enabled.isChecked()
         audio_engine.time_fades = {"curve": "linear", "enabled": True, "in": self.time_fade_fields["in"].value(), "out": self.time_fade_fields["out"].value(), "overlap": self.time_advance.value()}
-        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "volume": self.toks_volume.value(), "pips_freq": self.toks_freq.value(), "pips_ms": self.toks_pip_ms.value(), "generated": 1, "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked(), "previous_fade_duration": self.toks_previous_duration.value(), "fades": {k: v.value() for k, v in self.toks_fade_fields.items()}}
+        audio_engine.toks_settings = {"half": self.toks_half.isChecked(), "hour": self.toks_hour.isChecked(), "volume": self.toks_volume.value(), "generated": 1, "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked(), "previous_fade_duration": self.toks_previous_duration.value(), "fades": {k: v.value() for k, v in self.toks_fade_fields.items()}}
 
         ConfigManager.save(audio_engine, playlist_items=playlist_items)
         accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
