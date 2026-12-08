@@ -13066,6 +13066,10 @@ if __name__ == "__main__":
     import atexit
     logging.getLogger("programme").warning("Arranque del programa: pid=%s", os.getpid())
     atexit.register(lambda: logging.getLogger("programme").warning("Cierre del programa: pid=%s", os.getpid()))
+    try:
+        accessibility.speak("Servicios de Radio Broadcaster iniciando", interrupt=False)
+    except Exception:
+        logging.getLogger("programme").exception("Aviso de inicio no disponible")
     accessibility_forms = AccessibleForms(app)
     app.installEventFilter(accessibility_forms)
     if "--selfcheck" in sys.argv:

@@ -7953,6 +7953,11 @@ int main(int argc, char** argv) {
         config_path = args.at(selftest_idx + 1);
     }
 
+    if (!selftest) {
+        NvdaSpeech startup_speech;
+        startup_speech.speak(QStringLiteral("Servicios de Radio Broadcaster iniciando"));
+    }
+
     ShellWindow window(config_path);
     window.set_profile_name(profile_name);
 
