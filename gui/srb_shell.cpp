@@ -5185,7 +5185,19 @@ private:
         // Locuciones Horarias, como la app actual.
         const QJsonObject ta0 =
             cfg0.value(QStringLiteral("time_announcement")).toObject();
-        const QJsonObject toks0 = ta0.value(QStringLiteral("toks")).toObject();
+        QJsonObject toks0 = ta0.value(QStringLiteral("toks")).toObject();
+        if (!toks0.value(QStringLiteral("generated")).toInt(0)) {
+            // Migración: antes el tono horario era un archivo; ahora es el
+            // tono clásico generado. Sin archivo válido no sonaban toks:
+            // se mantiene (casillas desmarcadas) hasta que se activen.
+            const QString old_file =
+                toks0.value(QStringLiteral("file")).toString().trimmed();
+            if (old_file.isEmpty() || !QFileInfo(old_file).isFile()) {
+                toks0[QStringLiteral("half")] = false;
+                toks0[QStringLiteral("hour")] = false;
+            }
+        }
+        toks0.remove(QStringLiteral("file"));
         const QJsonObject tfades0 = ta0.value(QStringLiteral("fades")).toObject();
         const QJsonObject tkfades0 = toks0.value(QStringLiteral("fades")).toObject();
         auto* ta_tab = new QWidget;
@@ -5216,7 +5228,6 @@ private:
         };
         QLineEdit* ta_dir = nullptr;
         QLineEdit* ta_manual = nullptr;
-        QLineEdit* toks_file = nullptr;
         auto* ta_dir_row = dir_row(
             ta_tab, ta0.value(QStringLiteral("folder")).toString(), QString(),
             tr("Examinar..."), tr("Seleccionar Carpeta de Locuciones"), false,
@@ -5345,10 +5356,14 @@ private:
         toks_half->setChecked(toks0.value(QStringLiteral("half")).toBool(true));
         auto* toks_hour = new QCheckBox(tr("Emitir toks a los 59:55"), ta_tab);
         toks_hour->setChecked(toks0.value(QStringLiteral("hour")).toBool(true));
-        auto* toks_row = dir_row(
-            ta_tab, toks0.value(QStringLiteral("file")).toString(),
-            tr("Archivo de toks horarios"), tr("Examinar archivo de toks"),
-            tr("Archivo de toks horarios"), true, &toks_file);
+        auto* toks_freq = new QSpinBox(ta_tab);
+        toks_freq->setRange(20, 20000);
+        toks_freq->setValue(toks0.value(QStringLiteral("pips_freq")).toInt(1000));
+        toks_freq->setAccessibleName(tr("Frecuencia del tono horario en hercios"));
+        auto* toks_pip_ms = new QSpinBox(ta_tab);
+        toks_pip_ms->setRange(10, 190);
+        toks_pip_ms->setValue(toks0.value(QStringLiteral("pips_ms")).toInt(100));
+        toks_pip_ms->setAccessibleName(tr("Duración de cada pitido corto en milisegundos. El pitido largo dura cinco veces más"));
         auto* toks_volume = new QSpinBox(ta_tab);
         toks_volume->setRange(0, 100);
         toks_volume->setValue(toks0.value(QStringLiteral("volume")).toInt(100));
@@ -5366,7 +5381,8 @@ private:
             tr("Duración del fundido previo a los toks en segundos"));
         toks_prev->setSingleStep(0.1);
         ta_form->addRow(tr("Duración del fundido previo (segundos):"), toks_prev);
-        ta_form->addRow(tr("Archivo de toks horarios:"), toks_row);
+        ta_form->addRow(tr("Frecuencia del tono horario (Hz):"), toks_freq);
+        ta_form->addRow(tr("Duración del pitido corto (ms, el largo dura 5 veces):"), toks_pip_ms);
         ta_form->addRow(tr("Volumen de toks (%):"), toks_volume);
         auto* toks_excl_btn = new QPushButton(
             tr("Gestionar exclusiones de toks horarios"), ta_tab);
@@ -5899,7 +5915,10 @@ private:
         QJsonObject toks = toks0;
         toks[QStringLiteral("half")] = toks_half->isChecked();
         toks[QStringLiteral("hour")] = toks_hour->isChecked();
-        toks[QStringLiteral("file")] = toks_file->text().trimmed();
+        toks.remove(QStringLiteral("file"));
+        toks[QStringLiteral("generated")] = 1;
+        toks[QStringLiteral("pips_freq")] = toks_freq->value();
+        toks[QStringLiteral("pips_ms")] = toks_pip_ms->value();
         toks[QStringLiteral("volume")] = toks_volume->value();
         toks[QStringLiteral("fade_stop")] = toks_fade_stop->isChecked();
         toks[QStringLiteral("previous_fade_duration")] = toks_prev->value();

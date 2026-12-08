@@ -30,7 +30,7 @@ def _enter_audio_mmcss():
         return None
 
 import numpy as np
-from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, NativeHipTrack, DeckTimeline, stop_ffmpeg
+from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, time_pips, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, NativeHipTrack, DeckTimeline, stop_ffmpeg
 import media_probe_native
 import native_audio_io
 import sounddevice as sd
@@ -285,6 +285,12 @@ def virtual_spec(path):
         if not 1 <= duration <= 86400:
             raise ValueError("Silencio inválido")
         return {"kind":"silence","duration":duration,"zero":True}
+    if path.startswith("[SRB-PIPS:") and path.endswith("]"):
+        spec = json.loads(path[10:-1])
+        freq, ms, volume = float(spec.get("freq", 1000)), float(spec.get("duration", 100)), float(spec.get("volume", 100))
+        if not 20 <= freq <= 20000 or not 10 <= ms <= 190 or not 0 <= volume <= 100:
+            raise ValueError("Tono horario inválido")
+        return {"kind": "PIPS", "freq": freq, "ms": ms, "volume": volume, "zero": True, "freqs": []}
     if not path.startswith("[SRB-TONE:") or not path.endswith("]"):
         return None
     spec = json.loads(path[10:-1])
@@ -310,6 +316,15 @@ def virtual_spec(path):
 class VirtualAudio:
     def __init__(self, spec, rate):
         self.spec, self.rate = spec, rate
+        if spec.get("kind") == "PIPS":
+            self.short = round(spec["ms"] / 1000 * rate)
+            self.long = self.short * 5
+            self.period = round(rate)
+            self.tone = self.short
+            self.pause = 0
+            self.freqs = []
+            self.total = 5 * self.period + self.long
+            return
         self.tone = round(spec["duration"]*rate)
         self.pause = round(spec.get("pause",0)*rate)
         self.freqs = spec.get("freqs",[])
@@ -317,6 +332,20 @@ class VirtualAudio:
 
     def read(self, pos, count):
         count = min(count,self.total-pos)
+        if self.spec.get("kind") == "PIPS":
+            ramp = max(1, min(self.short // 2, round(self.rate * .005)))
+            native = time_pips(pos, count, self.spec["freq"], self.short, self.long, self.period,
+                               self.rate, self.spec["volume"], ramp)
+            if native is not None:
+                return native
+            idx = np.arange(pos, pos + count)
+            seg, off = np.divmod(idx, self.period)
+            length = np.where(seg < 5, self.short, self.long)
+            mask = (seg <= 5) & (off < length)
+            vals = np.sin(2 * np.pi * self.spec["freq"] * off / self.rate)
+            env = np.clip(np.minimum(off, length - 1 - off) / ramp, 0, 1)
+            out = np.where(mask, vals * env * self.spec["volume"] / 100, 0).astype(np.float32)
+            return np.repeat(out[:, None], 2, axis=1)
         ramp = 0 if self.spec.get("zero",True) else max(1,min(self.tone//2,round(self.rate*.01)))
         native = virtual_tone(pos, count, self.tone, self.pause, self.freqs,
                               self.rate, self.spec.get("volume", 0), ramp)

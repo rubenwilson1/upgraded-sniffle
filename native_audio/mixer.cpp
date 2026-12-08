@@ -2247,6 +2247,29 @@ extern "C" SRB_EXPORT void srb_virtual_tone(float* out, std::size_t count, std::
     }
 }
 
+// Tono horario clásico: cinco pitidos cortos, uno por segundo, y uno largo
+// (el que marca la hora en punto) al segundo siguiente. Mono duplicado a
+// estéreo, con rampa corta en cada extremo para evitar chasquidos.
+extern "C" SRB_EXPORT void srb_time_pips(float* out, std::size_t count, std::size_t pos,
+    double freq, std::size_t short_frames, std::size_t long_frames,
+    std::size_t period, double rate, double volume, std::size_t ramp) {
+    for (std::size_t i=0; i<count; ++i) {
+        double value = 0.0;
+        const std::size_t at = pos+i;
+        if (period) {
+            const std::size_t segment = at/period;
+            const std::size_t offset = at%period;
+            const std::size_t len = segment<5 ? short_frames : long_frames;
+            if (segment<=5 && offset<len) {
+                value = std::sin(6.2831853071795864769*freq*(double(offset)/rate));
+                if (ramp && len>0) value *= std::min(1.0, double(std::min(offset,len-1-offset))/double(ramp));
+                value *= volume/100.0;
+            }
+        }
+        out[2*i]=out[2*i+1]=static_cast<float>(value);
+    }
+}
+
 extern "C" SRB_EXPORT void srb_one_pole_lowpass(float* out, const float* in,
     std::size_t frames, std::size_t channels, double alpha, double* state) {
     const double beta = 1.0-alpha;

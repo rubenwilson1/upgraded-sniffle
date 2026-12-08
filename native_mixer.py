@@ -3044,6 +3044,23 @@ def virtual_tone(pos, count, tone, pause, freqs, rate, volume, ramp):
     return out
 
 
+def time_pips(pos, count, freq, short_frames, long_frames, period, rate, volume, ramp):
+    """Tono horario clásico sintetizado en C++: 5 pitidos cortos y uno largo."""
+    fn = getattr(_lib, "srb_time_pips", None)
+    if fn is None or min(pos, count, short_frames, long_frames, period, ramp) < 0 or rate <= 0:
+        return None
+    out = np.empty((count, 2), dtype=np.float32)
+    fp = _FLOAT_PTR
+    z = ctypes.c_size_t
+    d = ctypes.c_double
+    if not getattr(fn, "_srb_signature_ready", False):
+        fn.argtypes = [fp, z, z, d, z, z, z, d, d, z]
+        fn.restype = None
+        fn._srb_signature_ready = True
+    fn(out.ctypes.data_as(fp), count, pos, freq, short_frames, long_frames, period, rate, volume, ramp)
+    return out
+
+
 def one_pole_lowpass(data, alpha, state):
     fn = getattr(_lib, "srb_one_pole_lowpass", None)
     if fn is None or data.ndim != 2 or not len(data) or not data.shape[1]:
