@@ -271,7 +271,7 @@ class PresenterRuleDialog(QDialog):
         page, form = self._page("Presentación de canciones")
         s = self.rule["songs"]
         self.songs_folder = _folder_row(page, form, "Carpeta de locuciones del locutor:", "Carpeta de locuciones del locutor", s["folder"])
-        self.songs_own = _folder_row(page, form, "Carpeta de locuciones propias (tienen prioridad):", "Carpeta de locuciones propias con prioridad", s["own_folder"])
+        self.songs_own = _folder_row(page, form, "Carpeta de música:", "Carpeta de música", s["own_folder"])
         self.songs_level = _level_slider(page, form, "Nivel de la música mientras habla el locutor", s["level"])
         self.songs_every = QSpinBox(page)
         self.songs_every.setRange(1, 100)
