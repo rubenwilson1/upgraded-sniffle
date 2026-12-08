@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16195799440'
-          run-id: '48118919383'
+          artifact-ids: '16201799792'
+          run-id: '48137133047'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.306-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.306-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.306. Audio remoto con ajuste de velocidad suavizado. Retransmisiones con usuario y contraseña aceptan caracteres especiales y envían autenticación Basic directa." --prerelease --latest=false
+          gh release create v1.70.309-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.309-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.309. Audio remoto: ajuste Búfer del receptor (milisegundos) en cada receptor, por defecto 400. El editor de eventos acepta direcciones remotas y rutas entre comillas en Reproducir archivo." --prerelease --latest=false
