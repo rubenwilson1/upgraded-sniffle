@@ -4726,34 +4726,48 @@ class RadioScheduler(QDialog):
             action = combo_action.currentText()
             p = txt_file.text().strip()
             valid = True
+            reason = ""
             if action == "Emitir secuencia DTMF":
                 valid = 0 < len(p) <= 128 and all(c in "0123456789ABCD*#" for c in p.upper())
+                reason = "La secuencia DTMF debe tener de 1 a 128 caracteres: 0-9, A-D, * o #."
             elif action == "Reproducir podcast (RSS)":
                 valid = p.lower().startswith(("http://", "https://")) and bool(urllib.parse.urlsplit(p).netloc)
+                reason = "La dirección del feed debe empezar por http:// o https://."
             elif action in ("Iniciar retransmisión", "Activar recepción remota", "Activar y desactivar línea de entrada"):
                 valid = action != "Iniciar retransmisión" or (p.lower().startswith(("http://", "https://")) and len(p.split("://", 1)[1]) > 0)
+                if not valid:
+                    reason = "La dirección de la retransmisión debe empezar por http:// o https://."
                 values = [spin.value() for _,spin in mf_fields]
+                tone_valid = True
                 if connection_enabled.isChecked() and connection_type.currentText() == "MF":
-                    valid = valid and 5 <= values[0] <= 100
+                    tone_valid = tone_valid and 5 <= values[0] <= 100
                 if dtmf_enabled.isChecked() and tone_type.currentText() == "MF":
-                    valid = valid and 5 <= values[2] <= 100
+                    tone_valid = tone_valid and 5 <= values[2] <= 100
                 if connection_enabled.isChecked() and connection_type.currentText() == "DTMF":
                     code = connection_code.text().strip().upper()
-                    valid = valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
+                    tone_valid = tone_valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
                 if dtmf_enabled.isChecked() and tone_type.currentText() == "DTMF":
                     code = dtmf_code.text().strip().upper()
-                    valid = valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
+                    tone_valid = tone_valid and bool(code) and all(c in "0123456789ABCD*#" for c in code)
+                if valid and not tone_valid:
+                    valid = False
+                    reason = "Revise la configuración de tonos de conexión o desconexión: secuencia vacía o frecuencia fuera de rango."
             elif action == "Insertar pista aleatoria":
                 valid = os.path.isdir(p)
+                reason = "La carpeta no existe: " + p
             elif action.startswith("Reproducir Archivo"):
                 valid = os.path.isfile(p)
+                reason = "El archivo no existe: " + p
                 if valid and p.lower().endswith(".rot") and rot_mode.currentText() == "En orden":
                     try:
                         with open(p, encoding="utf-8") as f:
                             count = sum(1 for line in f if line.strip() and not line.strip().startswith("#"))
                         valid = rot_position.value() <= count
+                        if not valid:
+                            reason = f"La posición de la rotación ({rot_position.value()}) es mayor que las pistas del archivo ({count})."
                     except (OSError, UnicodeError):
                         valid = False
+                        reason = "No se puede leer el archivo de rotación."
             if (not selected_days and not selected_dates) or not selected_times:
                 QMessageBox.warning(diag, "Días", "Seleccione al menos un día.")
                 return
@@ -4770,7 +4784,7 @@ class RadioScheduler(QDialog):
             if valid:
                 diag.accept()
             else:
-                QMessageBox.warning(diag, "Parámetro inválido", "Revise el parámetro de la acción seleccionada.")
+                QMessageBox.warning(diag, "Parámetro inválido", ("Revise el parámetro de la acción seleccionada. " + reason).strip())
         btn_box.accepted.connect(validate_event)
         btn_box.rejected.connect(diag.reject)
         outer.addWidget(btn_box)
