@@ -4473,33 +4473,27 @@ class RadioScheduler(QDialog):
         kind_form.addRow("Volumen superpuesto (%):", overlay_volume)
         block = QCheckBox("Bloquear otros eventos normales")
         block.setChecked(old.get("block", False))
+        block.setAccessibleDescription("Con la duración en blanco, bloquea mientras dure el evento. Si escribe una duración, bloquea como máximo ese tiempo")
         block_form.addRow(block)
         duration = max(0, int(old.get("block_duration_seconds", int(old.get("block_minutes", 0)) * 60)))
         days_value, remainder = divmod(duration, 86400)
         hours_value, remainder = divmod(remainder, 3600)
         minutes_value, seconds_value = divmod(remainder, 60)
-        block_infinite = QCheckBox("Bloqueo indefinido")
-        block_infinite.setChecked(duration == 0)
-        block_form.addRow(block_infinite)
         block_fields = []
         for label, maximum, value in (("Días", 36500, days_value), ("Horas", 23, hours_value),
                                       ("Minutos", 59, minutes_value), ("Segundos", 59, seconds_value)):
             field = DigitsField(0, maximum, "Duración del bloqueo, " + label.lower())
-            if index is not None:
+            if index is not None and duration:
                 field.setValue(value)
             block_form.addRow(label + ":", field)
             block_fields.append(field)
         def refresh_block_duration(*args):
             active = block.isEnabled() and block.isChecked()
-            block_infinite.setEnabled(active)
             for field in block_fields:
-                field.setEnabled(active and not block_infinite.isChecked())
+                field.setEnabled(active)
         block.toggled.connect(refresh_block_duration)
-        block_infinite.toggled.connect(refresh_block_duration)
         refresh_block_duration()
         def block_duration_seconds():
-            if block_infinite.isChecked():
-                return 0
             return sum(field.value() * factor for field, factor in zip(block_fields, (86400, 3600, 60, 1)))
         wait_minutes = DigitsField(0, 60, "Tiempo máximo de espera, minutos")
         wait_seconds = DigitsField(0, 59, "Tiempo máximo de espera, segundos")
@@ -4703,7 +4697,10 @@ class RadioScheduler(QDialog):
         def validate_event():
             wait_set = [f for f in (wait_minutes, wait_seconds) if f.text().strip()]
             bad = first_invalid_digits(wait_set)
-            if bad is None and block.isChecked() and kind.currentText() == "Normal" and not block_infinite.isChecked():
+            # Duración del bloqueo: todo en blanco = sin límite propio (dura lo
+            # que dure el evento, como el antiguo "indefinido"); si se escribe
+            # algo, los cuatro campos deben ser válidos.
+            if bad is None and block.isChecked() and kind.currentText() == "Normal" and any(f.text().strip() for f in block_fields):
                 bad = first_invalid_digits(block_fields)
             if bad is not None:
                 QMessageBox.warning(diag, "Duración", bad.error_text())
@@ -4760,9 +4757,6 @@ class RadioScheduler(QDialog):
                 return
             if kind.currentText() == "Normal" and block.isChecked() and not (playable or action == "Iniciar retransmisión"):
                 QMessageBox.warning(diag, "Bloqueo", "Seleccione un evento de audio o retransmisión con final detectable.")
-                return
-            if block.isChecked() and kind.currentText() == "Normal" and not block_infinite.isChecked() and not block_duration_seconds():
-                QMessageBox.warning(diag, "Bloqueo", "Introduzca una duración mayor que cero o marque Bloqueo indefinido.")
                 return
             if valid:
                 diag.accept()
