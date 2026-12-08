@@ -250,6 +250,26 @@ QString format_days(const QJsonArray& days) {
 }
 
 // "12:00 - lunes, martes" para la lista de horarios del diálogo de evento.
+// Lista de valores de 2 dígitos separados por coma (también ';'), ordenada y
+// sin repetidos; vacía si algo no es válido. Igual que timelist.py.
+QList<int> parse_two_digit_list(const QString& text, int low, int high,
+                                const QSet<int>& allowed = QSet<int>()) {
+    QList<int> values;
+    const QStringList parts = QString(text).replace(QLatin1Char(';'), QLatin1Char(','))
+                                  .split(QLatin1Char(','));
+    for (const QString& raw : parts) {
+        const QString part = raw.trimmed();
+        if (part.size() != 2 || !part.at(0).isDigit() || !part.at(1).isDigit())
+            return {};
+        const int n = part.toInt();
+        if (n < low || n > high || (!allowed.isEmpty() && !allowed.contains(n)))
+            return {};
+        if (!values.contains(n)) values.append(n);
+    }
+    std::sort(values.begin(), values.end());
+    return values;
+}
+
 QString schedule_label(const QJsonObject& sched) {
     QString time = sched.value(QStringLiteral("time")).toString();
     if (time.isEmpty()) time = QStringLiteral("12:00");
@@ -957,7 +977,11 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     auto* remove_sched = new QPushButton(QObject::tr("Quitar horario"), &dialog);
     remove_sched->setAccessibleName(
         QObject::tr("Quitar los horarios marcados, o el seleccionado si no hay ninguno marcado"));
+    auto* add_list = new QPushButton(QObject::tr("Añadir horarios por lista"), &dialog);
+    add_list->setAccessibleName(
+        QObject::tr("Añadir varios horarios escribiendo horas y minutos separados por coma"));
     sched_buttons->addWidget(add_sched);
+    sched_buttons->addWidget(add_list);
     sched_buttons->addWidget(remove_sched);
     form->addRow(sched_buttons);
 
@@ -1002,6 +1026,89 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
         scheds.append(sched);
         sched_list->add_marked(schedule_label(sched));
         sched_list->setCurrentRow(static_cast<int>(scheds.size()) - 1);
+    });
+    QObject::connect(add_list, &QPushButton::clicked, &dialog, [&] {
+        commit_schedule_editor(scheds, editing_row, sched_list, time,
+                               day_boxes);
+        QDialog sub(&dialog);
+        sub.setWindowTitle(QObject::tr("Añadir horarios por lista"));
+        auto* sub_form = new QFormLayout(&sub);
+        auto* hour = new QLineEdit(&sub);
+        hour->setAccessibleName(QObject::tr(
+            "Hora, 2 dígitos, de 00 a 23; varias separadas por coma, por ejemplo 08,09,10"));
+        auto* minute = new QLineEdit(&sub);
+        minute->setAccessibleName(QObject::tr(
+            "Minuto, 2 dígitos, de 00 a 59; varios separados por coma, por ejemplo 15,45"));
+        sub_form->addRow(QObject::tr("Hora (00 a 23; varias separadas por coma, ej. 08,09,10):"), hour);
+        sub_form->addRow(QObject::tr("Minuto (2 dígitos; varios separados por coma, ej. 15,45):"), minute);
+        QCheckBox* sub_days[7];
+        for (int d = 0; d < 7; ++d) {
+            sub_days[d] = new QCheckBox(day_name(d), &sub);
+            sub_days[d]->setAccessibleName(day_name(d));
+            sub_days[d]->setChecked(day_boxes[d]->isChecked());
+            sub_form->addRow(sub_days[d]);
+        }
+        auto* sub_buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &sub);
+        QObject::connect(sub_buttons, &QDialogButtonBox::rejected, &sub, &QDialog::reject);
+        QObject::connect(sub_buttons, &QDialogButtonBox::accepted, &sub, [&] {
+            if (parse_two_digit_list(hour->text(), 0, 23).isEmpty()) {
+                QMessageBox::warning(&sub, QObject::tr("Hora"),
+                    QObject::tr("Escriba la hora con 2 dígitos, de 00 a 23, o varias separadas por coma. Ejemplo: 08 o 08,09,10."));
+                hour->setFocus();
+                return;
+            }
+            if (parse_two_digit_list(minute->text(), 0, 59).isEmpty()) {
+                QMessageBox::warning(&sub, QObject::tr("Minuto"),
+                    QObject::tr("Escriba el minuto con 2 dígitos, o varios separados por coma. Ejemplo: 15,45."));
+                minute->setFocus();
+                return;
+            }
+            bool any_day = false;
+            for (int d = 0; d < 7; ++d) any_day = any_day || sub_days[d]->isChecked();
+            if (!any_day) {
+                QMessageBox::warning(&sub, QObject::tr("Horarios"),
+                    QObject::tr("Seleccione al menos un día."));
+                return;
+            }
+            sub.accept();
+        });
+        sub_form->addRow(sub_buttons);
+        if (sub.exec() != QDialog::Accepted) return;
+        QJsonArray days;
+        for (int d = 0; d < 7; ++d)
+            if (sub_days[d]->isChecked()) days.append(d);
+        int added = 0;
+        int first_new = -1;
+        for (int h : parse_two_digit_list(hour->text(), 0, 23)) {
+            for (int m : parse_two_digit_list(minute->text(), 0, 59)) {
+                const QString t = QStringLiteral("%1:%2")
+                    .arg(h, 2, 10, QLatin1Char('0')).arg(m, 2, 10, QLatin1Char('0'));
+                bool dup = false;
+                for (const QJsonValue& v : scheds) {
+                    const QJsonObject o = v.toObject();
+                    if (o.value(QStringLiteral("time")).toString() == t &&
+                        o.value(QStringLiteral("days")).toArray() == days) dup = true;
+                }
+                if (dup) continue;
+                QJsonObject sched;
+                sched[QStringLiteral("time")] = t;
+                sched[QStringLiteral("days")] = days;
+                scheds.append(sched);
+                sched_list->add_marked(schedule_label(sched));
+                if (first_new < 0) first_new = static_cast<int>(scheds.size()) - 1;
+                ++added;
+            }
+        }
+        if (added == 0) {
+            QMessageBox::information(&dialog, QObject::tr("Horarios"),
+                QObject::tr("Todos estos horarios ya existen."));
+            return;
+        }
+        sched_list->setCurrentRow(first_new);
+        static NvdaSpeech list_speech;
+        list_speech.speak(added == 1 ? QObject::tr("Horario añadido")
+                                     : QObject::tr("%1 horarios añadidos").arg(added));
     });
     auto remove_marked = [&] {
         QList<int> rows = sched_list->rows_to_act_on();
