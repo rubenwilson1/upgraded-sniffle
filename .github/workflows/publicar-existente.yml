@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16123330059'
-          run-id: '47956452925'
+          artifact-ids: '16141178310'
+          run-id: '47999603100'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.280-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.280-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.280. Shell: menú Ayuda (Acerca de, Manual, Historial, Contacto)." --prerelease --latest=false
+          gh release create v1.70.281-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.281-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.281. Shell: Distribución mediante puente en Servidores y Oyentes." --prerelease --latest=false
