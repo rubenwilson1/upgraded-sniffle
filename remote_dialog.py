@@ -1,6 +1,6 @@
 """Accessible configuration for the ten remote reception slots."""
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox,
-    QLineEdit, QDoubleSpinBox, QCheckBox, QDialogButtonBox, QLabel, QWidget)
+    QLineEdit, QDoubleSpinBox, QSpinBox, QCheckBox, QDialogButtonBox, QLabel, QWidget)
 
 from remote_pcm import OPUS_FORMATS, migrate_opus_bitrate
 
@@ -77,6 +77,12 @@ class RemoteReceptionDialog(QDialog):
             field.setAccessibleName(label)
             form.addRow(label, field)
             self.fade_fields[key] = field
+        self.buffer_ms = QSpinBox()
+        self.buffer_ms.setRange(150, 3000)
+        self.buffer_ms.setSingleStep(50)
+        self.buffer_ms.setSuffix(" milisegundos")
+        self.buffer_ms.setAccessibleName("Búfer del receptor")
+        form.addRow("Búfer del receptor", self.buffer_ms)
         self.mode.currentIndexChanged.connect(self.update_mode)
         self.checks = {}
         layout.addWidget(QLabel("Salidas de monitorización independiente"))
@@ -121,6 +127,7 @@ class RemoteReceptionDialog(QDialog):
             "bitrate": self.bitrate.currentData(),
             "monitor_destinations": [key for key, check in self.monitor_checks.items() if check.isChecked()],
             **{key: field.value() for key, field in self.fade_fields.items()},
+            "buffer_ms": self.buffer_ms.value(),
             "volume": self.volume.value()/100,
             "silence_enabled": self.silence_enabled.isChecked(),
             "silence_db": self.silence_db.value(),
@@ -152,6 +159,7 @@ class RemoteReceptionDialog(QDialog):
         self.volume.setValue(data["volume"]*100)
         for key, field in self.fade_fields.items():
             field.setValue(data.get(key, 0))
+        self.buffer_ms.setValue(int(data.get("buffer_ms", 400)))
         self.silence_enabled.setChecked(data.get("silence_enabled", False))
         self.silence_db.setValue(data.get("silence_db", -55))
         self.silence_seconds.setValue(data.get("silence_seconds", 2))

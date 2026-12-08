@@ -6894,6 +6894,12 @@ public:
         fade_out->setAccessibleName(tr("Fundido de salida"));
         form->addRow(tr("Fundido de entrada"), fade_in);
         form->addRow(tr("Fundido de salida"), fade_out);
+        auto* buffer_ms = new QSpinBox(&dialog);
+        buffer_ms->setRange(150, 3000);
+        buffer_ms->setSingleStep(50);
+        buffer_ms->setSuffix(tr(" milisegundos"));
+        buffer_ms->setAccessibleName(tr("Búfer del receptor"));
+        form->addRow(tr("Búfer del receptor"), buffer_ms);
         lay->addWidget(new QLabel(tr("Salidas de monitorización independiente"), &dialog));
         QVector<QCheckBox*> mon;
         for (const auto& d : dests) {
@@ -6935,6 +6941,7 @@ public:
             volume->setValue(d.value(QStringLiteral("volume")).toDouble(1.0) * 100.0);
             fade_in->setValue(d.value(QStringLiteral("fade_in")).toDouble(0));
             fade_out->setValue(d.value(QStringLiteral("fade_out")).toDouble(0));
+            buffer_ms->setValue(d.value(QStringLiteral("buffer_ms")).toInt(400));
             sil_on->setChecked(d.value(QStringLiteral("silence_enabled")).toBool(false));
             sil_db->setValue(d.value(QStringLiteral("silence_db")).toDouble(-55));
             sil_s->setValue(d.value(QStringLiteral("silence_seconds")).toDouble(2));
@@ -6963,6 +6970,7 @@ public:
             d[QStringLiteral("monitor_destinations")] = md;
             d[QStringLiteral("fade_in")] = fade_in->value();
             d[QStringLiteral("fade_out")] = fade_out->value();
+            d[QStringLiteral("buffer_ms")] = buffer_ms->value();
             d[QStringLiteral("volume")] = volume->value() / 100.0;
             d[QStringLiteral("silence_enabled")] = sil_on->isChecked();
             d[QStringLiteral("silence_db")] = sil_db->value();
