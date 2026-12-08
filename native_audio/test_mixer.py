@@ -288,6 +288,10 @@ class NativeMixerTests(unittest.TestCase):
             self.assertEqual(observed, peak)
             np.testing.assert_allclose(actual, expected, atol=1e-7)
         np.testing.assert_array_equal(audio, np.array([[.9, -.2], [-.8, .4]], dtype=np.float32))
+        # La ganancia de salida queda fuera de la protección: limita a .89 y luego sube x1.5.
+        out, observed = native_mixer.vst_output(audio, 1.5, True, .89)
+        self.assertAlmostEqual(float(np.abs(out).max()), .89 * 1.5, places=5)
+        self.assertAlmostEqual(observed, .9 * 1.5, places=5)
 
     def test_native_vst_exchange_preserves_wire_format_and_rejects_bad_audio(self):
         import ctypes

@@ -1832,11 +1832,12 @@ extern "C" SRB_EXPORT void srb_scale_float(float* dst, const float* src, std::si
 
 extern "C" SRB_EXPORT double srb_vst_output(float* output, const float* audio, std::size_t count,
     float gain, int protect, double ceiling) {
-    srb_scale_float(output, audio, count, gain);
-    const double peak = srb_peak(output, count);
-    if (protect && peak > ceiling)
-        srb_scale_float(output, output, count, static_cast<float>(ceiling / peak));
-    return peak;
+    // Orden: la protección de picos limita la señal que sale de los plugins
+    // y la ganancia de salida se aplica después, fuera de la protección.
+    const double pre_peak = srb_peak(audio, count);
+    const double limit = (protect && pre_peak > ceiling) ? ceiling / pre_peak : 1.0;
+    srb_scale_float(output, audio, count, static_cast<float>(gain * limit));
+    return pre_peak * gain;
 }
 
 extern "C" SRB_EXPORT void srb_gate_envelope(float* dst, const float* src, std::size_t frames, std::size_t channels, double start, double end) {

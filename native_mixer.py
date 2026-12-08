@@ -1422,11 +1422,9 @@ def encoder_meter(levels, audio, *, decoded=False):
 def vst_output(audio, gain, protect, ceiling):
     fn = getattr(_lib, "srb_vst_output", None)
     if fn is None or audio.dtype != np.float32 or not audio.flags.c_contiguous or not audio.flags.aligned:
-        output = audio * gain
-        peak = peak_level(output)
-        if protect and peak > ceiling:
-            output = output * (ceiling / peak)
-        return output, peak
+        pre_peak = peak_level(audio)
+        limit = ceiling / pre_peak if protect and pre_peak > ceiling else 1.0
+        return audio * (gain * limit), pre_peak * gain
     if not getattr(fn, "_srb_signature_ready", False):
         fn.argtypes = [_FLOAT_PTR, _FLOAT_PTR, ctypes.c_size_t, ctypes.c_float,
                        ctypes.c_int, ctypes.c_double]
