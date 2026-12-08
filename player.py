@@ -149,29 +149,63 @@ def is_random_track_entry(track_path: str) -> bool:
     return False
 
 
+def split_url_credentials(url):
+    """Separa usuario y contraseña de una URL http(s) de forma tolerante.
+
+    Acepta '@', ':', '/', '?' y '#' sin codificar dentro de la contraseña (la
+    dirección real empieza tras la última '@' válida) y también partes ya
+    codificadas con %XX. Devuelve (url_limpia, usuario, contraseña) o
+    (url, None, None) si no hay credenciales."""
+    import re
+    from urllib.parse import unquote
+    m = re.match(r"^(https?://)(.+)$", url or "", re.IGNORECASE | re.DOTALL)
+    if not m or "@" not in m.group(2):
+        return url, None, None
+    scheme, rest = m.group(1), m.group(2)
+    first = re.match(r"^[^/@?#:]+(:\d+)?[/?#]", rest)
+    if first and first.end() <= rest.index("@"):
+        return url, None, None  # la '@' pertenece a la ruta o a la consulta
+    host_re = re.compile(r"^(\[[0-9A-Fa-f:.]+\]|[^/@?#:\s]+)(:\d*)?([/?#].*)?$", re.DOTALL)
+    for pos in range(len(rest) - 1, -1, -1):
+        if rest[pos] != "@":
+            continue
+        tail = rest[pos + 1:]
+        if not host_re.match(tail):
+            continue
+        userinfo = rest[:pos]
+        user, sep, password = userinfo.partition(":")
+        return scheme + tail, unquote(user), unquote(password) if sep else ""
+    return url, None, None
+
+
+def encode_url_credentials(url):
+    """URL lista para ffmpeg: usuario y contraseña codificados con %XX."""
+    from urllib.parse import quote
+    clean, user, password = split_url_credentials(url)
+    if user is None:
+        return url
+    scheme, rest = clean.split("://", 1)
+    return scheme + "://" + quote(user, safe="") + ":" + quote(password, safe="") + "@" + rest
+
+
 def store_remote_credentials(url):
-    from urllib.parse import urlsplit, urlunsplit, unquote
     import hashlib
-    parsed = urlsplit(url)
-    if parsed.username is None:
+    import json
+    clean, user, password = split_url_credentials(url)
+    if user is None:
         return url
     import keyring
-    host = parsed.netloc.rsplit("@", 1)[-1]
-    clean = urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment))
     account = hashlib.sha256(clean.encode("utf-8")).hexdigest()
-    import json
-    keyring.set_password("Servicios Radio Broadcaster", account,
-                         json.dumps([unquote(parsed.username), unquote(parsed.password or "")]))
+    keyring.set_password("Servicios Radio Broadcaster", account, json.dumps([user, password]))
     return clean
 
 
 def resolve_remote_credentials(url):
-    from urllib.parse import urlsplit, urlunsplit, quote
+    from urllib.parse import quote
     import hashlib
     import json
-    parsed = urlsplit(url)
-    if parsed.username is not None:
-        return url
+    if split_url_credentials(url)[1] is not None:
+        return encode_url_credentials(url)
     try:
         import keyring
         secret = keyring.get_password("Servicios Radio Broadcaster",
@@ -181,8 +215,8 @@ def resolve_remote_credentials(url):
     if not secret:
         return url
     user, password = json.loads(secret)
-    netloc = quote(user, safe="") + ":" + quote(password, safe="") + "@" + parsed.netloc
-    return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+    scheme, rest = url.split("://", 1) if "://" in url else ("http", url)
+    return scheme + "://" + quote(user, safe="") + ":" + quote(password, safe="") + "@" + rest
 
 
 def format_track_display(track_path: str) -> str:

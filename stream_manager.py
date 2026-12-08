@@ -7,7 +7,7 @@ import threading
 import time
 import queue
 import logging
-from player import find_ffmpeg
+from player import find_ffmpeg, encode_url_credentials, split_url_credentials
 import numpy as np
 from native_mixer import relay_silence, RelayPacer, relay_fade_inplace, NativeRelayBuffer, NativeBlockingOutput, stop_ffmpeg
 import sounddevice as sd
@@ -105,7 +105,7 @@ class PersistentURLStreamManager:
             decoded = False
             try:
                 probe = ["-probesize", "8192", "-analyzeduration", "150000", "-fpsprobesize", "0"] if fast_probe else []
-                proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", *probe, "-i", url, "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", *probe, *(["-auth_type", "basic"] if split_url_credentials(url)[1] is not None else []), "-i", encode_url_credentials(url), "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.process = proc
                 if self.stop_event.is_set():
                     break
