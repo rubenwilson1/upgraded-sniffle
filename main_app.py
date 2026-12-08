@@ -6159,8 +6159,9 @@ class AudioSettingsDialog(QDialog):
 
         self.list_encoders = QListWidget()
         self.list_encoders.setAccessibleName("Encoders")
-        self.list_encoders.setAccessibleDescription("Pulsa espacio para conectar o desconectar el encoder seleccionado")
+        self.list_encoders.setAccessibleDescription("Casilla marcada: encoder en línea. Pulsa espacio para conectar o desconectar el encoder seleccionado")
         self.list_encoders.installEventFilter(self)
+        self.list_encoders.itemChanged.connect(self._encoder_check_changed)
         self._refresh_encoders_list()
         l_encs.addWidget(self.list_encoders)
 
@@ -6701,6 +6702,15 @@ class AudioSettingsDialog(QDialog):
             self.list_encoders.addItems(entries)
             if entries:
                 self.list_encoders.setCurrentRow(max(0, min(row, len(entries)-1)))
+        self.list_encoders.blockSignals(True)
+        try:
+            for i, enc in enumerate(encoder_manager.encoders):
+                it = self.list_encoders.item(i)
+                if it is not None:
+                    it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                    it.setCheckState(Qt.Checked if enc.is_connected else Qt.Unchecked)
+        finally:
+            self.list_encoders.blockSignals(False)
 
     def _add_encoder(self):
         try:
@@ -6750,6 +6760,14 @@ class AudioSettingsDialog(QDialog):
             QMessageBox.warning(self, "Encoder eliminado; error de VST", str(exc))
             return
         accessibility.speak_player("Encoder eliminado", interrupt=True)
+
+    def _encoder_check_changed(self, item):
+        """Clic en la casilla con el ratón: conecta o desconecta según su estado."""
+        row = self.list_encoders.row(item)
+        if 0 <= row < len(encoder_manager.encoders):
+            if (item.checkState() == Qt.Checked) != bool(encoder_manager.encoders[row].is_connected):
+                self.list_encoders.setCurrentRow(row)
+                self._toggle_selected_encoder()
 
     def _toggle_selected_encoder(self):
         row = self.list_encoders.currentRow()

@@ -42,6 +42,21 @@ def _level_slider(parent, form, accessible, value):
     return slider
 
 
+
+def set_check_states(listing, states):
+    """Casillas nativas en la lista: el lector anuncia marcado o no marcado y
+    Espacio alterna. Las señales quedan bloqueadas mientras se rellena."""
+    listing.blockSignals(True)
+    try:
+        for i, state in enumerate(states):
+            item = listing.item(i)
+            if item is not None:
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if state else Qt.Unchecked)
+    finally:
+        listing.blockSignals(False)
+
+
 class MarkableList(QListWidget):
     """Lista de selección múltiple: Espacio marca o desmarca, Suprimir elimina lo marcado."""
     delete_pressed = Signal()
@@ -420,6 +435,7 @@ class PresenterManagerPanel(QWidget):
         self.listing.setAccessibleName("Locutores")
         self.listing.setAccessibleDescription("Pulsa espacio para activar o desactivar el locutor seleccionado")
         self.listing.installEventFilter(self)
+        self.listing.itemChanged.connect(self._item_changed)
         layout.addWidget(self.listing)
         row = QHBoxLayout()
         for text, slot, name in (("Añadir locutor...", self._add, "Añadir locutor"),
@@ -447,8 +463,17 @@ class PresenterManagerPanel(QWidget):
         self.listing.clear()
         for rule in self.rules:
             self.listing.addItem(self._label(rule))
+        set_check_states(self.listing, [r.get("enabled", True) for r in self.rules])
         if self.rules:
             self.listing.setCurrentRow(max(0, min(row, len(self.rules) - 1)))
+
+    def _item_changed(self, item):
+        """Clic en la casilla con el ratón: lleva el estado real al de la casilla."""
+        row = self.listing.row(item)
+        data = self.rules
+        if 0 <= row < len(data) and (item.checkState() == Qt.Checked) != bool(data[row].get("enabled", True)):
+            self.listing.setCurrentRow(row)
+            self._toggle()
 
     def _toggle(self):
         row = self.listing.currentRow()
@@ -561,6 +586,7 @@ class AutoPisadoresPanel(QWidget):
         self.listing.setAccessibleName("Perfiles de pisadores automáticos")
         self.listing.setAccessibleDescription("Pulsa espacio para activar o desactivar el perfil seleccionado")
         self.listing.installEventFilter(self)
+        self.listing.itemChanged.connect(self._item_changed)
         layout.addWidget(self.listing)
         row = QHBoxLayout()
         for text, slot, name in (("Añadir perfil...", self._add, "Añadir perfil de pisadores"),
@@ -588,8 +614,17 @@ class AutoPisadoresPanel(QWidget):
         self.listing.clear()
         for item in self.profiles:
             self.listing.addItem(self._label(item))
+        set_check_states(self.listing, [p.get("enabled", True) for p in self.profiles])
         if self.profiles:
             self.listing.setCurrentRow(max(0, min(row, len(self.profiles) - 1)))
+
+    def _item_changed(self, item):
+        """Clic en la casilla con el ratón: lleva el estado real al de la casilla."""
+        row = self.listing.row(item)
+        data = self.profiles
+        if 0 <= row < len(data) and (item.checkState() == Qt.Checked) != bool(data[row].get("enabled", True)):
+            self.listing.setCurrentRow(row)
+            self._toggle()
 
     def _toggle(self):
         row = self.listing.currentRow()

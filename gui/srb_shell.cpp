@@ -2118,16 +2118,22 @@ QWidget* make_encoders_page(QWidget* parent, const QString& json_path,
     auto* list = new QListWidget(page);
     list->setAccessibleName(QObject::tr("Encoders"));
     list->setAccessibleDescription(QObject::tr(
-        "Añadir, editar y eliminar encoders. La conexión se hace en la "
-        "aplicación actual."));
+        "Casilla marcada: Autoconectar. Espacio la alterna. Añadir, editar y "
+        "eliminar encoders. La conexión se hace en la aplicación actual."));
     lay->addWidget(list);
     auto* state = new QJsonArray(load_encoders_file(json_path));
     QObject::connect(page, &QObject::destroyed, [state] { delete state; });
     auto refresh = [list, state] {
         const int row = list->currentRow();
+        const QSignalBlocker blocker(list);
         list->clear();
         for (const QJsonValue& v : *state) {
-            list->addItem(encoder_label(v.toObject()));
+            // Casilla nativa: marcada = Autoconectar. El lector anuncia
+            // marcado o no marcado y Espacio la alterna.
+            auto* it = new QListWidgetItem(encoder_label(v.toObject()), list);
+            it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+            it->setCheckState(v.toObject().value(QStringLiteral("auto_connect"))
+                                  .toBool(false) ? Qt::Checked : Qt::Unchecked);
         }
         if (list->count() > 0) {
             list->setCurrentRow(std::max(0, std::min(row, list->count() - 1)));
@@ -2139,6 +2145,15 @@ QWidget* make_encoders_page(QWidget* parent, const QString& json_path,
             QObject::tr("No se pudo guardar encoders_config.json."));
         return false;
     };
+    QObject::connect(list, &QListWidget::itemChanged, page,
+                     [=](QListWidgetItem* it) {
+        const int r = list->row(it);
+        if (r < 0 || r >= state->size()) return;
+        QJsonObject e = state->at(r).toObject();
+        e[QStringLiteral("auto_connect")] = it->checkState() == Qt::Checked;
+        state->replace(r, e);
+        if (persist()) QTimer::singleShot(0, page, refresh);
+    });
     auto* row = new QHBoxLayout;
     auto* add = new QPushButton(QObject::tr("Añadir Encoder..."), page);
     auto* edit = new QPushButton(QObject::tr("Editar..."), page);
