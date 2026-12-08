@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16154992879'
-          run-id: '48031532317'
+          artifact-ids: '16162251181'
+          run-id: '48044036465'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.289-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.289-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.289. Casillas nativas con estado accesible en las listas de encoders, locutores y perfiles de pisadores." --prerelease --latest=false
+          gh release create v1.70.292-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.292-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.292. Tono horario clásico generado (sin archivo), bloqueo de eventos contado desde la hora programada y sin casilla de bloqueo indefinido." --prerelease --latest=false
