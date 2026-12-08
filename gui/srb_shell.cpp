@@ -5356,10 +5356,8 @@ private:
         toks_half->setChecked(toks0.value(QStringLiteral("half")).toBool(true));
         auto* toks_hour = new QCheckBox(tr("Emitir toks a los 59:55"), ta_tab);
         toks_hour->setChecked(toks0.value(QStringLiteral("hour")).toBool(true));
-        auto* toks_volume = new QSpinBox(ta_tab);
-        toks_volume->setRange(0, 100);
-        toks_volume->setValue(toks0.value(QStringLiteral("volume")).toInt(100));
-        toks_volume->setAccessibleName(tr("Volumen de toks en porcentaje"));
+        // Volumen del tono horario: oculto, se conserva el nivel guardado.
+        const int toks_volume_value = toks0.value(QStringLiteral("volume")).toInt(100);
         ta_form->addRow(toks_half);
         ta_form->addRow(toks_hour);
         auto* toks_fade_stop = new QCheckBox(
@@ -5373,7 +5371,6 @@ private:
             tr("Duración del fundido previo a los toks en segundos"));
         toks_prev->setSingleStep(0.1);
         ta_form->addRow(tr("Duración del fundido previo (segundos):"), toks_prev);
-        ta_form->addRow(tr("Volumen de toks (%):"), toks_volume);
         auto* toks_excl_btn = new QPushButton(
             tr("Gestionar exclusiones de toks horarios"), ta_tab);
         toks_excl_btn->setAccessibleName(
@@ -5909,7 +5906,7 @@ private:
         toks[QStringLiteral("generated")] = 1;
         toks.remove(QStringLiteral("pips_freq"));
         toks.remove(QStringLiteral("pips_ms"));
-        toks[QStringLiteral("volume")] = toks_volume->value();
+        toks[QStringLiteral("volume")] = toks_volume_value;
         toks[QStringLiteral("fade_stop")] = toks_fade_stop->isChecked();
         toks[QStringLiteral("previous_fade_duration")] = toks_prev->value();
         QJsonObject tkfades = tkfades0;

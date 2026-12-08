@@ -5794,7 +5794,7 @@ class AudioSettingsDialog(QDialog):
         self.toks_previous_duration.setValue(float(toks.get("previous_fade_duration", 5.0)))
         self.toks_previous_duration.setAccessibleName("Duración del fundido previo a los toks en segundos")
         l_toks.addRow("Duración del fundido previo (segundos):", self.toks_previous_duration)
-        l_toks.addRow("Volumen de toks (%):", self.toks_volume)
+        # El volumen del tono horario ya no se muestra: se conserva el nivel guardado.
         self.toks_exclusions = json.loads(json.dumps(toks.get("exclusions", [])))
         toks_exclusions_button = QPushButton("Gestionar exclusiones de toks horarios")
         toks_exclusions_button.clicked.connect(lambda: self._manage_time_exclusions(self.toks_exclusions, True))
