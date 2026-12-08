@@ -3325,6 +3325,11 @@ class MultiDeckAudioEngine:
                             errors.extend(chain.configure(entries, BASE_DIR))
                             chain._remote_signature = signature
                         new_chains[enc.id] = chain
+                _eopts = settings.get("peak_options", {}).get("Encoders procesados", {})
+                for chain in new_chains.values():
+                    chain.protect_peaks = bool(_eopts.get("protect", False))
+                    chain.warn_peaks = bool(_eopts.get("warn", False))
+                    chain.warning_db = float(_eopts.get("threshold", -1))
                 self.master_bus.vst_encoders = new_chains
                 for key, chain in old_chains.items():
                     if new_chains.get(key) is not chain:
@@ -6354,7 +6359,13 @@ class AudioSettingsDialog(QDialog):
         monitor = QWidget()
         levels = QFormLayout(monitor)
         bus = self.engine.master_bus
-        chains = [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), *bus.vst_outputs.items()]
+        chains = [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), ("Servidor remoto", bus.vst_remote_server), *bus.vst_outputs.items(), ("Encoders procesados", None)]
+        def chain_of(index):
+            chain = chains[index][1]
+            if chain is None:  # encoders procesados: la primera cadena activa
+                found = list(bus.vst_encoders.values())
+                chain = next((c for c in found if c.has_active()), found[0] if found else None)
+            return chain
         source = QComboBox()
         source.setAccessibleName("Cadena VST a monitorizar")
         source.addItems([str(label) for label, chain in chains])
@@ -6405,9 +6416,9 @@ class AudioSettingsDialog(QDialog):
             levels.addRow(label, meter)
             meters.append(meter)
         def update_levels():
-            chain = chains[source.currentIndex()][1]
-            a, b, maximum, clips = chain.peak_levels
-            active = bus.vst_enabled and chain.has_active() and time.monotonic() - chain.peak_time < 1.0
+            chain = chain_of(source.currentIndex())
+            a, b, maximum, clips = chain.peak_levels if chain is not None else (0.0, 0.0, 0.0, 0)
+            active = chain is not None and bus.vst_enabled and chain.has_active() and time.monotonic() - chain.peak_time < 1.0
             values = [db(a), db(b), db(maximum), str(clips)] if active else ["Sin señal activa", "Sin señal activa", db(maximum), str(clips)]
             for meter, peak in zip(meters, (a, b)):
                 value = max(-60, min(0, int(20 * np.log10(peak)))) if active and np.isfinite(peak) and peak > 0 else -60
@@ -6416,7 +6427,7 @@ class AudioSettingsDialog(QDialog):
                 if field.text() != value:
                     field.setText(value)
         reset = QPushButton("Restablecer picos")
-        reset.clicked.connect(lambda: chains[source.currentIndex()][1].reset_peaks())
+        reset.clicked.connect(lambda: [c.reset_peaks() for c in ([chain_of(source.currentIndex())] if chains[source.currentIndex()][1] is not None else list(bus.vst_encoders.values())) if c is not None])
         levels.addRow(reset)
         consult = QPushButton("Consultar niveles con NVDA")
         def speak_levels():
@@ -6976,7 +6987,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.ad_warnings = {"beep_volume": self.ads_beep_volume.value(), "mode": self.ads_warning_mode.currentData(), "enabled": self.ads_enabled.isChecked(), "count": self.ads_count.value(), "starts": [int(row[0].text()) for row in self.ads_rows], "durations": [row[1].value() for row in self.ads_rows], "prewarning": (self.ads_pre[0].value() * 60 + self.ads_pre[1].value()), "interval": (self.ads_interval[0].value() * 60 + self.ads_interval[1].value())}
         if self._vst_placeholder is None:
             audio_engine.vst_settings = {"enabled": self.vst_enabled.isChecked(), "plugins": self.vst_entries, "bridge32": self.vst32.isChecked(), "bridge64": self.vst64.isChecked(), "input_db": self.vst_input_gain.value(), "output_db": self.vst_output_gain.value(), "peak_options": self.vst_peak_options, "params": self.vst_param_values, "programs": self.vst_program_values}
-            for label, chain in [("Emisión", audio_engine.master_bus.vst_chain), ("Grabación", audio_engine.master_bus.vst_recording), *audio_engine.master_bus.vst_outputs.items()]:
+            for label, chain in [("Emisión", audio_engine.master_bus.vst_chain), ("Grabación", audio_engine.master_bus.vst_recording), ("Servidor remoto", audio_engine.master_bus.vst_remote_server), *audio_engine.master_bus.vst_outputs.items(), *(("Encoders procesados", c) for c in list(audio_engine.master_bus.vst_encoders.values()))]:
                 opts = self.vst_peak_options.get(str(label), {})
                 chain.protect_peaks = bool(opts.get("protect", False))
                 chain.warn_peaks = bool(opts.get("warn", False))
@@ -9759,7 +9770,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if now - getattr(self, "_last_vst_peak_notice", -100.0) < 10:
             return
         notices = []
-        for label, chain in [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), *bus.vst_outputs.items()]:
+        for label, chain in [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), ("Servidor remoto", bus.vst_remote_server), *bus.vst_outputs.items(), *((f"Encoder {i}", c) for i, c in enumerate(list(bus.vst_encoders.values()), 1))]:
             if chain.warn_peaks and chain.last_warning_time > 0 and now - chain.last_warning_time < 1.5 and chain.has_active():
                 peak = chain.last_warning_peak
                 if peak > 0:
