@@ -2451,6 +2451,11 @@ class BroadcastMasterBus:
             else:
                 duck_gain = self._ducking_envelope(dry)
             duck_sources = ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías", "deck_3_Auxiliar", "relay")
+            # Bajada de la música por el pisador: se calcula ANTES de la bomba nativa
+            # (que hace continue); si no, con la bomba activa nunca se actualizaba.
+            active = self.pisador_source
+            target = self.pisador_gain if active and active.is_playing else 1.0
+            self.pisador_duck += (target - self.pisador_duck) * .35
             if pump_active:
                 try:
                     self._native_pump_sync(wet, dry, variants, remote_raw,
@@ -2596,9 +2601,6 @@ class BroadcastMasterBus:
                     except Exception:
                         logging.getLogger(__name__).exception("Error en mezcla de audio remoto")
 
-            active = self.pisador_source
-            target = self.pisador_gain if active and active.is_playing else 1.0
-            self.pisador_duck += (target - self.pisador_duck) * .35
             toks_deadline = self.toks_fade_deadline
             toks_gain = self._toks_fade_gain(toks_deadline, time.monotonic(), self.toks_fade_duration)
             previous = getattr(self, "remote_previous_transition", None)
