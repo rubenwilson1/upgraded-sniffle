@@ -5143,7 +5143,7 @@ class AudioSettingsDialog(QDialog):
                 day_layout.addWidget(check)
                 day_checks.append(check)
             form.addRow("Días de la semana:", day_group)
-            available = ([m for m, key in ((29, "half"), (59, "hour")) if self.engine.toks_settings.get(key, True)] if toks else sorted(set(self.auto_minutes)))
+            available = ([29, 59] if toks else sorted(set(self.auto_minutes)))  # toks: siempre :29 y :59, no dependen de casillas ocultas
             schedules = sorted({(int(h), int(m)) for h, m in old.get("schedules", [(h, m) for h in old.get("hours", []) for m in old.get("minutes", [29, 59] if toks else range(60))])})
             def manage_schedules():
                 dlg = QDialog(editor)
