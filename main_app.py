@@ -3220,7 +3220,7 @@ class MultiDeckAudioEngine:
                 if folder == root or (rule.get("recursive", True) and os.path.commonpath([folder,root]) == root):
                     matches.append((len(root),rule))
             except ValueError:
-                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+                # Unidades distintas (p. ej. pista en D: y regla en C:): no hay relacion, sin ruido en el registro.
                 continue
         return max(matches,key=lambda item:item[0])[1] if matches else None
 
@@ -3242,7 +3242,7 @@ class MultiDeckAudioEngine:
                 if os.path.commonpath([root,os.path.normcase(os.path.abspath(path))]) == root:
                     return "Otros contenidos"
             except ValueError:
-                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+                # Unidades distintas: la carpeta de locucion horaria no contiene la ruta.
                 pass
         rule = self.folder_rule(path)
         return rule["type"] if rule else "Música"
@@ -7813,8 +7813,10 @@ class RadioAutomationMainWindow(QMainWindow):
             item = self.list_tracks.item(idx)
             raw_path = self.list_tracks.get_item_path(item)
             playing = idx == self._playing_row and self.audio_engine.player_principal.is_playing
-            # A single repeating random row represents the next selection while its current file plays.
-            repeating_random = playing and count == 1 and is_random_track_entry(raw_path)
+            # Una fila aleatoria en emision se repone al empezar a sonar: muestra la
+            # siguiente seleccion precargada mientras suena la actual; la proxima pasada
+            # por esa fila consume esa seleccion. Vale con cualquier numero de filas.
+            repeating_random = playing and is_random_track_entry(raw_path)
             preload = self._preload_playlist_item(item, raw_path) if (not playing or repeating_random) and (offset <= 1 or idx == self.list_tracks.currentRow()) else None
             display_path = getattr(self, "_playing_resolved_path", None) if playing and not repeating_random else None
             display_path = display_path or preload or raw_path
