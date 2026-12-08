@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16166496644'
-          run-id: '48054095345'
+          artifact-ids: '16168289435'
+          run-id: '48060835414'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.296-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.296-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.296. Tono horario fijo (sin campos de frecuencia, duración ni volumen; casillas ocultas con el valor guardado)." --prerelease --latest=false
+          gh release create v1.70.298-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.298-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.298. Pestaña Red con Encoders y DNS dinámico (gestor pendiente) y casilla general Activar tonos horarios (desactivada por defecto salvo que ya los tuvieras activos)." --prerelease --latest=false
