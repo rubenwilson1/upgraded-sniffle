@@ -5789,6 +5789,9 @@ class AudioSettingsDialog(QDialog):
         tab_toks = QWidget()
         l_toks = QFormLayout(tab_toks)
         toks = parent.audio_engine.toks_settings
+        self.toks_enabled = QCheckBox("Activar tonos horarios")
+        self.toks_enabled.setChecked(bool(toks.get("enabled", False)))
+        l_toks.addRow(self.toks_enabled)
         for key, label in (("in", "Fundido de entrada de toks"), ("out", "Fundido de salida de toks")):
             spin = QDoubleSpinBox()
             spin.setRange(0, 30)
@@ -5797,9 +5800,6 @@ class AudioSettingsDialog(QDialog):
             spin.setAccessibleName(label)
             l_toks.addRow(label + " (segundos)", spin)
             self.toks_fade_fields[key] = spin
-        self.toks_enabled = QCheckBox("Activar tonos horarios")
-        self.toks_enabled.setChecked(bool(toks.get("enabled", False)))
-        l_toks.addRow(self.toks_enabled)
         self.toks_volume = QSpinBox()
         self.toks_volume.setRange(0, 100)
         self.toks_volume.setValue(toks["volume"])
@@ -5819,6 +5819,14 @@ class AudioSettingsDialog(QDialog):
         toks_exclusions_button = QPushButton("Gestionar exclusiones de toks horarios")
         toks_exclusions_button.clicked.connect(lambda: self._manage_time_exclusions(self.toks_exclusions, True))
         l_toks.addRow(toks_exclusions_button)
+        # Con "Activar tonos horarios" desmarcada, el resto de ajustes queda deshabilitado.
+        _toks_dependents = [*self.toks_fade_fields.values(), self.toks_fade_stop, self.toks_previous_duration, toks_exclusions_button]
+        def _toks_sync_enabled(on=None):
+            on = self.toks_enabled.isChecked() if on is None else bool(on)
+            for widget in _toks_dependents:
+                widget.setEnabled(on)
+        self.toks_enabled.toggled.connect(_toks_sync_enabled)
+        _toks_sync_enabled()
         from presentador_ui import PresenterManagerPanel
         def _presenter_saved():
             try:

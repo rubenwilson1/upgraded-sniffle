@@ -5504,6 +5504,17 @@ private:
                    "nueva interfaz. Se conservan las que ya hay."));
         });
         ta_form->addRow(toks_excl_btn);
+        // Con "Activar tonos horarios" desmarcada, el resto de ajustes de toks
+        // queda deshabilitado.
+        {
+            QWidget* toks_dependents[] = {tk_fade_in, tk_fade_out, toks_fade_stop,
+                                          toks_prev, toks_excl_btn};
+            auto sync_toks = [toks_enabled, toks_dependents] {
+                for (QWidget* w : toks_dependents) w->setEnabled(toks_enabled->isChecked());
+            };
+            QObject::connect(toks_enabled, &QCheckBox::toggled, ta_tab, sync_toks);
+            sync_toks();
+        }
         tabs->addTab(ta_tab, tr("Locuciones Horarias"));
 
         // Accesibilidad, como la app actual (tres apartados).
