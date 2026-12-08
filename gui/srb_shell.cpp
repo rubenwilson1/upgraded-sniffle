@@ -3791,7 +3791,11 @@ private:
 
         QMenu* menu_tools = bar->addMenu(tr("&Herramientas"));
         menu_tools->setAccessibleName(tr("Menú Herramientas"));
-        add_placeholder(menu_tools, tr("Recepciones de audio remoto..."));
+        auto* remote_action =
+            new QAction(tr("Recepciones de audio remoto..."), this);
+        connect(remote_action, &QAction::triggered, this,
+                [this] { manage_remote_receptions(); });
+        menu_tools->addAction(remote_action);
         auto* pisadores_action =
             new QAction(tr("Gestor de pisadores..."), this);
         pisadores_action->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
@@ -6220,6 +6224,233 @@ public:
                          &QDialog::reject);
         layout->addWidget(close_btn);
         dialog.exec();
+    }
+
+    // Recepciones de audio remoto: diez ranuras como en la app actual
+    // (remote_dialog.py). Edita la sección "remote_audio" del archivo de
+    // configuración. La conexión real y el estado se ven en la app actual.
+    void manage_remote_receptions() {
+        const QJsonObject cfg = config_object();
+        const QJsonObject ra0 = cfg.value(QStringLiteral("remote_audio")).toObject();
+        QJsonArray recv = ra0.value(QStringLiteral("receivers")).toArray();
+        while (recv.size() < 10) recv.append(QJsonObject());
+        while (recv.size() > 10) recv.removeLast();
+
+        QVector<QPair<QString, QString>> dests = {
+            {QStringLiteral("principal"), tr("Master 1")},
+            {QStringLiteral("master2"), tr("Master 2")},
+            {QStringLiteral("monitor"), tr("Monitor 1")},
+            {QStringLiteral("monitor2"), tr("Monitor 2")}};
+        const QJsonArray encs = load_encoders_file(
+            encoders_json_path(config_path_, profile_name_));
+        for (const QJsonValue& v : encs) {
+            const QJsonObject e = v.toObject();
+            const QString id = e.value(QStringLiteral("id")).toString();
+            if (id.isEmpty()) continue;
+            dests.append({QStringLiteral("encoder:") + id,
+                          tr("Encoder: %1").arg(e.value(QStringLiteral("name")).toString())});
+        }
+        dests.append({QStringLiteral("recording"), tr("Grabación")});
+
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Recepciones de audio remoto"));
+        dialog.setAccessibleName(dialog.windowTitle());
+        auto* lay = new QVBoxLayout(&dialog);
+        auto* form = new QFormLayout;
+        lay->addLayout(form);
+        auto* slot_combo = new QComboBox(&dialog);
+        slot_combo->setAccessibleName(tr("Recepción remota"));
+        for (int i = 0; i < 10; ++i) {
+            QString name = recv.at(i).toObject().value(QStringLiteral("name")).toString();
+            if (name.isEmpty()) name = tr("Recepción remota %1").arg(i + 1);
+            slot_combo->addItem(QStringLiteral("%1. %2").arg(i + 1).arg(name));
+        }
+        form->addRow(tr("Recepción"), slot_combo);
+        auto* name = new QLineEdit(&dialog);
+        auto* mode = new QComboBox(&dialog);
+        mode->addItem(tr("Automática"), QStringLiteral("automatic"));
+        mode->addItem(tr("Directa"), QStringLiteral("direct"));
+        mode->addItem(tr("Puente"), QStringLiteral("bridge"));
+        auto* address = new QLineEdit(&dialog);
+        auto* username = new QLineEdit(&dialog);
+        auto* token = new QLineEdit(&dialog);
+        token->setEchoMode(QLineEdit::Password);
+        auto* bitrate = new QComboBox(&dialog);
+        for (int kb = 6; kb <= 512; ++kb) {
+            bitrate->addItem(tr("Opus %1 kbps").arg(kb), kb * 1000);
+        }
+        auto* volume = new QDoubleSpinBox(&dialog);
+        volume->setRange(0, 100);
+        volume->setSuffix(QStringLiteral(" %"));
+        struct Row { QString label; QWidget* w; };
+        const QVector<Row> top = {
+            {tr("Nombre"), name}, {tr("Modo de conexión"), mode},
+            {tr("Dirección del servidor"), address}, {tr("Usuario"), username},
+            {tr("Contraseña"), token}, {tr("Formato de audio solicitado"), bitrate},
+            {tr("Volumen"), volume}};
+        for (const Row& r : top) {
+            r.w->setAccessibleName(r.label);
+            form->addRow(r.label, r.w);
+        }
+        const QStringList bkeys = {QStringLiteral("bridge_host"), QStringLiteral("bridge_port"),
+                                   QStringLiteral("bridge_username"), QStringLiteral("bridge_password"),
+                                   QStringLiteral("bridge_room")};
+        const QStringList blabels = {tr("IP o nombre DNS del puente"), tr("Puerto del puente"),
+                                     tr("Usuario del puente"), tr("Contraseña del puente"),
+                                     tr("Identificador de conexión")};
+        QVector<QLineEdit*> bfields;
+        for (int i = 0; i < bkeys.size(); ++i) {
+            auto* f = new QLineEdit(&dialog);
+            f->setAccessibleName(blabels[i]);
+            if (bkeys[i] == QStringLiteral("bridge_password")) f->setEchoMode(QLineEdit::Password);
+            form->addRow(blabels[i], f);
+            bfields.append(f);
+        }
+        auto* sil_on = new QCheckBox(tr("Activar detector de silencio"), &dialog);
+        sil_on->setAccessibleName(sil_on->text());
+        form->addRow(sil_on);
+        auto* sil_db = new QDoubleSpinBox(&dialog);
+        sil_db->setRange(-90, -10);
+        sil_db->setSuffix(QStringLiteral(" dBFS"));
+        sil_db->setAccessibleName(tr("Umbral de silencio"));
+        form->addRow(tr("Umbral de silencio"), sil_db);
+        auto* sil_s = new QDoubleSpinBox(&dialog);
+        sil_s->setRange(0.1, 60);
+        sil_s->setSingleStep(0.1);
+        sil_s->setSuffix(tr(" segundos"));
+        sil_s->setAccessibleName(tr("Duración del silencio"));
+        form->addRow(tr("Duración del silencio"), sil_s);
+        QObject::connect(sil_on, &QCheckBox::toggled, sil_db, &QWidget::setEnabled);
+        QObject::connect(sil_on, &QCheckBox::toggled, sil_s, &QWidget::setEnabled);
+        auto* fade_in = new QDoubleSpinBox(&dialog);
+        auto* fade_out = new QDoubleSpinBox(&dialog);
+        for (auto* f : {fade_in, fade_out}) {
+            f->setRange(0, 30);
+            f->setSingleStep(0.1);
+            f->setSuffix(tr(" segundos"));
+        }
+        fade_in->setAccessibleName(tr("Fundido de entrada"));
+        fade_out->setAccessibleName(tr("Fundido de salida"));
+        form->addRow(tr("Fundido de entrada"), fade_in);
+        form->addRow(tr("Fundido de salida"), fade_out);
+        lay->addWidget(new QLabel(tr("Salidas de monitorización independiente"), &dialog));
+        QVector<QCheckBox*> mon;
+        for (const auto& d : dests) {
+            auto* c = new QCheckBox(d.second, &dialog);
+            c->setAccessibleName(tr("Monitorización por ") + d.second);
+            lay->addWidget(c);
+            mon.append(c);
+        }
+        auto update_mode = [=] {
+            const QString m = mode->currentData().toString();
+            form->setRowVisible(address, m != QStringLiteral("bridge"));
+            for (QLineEdit* f : bfields) form->setRowVisible(f, m != QStringLiteral("direct"));
+        };
+        QObject::connect(mode, &QComboBox::currentIndexChanged, &dialog, [=](int) { update_mode(); });
+
+        int index = 0;
+        auto load = [&] {
+            const QJsonObject d = recv.at(index).toObject();
+            name->setText(d.value(QStringLiteral("name")).toString());
+            address->setText(d.value(QStringLiteral("address")).toString());
+            username->setText(d.value(QStringLiteral("username")).toString());
+            token->setText(d.value(QStringLiteral("username")).toString().isEmpty()
+                               ? QString() : d.value(QStringLiteral("token")).toString());
+            mode->setCurrentIndex(std::max(0, mode->findData(
+                d.value(QStringLiteral("mode")).toString(QStringLiteral("automatic")))));
+            const int br = d.value(QStringLiteral("bitrate")).toInt(128000);
+            bitrate->setCurrentIndex(std::max(0, bitrate->findData(
+                (br >= 6000 && br <= 512000 && br % 1000 == 0) ? br : 128000)));
+            for (int i = 0; i < bkeys.size(); ++i) {
+                bfields[i]->setText(d.value(bkeys[i]).toString(
+                    bkeys[i] == QStringLiteral("bridge_port") ? QStringLiteral("8766") : QString()));
+            }
+            const QJsonArray md = d.value(QStringLiteral("monitor_destinations")).toArray();
+            for (int i = 0; i < dests.size(); ++i) {
+                bool on = false;
+                for (const QJsonValue& v : md) on = on || v.toString() == dests[i].first;
+                mon[i]->setChecked(on);
+            }
+            volume->setValue(d.value(QStringLiteral("volume")).toDouble(1.0) * 100.0);
+            fade_in->setValue(d.value(QStringLiteral("fade_in")).toDouble(0));
+            fade_out->setValue(d.value(QStringLiteral("fade_out")).toDouble(0));
+            sil_on->setChecked(d.value(QStringLiteral("silence_enabled")).toBool(false));
+            sil_db->setValue(d.value(QStringLiteral("silence_db")).toDouble(-55));
+            sil_s->setValue(d.value(QStringLiteral("silence_seconds")).toDouble(2));
+            sil_db->setEnabled(sil_on->isChecked());
+            sil_s->setEnabled(sil_on->isChecked());
+            update_mode();
+        };
+        auto store = [&] {
+            const QJsonObject prev = recv.at(index).toObject();
+            QJsonObject d = prev;
+            for (int i = 0; i < bkeys.size(); ++i) {
+                d[bkeys[i]] = bkeys[i] == QStringLiteral("bridge_password")
+                                  ? bfields[i]->text() : bfields[i]->text().trimmed();
+            }
+            const QString nm = name->text().trimmed();
+            d[QStringLiteral("name")] = nm.isEmpty() ? tr("Recepción remota %1").arg(index + 1) : nm;
+            d[QStringLiteral("address")] = address->text().trimmed();
+            d[QStringLiteral("token")] = token->text();
+            d[QStringLiteral("username")] = username->text().trimmed();
+            d[QStringLiteral("mode")] = mode->currentData().toString();
+            d[QStringLiteral("bitrate")] = bitrate->currentData().toInt();
+            QJsonArray md;
+            for (int i = 0; i < dests.size(); ++i) {
+                if (mon[i]->isChecked()) md.append(dests[i].first);
+            }
+            d[QStringLiteral("monitor_destinations")] = md;
+            d[QStringLiteral("fade_in")] = fade_in->value();
+            d[QStringLiteral("fade_out")] = fade_out->value();
+            d[QStringLiteral("volume")] = volume->value() / 100.0;
+            d[QStringLiteral("silence_enabled")] = sil_on->isChecked();
+            d[QStringLiteral("silence_db")] = sil_db->value();
+            d[QStringLiteral("silence_seconds")] = sil_s->value();
+            auto changed = [&](const QString& k) {
+                return prev.value(k).toVariant().toString() != d.value(k).toVariant().toString();
+            };
+            if (changed(QStringLiteral("bridge_host")) || changed(QStringLiteral("bridge_port"))) {
+                d[QStringLiteral("bridge_fingerprint")] = QString();
+            }
+            if (changed(QStringLiteral("address")) || changed(QStringLiteral("bridge_host")) ||
+                changed(QStringLiteral("bridge_port")) || changed(QStringLiteral("bridge_room")) ||
+                changed(QStringLiteral("mode"))) {
+                d[QStringLiteral("fingerprint")] = QString();
+            }
+            recv.replace(index, d);
+        };
+        load();
+        QObject::connect(slot_combo, &QComboBox::currentIndexChanged, &dialog, [&](int i) {
+            store();
+            index = i;
+            load();
+        });
+        auto* note = new QLabel(tr(
+            "La conexión, el estado y las huellas de confianza se gestionan en la aplicación actual. Aquí se guardan los ajustes."),
+            &dialog);
+        note->setWordWrap(true);
+        lay->addWidget(note);
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        buttons->button(QDialogButtonBox::Ok)->setText(tr("Guardar"));
+        buttons->button(QDialogButtonBox::Cancel)->setText(tr("Cancelar"));
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        lay->addWidget(buttons);
+        if (dialog.exec() != QDialog::Accepted) return;
+        store();
+        QJsonObject ra = ra0;
+        ra[QStringLiteral("receivers")] = recv;
+        QJsonObject sections;
+        sections[QStringLiteral("remote_audio")] = ra;
+        QString error;
+        if (!save_sections(sections, &error)) {
+            QMessageBox::warning(this, tr("Recepciones de audio remoto"),
+                                 tr("No se pudo guardar: %1").arg(error));
+            return;
+        }
+        QMessageBox::information(this, tr("Recepciones de audio remoto"),
+                                 tr("Recepciones guardadas."));
     }
 
     void manage_pisadores() {
