@@ -6986,7 +6986,9 @@ class AudioSettingsDialog(QDialog):
         if any(previous_vst.get(k) != audio_engine.vst_settings.get(k) for k in keys) or previous_routes != current_routes:
             audio_engine.configure_vst()
         else:
-            for chain in [audio_engine.master_bus.vst_chain, audio_engine.master_bus.vst_recording, *audio_engine.master_bus.vst_outputs.values()]:
+            # También las cadenas de encoders procesados y del servidor remoto:
+            # antes se quedaban con la ganancia anterior hasta reiniciar.
+            for chain in [audio_engine.master_bus.vst_chain, audio_engine.master_bus.vst_recording, audio_engine.master_bus.vst_remote_server, *audio_engine.master_bus.vst_outputs.values(), *list(audio_engine.master_bus.vst_encoders.values())]:
                 chain.input_db = float(audio_engine.vst_settings.get("input_db", 0.0))
                 chain.output_db = float(audio_engine.vst_settings.get("output_db", 0.0))
         audio_engine.end_warning = {"beep_volume": self.warning_beep_volume.value(), "enabled": self.warning_enabled.isChecked(), "seconds": self.warning_seconds.value(), "mode": self.warning_mode.currentData(), "speech": self.warning_mode.currentData() != "beep", "beep": self.warning_mode.currentData() in ("beep", "beep_voice")}
