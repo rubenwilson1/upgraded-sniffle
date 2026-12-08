@@ -8342,6 +8342,7 @@ class RadioAutomationMainWindow(QMainWindow):
         e = self.audio_engine
         rules = e.presenter_settings.get("rules", [])
         if not rules:
+            log.warning("Presentador: no hay locutores configurados (reglas vacías)")
             return False
         now = datetime.datetime.now()
         weekday, minutes = now.weekday(), now.hour * 60 + now.minute
@@ -8356,6 +8357,17 @@ class RadioAutomationMainWindow(QMainWindow):
             log.info("Presentador %s: locución %s para %s (música al %d%%)", rule["name"], os.path.basename(path), os.path.basename(track), level)
             QTimer.singleShot(1000, self._start_presenter_voice)
             return True
+        try:
+            activas = presentador.active_rules(rules, weekday, minutes)
+            if not activas:
+                log.warning("Presentador: ninguna regla activa en este horario (%d reglas) para %s", len(rules), os.path.basename(track))
+            elif self._hidden_event_active() and all(r.get("songs", {}).get("exclude_music_events", True) for r in activas):
+                log.warning("Presentador: hay un evento de música en el aire y las reglas lo excluyen, %s", os.path.basename(track))
+            else:
+                log.warning("Presentador: sin locución llamada igual que la canción %s en %s", os.path.basename(track),
+                            "; ".join(f"{r.get('name', '')}: {r.get('songs', {}).get('own_folder', '')!r}, {r.get('songs', {}).get('folder', '')!r}" for r in activas))
+        except Exception:
+            log.exception("Presentador: error al registrar el motivo")
         if self._hidden_event_active():
             due = [r for r in due if not r["songs"].get("exclude_music_events", True)]
         for rule in due:
