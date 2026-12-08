@@ -65,6 +65,9 @@
 #include <QSet>
 #include <QShortcut>
 #include <QSpinBox>
+#include <QSslConfiguration>
+#include <QSslCertificate>
+#include <QSslSocket>
 #include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QTextCursor>
@@ -92,6 +95,20 @@
 
 #include <cstdint>
 #include <cstring>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <wincrypt.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "crypt32.lib")
+#endif
+#endif
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -1771,7 +1788,264 @@ bool edit_encoder_dialog(QWidget* parent, QJsonObject& enc) {
 // "Servidores / Oyentes...": puntos de montaje de los encoders con servidor
 // integrado, tal como están configurados. El estado en línea y el número de
 // oyentes se ven en la aplicación actual (esta ventana no emite audio).
-void show_servers_dialog(QWidget* parent, const QJsonArray& encoders) {
+// --- Distribución mediante puente (server_config.json, sección "distribution")
+// Como IntegratedServerDialog._configure_distribution de la app actual. La
+// contraseña se guarda protegida con DPAPI de Windows, en el mismo formato
+// que distribution_secrets.py (password_dpapi, base64). Solo edita ajustes;
+// la conexión real sigue en la app actual.
+
+QJsonObject read_server_config_file(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QJsonObject();
+    return QJsonDocument::fromJson(f.readAll()).object();
+}
+
+// DPAPI: protege con el usuario actual y sin interfaz (flag 1), igual que
+// win32crypt.CryptProtectData(..., 1). Devuelve vacío si falla.
+QByteArray dpapi_protect(const QByteArray& plain) {
+#ifdef Q_OS_WIN
+    DATA_BLOB in;
+    in.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(plain.constData()));
+    in.cbData = static_cast<DWORD>(plain.size());
+    DATA_BLOB out = {0, nullptr};
+    if (!CryptProtectData(&in, L"SRB distribution", nullptr, nullptr, nullptr,
+                          CRYPTPROTECT_UI_FORBIDDEN, &out)) {
+        return QByteArray();
+    }
+    QByteArray r(reinterpret_cast<const char*>(out.pbData),
+                 static_cast<int>(out.cbData));
+    LocalFree(out.pbData);
+    return r;
+#else
+    Q_UNUSED(plain);
+    return QByteArray();
+#endif
+}
+
+bool dpapi_recover(const QByteArray& blob, QByteArray* plain) {
+#ifdef Q_OS_WIN
+    DATA_BLOB in;
+    in.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(blob.constData()));
+    in.cbData = static_cast<DWORD>(blob.size());
+    DATA_BLOB out = {0, nullptr};
+    if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr,
+                            CRYPTPROTECT_UI_FORBIDDEN, &out)) {
+        return false;
+    }
+    *plain = QByteArray(reinterpret_cast<const char*>(out.pbData),
+                        static_cast<int>(out.cbData));
+    LocalFree(out.pbData);
+    return true;
+#else
+    Q_UNUSED(blob);
+    Q_UNUSED(plain);
+    return false;
+#endif
+}
+
+// Como public_tls_available: TLS normal con los certificados del sistema.
+bool distribution_public_tls_available(const QString& host, int port) {
+    QSslSocket s;
+    s.connectToHostEncrypted(host, static_cast<quint16>(port));
+    return s.waitForEncrypted(5000);
+}
+
+// Como discover_internal_certificate: preámbulo SRB-TLS/1, luego TLS sin
+// verificar solo para leer el certificado. Nunca envía credenciales.
+bool distribution_discover_certificate(const QString& host, int port,
+                                       QString* pem, QString* fingerprint,
+                                       QString* error) {
+    QSslSocket s;
+    QSslConfiguration conf = QSslConfiguration::defaultConfiguration();
+    conf.setPeerVerifyMode(QSslSocket::VerifyNone);
+    conf.setProtocol(QSsl::TlsV1_2OrLater);
+    s.setSslConfiguration(conf);
+    s.setPeerVerifyName(QStringLiteral("srb-distribution.internal"));
+    s.connectToHost(host, static_cast<quint16>(port));
+    if (!s.waitForConnected(5000)) {
+        *error = s.errorString();
+        return false;
+    }
+    s.write("SRB-TLS/1\n");
+    s.flush();
+    s.waitForBytesWritten(5000);
+    s.ignoreSslErrors();
+    s.startClientEncryption();
+    if (!s.waitForEncrypted(5000)) {
+        *error = s.errorString();
+        return false;
+    }
+    const QSslCertificate cert = s.peerCertificate();
+    if (cert.isNull()) {
+        *error = QObject::tr("El puente no presentó certificado.");
+        return false;
+    }
+    *pem = QString::fromLatin1(cert.toPem());
+    *fingerprint = QString::fromLatin1(
+        QCryptographicHash::hash(cert.toDer(), QCryptographicHash::Sha256)
+            .toHex());
+    return true;
+}
+
+void configure_distribution_dialog(QWidget* parent,
+                                   const QString& server_config_path) {
+    QJsonObject root = read_server_config_file(server_config_path);
+    QJsonObject cfg = root.value(QStringLiteral("distribution")).toObject();
+    QString saved_password = cfg.value(QStringLiteral("password")).toString();
+    if (cfg.contains(QStringLiteral("password_dpapi"))) {
+        QByteArray plain;
+        if (dpapi_recover(QByteArray::fromBase64(
+                cfg.value(QStringLiteral("password_dpapi")).toString().toLatin1()),
+                &plain)) {
+            saved_password = QString::fromUtf8(plain);
+        }
+    }
+    QDialog dlg(parent);
+    dlg.setWindowTitle(QObject::tr("Distribución mediante puente"));
+    auto* form = new QFormLayout(&dlg);
+    auto* enabled = new QCheckBox(
+        QObject::tr("Activar distribución mediante puente"), &dlg);
+    enabled->setChecked(cfg.value(QStringLiteral("enabled")).toBool(false));
+    form->addRow(enabled);
+    auto* host = new QLineEdit(cfg.value(QStringLiteral("host")).toString(), &dlg);
+    auto* port = new QSpinBox(&dlg);
+    port->setRange(1, 65535);
+    port->setValue(cfg.value(QStringLiteral("port")).toInt(8000));
+    auto* username = new QLineEdit(cfg.value(QStringLiteral("username")).toString(), &dlg);
+    auto* password = new QLineEdit(saved_password, &dlg);
+    password->setEchoMode(QLineEdit::Password);
+    auto* ca = new QLineEdit(cfg.value(QStringLiteral("cafile")).toString(), &dlg);
+    struct F { QString label; QWidget* w; };
+    const QVector<F> fields = {
+        {QObject::tr("Servidor del puente"), host},
+        {QObject::tr("Puerto de distribución"), port},
+        {QObject::tr("Usuario"), username},
+        {QObject::tr("Contraseña"), password},
+        {QObject::tr("Certificado de confianza opcional"), ca}};
+    for (const F& f : fields) {
+        f.w->setAccessibleName(f.label);
+        form->addRow(f.label + QStringLiteral(":"), f.w);
+    }
+    auto* browse = new QPushButton(
+        QObject::tr("Examinar certificado de confianza"), &dlg);
+    QObject::connect(browse, &QPushButton::clicked, &dlg, [&] {
+        const QString p = QFileDialog::getOpenFileName(
+            &dlg, QObject::tr("Certificado de confianza"), QString(),
+            QObject::tr("Certificados (*.pem *.crt);;Todos (*)"));
+        if (!p.isEmpty()) ca->setText(p);
+    });
+    form->addRow(browse);
+    auto* renew = new QPushButton(
+        QObject::tr("Comprobar o renovar confianza del puente"), &dlg);
+    form->addRow(renew);
+    auto* buttons = new QDialogButtonBox(
+        QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dlg);
+    buttons->button(QDialogButtonBox::Save)->setText(QObject::tr("Guardar"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(QObject::tr("Cancelar"));
+    form->addRow(buttons);
+
+    auto save = [&](bool force) {
+        const QString endpoint = host->text().trimmed();
+        if (enabled->isChecked()) {
+            if (endpoint.isEmpty()) {
+                QMessageBox::warning(&dlg, QObject::tr("Distribución"),
+                                     QObject::tr("Indique el servidor del puente"));
+                return;
+            }
+            if (!force && distribution_public_tls_available(endpoint, port->value())) {
+                ca->clear();
+            } else {
+                QString pem, fp, err;
+                if (!distribution_discover_certificate(endpoint, port->value(),
+                                                       &pem, &fp, &err)) {
+                    QMessageBox::warning(&dlg, QObject::tr("Distribución"), err);
+                    return;
+                }
+                const QString folder = QDir(QFileInfo(server_config_path)
+                    .absolutePath()).filePath(QStringLiteral("distribution-trust"));
+                const QString key = QStringLiteral("%1:%2")
+                    .arg(endpoint.toLower()).arg(port->value());
+                const QString target = QDir(folder).filePath(
+                    QString::fromLatin1(QCryptographicHash::hash(
+                        key.toUtf8(), QCryptographicHash::Sha256).toHex()) +
+                    QStringLiteral(".crt"));
+                bool trusted = false;
+                QStringList candidates = {target};
+                if (!ca->text().trimmed().isEmpty()) candidates << ca->text().trimmed();
+                for (const QString& c : candidates) {
+                    QFile cf(c);
+                    if (!cf.open(QIODevice::ReadOnly)) continue;
+                    const QList<QSslCertificate> certs =
+                        QSslCertificate::fromData(cf.readAll(), QSsl::Pem);
+                    if (certs.isEmpty()) continue;
+                    const QString h = QString::fromLatin1(
+                        QCryptographicHash::hash(certs.first().toDer(),
+                            QCryptographicHash::Sha256).toHex());
+                    if (h == fp) { trusted = true; break; }
+                }
+                if (!trusted) {
+                    const auto answer = QMessageBox::question(&dlg,
+                        QObject::tr("Confirmar identidad del puente"),
+                        QObject::tr("Certificado interno recibido de %1.\nSHA-256: %2\n"
+                                    "Compruebe esta huella con el administrador del puente antes de confiar. ¿Guardar certificado?")
+                            .arg(endpoint, fp),
+                        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+                    if (answer != QMessageBox::Yes) return;
+                }
+                QDir().mkpath(folder);
+                QSaveFile out(target);
+                if (!out.open(QIODevice::WriteOnly) ||
+                    out.write(pem.toLatin1()) < 0 || !out.commit()) {
+                    QMessageBox::warning(&dlg, QObject::tr("Distribución"),
+                        QObject::tr("No se pudo guardar el certificado."));
+                    return;
+                }
+                ca->setText(QDir::toNativeSeparators(target));
+            }
+        }
+        const QString user = username->text().trimmed();
+        if (enabled->isChecked() &&
+            (endpoint.isEmpty() || user.isEmpty() || password->text().isEmpty())) {
+            QMessageBox::warning(&dlg, QObject::tr("Distribución"),
+                QObject::tr("Indique servidor, usuario y contraseña"));
+            return;
+        }
+        QJsonObject d;
+        d[QStringLiteral("enabled")] = enabled->isChecked();
+        d[QStringLiteral("host")] = host->text().trimmed();
+        d[QStringLiteral("port")] = port->value();
+        d[QStringLiteral("username")] = user;
+        d[QStringLiteral("cafile")] = ca->text().trimmed();
+        if (!password->text().isEmpty()) {
+            const QByteArray blob = dpapi_protect(password->text().toUtf8());
+            if (blob.isEmpty()) {
+                QMessageBox::warning(&dlg, QObject::tr("Distribución"),
+                    QObject::tr("No se pudo proteger la contraseña con Windows."));
+                return;
+            }
+            d[QStringLiteral("password_dpapi")] =
+                QString::fromLatin1(blob.toBase64());
+        }
+        root[QStringLiteral("distribution")] = d;
+        QSaveFile out(server_config_path);
+        if (!out.open(QIODevice::WriteOnly) ||
+            out.write(QJsonDocument(root).toJson(QJsonDocument::Indented)) < 0 ||
+            !out.commit()) {
+            QMessageBox::warning(&dlg, QObject::tr("Distribución"),
+                QObject::tr("No se pudo guardar server_config.json."));
+            return;
+        }
+        dlg.accept();
+    };
+    QObject::connect(renew, &QPushButton::clicked, &dlg, [&] { save(true); });
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dlg, [&] { save(false); });
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    enabled->setFocus();
+    dlg.exec();
+}
+
+void show_servers_dialog(QWidget* parent, const QJsonArray& encoders,
+                         const QString& server_config_path) {
     QDialog dlg(parent);
     dlg.setWindowTitle(QObject::tr("Servidores integrados configurados"));
     dlg.resize(680, 420);
@@ -1822,16 +2096,23 @@ void show_servers_dialog(QWidget* parent, const QJsonArray& encoders) {
         }
         QApplication::clipboard()->setText(urls.at(r));
     });
+    auto* dist = new QPushButton(
+        QObject::tr("Distribución mediante puente..."), &dlg);
+    QObject::connect(dist, &QPushButton::clicked, &dlg, [&] {
+        configure_distribution_dialog(&dlg, server_config_path);
+    });
     auto* close = new QPushButton(QObject::tr("Cerrar"), &dlg);
     QObject::connect(close, &QPushButton::clicked, &dlg, &QDialog::accept);
     row->addWidget(copy);
+    row->addWidget(dist);
     row->addWidget(close);
     lay->addLayout(row);
     dlg.exec();
 }
 
 // Pestaña Encoders: lista, Añadir, Editar y Eliminar sobre el archivo.
-QWidget* make_encoders_page(QWidget* parent, const QString& json_path) {
+QWidget* make_encoders_page(QWidget* parent, const QString& json_path,
+                            const QString& server_config_path) {
     auto* page = new QWidget;
     auto* lay = new QVBoxLayout(page);
     auto* list = new QListWidget(page);
@@ -1887,7 +2168,7 @@ QWidget* make_encoders_page(QWidget* parent, const QString& json_path) {
     auto* servers = new QPushButton(QObject::tr("Servidores / Oyentes..."), page);
     servers->setAccessibleName(QObject::tr("Servidores y oyentes"));
     QObject::connect(servers, &QPushButton::clicked, page, [=] {
-        show_servers_dialog(page, *state);
+        show_servers_dialog(page, *state, server_config_path);
     });
     row->addWidget(add);
     row->addWidget(edit);
@@ -4815,7 +5096,8 @@ private:
         tabs->addTab(duck, tr("Ducking"));
 
         // Encoders: lista y edición del archivo de encoders.
-        tabs->addTab(make_encoders_page(&dialog, encoders_json_path(config_path_, profile_name_)),
+        tabs->addTab(make_encoders_page(&dialog, encoders_json_path(config_path_, profile_name_),
+                             QDir(QFileInfo(config_path_).absolutePath()).filePath(QStringLiteral("server_config.json"))),
                      tr("Encoders"));
 
         // Grabador Local, como la app actual.
