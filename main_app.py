@@ -187,7 +187,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox, QMessageBox, QDateEdit, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle, QInputDialog
 )
 from PySide6.QtCore import QTimer, Qt, QDate, QTime, QObject, Signal, QEvent, QRect, QSize
-from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter, QTextCursor
+from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter, QTextCursor, QAccessible, QAccessibleEvent
 from PySide6.QtWidgets import QStyleOptionButton, QProgressBar
 
 class EventClipboardVisualButtons(QWidget):
@@ -12369,9 +12369,23 @@ class RadioAutomationMainWindow(QMainWindow):
         def set_global_shortcuts(enabled):
             for shortcut in getattr(self, "_shortcuts", []):
                 shortcut.setEnabled(enabled)
+        def after_menu_hide():
+            all_closed = QApplication.activePopupWidget() is None
+            set_global_shortcuts(all_closed)
+            if all_closed:
+                self._announce_menu_closed_focus()
         for top_menu in menu_bar.findChildren(QMenu):
             top_menu.aboutToShow.connect(lambda: set_global_shortcuts(False))
-            top_menu.aboutToHide.connect(lambda: QTimer.singleShot(0, lambda: set_global_shortcuts(QApplication.activePopupWidget() is None)))
+            top_menu.aboutToHide.connect(lambda: QTimer.singleShot(0, after_menu_hide))
+
+    def _announce_menu_closed_focus(self):
+        # NVDA no avisa al cerrar los menús de Qt con Escape (Qt 6 usa UIA y
+        # no emite el evento de foco al cerrar el menú); los menús clásicos
+        # de Windows sí lo hacen (pedido de Rubén, dic 2026). Se reenvía el
+        # evento de foco al widget que lo recibe para que NVDA lo anuncie.
+        widget = QApplication.focusWidget()
+        if widget is not None:
+            QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Event.Focus))
 
     def _load_pisadores(self):
         self._pisador_path = os.path.join(DATA_DIR, "pisadores.json")

@@ -5675,6 +5675,21 @@ private:
         connect(update_action, &QAction::triggered, this,
                 [this] { check_updates(); });
         menu_help->addAction(update_action);
+        // NVDA no anuncia el cierre de los menús Qt con Escape (Qt 6 usa
+        // UIA y no emite el foco al cerrar el popup); los menús clásicos
+        // de Windows sí lo hacen (pedido de Rubén, dic 2026). Al cerrarse
+        // el último popup se reenvía el evento de foco al widget que lo
+        // recibe para que NVDA lo anuncie igual.
+        for (QMenu* m : bar->findChildren<QMenu*>()) {
+            QObject::connect(m, &QMenu::aboutToHide, this, [] {
+                QTimer::singleShot(0, [] {
+                    if (QApplication::activePopupWidget() != nullptr) return;
+                    if (QWidget* w = QApplication::focusWidget())
+                        QAccessible::updateAccessibility(
+                            new QAccessibleEvent(w, QAccessible::Focus));
+                });
+            });
+        }
         auto* build_action = new QAction(tr("Acerca de..."), this);
         connect(build_action, &QAction::triggered, this,
                 [this] { show_build_info(); });
