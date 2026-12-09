@@ -1759,10 +1759,9 @@ class BroadcastMasterBus:
                     pass
 
     def effective_remote_monitor_slots(self):
-        # Ranuras monitorizadas en la mezcla: las manuales (Shift+1..0) mas
-        # las automaticas de eventos del planificador, que viven aparte para
-        # no tocar el estado del monitoreo manual (pedido de Ruben, dic 2026).
-        return set(self.remote_monitor_slots) | set(getattr(self, "_remote_monitor_auto", ()))
+        # Solo el monitoreo manual (Shift+1..0). Los eventos del planificador
+        # no monitorizan los receptores que lanzan (pedido de Ruben, dic 2026).
+        return set(self.remote_monitor_slots)
 
     def _remote_monitor_uses_output(self, name):
         try:
@@ -11758,17 +11757,6 @@ class RadioAutomationMainWindow(QMainWindow):
         if active and not router.receivers[index].enabled:
             router.set_receiver_automatic(index, False)
             return
-        # Un receptor lanzado por el planificador se monitoriza solo, en un
-        # conjunto PROPIO (_remote_monitor_auto): no toca el monitoreo manual
-        # (Shift+N) y se retira al terminar el evento. Suena en todas sus
-        # salidas de monitorizacion aunque ya suene por la ruta normal
-        # (doble permitido, pedido de Ruben en dic 2026).
-        auto_mon = bus.__dict__.setdefault("_remote_monitor_auto", set())
-        if active:
-            if router.receivers[index].monitor_destinations:
-                auto_mon.add(index)
-        else:
-            auto_mon.discard(index)
         try:
             self._refresh_remote_monitor_buttons()
         except Exception:
@@ -12380,12 +12368,18 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _announce_menu_closed_focus(self):
         # NVDA no avisa al cerrar los menús de Qt con Escape (Qt 6 usa UIA y
-        # no emite el evento de foco al cerrar el menú); los menús clásicos
-        # de Windows sí lo hacen (pedido de Rubén, dic 2026). Se reenvía el
-        # evento de foco al widget que lo recibe para que NVDA lo anuncie.
+        # los menús clásicos de Windows sí lo hacen; pedido de Rubén, dic 2026).
+        # El evento de foco reenviado no basta (NVDA lo descarta al creer que
+        # el foco no cambió), así que se anuncia por voz el nombre del control
+        # que recupera el foco, por el mismo canal NVDA que usa speak_player.
         widget = QApplication.focusWidget()
-        if widget is not None:
-            QAccessible.updateAccessibility(QAccessibleEvent(widget, QAccessible.Event.Focus))
+        name = widget.accessibleName() if widget is not None else ""
+        if not name and widget is not None:
+            name = widget.objectName()
+        if not name:
+            name = self.windowTitle()
+        if name:
+            accessibility.speak_player(name, interrupt=True)
 
     def _load_pisadores(self):
         self._pisador_path = os.path.join(DATA_DIR, "pisadores.json")
@@ -13305,7 +13299,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         self._stop_pisador()
         self._tone_timer.stop()
         self.audio_engine.master_bus.remote_monitor_slots.clear()
-        self.audio_engine.master_bus.__dict__.get("_remote_monitor_auto", set()).clear()
         self._stop_tone_detector()
         if hasattr(self, "_tray_icon"):
             self._tray_icon.hide()
