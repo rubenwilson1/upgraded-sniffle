@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16257714060'
-          run-id: '48249494612'
+          artifact-ids: '16261015661'
+          run-id: '48253318413'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.326-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.326-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.326. La nueva interfaz en C++ (srb_shell) ya dispara los eventos programados: los inmediatos suenan al momento (si coinciden varios, prevalece el programado para ese minuto), el resto espera a que el programa quede libre y caduca por su tiempo de espera; al terminar una pista suena primero el evento en espera y la lista retoma su cursor cuando acaba el evento. Valen archivos de audio, carpetas aleatorias, URLs y listas .m3u con sus entradas encadenadas. Las acciones que aún no están portadas (locución horaria, DTMF, retransmisión, remotos) y los eventos superpuestos avisan por voz de que aún no están disponibles en la nueva interfaz." --prerelease --latest=false
+          gh release create v1.70.327-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.327-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.327. La nueva interfaz en C++ (srb_shell) ya emite por los encoders: en Ajustes > Red > Encoders, espacio (o la casilla) conecta y desconecta cada encoder y la lista muestra EN LINEA o DESCONECTADO como la aplicacion actual. Sale al aire la mezcla de Principal, Sintonias, Auxiliar y pisadores (la preescucha nunca sale); el volumen independiente de cada encoder se aplica cuando es plano. El Servidor Integrado se levanta solo con su punto de montaje y su autenticacion HTTP, Shoutcast v1 conecta al puerto correcto y los encoders con Autoconectar se conectan solos al arrancar, en silencio. La reconexion automatica y el envio de titulos llegan en una version posterior." --prerelease --latest=false
