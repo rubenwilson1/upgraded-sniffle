@@ -567,6 +567,18 @@ class PresenterRuleDialog(QDialog):
         self.songs_folder = _folder_row(page, form, "Carpeta de locuciones del locutor:", "Carpeta de locuciones del locutor", s["folder"])
         self.songs_own = _folder_row(page, form, "Carpeta de música:", "Carpeta de música", s["own_folder"])
         self.songs_level = _level_slider(page, form, "Nivel de la música mientras habla el locutor", s["level"])
+        self.songs_down = QSpinBox(page)
+        self.songs_down.setRange(0, 10000)
+        self.songs_down.setSuffix(" ms")
+        self.songs_down.setValue(int(s.get("down_ms", 1000)))
+        self.songs_down.setAccessibleName("Duración de la bajada de la música al empezar la locución, en milisegundos")
+        form.addRow("Duración de la bajada de la música:", self.songs_down)
+        self.songs_up = QSpinBox(page)
+        self.songs_up.setRange(0, 10000)
+        self.songs_up.setSuffix(" ms")
+        self.songs_up.setValue(int(s.get("up_ms", 2000)))
+        self.songs_up.setAccessibleName("Duración de la subida de la música al terminar la locución, en milisegundos")
+        form.addRow("Duración de la subida de la música:", self.songs_up)
         self.songs_every = QSpinBox(page)
         self.songs_every.setRange(1, 100)
         self.songs_every.setValue(int(s.get("every", 1)))
@@ -721,7 +733,8 @@ class PresenterRuleDialog(QDialog):
         r["schedules"] = copy.deepcopy(self.schedules)
         r["songs"] = {"folder": self.songs_folder.text().strip(), "own_folder": self.songs_own.text().strip(),
                       "level": self.songs_level.value(), "exclude_music_events": self.songs_exclude.isChecked(),
-                      "every": self.songs_every.value()}
+                      "every": self.songs_every.value(),
+                      "down_ms": self.songs_down.value(), "up_ms": self.songs_up.value()}
         r["interactive"] = {"folder": self.int_folder.text().strip(), "backgrounds": self.int_back.text().strip(),
                             "every": self.int_every.value(), "random": self.int_random.isChecked(),
                             "level": self.int_level.value(), "slots": list(self.int_slots)}

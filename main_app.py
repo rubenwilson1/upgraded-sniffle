@@ -1464,6 +1464,9 @@ class BroadcastMasterBus:
         self.pisador_source = None
         self.pisador_gain = 1.0
         self.pisador_duck = 1.0
+        # (bajada, subida) en ms de la locución actual; None = valores generales
+        # de Ducking (Presentador).
+        self.pisador_ramp_ms = (None, None)
         self.toks_fade_deadline = 0.0
         self.toks_fade_duration = 5.0
         self.toks_intro_source = None
@@ -1909,8 +1912,10 @@ class BroadcastMasterBus:
             self._pisador_ramp_target = target
             self._pisador_ramp_from = self.pisador_duck
             self._pisador_ramp_start = now
-        ramp_ms = (audio_config.ducking_presenter_down_ms if target < self._pisador_ramp_from
-                   else audio_config.ducking_presenter_up_ms)
+        custom = getattr(self, "pisador_ramp_ms", (None, None))
+        down_ms = custom[0] if custom and custom[0] is not None else audio_config.ducking_presenter_down_ms
+        up_ms = custom[1] if custom and custom[1] is not None else audio_config.ducking_presenter_up_ms
+        ramp_ms = down_ms if target < self._pisador_ramp_from else up_ms
         if ramp_ms <= 0:
             self.pisador_duck = target
         else:
@@ -8471,7 +8476,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if picked is not None:
             rule, path = picked
             level = int(rule["songs"].get("level", 30))
-            self._presenter_pending = {"owner": (deck, token), "path": path, "background": None, "level": level}
+            self._presenter_pending = {"owner": (deck, token), "path": path, "background": None, "level": level,
+                                       "down_ms": rule["songs"].get("down_ms"), "up_ms": rule["songs"].get("up_ms")}
             log.info("Presentador %s: locución %s para %s (música al %d%%)", rule["name"], os.path.basename(path), os.path.basename(track), level)
             QTimer.singleShot(1000, self._start_presenter_voice)
             return True
@@ -8530,7 +8536,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     log.warning("Presentador %s: no se pudo leer el fondo %s, suena la voz sola", rule.get("name", ""), os.path.basename(bg))
             except Exception:
                 log.exception("Presentador: error al mezclar el fondo")
-        return {"owner": None, "path": path, "background": bg, "level": int(section.get("level", 30))}
+        return {"owner": None, "path": path, "background": bg, "level": int(section.get("level", 30)),
+                "down_ms": section.get("down_ms"), "up_ms": section.get("up_ms")}
 
     def _presenter_tick(self):
         """Eventos por reloj del Presentador: intro de turno, aviso de pausa,
@@ -8601,6 +8608,7 @@ class RadioAutomationMainWindow(QMainWindow):
         log.warning("Presentador: reproduce %s por el reproductor de intros (música al %d%%, bucle de mezcla %s)",
                     pending["path"], pending["level"], "vivo" if mix_alive else "DETENIDO")
         bus.pisador_gain = pending["level"] / 100
+        bus.pisador_ramp_ms = (pending.get("down_ms"), pending.get("up_ms"))
         bus.pisador_source = e.player_intro
         e.player_intro.play_track(pending["path"], -2, 100, engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                                   on_error=lambda error: logging.getLogger("programme").error("Presentador: %s", error))
@@ -12600,6 +12608,7 @@ class RadioAutomationMainWindow(QMainWindow):
         label = slot["name"] or os.path.basename(path)
         bus = self.audio_engine.master_bus
         bus.pisador_gain = slot["music"] / 100
+        bus.pisador_ramp_ms = (None, None)  # pisadores manuales: rampa general de Ducking
         bus.pisador_source = self._pisador_deck
         self._pisador_deck.play_track(path, -2, slot["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, trim_silence=self.audio_engine.should_trim_silence(path), silence_db=self.audio_engine.fade_settings.get("silence_db", -50), on_started=lambda: self._pisador_messages.put((generation, label)), on_error=lambda error: self._pisador_messages.put((generation, "Error reproduciendo pisador " + label + ": " + error)))
 

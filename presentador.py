@@ -22,6 +22,8 @@ DEFAULT_RULE = {
         "level": 30,        # % que conserva la música mientras habla el locutor
         "exclude_music_events": True,
         "every": 1,         # presenta una de cada N canciones (1 = todas)
+        "down_ms": 1000,    # duración de la bajada de la música al hablar
+        "up_ms": 2000,      # duración de la subida al terminar
     },
     "interactive": {"folder": "", "backgrounds": "", "every": 4, "random": True, "level": 30},
     "shift_intro": {"folder": "", "backgrounds": "", "random": True, "level": 30},
@@ -66,6 +68,11 @@ def normalize_rule(raw):
         rule["songs"]["every"] = max(1, min(100, int(rule["songs"].get("every", 1))))
     except (TypeError, ValueError):
         rule["songs"]["every"] = 1
+    for key in ("down_ms", "up_ms"):
+        try:
+            rule["songs"][key] = max(0, min(10000, int(rule["songs"].get(key, DEFAULT_RULE["songs"][key]))))
+        except (TypeError, ValueError):
+            rule["songs"][key] = DEFAULT_RULE["songs"][key]
     for key in ("songs", "interactive", "shift_intro", "pause_call", "pause_return", "farewell"):
         level = rule[key].get("level")
         if level is not None:
