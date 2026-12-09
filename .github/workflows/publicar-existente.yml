@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16281171711'
-          run-id: '48295451692'
+          artifact-ids: '16283779997'
+          run-id: '48303909570'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.345-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.345-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.345. Ventana nueva en C++: los botones de la pantalla principal ya no los lee NVDA, igual que en el programa actual (siguen visibles para el ratón; todo se maneja con los atajos y los menús de siempre). Incluye todo lo de la 344: menús clásicos de Windows en la ventana nueva, servidor de audio remoto y reintento del aviso al cerrar menús." --prerelease --latest=false
+          gh release create v1.70.348-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.348-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.348. Ventana nueva en C++: monitores de las recepciones remotas. Las recepciones con usuario y clave se conectan solas al abrir la ventana, en silencio; con Mayús+1 a Mayús+0 se activa o se quita el monitor de cada recepción por sus salidas de monitorización, con los mismos avisos de voz que en el programa actual. De momento no suenan los destinos de monitorización hacia encoders ni hacia la grabación, solo hacia dispositivos de audio. Incluye todo lo de la 345: los botones de la pantalla principal ya no los lee NVDA, y los menús clásicos de Windows." --prerelease --latest=false
