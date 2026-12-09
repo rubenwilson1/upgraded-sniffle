@@ -2976,7 +2976,20 @@ struct RemoteServerRuntime {
     }
 };
 
-class Win32MenuFilter;
+class ShellWindow;
+
+#ifdef Q_OS_WIN
+// Filtro de mensajes Win32 para los menús nativos (hito 5); el cuerpo va
+// tras ShellWindow porque usa su método privado.
+class Win32MenuFilter : public QAbstractNativeEventFilter {
+public:
+    explicit Win32MenuFilter(ShellWindow* w) : w_(w) {}
+    bool nativeEventFilter(const QByteArray& type, void* message,
+                           qintptr* result) override;
+private:
+    ShellWindow* w_;
+};
+#endif  // Q_OS_WIN
 
 class ShellWindow : public QMainWindow {
     friend class Win32MenuFilter;
@@ -10648,18 +10661,11 @@ public:
 // crea con estado invisible, que los puentes UIA/MSAA traducen a
 // "offscreen", y NVDA lo omite. Además el botón no toma el foco.
 #ifdef Q_OS_WIN
-// Filtro de mensajes Win32 para los menús nativos (hito 5).
-class Win32MenuFilter : public QAbstractNativeEventFilter {
-public:
-    explicit Win32MenuFilter(ShellWindow* w) : w_(w) {}
-    bool nativeEventFilter(const QByteArray& type, void* message,
-                           qintptr* result) override {
-        if (type != "windows_generic_MSG" || !w_) return false;
-        return w_->handle_win32_menu_message(static_cast<MSG*>(message), result);
-    }
-private:
-    ShellWindow* w_;
-};
+inline bool Win32MenuFilter::nativeEventFilter(const QByteArray& type,
+                                               void* message, qintptr* result) {
+    if (type != "windows_generic_MSG" || !w_) return false;
+    return w_->handle_win32_menu_message(static_cast<MSG*>(message), result);
+}
 #endif  // Q_OS_WIN
 
 class NvdaHiddenButtonAccessible : public QAccessibleWidget {
