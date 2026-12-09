@@ -9770,30 +9770,54 @@ class RadioAutomationMainWindow(QMainWindow):
     def _time_fade_args(self):
         return {"fade_curve": "linear", "fade_in": self.audio_engine.time_fades.get("in", 0.0), "fade_out": self.audio_engine.time_fades.get("out", 0.0), "overlap": self.audio_engine.time_fades.get("overlap", 0.0), "trim_silence": False, "silence_db": self.audio_engine.fade_settings.get("silence_db", -50.0)}
 
+    _TIME_ANNOUNCEMENT_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma", ".opus")
+
     def _time_announcement_filename(self, now):
         hour = now.hour
         if self.audio_engine.time_announcement_format == 12:
             hour = hour % 12
         return f"h{hour:02d}m{now.minute:02d}.mp3"
 
+    def _time_announcement_names(self, now):
+        """Nombres posibles del archivo, primero el del formato configurado.
+        Tolera archivos nombrados en el otro formato (12 o 24 horas) y las
+        extensiones de audio habituales, no solo .mp3."""
+        if self.audio_engine.time_announcement_format == 12:
+            hours = [now.hour % 12]
+            if now.hour % 12 == 0:
+                hours.append(12)
+            hours.append(now.hour)
+        else:
+            hours = [now.hour, now.hour % 12]
+            if now.hour % 12 == 0:
+                hours.append(12)
+        names = []
+        for hour in dict.fromkeys(hours):
+            for ext in self._TIME_ANNOUNCEMENT_EXTENSIONS:
+                names.append(f"h{hour:02d}m{now.minute:02d}{ext}")
+        return names
+
     def _find_time_announcement(self, now, *folders):
         """Busca la locucion en las carpetas dadas (la primera con el archivo gana).
-        Tolera mayusculas/minusculas y, en formato 12 horas, h12 en lugar de h00."""
-        names = [self._time_announcement_filename(now)]
-        if self.audio_engine.time_announcement_format == 12 and now.hour % 12 == 0:
-            names.append(f"h12m{now.minute:02d}.mp3")
+        Tolera mayusculas/minusculas, espacios en el nombre, extensiones de audio
+        habituales y nombres en formato 12 u 24 horas."""
+        names = self._time_announcement_names(now)
         for folder in dict.fromkeys(f for f in folders if f):
             for name in names:
                 candidate = os.path.join(folder, name)
                 if os.path.isfile(candidate):
                     return candidate
             try:
-                listing = {entry.lower(): entry for entry in os.listdir(folder)}
+                listing = {}
+                for entry in os.listdir(folder):
+                    listing.setdefault(entry.lower(), entry)
+                    listing.setdefault(entry.lower().replace(" ", ""), entry)
             except OSError:
                 continue
             for name in names:
-                if name.lower() in listing:
-                    return os.path.join(folder, listing[name.lower()])
+                match = listing.get(name.lower()) or listing.get(name.replace(" ", "").lower())
+                if match:
+                    return os.path.join(folder, match)
         return ""
 
     def _play_hour_background(self):
@@ -9810,8 +9834,7 @@ class RadioAutomationMainWindow(QMainWindow):
         play_time_str = now.strftime("%H:%M:%S")
         if not hidden:
             accessibility.speak_player(f"Locución horaria: {now.hour:02d} horas {now.minute:02d} minutos", interrupt=True)
-        folder = getattr(self.audio_engine, 'time_announcement_folder', '')
-        filepath = self._find_time_announcement(now, folder)
+        filepath = self._find_time_announcement(now, getattr(self.audio_engine, 'manual_time_folder', ''), getattr(self.audio_engine, 'time_announcement_folder', ''))
         if filepath:
             filename = os.path.basename(filepath)
             if self.audio_engine.player_sintonias.is_playing:
@@ -10326,7 +10349,7 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             if action == "Insertar / Reproducir Locución Horaria":
                 now = datetime.datetime.now()
-                param = self._find_time_announcement(now, self.audio_engine.time_announcement_folder) or os.path.join(self.audio_engine.time_announcement_folder, self._time_announcement_filename(now))
+                param = self._find_time_announcement(now, self.audio_engine.manual_time_folder, self.audio_engine.time_announcement_folder) or os.path.join(self.audio_engine.time_announcement_folder, self._time_announcement_filename(now))
             elif action == "Emitir secuencia DTMF":
                 gen = DTMFGenerator()
                 sequence = param.strip().upper()
