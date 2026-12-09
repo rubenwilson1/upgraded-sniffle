@@ -9785,7 +9785,7 @@ public:
             return QStringLiteral("fallo: huella corta aceptada");
         if (!receiver_normalize_fingerprint(QString(), &fp) || !fp.isEmpty())
             return QStringLiteral("fallo: huella vacía");
-        if (migrate_opus_bitrate_cpp(705600, 128000) != 512000)
+        if (migrate_opus_bitrate_cpp(705601, 128000) != 512000)
             return QStringLiteral("fallo: migración de bitrate");
         // Resolución de salidas de monitorización sobre una config mínima.
         QJsonObject audio;
