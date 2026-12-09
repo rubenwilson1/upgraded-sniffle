@@ -11702,7 +11702,9 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger(__name__).exception("Error al iniciar detector de tonos remoto")
         for index, receiver in enumerate(self.audio_engine.master_bus.remote_audio.receivers):
             if not receiver.enabled and receiver.username and receiver.token and (receiver.address or receiver.bridge_host):
-                self._toggle_remote_reception(index, desired=False)
+                # Autoconexión al arrancar: tampoco marca la activación manual
+                # (pedido de Rubén, dic 2026).
+                self._toggle_remote_reception(index, desired=False, mark_manual=False)
 
     def _transition_remote_event(self, index, active, ev):
         bus = self.audio_engine.master_bus
