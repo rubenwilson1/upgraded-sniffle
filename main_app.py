@@ -8381,8 +8381,16 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             activas = presentador.active_rules(rules, weekday, minutes)
             if not activas:
-                detalle = "; ".join(f"{r.get('name', '')!r}: {'desactivada' if not r.get('enabled', True) else str(len(r.get('schedules', []))) + ' franjas'}" for r in rules)
-                log.warning("Presentador: ninguna regla activa en este horario (%d reglas) para %s (%s)", len(rules), os.path.basename(track), detalle)
+                dias = "LMXJVSD"  # lunes=0 ... domingo=6
+                def _franjas(r):
+                    if not r.get("enabled", True):
+                        return "desactivada"
+                    fr = r.get("schedules", [])
+                    if not fr:
+                        return "0 franjas (sin franjas no actúa nunca)"
+                    return ", ".join(f"[{''.join(dias[d] for d in sorted(i.get('days', [])) if 0 <= d <= 6)} {i.get('start')}-{i.get('end')}]" for i in fr)
+                detalle = "; ".join(f"{r.get('name', '')!r}: {_franjas(r)}" for r in rules)
+                log.warning("Presentador: ninguna regla activa en este horario (%d reglas) para %s a las %02d:%02d del día %d (%s)", len(rules), os.path.basename(track), now.hour, now.minute, weekday, detalle)
             elif self._hidden_event_active() and all(r.get("songs", {}).get("exclude_music_events", True) for r in activas):
                 log.warning("Presentador: hay un evento de música en el aire y las reglas lo excluyen, %s", os.path.basename(track))
             else:
