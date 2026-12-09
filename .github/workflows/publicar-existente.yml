@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16274277863'
-          run-id: '48283529551'
+          artifact-ids: '16277706721'
+          run-id: '48289971923'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.340-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.340-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.340. Programa actual: reintento del aviso de NVDA al cerrar los menús con Escape, ahora con un pequeño retardo para que no se pierda. Ventana nueva en C++: el servidor de audio remoto ya funciona de verdad (se activa en Herramientas, Configurar servidor de audio remoto) y los menús también anuncian con el retardo. Incluye todo lo de la 339: si un evento caduca o su archivo falla, vuelve la playlist." --prerelease --latest=false
+          gh release create v1.70.344-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.344-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.344. Ventana nueva en C++: menús clásicos de Windows, para que NVDA los lea y anuncie como en los demás programas (abrir con Alt, moverse con flechas, cerrar con Escape); mismos textos y mismos atajos. Incluye todo lo de la 340: el servidor de audio remoto funcionando en la ventana nueva y el reintento del aviso al cerrar menús en el programa actual." --prerelease --latest=false
