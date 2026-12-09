@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16262972467'
-          run-id: '48259459102'
+          artifact-ids: '16265756103'
+          run-id: '48264382637'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.330-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.330-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.330. La nueva interfaz en C++ (srb_shell) suma la grabación local: botón Grabar, atajo R y entrada en el menú Herramientas, con los mismos avisos hablados que la aplicación actual. Graba la mezcla de emisión (Principal, Sintonías, Auxiliar y pisadores) en MP3 o WAV en la carpeta de Ajustes > Grabador Local, con corte por tiempo si está activado; la casilla 'Iniciar grabación al ejecutar el evento' de los eventos inicia la grabación y la detiene al terminar el evento. Incluye todo lo de la 329: reconexión automática y títulos en los encoders, y emisión por encoders con la mezcla de Principal, Sintonias, Auxiliar y pisadores." --prerelease --latest=false
+          gh release create v1.70.332-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.332-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.332. Correcciones en los monitores de las recepciones remotas del programa actual: el monitor de un receptor (Shift+1 a Shift+0) suena siempre que se activa, aunque el receptor ya suene en esa salida (puede oírse doble), y sigue sonando aunque se desactive la salida de monitor general. Además, el monitoreo automático de los eventos del planificador ya no enciende ni apaga el monitoreo manual: vive aparte y se retira al terminar el evento. Incluye todo lo de la 330: grabación local en la nueva interfaz (botón Grabar, atajo R, MP3 o WAV con corte por tiempo y grabación por evento), reconexión automática y títulos en los encoders, y emisión por encoders con la mezcla de Principal, Sintonias, Auxiliar y pisadores." --prerelease --latest=false
