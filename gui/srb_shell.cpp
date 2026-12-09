@@ -2975,6 +2975,8 @@ struct RemoteServerRuntime {
     }
 };
 
+class Win32MenuFilter;
+
 class ShellWindow : public QMainWindow {
 public:
     explicit ShellWindow(const QString& config_path)
@@ -5775,6 +5777,20 @@ private:
     }
 
     void create_menus() {
+#ifdef Q_OS_WIN
+        // Menús Win32 nativos (hito 5): NVDA los trata como menús clásicos;
+        // los de Qt 6 son solo UIA y NVDA no anuncia bien su cierre (pedido
+        // de Rubén, dic 2026). La ruta Qt queda para offscreen (selftest)
+        // y para compilar fuera de Windows.
+        if (QGuiApplication::platformName() != QStringLiteral("offscreen")) {
+            create_menus_win32();
+            return;
+        }
+#endif
+        create_menus_qt();
+    }
+
+    void create_menus_qt() {
         QMenuBar* bar = menuBar();
         bar->setAccessibleName(tr("Barra de menús"));
 
@@ -5957,6 +5973,149 @@ private:
         });
         menu_help->addAction(about);
     }
+
+#ifdef Q_OS_WIN
+    // ---- Menús Win32 nativos (hito 5) ----
+    // Misma estructura, textos y atajos que create_menus_qt. Las acciones
+    // siguen siendo QAction (mismos atajos y conexiones); el menú nativo
+    // solo las dispara por WM_COMMAND, y el texto y el estado se
+    // sincronizan al abrir cada menú (WM_INITMENUPOPUP), p. ej. para
+    // "Iniciar/Detener grabación (R)".
+
+    QAction* reg_menu_action(HMENU parent, const QString& text,
+                             const QString& shortcut,
+                             const std::function<void()>& fn) {
+        auto* a = new QAction(text, this);
+        if (!shortcut.isEmpty())
+            a->setShortcut(QKeySequence(shortcut));  // contexto ventana, como en el menú Qt
+        if (fn) connect(a, &QAction::triggered, this, fn);
+        addAction(a);  // el atajo sigue vivo aunque el menú sea nativo
+        const int id = next_menu_id_++;
+        AppendMenuW(parent, MF_STRING, (UINT_PTR)id,
+                    reinterpret_cast<LPCWSTR>(text.utf16()));
+        menu_actions_[id] = a;
+        menu_items_.append({parent, id});
+        return a;
+    }
+
+    void create_menus_win32() {
+        HMENU bar = CreateMenu();
+
+        HMENU m_lista = CreatePopupMenu();
+        HMENU m_gestion = CreatePopupMenu();
+        reg_menu_action(m_gestion, tr("Nuevo"), QStringLiteral("Ctrl+Shift+N"), [this] { playlist_new(); });
+        reg_menu_action(m_gestion, tr("Abrir..."), QStringLiteral("Ctrl+Shift+O"), [this] { playlist_open(); });
+        reg_menu_action(m_gestion, tr("Guardar"), QStringLiteral("Ctrl+S"), [this] { playlist_save(); });
+        reg_menu_action(m_gestion, tr("Guardar como..."), QStringLiteral("Ctrl+Shift+S"), [this] { playlist_save_as(); });
+        AppendMenuW(m_lista, MF_POPUP, (UINT_PTR)m_gestion,
+                    reinterpret_cast<LPCWSTR>(tr("Gestionar listas").utf16()));
+        AppendMenuW(m_lista, MF_SEPARATOR, 0, nullptr);
+        reg_menu_action(m_lista, tr("Añadir archivos de audio al reproductor seleccionado..."),
+                        QStringLiteral("O"), [this] { add_tracks(); });
+        reg_menu_action(m_lista, tr("Abrir URL de audio..."), QStringLiteral("Ctrl+U"), [this] { add_audio_url(); });
+        reg_menu_action(m_lista, tr("Insertar locución horaria"), QString(), [this] { insert_time_announcement(); });
+        reg_menu_action(m_lista, tr("Insertar silencio..."), QStringLiteral("F5"), [this] { insert_silence(); });
+        reg_menu_action(m_lista, tr("Eliminar pista seleccionada"), QString(), [this] { remove_track(); });
+        reg_menu_action(m_lista, tr("Insertar pista aleatoria (carpeta)..."), QStringLiteral("Ctrl+L"), [this] { add_random_folder(); });
+        AppendMenuW(m_lista, MF_SEPARATOR, 0, nullptr);
+        reg_menu_action(m_lista, tr("Cerrar el programa"), QString(), [this] { close(); });
+        AppendMenuW(bar, MF_POPUP, (UINT_PTR)m_lista,
+                    reinterpret_cast<LPCWSTR>(tr("&Lista").utf16()));
+
+        HMENU m_config = CreatePopupMenu();
+        reg_menu_action(m_config, tr("Gestionar perfiles..."), QStringLiteral("Ctrl+N"), [this] { manage_profiles(); });
+        reg_menu_action(m_config, tr("Ajustes de audio, dispositivos y encoders..."),
+                        QStringLiteral("Ctrl+O"), [this] { open_audio_settings(); });
+        AppendMenuW(bar, MF_POPUP, (UINT_PTR)m_config,
+                    reinterpret_cast<LPCWSTR>(tr("&Configuración").utf16()));
+
+        HMENU m_tools = CreatePopupMenu();
+        record_action_ = reg_menu_action(m_tools, tr("Iniciar grabación (R)"),
+                                         QStringLiteral("R"), [this] { if (!typing_focus()) toggle_recording(); });
+        reg_menu_action(m_tools, tr("Recepciones de audio remoto..."), QString(), [this] { manage_remote_receptions(); });
+        reg_menu_action(m_tools, tr("Fuentes del servidor de audio remoto..."), QString(), [this] { manage_remote_sources(); });
+        reg_menu_action(m_tools, tr("Datos del servidor de audio remoto..."), QString(), [this] { show_remote_server_identity(); });
+        reg_menu_action(m_tools, tr("Gestionar usuarios de audio remoto..."), QString(), [this] { manage_remote_users(); });
+        reg_menu_action(m_tools, tr("Configurar servidor de audio remoto..."), QString(), [this] { configure_remote_server(); });
+        reg_menu_action(m_tools, tr("Gestor de pisadores..."), QStringLiteral("Ctrl+K"), [this] { manage_pisadores(); });
+        reg_menu_action(m_tools, tr("Generador de tonos DTMF y MF..."), QString(), [this] { manage_tone_generator(); });
+        AppendMenuW(bar, MF_POPUP, (UINT_PTR)m_tools,
+                    reinterpret_cast<LPCWSTR>(tr("&Herramientas").utf16()));
+
+        HMENU m_help = CreatePopupMenu();
+        reg_menu_action(m_help, tr("Acerca de..."), QString(), [this] { show_build_info(); });
+        reg_menu_action(m_help, tr("Buscar actualizaciones..."), QStringLiteral("Ctrl+Alt+U"), [this] { check_updates(); });
+        reg_menu_action(m_help, tr("Manual de ayuda..."), QStringLiteral("F1"), [this] { show_help_manual(); });
+        reg_menu_action(m_help, tr("Historial de cambios..."), QString(), [this] { show_change_history(); });
+        reg_menu_action(m_help, tr("Contactar por e-mail..."), QString(), [] {
+            QDesktopServices::openUrl(
+                QUrl(QStringLiteral("mailto:radio@serviciosderadio.com")));
+        });
+        reg_menu_action(m_help, tr("Acerca de la nueva interfaz"), QString(), [this] {
+            QMessageBox::information(this, tr("Nueva interfaz"),
+                tr("Este es el esqueleto de la futura interfaz de Servicios "
+                   "Radio Broadcaster, escrita en C++ con Qt. Por ahora solo "
+                   "muestra la estructura de la ventana y la parrilla de "
+                   "eventos; la app principal sigue siendo la de siempre."));
+        });
+        AppendMenuW(bar, MF_POPUP, (UINT_PTR)m_help,
+                    reinterpret_cast<LPCWSTR>(tr("&Ayuda").utf16()));
+
+        SetMenu((HWND)winId(), bar);
+        if (!menu_filter_) {
+            menu_filter_ = new Win32MenuFilter(this);
+            QCoreApplication::instance()->installNativeEventFilter(menu_filter_);
+        }
+    }
+
+    // WM_COMMAND de un menú nativo -> dispara su QAction. Al abrir cada
+    // menú se sincronizan texto, estado y marca desde las acciones, y
+    // durante el bucle del menú se desactivan los atajos globales, como
+    // hace set_global_shortcuts en la app actual.
+    bool handle_win32_menu_message(MSG* msg, qintptr* result) {
+        if (msg->message == WM_COMMAND && HIWORD(msg->wParam) == 0) {
+            QAction* a = menu_actions_.value((int)LOWORD(msg->wParam));
+            if (!a) return false;
+            a->trigger();
+            if (result) *result = 0;
+            return true;
+        }
+        if (msg->message == WM_INITMENUPOPUP && HIWORD(msg->lParam) == FALSE) {
+            const HMENU hm = (HMENU)msg->wParam;
+            for (const auto& it : menu_items_) {
+                if (it.parent != hm) continue;
+                QAction* a = menu_actions_.value(it.id);
+                if (!a) continue;
+                QString text = a->text();
+                MENUITEMINFOW mi = {};
+                mi.cbSize = sizeof(mi);
+                mi.fMask = MIIM_STATE | MIIM_STRING;
+                mi.fState = a->isEnabled() ? MFS_ENABLED : MFS_GRAYED;
+                if (a->isCheckable() && a->isChecked()) mi.fState |= MFS_CHECKED;
+                mi.dwTypeData = (LPWSTR)text.utf16();
+                SetMenuItemInfoW(hm, (UINT)it.id, FALSE, &mi);
+            }
+            return false;
+        }
+        if (msg->message == WM_ENTERMENULOOP && msg->wParam == FALSE) {
+            menu_shortcuts_state_.clear();
+            for (QShortcut* sc : findChildren<QShortcut*>()) {
+                menu_shortcuts_state_[sc] = sc->isEnabled();
+                sc->setEnabled(false);
+            }
+            return false;
+        }
+        if (msg->message == WM_EXITMENULOOP) {
+            for (auto it = menu_shortcuts_state_.begin();
+                 it != menu_shortcuts_state_.end(); ++it) {
+                if (it.key()) it.key()->setEnabled(it.value());
+            }
+            menu_shortcuts_state_.clear();
+            return false;
+        }
+        return false;
+    }
+#endif  // Q_OS_WIN
 
     QListWidget* create_deck_list(const QString& deck_name) {
         auto* list = new QListWidget;
@@ -10442,6 +10601,16 @@ public:
     qint64 rec_split_frames_limit_ = 0;  // frames por archivo (0 = sin corte)
     void* rec_queue_ = nullptr;
     std::unique_ptr<RemoteServerRuntime> remote_server_;
+
+#ifdef Q_OS_WIN
+    // Menús Win32 nativos (hito 5): id de comando -> acción.
+    QHash<int, QAction*> menu_actions_;
+    struct NativeMenuItem { HMENU parent; int id; };
+    QVector<NativeMenuItem> menu_items_;
+    QHash<QShortcut*, bool> menu_shortcuts_state_;
+    Win32MenuFilter* menu_filter_ = nullptr;
+    int next_menu_id_ = 1001;
+#endif
     std::thread rec_writer_;
     QString rec_dir_;
     QString rec_format_ = QStringLiteral("MP3");
@@ -10476,6 +10645,21 @@ public:
 // (petición de Rubén para "Probar pisador (en emisión)"): la interfaz se
 // crea con estado invisible, que los puentes UIA/MSAA traducen a
 // "offscreen", y NVDA lo omite. Además el botón no toma el foco.
+#ifdef Q_OS_WIN
+// Filtro de mensajes Win32 para los menús nativos (hito 5).
+class Win32MenuFilter : public QAbstractNativeEventFilter {
+public:
+    explicit Win32MenuFilter(ShellWindow* w) : w_(w) {}
+    bool nativeEventFilter(const QByteArray& type, void* message,
+                           qintptr* result) override {
+        if (type != "windows_generic_MSG" || !w_) return false;
+        return w_->handle_win32_menu_message(static_cast<MSG*>(message), result);
+    }
+private:
+    ShellWindow* w_;
+};
+#endif  // Q_OS_WIN
+
 class NvdaHiddenButtonAccessible : public QAccessibleWidget {
 public:
     explicit NvdaHiddenButtonAccessible(QWidget* widget)
