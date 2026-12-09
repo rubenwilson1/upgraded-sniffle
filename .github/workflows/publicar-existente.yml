@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16294149176'
-          run-id: '48319441428'
+          artifact-ids: '16312686597'
+          run-id: '48358541142'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.351-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.351-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.351. Parrilla enlazada del locutor: en la pestaña Horarios del locutor, el botón Perfil de la franja permite elegir carpetas de mensajes y de música para cada franja horaria; al empezar el siguiente tema la Lista Principal cambia a la música enlazada de la franja activa (lo anuncia la voz), y si la franja no tiene música enlazada la lista sigue como estaba. Diagnóstico del pisador: nuevas líneas en error.log para localizar por qué la música no baja durante las presentaciones. Incluye todo lo de la 349: carpetas por franja horaria en los mensajes del presentador." --prerelease --latest=false
+          gh release create v1.70.353-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.353-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.353. Corrección importante: la música de la lista ahora baja bajo el presentador también en la emisión (antes solo bajaba en los monitores; el público y quien escucha la emisión la oía entera). Incluye todo lo de la 351: parrilla enlazada del locutor, trazas de diagnóstico del pisador, y todo lo de la 349." --prerelease --latest=false
