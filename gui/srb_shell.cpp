@@ -193,6 +193,35 @@ int srb_audio_device_info(int, char*, size_t, int*, int*, double*, char*,
                           size_t);
 void srb_virtual_tone(float*, size_t, size_t, size_t, size_t, const double*,
                       size_t, size_t, double, double, size_t);
+// Servidor directo de audio remoto con TLS Schannel (direct_server.cpp),
+// cola de bloques de mezcla y codificación Opus con remuestreo (mixer.cpp),
+// para el servidor remoto nativo del shell (hito 4b).
+typedef int (*SrbDsAuthFn)(const char*, const char*, int, void*);
+void* srb_ds_create(SrbDsAuthFn, void*);
+int srb_ds_listen(void*, const char*, int, const char*, const char*);
+int srb_ds_active(void*, int*, int);
+int srb_ds_publish(void*, int, const unsigned char*, int);
+void srb_ds_stop(void*);
+void srb_ds_destroy(void*);
+void* srb_bus_queue_create(size_t, size_t);
+void srb_bus_queue_destroy(void*);
+void srb_bus_queue_close(void*);
+int srb_bus_queue_push(void*, const float*);
+int srb_bus_queue_take(void*, float*, unsigned);
+void* srb_remote_opus_create(void* (*)(int, int, int, int*), void (*)(void*),
+                             int (*)(void*, int, ...),
+                             int (*)(void*, const float*, int, unsigned char*, int),
+                             int, int);
+void srb_remote_opus_destroy(void*);
+int srb_remote_opus_encode(void*, const float*, unsigned char*, int);
+void* srb_remote_resampler_create(void* (*)(), void (*)(void**), int (*)(void*),
+                                  int (*)(void*, const char*, const char*, int),
+                                  int (*)(void*, int),
+                                  int (*)(void*, unsigned char**, int, const unsigned char**, int),
+                                  const char*, const char*);
+void srb_remote_resampler_destroy(void*);
+int srb_remote_resampler_capacity(void*, int);
+int srb_remote_resampler_convert(void*, float*, int, const float*, int);
 }
 
 namespace {
@@ -2752,6 +2781,200 @@ struct EncoderRuntime {
     void* meta_iserver = nullptr;
 };
 
+// ===== Servidor directo de audio remoto (hito 4b) =====
+// Arranque/parada en vivo desde la configuración del shell. Autenticación
+// idéntica a la app (usuario habilitado, límite de bitrate y digest PBKDF2)
+// y audio Opus a 48 kHz remuestreado desde el bus de mezcla de 44,1 kHz,
+// usando las DLL de PyAV que ya trae el instalador (libopus / swresample /
+// avutil), localizadas igual que en native_mixer.py.
+struct RemoteServerRuntime {
+    typedef void* (*OpusCreateFn)(int, int, int, int*);
+    typedef void (*OpusDestroyFn)(void*);
+    typedef int (*OpusControlFn)(void*, int, ...);
+    typedef int (*OpusEncodeFn)(void*, const float*, int, unsigned char*, int);
+    typedef void* (*SwrAllocFn)();
+    typedef void (*SwrFreeFn)(void**);
+    typedef int (*SwrInitFn)(void*);
+    typedef int (*AvOptSetFn)(void*, const char*, const char*, int);
+    typedef int (*SwrCapacityFn)(void*, int);
+    typedef int (*SwrConvertFn)(void*, unsigned char**, int,
+                                const unsigned char**, int);
+
+    void* server = nullptr;
+    void* queue = nullptr;      // bloques de 1024 frames estéreo float (44100)
+    void* resampler = nullptr;  // 44100 -> 48000
+    std::thread encode_thread;
+    std::atomic<bool> stop{false};
+    int port = 0;
+    QString users_path;
+
+    QLibrary opus_lib, swr_lib, avutil_lib;
+    OpusCreateFn opus_create = nullptr;
+    OpusDestroyFn opus_destroy = nullptr;
+    OpusControlFn opus_ctl = nullptr;
+    OpusEncodeFn opus_encode_float = nullptr;
+    SwrAllocFn swr_alloc = nullptr;
+    SwrFreeFn swr_free = nullptr;
+    SwrInitFn swr_init = nullptr;
+    AvOptSetFn av_opt_set = nullptr;
+    SwrCapacityFn swr_out_samples = nullptr;
+    SwrConvertFn swr_convert = nullptr;
+
+    std::mutex codecs_mutex;
+    QHash<int, void*> codecs;   // bitrate -> codificador Opus nativo
+
+    ~RemoteServerRuntime() { shutdown(); }
+
+    static QString pyav_library(const QString& name) {
+        const QDir app(QCoreApplication::applicationDirPath());
+        const QStringList dirs = {app.filePath(QStringLiteral("_internal/av.libs")),
+                                  app.filePath(QStringLiteral("av.libs")),
+                                  app.filePath(QStringLiteral("_internal")),
+                                  app.absolutePath()};
+        for (const QString& d : dirs) {
+            const QStringList hits = QDir(d).entryList(
+                {name + QStringLiteral("-*.dll")}, QDir::Files, QDir::Name);
+            if (!hits.isEmpty()) return QDir(d).filePath(hits.first());
+        }
+        return QString();
+    }
+
+    bool load_codecs(QString* error) {
+        if (resampler) return true;
+        const QString opus_path = pyav_library(QStringLiteral("libopus"));
+        const QString swr_path = pyav_library(QStringLiteral("swresample"));
+        const QString avutil_path = pyav_library(QStringLiteral("avutil"));
+        if (opus_path.isEmpty() || swr_path.isEmpty() || avutil_path.isEmpty()) {
+            if (error) *error = QStringLiteral("no se encuentran las bibliotecas libopus/swresample junto al programa");
+            return false;
+        }
+        opus_lib.setFileName(opus_path);
+        swr_lib.setFileName(swr_path);
+        avutil_lib.setFileName(avutil_path);
+        if (!opus_lib.load() || !swr_lib.load() || !avutil_lib.load()) {
+            if (error) *error = QStringLiteral("no se pudieron cargar las bibliotecas de audio remoto");
+            return false;
+        }
+        opus_create = (OpusCreateFn)opus_lib.resolve("opus_encoder_create");
+        opus_destroy = (OpusDestroyFn)opus_lib.resolve("opus_encoder_destroy");
+        opus_ctl = (OpusControlFn)opus_lib.resolve("opus_encoder_ctl");
+        opus_encode_float = (OpusEncodeFn)opus_lib.resolve("opus_encode_float");
+        swr_alloc = (SwrAllocFn)swr_lib.resolve("swr_alloc");
+        swr_free = (SwrFreeFn)swr_lib.resolve("swr_free");
+        swr_init = (SwrInitFn)swr_lib.resolve("swr_init");
+        swr_out_samples = (SwrCapacityFn)swr_lib.resolve("swr_get_out_samples");
+        swr_convert = (SwrConvertFn)swr_lib.resolve("swr_convert");
+        av_opt_set = (AvOptSetFn)avutil_lib.resolve("av_opt_set");
+        if (!opus_create || !opus_destroy || !opus_ctl || !opus_encode_float ||
+            !swr_alloc || !swr_free || !swr_init || !swr_out_samples ||
+            !swr_convert || !av_opt_set) {
+            if (error) *error = QStringLiteral("las bibliotecas de audio remoto no tienen los símbolos esperados");
+            return false;
+        }
+        resampler = srb_remote_resampler_create(swr_alloc, swr_free, swr_init, av_opt_set,
+                                                swr_out_samples, swr_convert, "44100", "48000");
+        if (!resampler) {
+            if (error) *error = QStringLiteral("no se pudo crear el remuestreador de 44100 a 48000 Hz");
+            return false;
+        }
+        return true;
+    }
+
+    // Misma política que RemoteUsers.authorize de la app.
+    static int auth_cb(const char* user, const char* password, int bitrate, void* ud) {
+        auto* rt = static_cast<RemoteServerRuntime*>(ud);
+        const QJsonObject users = remote_users_read(rt->users_path);
+        const QJsonObject entry = users.value(QString::fromUtf8(user ? user : "")).toObject();
+        if (entry.isEmpty() || !entry.value(QStringLiteral("enabled")).toBool(false)) return 0;
+        const int maximum = entry.value(QStringLiteral("maximum")).toInt(256000);
+        if (wire_bitrate_cpp(bitrate) > wire_bitrate_cpp(maximum)) return 0;
+        const QByteArray salt = QByteArray::fromHex(entry.value(QStringLiteral("salt")).toString().toUtf8());
+        const QByteArray expected = QByteArray::fromHex(entry.value(QStringLiteral("digest")).toString().toUtf8());
+        if (salt.isEmpty() || expected.isEmpty()) return 0;
+        const QByteArray got = remote_user_digest(QString::fromUtf8(password ? password : ""), salt);
+        return got == expected ? 1 : 0;
+    }
+
+    bool start(const QString& host, int listen_port, const QString& cert,
+               const QString& key, const QString& users, QString* error) {
+        if (!load_codecs(error)) return false;
+        users_path = users;
+        queue = srb_bus_queue_create(1024, 512);
+        server = srb_ds_create(&RemoteServerRuntime::auth_cb, this);
+        if (!queue || !server) {
+            if (error) *error = QStringLiteral("no se pudo crear el servidor remoto");
+            shutdown();
+            return false;
+        }
+        if (!srb_ds_listen(server, host.toUtf8().constData(), listen_port,
+                           cert.toUtf8().constData(), key.toUtf8().constData())) {
+            if (error) *error = QStringLiteral("no se pudo abrir el puerto %1 o cargar la identidad TLS").arg(listen_port);
+            shutdown();
+            return false;
+        }
+        port = listen_port;
+        stop.store(false);
+        encode_thread = std::thread([this] { encode_loop(); });
+        return true;
+    }
+
+    void encode_loop() {
+        constexpr int kInFrames = 1024;
+        constexpr int kOpusFrame = 960;  // 20 ms a 48000 Hz
+        std::vector<float> block((size_t)kInFrames * 2);
+        std::vector<float> pending;      // estéreo ya a 48000 Hz
+        std::vector<float> conv(4096);
+        unsigned char packet[4000];
+        while (!stop.load()) {
+            const int got = srb_bus_queue_take(queue, block.data(), 200);
+            if (got != 1) continue;  // 0: timeout o cola cerrada (lo decide stop)
+            const int cap = srb_remote_resampler_capacity(resampler, kInFrames);
+            if (cap <= 0) continue;
+            if ((int)conv.size() < cap * 2) conv.resize((size_t)cap * 2);
+            const int out = srb_remote_resampler_convert(resampler, conv.data(), cap,
+                                                         block.data(), kInFrames);
+            if (out > 0)
+                pending.insert(pending.end(), conv.begin(),
+                               conv.begin() + (size_t)out * 2);
+            while (pending.size() >= (size_t)kOpusFrame * 2) {
+                int rates[64];
+                const int n = srb_ds_active(server, rates, 64);
+                if (n > 0) {
+                    std::lock_guard<std::mutex> lock(codecs_mutex);
+                    for (int i = 0; i < n; ++i) {
+                        void*& enc = codecs[rates[i]];
+                        if (!enc) {
+                            enc = srb_remote_opus_create(opus_create, opus_destroy,
+                                                         opus_ctl, opus_encode_float,
+                                                         2, rates[i]);
+                            if (!enc) { codecs.remove(rates[i]); continue; }
+                        }
+                        const int bytes = srb_remote_opus_encode(enc, pending.data(),
+                                                                 packet, (int)sizeof(packet));
+                        if (bytes > 0) srb_ds_publish(server, rates[i], packet, bytes);
+                    }
+                }
+                pending.erase(pending.begin(), pending.begin() + (size_t)kOpusFrame * 2);
+            }
+        }
+    }
+
+    void shutdown() {
+        stop.store(true);
+        if (queue) srb_bus_queue_close(queue);
+        if (encode_thread.joinable()) encode_thread.join();
+        if (server) { srb_ds_stop(server); srb_ds_destroy(server); server = nullptr; }
+        if (queue) { srb_bus_queue_destroy(queue); queue = nullptr; }
+        {
+            std::lock_guard<std::mutex> lock(codecs_mutex);
+            for (auto it = codecs.begin(); it != codecs.end(); ++it)
+                if (it.value()) srb_remote_opus_destroy(it.value());
+            codecs.clear();
+        }
+        if (resampler) { srb_remote_resampler_destroy(resampler); resampler = nullptr; }
+    }
+};
+
 class ShellWindow : public QMainWindow {
 public:
     explicit ShellWindow(const QString& config_path)
@@ -2804,6 +3027,8 @@ public:
         if (QGuiApplication::platformName() != QStringLiteral("offscreen")) {
             ensure_reconnect();
             encoders_wake_reconnect();
+            QString rt_error;
+            remote_server_runtime_reload(&rt_error, true);
         }
         auto* duck_sc = new QShortcut(QKeySequence(QStringLiteral("M")), this);
         connect(duck_sc, &QShortcut::activated, this, [this] {
@@ -3403,6 +3628,11 @@ public:
                     if (recording_.load() && rec_queue_) {
                         srb_recording_queue_push(rec_queue_, mix.data(),
                                                  kFrames, (std::size_t)44100 * 5);
+                    }
+                    // El servidor remoto toma la misma mezcla cruda de
+                    // emisión, como la ruta sin procesar de la app actual.
+                    if (remote_server_ && remote_server_->queue) {
+                        srb_bus_queue_push(remote_server_->queue, mix.data());
                     }
                 }
                 std::this_thread::sleep_until(tick);
@@ -5517,6 +5747,10 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override {
+        {
+            std::lock_guard<std::mutex> lock(encoders_mutex_);
+            remote_server_.reset();
+        }
         QMainWindow::closeEvent(event);
     }
 
@@ -5684,7 +5918,7 @@ private:
         // canal nvdaController que usa announce().
         for (QMenu* m : bar->findChildren<QMenu*>()) {
             QObject::connect(m, &QMenu::aboutToHide, this, [this] {
-                QTimer::singleShot(0, this, [this] {
+                QTimer::singleShot(150, this, [this] {
                     if (QApplication::activePopupWidget() != nullptr) return;
                     QWidget* w = QApplication::focusWidget();
                     QString name = w ? w->accessibleName() : QString();
@@ -8419,6 +8653,44 @@ public:
     // la configuración y se gestionan los usuarios con el mismo formato de
     // archivo que la app actual (remote_users.json).
 
+    // 4b: arranca o para el servidor nativo según la configuración guardada.
+    // La identidad TLS se reutiliza del perfil (remote_identity/, la genera
+    // la app actual); si no existe, se informa y no se arranca.
+    void remote_server_runtime_reload(QString* error, bool quiet) {
+        if (error) error->clear();
+        std::lock_guard<std::mutex> lock(encoders_mutex_);
+        const QJsonObject rs = config_object().value(QStringLiteral("remote_server")).toObject();
+        const bool enabled = rs.value(QStringLiteral("enabled")).toBool(false);
+        const int port = rs.value(QStringLiteral("port")).toInt(8765);
+        if (!enabled) {
+            if (remote_server_) {
+                remote_server_.reset();
+                if (!quiet) announce(tr("Servidor de audio remoto detenido"));
+            }
+            return;
+        }
+        if (remote_server_ && remote_server_->port == port) return;
+        remote_server_.reset();
+        QString cert = rs.value(QStringLiteral("certificate")).toString();
+        QString key = rs.value(QStringLiteral("private_key")).toString();
+        const QDir dir(remote_data_dir(config_path_));
+        if (cert.isEmpty() || !QFile::exists(cert))
+            cert = dir.filePath(QStringLiteral("remote_identity/remote-cert.pem"));
+        if (key.isEmpty() || !QFile::exists(key))
+            key = dir.filePath(QStringLiteral("remote_identity/remote-key.pem"));
+        if (!QFile::exists(cert) || !QFile::exists(key)) {
+            if (error) *error = tr("la identidad TLS no existe todavía; arranca el servidor una vez desde el programa actual");
+            return;
+        }
+        auto rt = std::make_unique<RemoteServerRuntime>();
+        const QString host = rs.value(QStringLiteral("host")).toString(QStringLiteral("0.0.0.0"));
+        const QString users = dir.filePath(QStringLiteral("remote_users.json"));
+        if (!rt->start(host, port, cert, key, users, error)) return;
+        remote_server_ = std::move(rt);
+        if (!quiet)
+            announce(tr("Servidor de audio remoto en marcha en el puerto %1").arg(port));
+    }
+
     void configure_remote_server() {
         const QJsonObject cfg = config_object();
         QJsonObject rs = cfg.value(QStringLiteral("remote_server")).toObject();
@@ -8454,8 +8726,12 @@ public:
                                  tr("No se pudo guardar la configuración."));
             return;
         }
-        // 4b: aquí se arrancará o parará el servidor nativo en vivo.
-        announce(tr("Configuración del servidor remoto guardada"));
+        QString rt_error;
+        remote_server_runtime_reload(&rt_error, false);
+        if (!rt_error.isEmpty())
+            announce(tr("Servidor remoto: %1").arg(rt_error));
+        else
+            announce(tr("Configuración del servidor remoto guardada"));
     }
 
     void manage_remote_users() {
@@ -10165,6 +10441,7 @@ public:
     bool event_playing_ = false;    // hay un evento sonando en Principal
     qint64 rec_split_frames_limit_ = 0;  // frames por archivo (0 = sin corte)
     void* rec_queue_ = nullptr;
+    std::unique_ptr<RemoteServerRuntime> remote_server_;
     std::thread rec_writer_;
     QString rec_dir_;
     QString rec_format_ = QStringLiteral("MP3");
