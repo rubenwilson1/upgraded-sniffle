@@ -8507,6 +8507,9 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _intro_on_music_started(self, deck, track, token):
         logging.getLogger("programme").warning("Canción empezada: %s (deck %s, token %s)", track, getattr(deck, "deck_num", "?"), token)
+        for other in getattr(self.audio_engine, "principal_decks", []):
+            if other is not deck and other.is_playing and getattr(other, "current_track", None) == track:
+                logging.getLogger("programme").warning("Música duplicada: %s suena a la vez en deck %s y deck %s", track, getattr(other, "deck_num", "?"), getattr(deck, "deck_num", "?"))
         if deck is self.audio_engine.player_principal and deck._play_token == token and deck.is_playing and not self.relay_live:
             if self._presenter_intro(track, deck, token):
                 return
@@ -8593,7 +8596,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._intro_timer.start(delay)
 
     def _on_deck_track_finished(self, deck_num, play_token=None):
-        if play_token is not None and (self._pending_scheduled_events or getattr(self, "_automatic_time_playback", None) is not None):
+        if play_token is not None:
             logging.getLogger("programme").warning("Fin de pista: deck=%s token=%s eventos_en_cola=%d", deck_num, play_token, len(self._pending_scheduled_events))
         if play_token is not None:
             for queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
