@@ -97,6 +97,7 @@
 #include <fcntl.h>
 
 #include <QCoreApplication>
+#include <QAbstractNativeEventFilter>
 #include <QLibrary>
 #include <QFileInfo>
 #include <QDir>
@@ -2978,6 +2979,7 @@ struct RemoteServerRuntime {
 class Win32MenuFilter;
 
 class ShellWindow : public QMainWindow {
+    friend class Win32MenuFilter;
 public:
     explicit ShellWindow(const QString& config_path)
         : session_(srb_session_create()), config_path_(config_path) {
