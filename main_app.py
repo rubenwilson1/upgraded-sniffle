@@ -2185,6 +2185,14 @@ class BroadcastMasterBus:
                        toks_gain=toks_gain, auto_mask=drv.mask_of(automatic),
                        transitions={**transitions, "now": time.monotonic()},
                        slot_order=tuple(self.effective_remote_monitor_slots()))
+        # Diagnóstico del pisador: confirma en el log que el duck calculado
+        # llega al motor C++ (una línea por bajada, no una por ciclo).
+        if self.pisador_duck < 0.999:
+            if not getattr(self, "_pisador_duck_sent", False):
+                self._pisador_duck_sent = True
+                logging.getLogger("programme").warning("Pisador: duck al %d%% enviado al motor C++ por la bomba", round(self.pisador_duck * 100))
+        elif getattr(self, "_pisador_duck_sent", False):
+            self._pisador_duck_sent = False
         if drv is not self._npumped_driver:
             drv.pump_stop()  # por si acaso quedo algo
             if not drv.pump_start():
@@ -2376,6 +2384,11 @@ class BroadcastMasterBus:
         mmcss = _enter_audio_mmcss() if audio_config.audio_mmcss_enabled else None
         try:
             self._mix_loop_impl()
+            logging.getLogger("programme").info("Bucle de mezcla: terminado (parada normal)")
+        except Exception:
+            # Si este hilo muere, la bomba nativa sigue sacando audio pero el
+            # ducking del pisador y los avisos dejan de actualizarse.
+            logging.getLogger("programme").exception("Bucle de mezcla: detenido por error; el audio sigue pero sin ducking ni avisos")
         finally:
             if mmcss:
                 mmcss[0].AvRevertMmThreadCharacteristics(mmcss[1])
@@ -8549,8 +8562,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 log.warning("Presentador: locución repetida para la misma canción, descartada")
                 return
             self._presenter_last_voice = marker
-        log.warning("Presentador: reproduce %s por el reproductor de intros (música al %d%%)", pending["path"], pending["level"])
         bus = e.master_bus
+        mix_alive = bool(getattr(bus, "_thread", None) and bus._thread.is_alive())
+        log.warning("Presentador: reproduce %s por el reproductor de intros (música al %d%%, bucle de mezcla %s)",
+                    pending["path"], pending["level"], "vivo" if mix_alive else "DETENIDO")
         bus.pisador_gain = pending["level"] / 100
         bus.pisador_source = e.player_intro
         e.player_intro.play_track(pending["path"], -2, 100, engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
