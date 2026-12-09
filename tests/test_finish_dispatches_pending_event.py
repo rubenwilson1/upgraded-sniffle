@@ -44,6 +44,9 @@ def make_self(busy=False):
         _blocked_events=deque(),
         _dtmf_events=deque(),
         _automatic_time_playback=None,
+        _silence_timer=SimpleNamespace(isActive=lambda: False),
+        _hidden_event_playback=None,
+        _event_m3u_remaining=deque(),
         audio_engine=engine,
         _event_lock=False,
         _immediate_fade_active=False,
@@ -52,10 +55,14 @@ def make_self(busy=False):
         _stop_after_track=None,
         _deferred_hourly_announcement=None,
         _programme_deck=1,
+        _finish_event_recording=lambda _owner: None,
+        _check_event_lock=lambda: False,
+        _next_track_deck=lambda *a, **k: calls.append({"name": "_next_track_deck", "args": (a, k)}),
         _programme_track_busy=lambda: busy,
         _automatic_time_is_playing=lambda: False,
         _execute_scheduled_event=lambda ev: calls.append(ev),
     )
+    obj._pending_event_dispatch_blocker = lambda: make_self.blocker_fn(obj)
     return obj, calls
 
 
@@ -68,7 +75,9 @@ class FinishDispatchesPendingEventTests(unittest.TestCase):
     def setUp(self):
         self.cls = {}
         exec(extract("_on_deck_track_finished"), dict(NS), self.cls)
+        exec(extract("_pending_event_dispatch_blocker"), dict(NS), self.cls)
         self.fn = self.cls["_on_deck_track_finished"]
+        make_self.blocker_fn = self.cls["_pending_event_dispatch_blocker"]
 
     def test_fin_en_otro_deck_lanza_el_evento(self):
         obj, calls = make_self(busy=False)
@@ -91,6 +100,54 @@ class FinishDispatchesPendingEventTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(obj._pending_scheduled_events[0]["_wait_for_tracks"], [(5, 20)])
 
+
+    def test_locucion_horaria_no_bloquea_el_evento(self):
+        # La locución horaria sonando en el otro deck NO retiene el evento:
+        # al terminar la pista esperada, el evento se lanza (pedido de Rubén).
+        obj, calls = make_self(busy=False)
+        deck5 = obj.audio_engine.principal_decks[1]
+        deck5.is_playing = True
+        obj._automatic_time_playback = (deck5, 20)
+        obj._pending_scheduled_events[0]["_wait_for_tracks"] = [(1, 10)]
+        self.fn(obj, 1, 10)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["name"], "ev1")
+        self.assertEqual(len(obj._pending_scheduled_events), 0)
+
+    def test_otra_pista_sonando_si_bloquea(self):
+        # Una pista normal (no la locución) en otro deck sí retiene el evento.
+        obj, calls = make_self(busy=False)
+        deck5 = obj.audio_engine.principal_decks[1]
+        deck5.is_playing = True
+        obj._pending_scheduled_events[0]["_wait_for_tracks"] = []
+        self.assertEqual(obj._pending_event_dispatch_blocker(), "programa ocupado")
+
+    def test_blocker_sin_eventos_y_esperando(self):
+        obj, calls = make_self(busy=False)
+        obj._pending_scheduled_events.clear()
+        self.assertEqual(obj._pending_event_dispatch_blocker(), "sin eventos")
+        obj, calls = make_self(busy=False)
+        self.assertEqual(obj._pending_event_dispatch_blocker(), "esperando el fin de otra pista")
+
+    def test_fin_en_deck_retirado_con_aire_libre_avanza(self):
+        # El fin llega de un deck que ya no es el principal y no suena nada:
+        # no se ignora; el programa avanza en lugar de dejar el aire muerto.
+        obj, calls = make_self(busy=False)
+        obj._pending_scheduled_events.clear()
+        obj.audio_engine.player_principal = obj.audio_engine.principal_decks[1]  # deck 5
+        self.fn(obj, 1, 10)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["name"], "_next_track_deck")
+
+    def test_fin_en_deck_retirado_con_principal_sonando_se_ignora(self):
+        # El deck principal sigue sonando: el fin del deck retirado se ignora.
+        obj, calls = make_self(busy=False)
+        obj._pending_scheduled_events.clear()
+        deck5 = obj.audio_engine.principal_decks[1]
+        deck5.is_playing = True
+        obj.audio_engine.player_principal = deck5
+        self.fn(obj, 1, 10)
+        self.assertEqual(calls, [])
 
 if __name__ == "__main__":
     unittest.main()

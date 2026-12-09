@@ -111,6 +111,7 @@ class ProgrammeTests(unittest.TestCase):
             _event_lock=False, _immediate_fade_active=False, _dtmf_active=False,
             relay_live=False, _programme_track_busy=lambda: False,
             _automatic_time_is_playing=lambda: False,
+            _silence_timer=SimpleNamespace(isActive=lambda: False),
             _automatic_time_playback=None, audio_engine=SimpleNamespace(
                 scheduler_paused=False,
                 principal_decks=[deck], player_principal=deck,
@@ -118,6 +119,7 @@ class ProgrammeTests(unittest.TestCase):
                 player_auxiliar=SimpleNamespace(deck_num=3),
                 master_bus=SimpleNamespace(remote_audio=SimpleNamespace(receivers=[]))),
             _advance_secondary_playlist=Mock(), _next_track_deck=Mock())
+        obj._pending_event_dispatch_blocker = lambda: method("_pending_event_dispatch_blocker")(obj)
         method("_on_deck_track_finished")(obj, 1, 7)
         self.assertEqual(event["_wait_for_tracks"], [(2, 9)])
         obj._advance_secondary_playlist.assert_not_called()

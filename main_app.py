@@ -8709,6 +8709,44 @@ class RadioAutomationMainWindow(QMainWindow):
         else:
             self._intro_timer.start(delay)
 
+    def _pending_event_dispatch_blocker(self):
+        """None si el primer evento en cola puede lanzarse ya; si no, el motivo.
+
+        La locución horaria (la hora automática) NO bloquea los eventos en cola:
+        cuando la pista esperada termina, el evento manda aunque la locución
+        siga sonando (pedido de Rubén, dic 2026: al terminar una pista, primero
+        los eventos pendientes, antes de seguir con la lista)."""
+        if not self._pending_scheduled_events:
+            return "sin eventos"
+        if self.audio_engine.scheduler_paused:
+            return "planificador pausado"
+        if self._event_lock:
+            return "bloqueo de eventos"
+        if getattr(self, "_immediate_fade_active", False):
+            return "fundido inmediato activo"
+        if self._pending_scheduled_events[0].get("_wait_for_tracks"):
+            return "esperando el fin de otra pista"
+        if self._dtmf_active:
+            return "dtmf en curso"
+        if self.relay_live:
+            return "retransmisión en curso"
+        if any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
+            return "receptor remoto automático activo"
+        time_state = getattr(self, "_automatic_time_playback", None)
+        time_deck = None
+        if time_state is not None:
+            deck, token = time_state
+            if deck.is_playing and deck._play_token == token:
+                time_deck = deck
+            else:
+                self._automatic_time_playback = None
+        engine = self.audio_engine
+        if (any(deck.is_playing and deck is not time_deck for deck in engine.principal_decks)
+                or engine.player_sintonias.is_playing
+                or self._silence_timer.isActive()):
+            return "programa ocupado"
+        return None
+
     def _on_deck_track_finished(self, deck_num, play_token=None):
         if play_token is not None:
             logging.getLogger("programme").warning("Fin de pista: deck=%s token=%s eventos_en_cola=%d", deck_num, play_token, len(self._pending_scheduled_events))
@@ -8723,13 +8761,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # condiciones del reintento del reloj): antes solo lo hacía el fin del deck
         # principal actual, y si una salida silenciosa lo saltaba, el reintento exige
         # que nada suene, así que con música seguida el evento esperaba hasta caducar.
-        if (self._pending_scheduled_events and not self.audio_engine.scheduler_paused
-                and not self._event_lock
-                and not getattr(self, "_immediate_fade_active", False)
-                and not self._programme_track_busy() and not self._automatic_time_is_playing()
-                and not self._dtmf_active and not self.relay_live
-                and not self._pending_scheduled_events[0].get("_wait_for_tracks")
-                and not any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers)):
+        if self._pending_scheduled_events and self._pending_event_dispatch_blocker() is None:
             logging.getLogger("programme").warning("Fin de pista: se lanza el evento en cola (deck=%s token=%s eventos=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             self._execute_scheduled_event(self._pending_scheduled_events.popleft())
             return
@@ -8770,7 +8802,14 @@ class RadioAutomationMainWindow(QMainWindow):
             if deck_num != self.audio_engine.player_principal.deck_num:
                 if self._pending_scheduled_events:
                     logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=el deck principal actual es el %s (eventos_en_cola=%d)", deck_num, play_token, self.audio_engine.player_principal.deck_num, len(self._pending_scheduled_events))
-                return
+                if (self.audio_engine.player_principal.is_playing
+                        or any(d.is_playing for d in self.audio_engine.principal_decks)
+                        or self.audio_engine.player_sintonias.is_playing
+                        or self._silence_timer.isActive()):
+                    return
+                # El fin viene de un deck retirado, pero no suena nada: seguir
+                # (eventos pendientes o avance) en vez de dejar el aire muerto.
+                logging.getLogger("programme").warning("Fin de pista: el deck %s no es el principal pero el aire está libre: se continúa (eventos_en_cola=%d)", deck_num, len(self._pending_scheduled_events))
             if self.audio_engine.player_principal.is_playing:
                 if self._pending_scheduled_events:
                     logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=el deck principal sigue sonando (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
@@ -10091,14 +10130,15 @@ class RadioAutomationMainWindow(QMainWindow):
                     break
         self._check_pending_expiry()
         dispatched = self._check_event_lock()
-        if (not dispatched and self._pending_scheduled_events
-                and not self.audio_engine.scheduler_paused and not self._event_lock
-                and not getattr(self, "_immediate_fade_active", False)
-                and not self._programme_track_busy() and not self._automatic_time_is_playing()
-                and not self._dtmf_active and not self.relay_live
-                and not self._pending_scheduled_events[0].get("_wait_for_tracks")
-                and not any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers)):
+        blocker = self._pending_event_dispatch_blocker()
+        if not dispatched and blocker is None:
             self._execute_scheduled_event(self._pending_scheduled_events.popleft())
+        elif not dispatched and blocker != "sin eventos":
+            now_mono = time.monotonic()
+            last_reason, last_at = getattr(self, "_pending_blocker_log", (None, 0.0))
+            if blocker != last_reason or now_mono - last_at >= 10:
+                self._pending_blocker_log = (blocker, now_mono)
+                logging.getLogger("programme").warning("Evento en cola sin lanzar: nombre=%s motivo=%s", self._pending_scheduled_events[0].get("name"), blocker)
         self._overlay_decks = [d for d in self._overlay_decks if d.is_playing]
         self._check_next_event_warning()
         self._check_end_warning()
