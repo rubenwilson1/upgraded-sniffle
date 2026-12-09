@@ -45,8 +45,8 @@ def python_route_monitor(remote_blocks, prefade, router, automatic_destinations,
             continue
         scaled = scale_audio(block, receiver.volume)
         for destination in receiver.monitor_destinations:
-            if not event_active and destination in routed_by_receiver.get(index, {}):
-                continue
+            # Sin regla anti-doble: el monitor suena aunque el receptor ya
+            # suene en ese destino (pedido de Ruben, dic 2026).
             if destination in monitor_remote_outputs:
                 mix_add(monitor_remote_outputs[destination], scaled, 1.0)
             else:

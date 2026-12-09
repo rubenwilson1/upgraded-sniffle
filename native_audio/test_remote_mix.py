@@ -95,8 +95,8 @@ def ref_cycle(cfgs, blocks, auto_dests, toks_gain, rate, frames, slot_order, eve
             continue
         scaled = scale_audio(block, float(c["volume"]))
         for d in sorted(c["monitor"]):
-            if not event_active and d in routed[i]:
-                continue
+            # Sin regla anti-doble: el monitor suena aunque el receptor ya
+            # suene en ese destino (pedido de Ruben, dic 2026).
             if d in monitor:
                 mix_add(monitor[d], scaled, 1.0)
             else:
