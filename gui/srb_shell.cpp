@@ -122,6 +122,8 @@ int srb_session_config_set_json(void*, const char*, size_t, char*, size_t);
 int64_t srb_session_config_json(const void*, char*, int64_t);
 int srb_session_events_set_json(void*, const char*, size_t, char*, size_t);
 int64_t srb_session_events_json(const void*, char*, int64_t);
+// Vencimiento de la parrilla (scheduler.cpp / srb_session.cpp).
+int32_t srb_session_events_due(void*, const void*, int32_t, int32_t*, int32_t);
 // Reproductor de deck (deck_player.cpp) y tonos virtuales (mixer.cpp).
 void* srb_deck_create();
 void srb_deck_destroy(void*);
@@ -145,6 +147,24 @@ void srb_virtual_tone(float*, size_t, size_t, size_t, size_t, const double*,
 }
 
 namespace {
+
+// Sello horario para srb_session_events_due: mismo layout que SrbStampC de
+// scheduler_internal.h (weekday 0 = lunes, ymd = año*10000 + mes*100 + día).
+struct SrbEventStamp {
+    int32_t hour;
+    int32_t minute;
+    int32_t second;
+    int32_t weekday;
+    int32_t ymd;
+};
+
+SrbEventStamp stamp_from_epoch(qint64 secs) {
+    const QDateTime dt = QDateTime::fromSecsSinceEpoch(secs);
+    const QDate d = dt.date();
+    const QTime t = dt.time();
+    return {t.hour(), t.minute(), t.second(), d.dayOfWeek() - 1,
+            d.year() * 10000 + d.month() * 100 + d.day()};
+}
 
 // Definida al final del archivo; la usa el selftest del botón oculto.
 QAccessibleInterface* nvda_hidden_button_factory(const QString&, QObject*);
@@ -2552,6 +2572,15 @@ public:
         for (auto& slot : slots_) slot.player = srb_deck_create();
         deck_poll_ = new QTimer(this);
         connect(deck_poll_, &QTimer::timeout, this, [this] { poll_decks(); });
+        // Reloj de la parrilla: cada latido comprueba los eventos que
+        // vencen y los dispara, como el bucle de la app actual. En el modo
+        // --selftest (offscreen) no arranca: la ventana se crea con la
+        // configuración real y ningún evento debe sonar.
+        clock_timer_ = new QTimer(this);
+        connect(clock_timer_, &QTimer::timeout, this, [this] { clock_tick(); });
+        if (QGuiApplication::platformName() != QStringLiteral("offscreen")) {
+            clock_timer_->start(250);
+        }
         auto* play_sc = new QShortcut(QKeySequence(QStringLiteral("P")), this);
         connect(play_sc, &QShortcut::activated, this, [this] {
             if (!typing_focus()) play_focused_deck();
@@ -2994,6 +3023,32 @@ public:
     // Al terminar una pista, como _on_deck_finished de la app actual.
     void on_track_finished(int deck, int row) {
         if (deck == 2) return;  // el Auxiliar no encadena
+        // Un evento con lista .m3u encadena la siguiente entrada en
+        // Principal, conservando el cursor de reanudación de la lista.
+        if (deck == 0 && !event_m3u_remaining_.isEmpty()) {
+            slots_[0].playing_row = row;
+            play_event_entry(event_m3u_remaining_.takeFirst());
+            return;
+        }
+        // Al terminar una pista sale primero el evento en espera, como
+        // _on_deck_finished de la app actual; la lista retoma su cursor
+        // cuando el evento termina.
+        if (deck == 0 && !scheduler_paused_ && !pending_events_.isEmpty()) {
+            while (!pending_events_.isEmpty()) {
+                const QJsonObject ev = pending_events_.takeFirst();
+                if (event_wait_expired(ev)) {
+                    announce(tr("Evento %1: tiempo de espera agotado. Evento "
+                                "descartado.")
+                                 .arg(ev.value(QStringLiteral("name"))
+                                          .toString()));
+                    continue;
+                }
+                if (execute_audio_event(ev)) {
+                    slots_[0].playing_row = row;
+                    return;
+                }
+            }
+        }
         if (deck == 1) {
             // Sintonías solo encadena si es el deck de programa y Principal
             // no está sonando.
@@ -4114,6 +4169,141 @@ public:
         if (srb_audio_device_count() < -1) {
             return QStringLiteral("fallo: enumeración");
         }
+        return QStringLiteral("ok");
+    }
+
+    // Vencimiento de la parrilla sin reloj real (modo --selftest): un
+    // evento interno vence exactamente en su sello, no en el segundo
+    // siguiente ni en otro día de la semana; deshabilitado no vence; un
+    // inmediato se recupera en la ventana de segundos perdidos y uno normal
+    // no. Valida el formato del sello (weekday 0 = lunes, ymd) y el FFI.
+    QString reloj_selftest() {
+        if (!session_) return QStringLiteral("fallo: sin sesión");
+        const int base = events_.size();
+        QJsonObject ev;
+        ev[QStringLiteral("id")] = QStringLiteral("selftest-reloj");
+        ev[QStringLiteral("name")] = QStringLiteral("Evento de reloj interno");
+        ev[QStringLiteral("action")] =
+            QStringLiteral("Reproducir Archivo de Audio...");
+        ev[QStringLiteral("param")] = QStringLiteral("/tmp/prueba.mp3");
+        ev[QStringLiteral("kind")] = QStringLiteral("Normal");
+        QJsonObject sched;
+        sched[QStringLiteral("time")] = QStringLiteral("23:41:17");
+        QJsonArray days; days.append(2);  // miércoles
+        sched[QStringLiteral("days")] = days;
+        QJsonArray scheds; scheds.append(sched);
+        ev[QStringLiteral("schedules")] = scheds;
+        events_.append(ev);
+        const int idx = events_.size() - 1;
+
+        auto upload = [this]() {
+            QJsonArray arr;
+            for (const QJsonObject& e : events_) arr.append(e);
+            const QByteArray raw =
+                QJsonDocument(arr).toJson(QJsonDocument::Compact);
+            char err[256] = {0};
+            return srb_session_events_set_json(session_, raw.constData(),
+                                               size_t(raw.size()), err,
+                                               sizeof(err)) != 0;
+        };
+        auto cleanup = [this, base, &upload]() {
+            while (events_.size() > base) events_.removeLast();
+            upload();
+        };
+        if (!upload()) {
+            cleanup();
+            return QStringLiteral("fallo: no se pudo registrar la parrilla");
+        }
+        // Miércoles 9 de diciembre de 2026, 23:41:17 local.
+        const QDateTime hit_dt(QDate(2026, 12, 9), QTime(23, 41, 17));
+        const SrbEventStamp hit = stamp_from_epoch(hit_dt.toSecsSinceEpoch());
+        if (hit.hour != 23 || hit.minute != 41 || hit.second != 17 ||
+                hit.weekday != 2 || hit.ymd != 20261209) {
+            cleanup();
+            return QStringLiteral("fallo: sello mal construido");
+        }
+        if (!due_indices({hit}).contains(idx)) {
+            cleanup();
+            return QStringLiteral("fallo: el evento no venció en su sello");
+        }
+        const SrbEventStamp miss = stamp_from_epoch(
+            hit_dt.addSecs(1).toSecsSinceEpoch());
+        if (due_indices({miss}).contains(idx)) {
+            cleanup();
+            return QStringLiteral("fallo: el evento venció un segundo tarde");
+        }
+        const SrbEventStamp other_day = stamp_from_epoch(
+            hit_dt.addDays(1).toSecsSinceEpoch());
+        if (due_indices({other_day}).contains(idx)) {
+            cleanup();
+            return QStringLiteral("fallo: el evento venció en un día que no "
+                                  "le corresponde");
+        }
+        // Recuperación tras un cuelgue: un inmediato vence en cualquiera de
+        // los segundos perdidos; uno normal solo en el último sello.
+        QJsonObject imm = ev;
+        imm[QStringLiteral("id")] = QStringLiteral("selftest-reloj-inmediato");
+        imm[QStringLiteral("name")] = QStringLiteral("Evento inmediato interno");
+        imm[QStringLiteral("immediate")] = true;
+        QJsonObject sched2;
+        sched2[QStringLiteral("time")] = QStringLiteral("23:41:15");
+        QJsonArray days2; days2.append(2);
+        sched2[QStringLiteral("days")] = days2;
+        QJsonArray scheds2; scheds2.append(sched2);
+        imm[QStringLiteral("schedules")] = scheds2;
+        events_.append(imm);
+        const int imm_idx = events_.size() - 1;
+        if (!upload()) {
+            cleanup();
+            return QStringLiteral("fallo: no se pudo registrar el inmediato");
+        }
+        // La ventana de recuperación incluye los segundos perdidos desde el
+        // primero (la app actual: previous+1 .. actual), aquí 15, 16 y 17.
+        std::vector<SrbEventStamp> window;
+        for (int s = 15; s <= 17; ++s) {
+            window.push_back(stamp_from_epoch(
+                QDateTime(QDate(2026, 12, 9), QTime(23, 41, s))
+                    .toSecsSinceEpoch()));
+        }
+        const QVector<int> due = due_indices(window);
+        if (!due.contains(imm_idx)) {
+            cleanup();
+            return QStringLiteral("fallo: el inmediato no se recuperó en la "
+                                  "ventana");
+        }
+        // El evento normal (23:41:17) sí vence: es el último sello. Uno
+        // normal programado a las 23:41:15 no debe vencer en esta ventana.
+        QJsonObject late = ev;
+        late[QStringLiteral("id")] = QStringLiteral("selftest-reloj-tardio");
+        late[QStringLiteral("schedules")] = scheds2;
+        events_.append(late);
+        const int late_idx = events_.size() - 1;
+        if (!upload()) {
+            cleanup();
+            return QStringLiteral("fallo: no se pudo registrar el tardío");
+        }
+        if (due_indices(window).contains(late_idx)) {
+            cleanup();
+            return QStringLiteral("fallo: un evento normal venció en un "
+                                  "sello que no era el último");
+        }
+        // Deshabilitado no vence.
+        events_[idx][QStringLiteral("disabled")] = true;
+        if (!upload()) {
+            cleanup();
+            return QStringLiteral("fallo: no se pudo deshabilitar");
+        }
+        if (due_indices({hit}).contains(idx)) {
+            cleanup();
+            return QStringLiteral("fallo: un evento deshabilitado venció");
+        }
+        // Pausa de la parrilla: el desempate de inmediatos reconoce el
+        // evento programado para este minuto.
+        if (!event_programmed_this_minute(ev, hit_dt)) {
+            cleanup();
+            return QStringLiteral("fallo: desempate de inmediatos");
+        }
+        cleanup();
         return QStringLiteral("ok");
     }
 
@@ -7328,6 +7518,307 @@ public:
         }
     }
 
+    // ===== Reloj de la parrilla: vencimiento y disparo de eventos =====
+    // Mismo comportamiento que el bucle de la app actual (main_app.py):
+    // vencen los eventos de srb_session_events_due; los inmediatos suenan al
+    // momento (si coinciden varios, prevalece el programado para ese minuto;
+    // si ninguno, el primero); el resto espera a que el programa quede libre
+    // y caduca por wait_minutes/wait_seconds.
+
+    bool programme_busy() const {
+        // Ocupado si suena Principal o Sintonías, como _programme_track_busy
+        // de la app actual (el shell aún no tiene temporizador de silencio).
+        for (int deck = 0; deck < 2; ++deck) {
+            if (slots_[deck].player && srb_deck_state(slots_[deck].player) == 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Clave de desduplicado: JSON compacto sin campos internos (guión bajo),
+    // como event_key de la app actual.
+    static QByteArray event_key(const QJsonObject& src) {
+        QJsonObject ev;
+        for (auto it = src.constBegin(); it != src.constEnd(); ++it) {
+            if (!it.key().startsWith(QLatin1Char('_'))) {
+                ev.insert(it.key(), it.value());
+            }
+        }
+        return QJsonDocument(ev).toJson(QJsonDocument::Compact);
+    }
+
+    // Tiempo de espera agotado (wait_minutes/wait_seconds), reloj de pared,
+    // como _event_wait_expired de la app actual.
+    bool event_wait_expired(const QJsonObject& ev) const {
+        const qint64 limit =
+            qint64(ev.value(QStringLiteral("wait_minutes")).toInt()) * 60 +
+            ev.value(QStringLiteral("wait_seconds")).toInt();
+        if (limit <= 0) return false;
+        const qint64 queued =
+            ev.value(QStringLiteral("_queued_wall")).toInteger(0);
+        return queued > 0 && QDateTime::currentSecsSinceEpoch() - queued >= limit;
+    }
+
+    // Programado exactamente para el minuto de now (desempate de inmediatos,
+    // regla de Rubén del 06-12-2026), como _event_programmed_this_minute.
+    static bool event_programmed_this_minute(const QJsonObject& ev,
+                                             const QDateTime& now) {
+        QJsonArray scheds = ev.value(QStringLiteral("schedules")).toArray();
+        if (scheds.isEmpty()) {
+            // Reglas sintetizadas: times/time × days, como la app actual.
+            const QJsonValue times = ev.value(QStringLiteral("times"));
+            if (times.isArray() && !times.toArray().isEmpty()) {
+                for (const QJsonValue& t : times.toArray()) {
+                    QJsonObject rule;
+                    rule[QStringLiteral("time")] = t;
+                    rule[QStringLiteral("days")] = ev.value(QStringLiteral("days"));
+                    scheds.append(rule);
+                }
+            } else {
+                QJsonObject rule;
+                rule[QStringLiteral("time")] = ev.value(QStringLiteral("time"));
+                rule[QStringLiteral("days")] = ev.value(QStringLiteral("days"));
+                scheds.append(rule);
+            }
+        }
+        const int weekday = now.date().dayOfWeek() - 1;  // 0 = lunes
+        for (const QJsonValue& rv : scheds) {
+            const QJsonObject rule = rv.toObject();
+            const QStringList parts = rule.value(QStringLiteral("time"))
+                .toString().split(QLatin1Char(':'));
+            if (parts.size() < 2) continue;
+            bool ok_h = false, ok_m = false;
+            const int hour = parts.at(0).toInt(&ok_h);
+            const int minute = parts.at(1).toInt(&ok_m);
+            if (!ok_h || !ok_m) continue;
+            if (hour != now.time().hour() || minute != now.time().minute()) {
+                continue;
+            }
+            for (const QJsonValue& d : rule.value(QStringLiteral("days")).toArray()) {
+                if (d.toInt(-1) == weekday) return true;
+            }
+        }
+        return false;
+    }
+
+    // Índices de los eventos que vencen en los sellos dados (núcleo nativo,
+    // la misma regla que la app actual). El segundo actual va el último.
+    QVector<int> due_indices(const std::vector<SrbEventStamp>& stamps) {
+        QVector<int> out;
+        if (!session_ || stamps.empty()) return out;
+        const int32_t n_events = int32_t(events_.size());
+        std::vector<int32_t> buf(size_t(std::max<int32_t>(1, n_events)));
+        const int32_t rc = srb_session_events_due(
+            session_, stamps.data(), int32_t(stamps.size()), buf.data(),
+            std::max<int32_t>(1, n_events));
+        for (int32_t i = 0; i < rc; ++i) {
+            if (buf[i] >= 0 && buf[i] < n_events) out.append(int(buf[i]));
+        }
+        return out;
+    }
+
+    void queue_pending_event(QJsonObject ev) {
+        ev[QStringLiteral("_queued_wall")] = QDateTime::currentSecsSinceEpoch();
+        pending_events_.append(ev);
+    }
+
+    // Resuelve el parámetro de un evento de audio: marca [ALEATORIA],
+    // carpeta (suena una pista aleatoria de ella), URL o archivo, como
+    // _resolve_playable_path de la app actual. Vacío si no es reproducible.
+    QString resolve_event_entry(const QString& raw, bool* is_random) {
+        QString folder;
+        if (raw.startsWith(QStringLiteral("[ALEATORIA]"))) {
+            folder = raw.mid(QStringLiteral("[ALEATORIA]").size());
+        } else if (QFileInfo(raw).isDir()) {
+            folder = raw;
+        }
+        if (!folder.isEmpty()) {
+            const QString picked = pick_random_audio(folder);
+            if (!picked.isEmpty()) {
+                *is_random = true;
+                return picked;
+            }
+            return QString();
+        }
+        if (raw.contains(QStringLiteral("://")) || QFileInfo::exists(raw)) {
+            return raw;
+        }
+        return QString();
+    }
+
+    // Siguiente entrada de la lista .m3u de un evento (deck 0). Las
+    // entradas inválidas se saltan; si no quedan ninguna, la lista Principal
+    // retoma su cursor en el próximo sondeo del reproductor.
+    void play_event_entry(const QString& raw) {
+        bool is_random = false;
+        const QString path = resolve_event_entry(raw, &is_random);
+        if (path.isEmpty()) {
+            if (!event_m3u_remaining_.isEmpty()) {
+                play_event_entry(event_m3u_remaining_.takeFirst());
+            }
+            return;
+        }
+        decode_and_play(0, path, QFileInfo(path).fileName(), is_random);
+    }
+
+    // Dispara un evento de audio en Principal: detiene el programa y suena
+    // el archivo (o la primera entrada de la lista .m3u, encadenando el
+    // resto), conservando el cursor de la lista para retomarla al terminar,
+    // como _execute_event_action de la app actual. Falso si no pudo sonar
+    // (acción aún no disponible o archivo inaccesible).
+    bool execute_audio_event(const QJsonObject& ev) {
+        const QString name = ev.value(QStringLiteral("name")).toString();
+        const QString action = ev.value(QStringLiteral("action")).toString();
+        // Las acciones antiguas de insertar cuentan como reproducir, como
+        // play_instead_of_insert de la app actual.
+        const bool playable =
+            action.contains(QStringLiteral("Reproducir Archivo")) ||
+            action == QStringLiteral("Reproducir rotación (.rot)") ||
+            action == QStringLiteral("Insertar pista aleatoria") ||
+            action == QStringLiteral("Insertar rotación (.rot)");
+        if (!playable) {
+            announce(tr("Evento %1: la acción «%2» aún no está disponible en "
+                        "la nueva interfaz").arg(name, action));
+            return false;
+        }
+        const QString param = ev.value(QStringLiteral("param")).toString();
+        if (param.isEmpty()) return false;
+        event_m3u_remaining_.clear();
+        QString path;
+        bool is_random = false;
+        if (param.endsWith(QStringLiteral(".m3u"), Qt::CaseInsensitive)) {
+            QSet<QString> active;
+            QStringList entries;
+            QString error;
+            expand_m3u_into(param, active, &entries, &error);
+            while (!entries.isEmpty() && path.isEmpty()) {
+                path = resolve_event_entry(entries.takeFirst(), &is_random);
+            }
+            if (path.isEmpty()) {
+                announce(tr("Error en evento: %1")
+                             .arg(error.isEmpty() ? tr("Lista vacía o inaccesible")
+                                                  : error));
+                return false;
+            }
+            event_m3u_remaining_ = entries;
+        } else {
+            path = resolve_event_entry(param, &is_random);
+            if (path.isEmpty()) {
+                announce(tr("Error en evento: Archivo inaccesible"));
+                return false;
+            }
+        }
+        // Cursor de la lista para retomarla al terminar el evento (la app
+        // actual preserva el cursor del programa mientras suena el evento).
+        // Solo si sonaba la lista: con el programa parado, el evento termina
+        // en silencio, sin arrancar la lista.
+        int resume_row = -1;
+        if (slots_[0].player && srb_deck_state(slots_[0].player) == 1) {
+            resume_row = slots_[0].playing_row;
+        }
+        stop_deck(1, false);
+        stop_deck(0, false);
+        slots_[0].playing_row = resume_row;
+        decode_and_play(0, path, QFileInfo(path).fileName(), is_random);
+        return true;
+    }
+
+    void clock_tick() {
+        const QDateTime now = QDateTime::currentDateTime();
+        const qint64 sec = now.toSecsSinceEpoch();
+        if (sec == last_event_second_) return;
+        const qint64 prev = last_event_second_;
+        last_event_second_ = sec;
+        if (scheduler_paused_) return;
+
+        // Un evento en espera sale cuando el programa queda libre (uno por
+        // latido, como la app actual).
+        while (!pending_events_.isEmpty()) {
+            const QJsonObject ev = pending_events_.first();
+            if (event_wait_expired(ev)) {
+                pending_events_.removeFirst();
+                announce(tr("Evento %1: tiempo de espera agotado. Evento "
+                            "descartado.")
+                             .arg(ev.value(QStringLiteral("name")).toString()));
+                continue;
+            }
+            if (programme_busy()) break;
+            pending_events_.removeFirst();
+            execute_audio_event(ev);
+            break;
+        }
+
+        // Sellos: el segundo actual y, tras un cuelgue, los segundos
+        // perdidos (hasta 60, como la app actual).
+        std::vector<SrbEventStamp> stamps;
+        qint64 first = sec;
+        if (prev > 0 && sec - prev > 1 && sec - prev <= 60) first = prev + 1;
+        for (qint64 s = first; s <= sec; ++s) {
+            stamps.push_back(stamp_from_epoch(s));
+        }
+        const QVector<int> due = due_indices(stamps);
+        if (due.isEmpty()) return;
+
+        // Desduplicado contra la cola de espera, como la app actual.
+        QSet<QByteArray> waiting;
+        for (const QJsonObject& ev : pending_events_) {
+            waiting.insert(event_key(ev));
+        }
+        QList<QJsonObject> immediates, normals;
+        for (const int idx : due) {
+            const QJsonObject ev = events_.at(idx);
+            const QByteArray key = event_key(ev);
+            if (waiting.contains(key)) continue;
+            waiting.insert(key);
+            // Los superpuestos suenan sobre el programa en la app actual; el
+            // shell aún no tiene deck de superposición: avisa una vez.
+            if (ev.value(QStringLiteral("kind")).toString() ==
+                    QStringLiteral("Superpuesto")) {
+                announce(tr("Evento %1: los eventos superpuestos aún no están "
+                            "disponibles en la nueva interfaz")
+                             .arg(ev.value(QStringLiteral("name")).toString()));
+                continue;
+            }
+            if (ev.value(QStringLiteral("immediate")).toBool()) {
+                immediates.append(ev);
+            } else {
+                normals.append(ev);
+            }
+        }
+
+        if (!immediates.isEmpty()) {
+            // Empate de inmediatos: prevalece el programado para este
+            // minuto; si ninguno, el primero (regla de Rubén, 06-12-2026).
+            QJsonObject winner;
+            for (const QJsonObject& ev : immediates) {
+                if (event_programmed_this_minute(ev, now)) {
+                    winner = ev;
+                    break;
+                }
+            }
+            if (winner.isEmpty()) winner = immediates.first();
+            for (const QJsonObject& ev : immediates) {
+                if (ev == winner) continue;
+                announce(tr("Evento %1 descartado por coincidir con %2")
+                             .arg(ev.value(QStringLiteral("name")).toString())
+                             .arg(winner.value(QStringLiteral("name")).toString()));
+            }
+            for (const QJsonObject& ev : normals) queue_pending_event(ev);
+            execute_audio_event(winner);
+            return;
+        }
+        // Sin inmediatos: el primero sale si el programa está libre; el
+        // resto espera, como la app actual.
+        for (int i = 0; i < normals.size(); ++i) {
+            if (i == 0 && !programme_busy()) {
+                execute_audio_event(normals.at(i));
+            } else {
+                queue_pending_event(normals.at(i));
+            }
+        }
+    }
+
     void reload_events() {
         events_list_->clear();
         events_.clear();
@@ -8036,6 +8527,12 @@ public:
     };
     DeckSlot slots_[3];  // 0 Principal, 1 Sintonías, 2 Auxiliar
     QTimer* deck_poll_ = nullptr;
+    // Reloj de la parrilla: latido, último segundo visto, eventos en espera
+    // (programa ocupado) y entradas .m3u encadenadas del evento en curso.
+    QTimer* clock_timer_ = nullptr;
+    qint64 last_event_second_ = -1;
+    QList<QJsonObject> pending_events_;
+    QStringList event_m3u_remaining_;
     // Atenuación: tecla M (manual) y música restante bajo un pisador.
     bool manual_ducking_ = false;
     double pisador_music_ = 30.0;
@@ -8159,6 +8656,7 @@ int main(int argc, char** argv) {
             ts << "oculto=" << window.nvda_hidden_selftest() << "\n";
             ts << "salida=" << window.salida_selftest() << "\n";
             ts << "atenuador=" << window.atenuador_selftest() << "\n";
+            ts << "reloj=" << window.reloj_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
