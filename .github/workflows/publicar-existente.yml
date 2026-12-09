@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16269713866'
-          run-id: '48275922992'
+          artifact-ids: '16271657673'
+          run-id: '48279873978'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.337-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.337-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.337. Programa actual: los eventos del planificador ya no activan el monitor de la recepción que lanzan (la recepción suena en la emisión pero no en el monitor, como siempre), así que el atajo del monitor vuelve a activar y desactivar limpio, y al cerrar un menú con Escape NVDA anuncia en voz alta el control donde vuelve el foco. Ventana nueva en C++: el mismo anuncio al cerrar los menús. Incluye todo lo de la 336: diálogos del servidor remoto en Herramientas y las correcciones del monitor manual en eventos y arranque." --prerelease --latest=false
+          gh release create v1.70.339-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.339-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.339. Programa actual: si un evento del planificador caduca mientras espera o si su archivo no se puede abrir, la emisión ya no se queda parada: vuelve la playlist que estaba sonando. Incluye todo lo de la 337: los eventos ya no activan el monitor de la recepción que lanzan y el anuncio de NVDA al cerrar los menús." --prerelease --latest=false
