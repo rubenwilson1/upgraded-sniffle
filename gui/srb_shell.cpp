@@ -64,6 +64,7 @@
 #include <utility>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QPointer>
 #include <QSet>
 #include <QShortcut>
 #include <QSpinBox>
@@ -88,6 +89,7 @@
 #include <QVector>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -107,6 +109,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -115,10 +118,17 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#define SECURITY_WIN32
+#include <security.h>
+#include <schannel.h>
 #include <wincrypt.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "crypt32.lib")
+#pragma comment(lib, "secur32.lib")
+#pragma comment(lib, "ws2_32.lib")
 #endif
 #endif
 #include <algorithm>
@@ -189,7 +199,15 @@ void srb_recording_queue_push(void*, const float*, size_t, size_t);
 size_t srb_recording_queue_read(void*, float*, size_t, size_t*);
 // Enumeración de dispositivos (audio_io.cpp), para los ajustes de audio.
 int srb_audio_load(const char*, char*, size_t);
+int srb_audio_default_output();
 int srb_audio_device_count();
+// Salidas de audio sueltas (audio_io.cpp): reproducción de las recepciones
+// remotas por sus dispositivos de monitorización.
+void* srb_audio_output_open(int, double, int, unsigned long, double, int,
+                            char*, size_t);
+int srb_audio_output_start(void*, char*, size_t);
+int srb_audio_output_write(void*, const float*, unsigned long);
+void srb_audio_output_close(void*, int);
 int srb_audio_device_info(int, char*, size_t, int*, int*, double*, char*,
                           size_t);
 void srb_virtual_tone(float*, size_t, size_t, size_t, size_t, const double*,
@@ -2788,6 +2806,52 @@ struct EncoderRuntime {
 // y audio Opus a 48 kHz remuestreado desde el bus de mezcla de 44,1 kHz,
 // usando las DLL de PyAV que ya trae el instalador (libopus / swresample /
 // avutil), localizadas igual que en native_mixer.py.
+// ===== Recepción de audio remoto (parte cliente) =====
+// Dirección de recepción: "host[:puerto]" u otro esquema "tls://host[:puerto]".
+// Puerto por defecto 8765, como en remote_audio.py.
+static bool receiver_parse_address(const QString& address, QString* host,
+                                   int* port) {
+    QString a = address.trimmed();
+    const int scheme = a.indexOf(QStringLiteral("://"));
+    if (scheme >= 0) a = a.mid(scheme + 3);
+    const int slash = a.indexOf(QLatin1Char('/'));
+    if (slash >= 0) a = a.left(slash);
+    if (a.isEmpty()) return false;
+    const int colon = a.lastIndexOf(QLatin1Char(':'));
+    if (colon >= 0) {
+        bool ok = false;
+        const int p = a.mid(colon + 1).toInt(&ok);
+        if (!ok || p <= 0 || p > 65535) return false;
+        *port = p;
+        a = a.left(colon);
+    } else {
+        *port = 8765;
+    }
+    if (a.isEmpty()) return false;
+    *host = a;
+    return true;
+}
+
+// Huella SHA-256 configurada: hex con o sin ":", 64 caracteres. Vacío =
+// validación normal de certificado.
+static bool receiver_normalize_fingerprint(const QString& configured,
+                                           QString* hex_out) {
+    QString h;
+    for (const QChar c : configured) {
+        if (c == QLatin1Char(':') || c.isSpace()) continue;
+        if (!c.isLetterOrNumber()) return false;
+        h.append(c.toLower());
+    }
+    if (h.isEmpty()) { hex_out->clear(); return true; }
+    if (h.size() != 64) return false;
+    for (const QChar c : h) {
+        if (!(c.isDigit() || (c >= QLatin1Char('a') && c <= QLatin1Char('f'))))
+            return false;
+    }
+    *hex_out = h;
+    return true;
+}
+
 struct RemoteServerRuntime {
     typedef void* (*OpusCreateFn)(int, int, int, int*);
     typedef void (*OpusDestroyFn)(void*);
@@ -2976,6 +3040,648 @@ struct RemoteServerRuntime {
     }
 };
 
+// ===== Recepción de audio remoto, parte cliente (hito 6a) =====
+// Puerto de DirectAudioReceiver (remote_transport.py) + decodificador Opus +
+// remuestreador de la app: TLS Schannel contra el servidor remoto, paquetes
+// con prefijo de longitud de 2 bytes, Opus 48000 -> 44100 con las DLL de
+// PyAV y reproducción por las salidas de monitorización elegidas.
+// Los destinos "encoder:<id>" y "recording" quedan fuera por ahora.
+
+struct ReceiverCodecs {
+    typedef void* (*OpusDecCreateFn)(int, int, int*);
+    typedef int (*OpusDecDecodeFn)(void*, const unsigned char*, int, float*,
+                                   int, int);
+    typedef void (*OpusDecDestroyFn)(void*);
+    typedef void* (*SwrAllocFn)();
+    typedef void (*SwrFreeFn)(void**);
+    typedef int (*SwrInitFn)(void*);
+    typedef int (*AvOptSetFn)(void*, const char*, const char*, int);
+    typedef int (*SwrCapacityFn)(void*, int);
+    typedef int (*SwrConvertFn)(void*, unsigned char**, int,
+                                const unsigned char**, int);
+
+    QLibrary opus_lib, swr_lib, avutil_lib;
+    OpusDecCreateFn dec_create = nullptr;
+    OpusDecDecodeFn dec_decode = nullptr;
+    OpusDecDestroyFn dec_destroy = nullptr;
+    SwrAllocFn swr_alloc = nullptr;
+    SwrFreeFn swr_free = nullptr;
+    SwrInitFn swr_init = nullptr;
+    AvOptSetFn av_opt_set = nullptr;
+    SwrCapacityFn swr_out_samples = nullptr;
+    SwrConvertFn swr_convert = nullptr;
+    bool loaded = false;
+
+    bool load(QString* error) {
+        if (loaded) return true;
+        const QString opus_path =
+            RemoteServerRuntime::pyav_library(QStringLiteral("libopus"));
+        const QString swr_path =
+            RemoteServerRuntime::pyav_library(QStringLiteral("swresample"));
+        const QString avutil_path =
+            RemoteServerRuntime::pyav_library(QStringLiteral("avutil"));
+        if (opus_path.isEmpty() || swr_path.isEmpty() || avutil_path.isEmpty()) {
+            if (error) *error = QStringLiteral("no se encuentran las bibliotecas libopus/swresample junto al programa");
+            return false;
+        }
+        opus_lib.setFileName(opus_path);
+        swr_lib.setFileName(swr_path);
+        avutil_lib.setFileName(avutil_path);
+        if (!opus_lib.load() || !swr_lib.load() || !avutil_lib.load()) {
+            if (error) *error = QStringLiteral("no se pudieron cargar las bibliotecas de audio remoto");
+            return false;
+        }
+        dec_create = (OpusDecCreateFn)opus_lib.resolve("opus_decoder_create");
+        dec_decode = (OpusDecDecodeFn)opus_lib.resolve("opus_decode_float");
+        dec_destroy = (OpusDecDestroyFn)opus_lib.resolve("opus_decoder_destroy");
+        swr_alloc = (SwrAllocFn)swr_lib.resolve("swr_alloc");
+        swr_free = (SwrFreeFn)swr_lib.resolve("swr_free");
+        swr_init = (SwrInitFn)swr_lib.resolve("swr_init");
+        swr_out_samples = (SwrCapacityFn)swr_lib.resolve("swr_get_out_samples");
+        swr_convert = (SwrConvertFn)swr_lib.resolve("swr_convert");
+        av_opt_set = (AvOptSetFn)avutil_lib.resolve("av_opt_set");
+        if (!dec_create || !dec_decode || !dec_destroy || !swr_alloc ||
+            !swr_free || !swr_init || !swr_out_samples || !swr_convert ||
+            !av_opt_set) {
+            if (error) *error = QStringLiteral("las bibliotecas de audio remoto no tienen los símbolos esperados");
+            return false;
+        }
+        loaded = true;
+        return true;
+    }
+
+    void* new_resampler() {
+        return srb_remote_resampler_create(swr_alloc, swr_free, swr_init,
+                                           av_opt_set, swr_out_samples,
+                                           swr_convert, "48000", "44100");
+    }
+};
+
+#ifdef Q_OS_WIN
+// Inicio de Winsock una vez por proceso (la DLL de audio ya lo hace al
+// cargarse; esto es un seguro para cuando el receptor arranca solo).
+static void receiver_wsa_init() {
+    static const struct WsaOnce {
+        WsaOnce() { WSADATA d; WSAStartup(MAKEWORD(2, 2), &d); }
+    } once;
+    (void)once;
+}
+
+// Socket TLS cliente con Schannel: InitializeSecurityContext en bucle,
+// huella SHA-256 opcional y la misma lectura/escritura de paquetes que el
+// servidor de direct_server.cpp.
+struct ReceiverTls {
+    static constexpr std::size_t kMaxPacket = 4000;
+    SOCKET s = INVALID_SOCKET;
+    CredHandle cred = {};
+    bool have_cred = false;
+    CtxtHandle ctx = {};
+    bool have_ctx = false;
+    SecPkgContext_StreamSizes sizes = {};
+    std::vector<char> plain;
+    std::size_t plain_pos = 0;
+    std::vector<char> enc;
+
+    bool send_all(const char* data, std::size_t len) {
+        while (len) {
+            const int n = send(s, data, static_cast<int>(len), 0);
+            if (n <= 0) return false;
+            data += n;
+            len -= n;
+        }
+        return true;
+    }
+
+    bool recv_encrypted() {
+        char buf[16384];
+        const int n = recv(s, buf, sizeof(buf), 0);
+        if (n <= 0) return false;
+        enc.insert(enc.end(), buf, buf + n);
+        return true;
+    }
+
+    // Conexión TCP con límite de 5 s (create_connection(timeout=5) de la app).
+    bool connect_tcp(const QString& host, int port, QString* error) {
+        addrinfo hints = {};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        addrinfo* res = nullptr;
+        const QByteArray h = host.toUtf8();
+        const QByteArray prt = QByteArray::number(port);
+        if (getaddrinfo(h.constData(), prt.constData(), &hints, &res) != 0 ||
+            !res) {
+            if (error) *error = QStringLiteral("dirección no resuelta");
+            return false;
+        }
+        for (addrinfo* ai = res; ai; ai = ai->ai_next) {
+            s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+            if (s == INVALID_SOCKET) continue;
+            u_long nb = 1;
+            ioctlsocket(s, FIONBIO, &nb);
+            bool ok = ::connect(s, ai->ai_addr,
+                                static_cast<int>(ai->ai_addrlen)) == 0;
+            if (!ok && WSAGetLastError() == WSAEWOULDBLOCK) {
+                fd_set wfd;
+                FD_ZERO(&wfd);
+                FD_SET(s, &wfd);
+                timeval tv = {5, 0};
+                if (select(0, nullptr, &wfd, nullptr, &tv) > 0) {
+                    int soerr = 0;
+                    int slen = sizeof(soerr);
+                    ok = getsockopt(s, SOL_SOCKET, SO_ERROR,
+                                    reinterpret_cast<char*>(&soerr),
+                                    &slen) == 0 && soerr == 0;
+                }
+            }
+            if (ok) break;
+            closesocket(s);
+            s = INVALID_SOCKET;
+        }
+        freeaddrinfo(res);
+        if (s == INVALID_SOCKET) {
+            if (error) *error = QStringLiteral("sin conexión con el servidor");
+            return false;
+        }
+        u_long nb = 0;
+        ioctlsocket(s, FIONBIO, &nb);
+        int tmo = 5000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
+                   reinterpret_cast<const char*>(&tmo), sizeof(tmo));
+        const BOOL nd = TRUE;
+        setsockopt(s, IPPROTO_TCP, TCP_NODELAY,
+                   reinterpret_cast<const char*>(&nd), sizeof(nd));
+        return true;
+    }
+
+    bool handshake(const QString& host, bool manual_creds, QString* error) {
+        if (AcquireCredentialsHandleA(nullptr, UNISP_NAME_A,
+                                      SECPKG_CRED_OUTBOUND, nullptr, nullptr,
+                                      nullptr, nullptr, &cred,
+                                      nullptr) != 0) {
+            if (error) *error = QStringLiteral("TLS no disponible");
+            return false;
+        }
+        have_cred = true;
+        DWORD flags = ISC_REQ_STREAM | ISC_REQ_SEQUENCE_DETECT |
+                      ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
+                      ISC_REQ_ALLOCATE_MEMORY;
+        if (manual_creds) flags |= ISC_REQ_MANUAL_CRED_VALIDATION;
+        const QByteArray target = host.toUtf8();
+        bool first = true;
+        for (;;) {
+            SecBuffer in_bufs[2] = {
+                {static_cast<ULONG>(enc.size()), SECBUFFER_TOKEN, enc.data()},
+                {0, SECBUFFER_EMPTY, nullptr},
+            };
+            SecBufferDesc in_desc = {SECBUFFER_VERSION, 2, in_bufs};
+            SecBuffer out_buf = {0, SECBUFFER_TOKEN, nullptr};
+            SecBufferDesc out_desc = {SECBUFFER_VERSION, 1, &out_buf};
+            DWORD attrs = 0;
+            TimeStamp expiry;
+            SECURITY_STATUS st = InitializeSecurityContextA(
+                &cred, have_ctx ? &ctx : nullptr,
+                first ? const_cast<char*>(target.constData()) : nullptr,
+                flags, 0, SECURITY_NATIVE_DREP,
+                first ? nullptr : &in_desc, 0, have_ctx ? nullptr : &ctx,
+                &out_desc, &attrs, &expiry);
+            have_ctx = true;
+            first = false;
+            if (in_bufs[1].BufferType == SECBUFFER_EXTRA) {
+                enc.erase(enc.begin(),
+                          enc.end() - static_cast<long>(in_bufs[1].cbBuffer));
+            } else if (st != SEC_E_INCOMPLETE_MESSAGE) {
+                enc.clear();
+            }
+            if (out_buf.pvBuffer) {
+                bool ok = true;
+                if (out_buf.cbBuffer)
+                    ok = send_all(static_cast<const char*>(out_buf.pvBuffer),
+                                  out_buf.cbBuffer);
+                FreeContextBuffer(out_buf.pvBuffer);
+                if (!ok) {
+                    if (error) *error = QStringLiteral("conexión cortada en el saludo TLS");
+                    return false;
+                }
+            }
+            if (st == SEC_E_OK)
+                return QueryContextAttributes(&ctx, SECPKG_ATTR_STREAM_SIZES,
+                                              &sizes) == 0;
+            if (st == SEC_I_CONTINUE_NEEDED ||
+                st == SEC_E_INCOMPLETE_MESSAGE) {
+                if (!recv_encrypted()) {
+                    if (error) *error = QStringLiteral("conexión cortada en el saludo TLS");
+                    return false;
+                }
+                continue;
+            }
+            if (error) *error = QStringLiteral("saludo TLS rechazado");
+            return false;
+        }
+    }
+
+    // Huella SHA-256 del certificado del servidor (hex en minúsculas), como
+    // la rama CERT_NONE + sha256 de remote_transport.py.
+    bool check_fingerprint(const QString& want_hex, QString* error) {
+        PCCERT_CONTEXT cert = nullptr;
+        if (QueryContextAttributes(&ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT,
+                                   &cert) != 0 ||
+            !cert) {
+            if (error) *error = QStringLiteral("sin certificado del servidor");
+            return false;
+        }
+        BYTE hash[32];
+        DWORD hlen = sizeof(hash);
+        const bool ok = CryptHashCertificate(0, CALG_SHA_256, 0,
+                                             cert->pbCertEncoded,
+                                             cert->cbCertEncoded, hash,
+                                             &hlen) &&
+                        hlen == sizeof(hash);
+        CertFreeCertificateContext(cert);
+        if (!ok) {
+            if (error) *error = QStringLiteral("no se pudo calcular la huella");
+            return false;
+        }
+        QString got;
+        for (const BYTE b : hash)
+            got += QStringLiteral("%1").arg(b, 2, 16, QLatin1Char('0'));
+        if (got != want_hex) {
+            if (error) *error = QStringLiteral("la huella del certificado no coincide");
+            return false;
+        }
+        return true;
+    }
+
+    bool decrypt_more() {
+        for (;;) {
+            SecBuffer bufs[4] = {
+                {static_cast<ULONG>(enc.size()), SECBUFFER_DATA, enc.data()},
+                {0, SECBUFFER_EMPTY, nullptr},
+                {0, SECBUFFER_EMPTY, nullptr},
+                {0, SECBUFFER_EMPTY, nullptr},
+            };
+            SecBufferDesc desc = {SECBUFFER_VERSION, 4, bufs};
+            SECURITY_STATUS st = DecryptMessage(&ctx, &desc, 0, nullptr);
+            if (st == SEC_E_INCOMPLETE_MESSAGE) {
+                if (!recv_encrypted()) return false;
+                continue;
+            }
+            if (st != SEC_E_OK) return false;
+            plain.clear();
+            plain_pos = 0;
+            std::size_t extra = 0;
+            for (const SecBuffer& b : bufs) {
+                if (b.BufferType == SECBUFFER_DATA) {
+                    const char* p = static_cast<const char*>(b.pvBuffer);
+                    plain.insert(plain.end(), p, p + b.cbBuffer);
+                } else if (b.BufferType == SECBUFFER_EXTRA) {
+                    extra += b.cbBuffer;
+                }
+            }
+            if (extra)
+                enc.erase(enc.begin(), enc.end() - static_cast<long>(extra));
+            else
+                enc.clear();
+            return true;
+        }
+    }
+
+    bool read_exact(char* dst, std::size_t len) {
+        while (len) {
+            if (plain_pos >= plain.size()) {
+                if (!decrypt_more()) return false;
+                if (plain.empty()) continue;
+            }
+            const std::size_t avail = plain.size() - plain_pos;
+            const std::size_t take = avail < len ? avail : len;
+            std::memcpy(dst, plain.data() + plain_pos, take);
+            plain_pos += take;
+            dst += take;
+            len -= take;
+        }
+        return true;
+    }
+
+    bool send_plain(const char* data, std::size_t len) {
+        while (len) {
+            const std::size_t chunk = len > sizes.cbMaximumMessage
+                                          ? sizes.cbMaximumMessage
+                                          : len;
+            std::vector<char> buf(sizes.cbHeader + chunk + sizes.cbTrailer);
+            std::memcpy(buf.data() + sizes.cbHeader, data, chunk);
+            SecBuffer bufs[4] = {
+                {sizes.cbHeader, SECBUFFER_STREAM_HEADER, buf.data()},
+                {static_cast<ULONG>(chunk), SECBUFFER_DATA,
+                 buf.data() + sizes.cbHeader},
+                {sizes.cbTrailer, SECBUFFER_STREAM_TRAILER,
+                 buf.data() + sizes.cbHeader + chunk},
+                {0, SECBUFFER_EMPTY, nullptr},
+            };
+            SecBufferDesc desc = {SECBUFFER_VERSION, 4, bufs};
+            if (EncryptMessage(&ctx, 0, &desc, 0) != 0) return false;
+            const std::size_t total =
+                bufs[0].cbBuffer + bufs[1].cbBuffer + bufs[2].cbBuffer;
+            if (!send_all(buf.data(), total)) return false;
+            data += chunk;
+            len -= chunk;
+        }
+        return true;
+    }
+
+    bool write_packet(const void* packet, std::size_t len) {
+        if (!len || len > kMaxPacket) return false;
+        const char header[2] = {static_cast<char>((len >> 8) & 0xff),
+                                static_cast<char>(len & 0xff)};
+        return send_plain(header, 2) &&
+               send_plain(static_cast<const char*>(packet), len);
+    }
+
+    bool read_packet(std::vector<char>* out) {
+        char header[2];
+        if (!read_exact(header, 2)) return false;
+        const int len = (static_cast<unsigned char>(header[0]) << 8) |
+                        static_cast<unsigned char>(header[1]);
+        if (len <= 0 || static_cast<std::size_t>(len) > kMaxPacket)
+            return false;
+        out->resize(len);
+        return read_exact(out->data(), len);
+    }
+
+    void close() {
+        if (s != INVALID_SOCKET) {
+            shutdown(s, SD_BOTH);
+            closesocket(s);
+            s = INVALID_SOCKET;
+        }
+        if (have_ctx) {
+            DeleteSecurityContext(&ctx);
+            have_ctx = false;
+        }
+        if (have_cred) {
+            FreeCredentialsHandle(&cred);
+            have_cred = false;
+        }
+    }
+};
+#endif  // Q_OS_WIN
+
+struct RemoteReceiverRuntime {
+    QString name, host, username, password, fingerprint_hex;
+    int port = 8765;
+    int bitrate = 128000;
+    double volume = 1.0;
+    ReceiverCodecs* codecs = nullptr;
+    // Aviso de estado hacia la ventana (se encola al hilo GUI).
+    std::function<void(const QString&)> on_state;
+
+    std::atomic<bool> stop{false};
+    std::thread net_thread, play_thread;
+
+    // Cola de jitter acotada: se descartan los bloques más antiguos al
+    // superar el búfer configurado.
+    std::mutex fifo_mutex;
+    std::deque<std::vector<float>> fifo;
+    std::size_t fifo_frames = 0;
+    std::size_t fifo_cap_frames = 17640;  // 400 ms a 44100 Hz
+
+    std::mutex outs_mutex;
+    std::vector<void*> outs;
+
+    std::mutex session_mutex;
+#ifdef Q_OS_WIN
+    SOCKET session_socket = INVALID_SOCKET;
+#endif
+
+    ~RemoteReceiverRuntime() { shutdown(); }
+
+    void start() {
+        stop.store(false);
+        net_thread = std::thread([this]() { net_loop(); });
+        play_thread = std::thread([this]() { play_loop(); });
+    }
+
+    void shutdown() {
+        stop.store(true);
+        close_session_socket();
+        if (net_thread.joinable()) net_thread.join();
+        if (play_thread.joinable()) play_thread.join();
+        {
+            std::lock_guard<std::mutex> lock(outs_mutex);
+            for (void* o : outs) srb_audio_output_close(o, 1);
+            outs.clear();
+        }
+        std::lock_guard<std::mutex> lock(fifo_mutex);
+        fifo.clear();
+        fifo_frames = 0;
+    }
+
+    void close_session_socket() {
+#ifdef Q_OS_WIN
+        std::lock_guard<std::mutex> lock(session_mutex);
+        if (session_socket != INVALID_SOCKET) {
+            ::shutdown(session_socket, SD_BOTH);
+        }
+#endif
+    }
+
+    void set_state(const QString& state) {
+        if (on_state) on_state(state);
+    }
+
+    // Bucle de conexión con reintento (RemoteRetryLoop: 1 s inicial, 30 s
+    // máximo, como native_mixer.py).
+    void net_loop() {
+        int backoff_ms = 1000;
+        while (!stop.load()) {
+            set_state(QStringLiteral("conectando"));
+            QString error;
+            const bool connected = run_session(&error);
+            if (stop.load()) break;
+            if (connected) backoff_ms = 1000;
+            set_state(error.isEmpty()
+                          ? QStringLiteral("desconectada, reintentando")
+                          : QStringLiteral("desconectada, %1, reintentando")
+                                .arg(error));
+            for (int waited = 0; waited < backoff_ms && !stop.load();
+                 waited += 100)
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            backoff_ms = std::min(backoff_ms * 2, 30000);
+        }
+    }
+
+    // Una conexión completa. Devuelve true si llegó a autenticar (aunque la
+    // sesión se cayera después): sirve para reiniciar el reintento.
+    bool run_session(QString* error) {
+#ifdef Q_OS_WIN
+        receiver_wsa_init();
+        ReceiverTls tls;
+        if (!tls.connect_tcp(host, port, error)) return false;
+        {
+            std::lock_guard<std::mutex> lock(session_mutex);
+            session_socket = tls.s;
+        }
+        const bool manual = !fingerprint_hex.isEmpty();
+        bool ok_step = tls.handshake(host, manual, error);
+        if (ok_step && manual)
+            ok_step = tls.check_fingerprint(fingerprint_hex, error);
+        if (ok_step) {
+            QJsonObject creds;
+            creds[QStringLiteral("user")] = username;
+            creds[QStringLiteral("password")] = password;
+            creds[QStringLiteral("bitrate")] = bitrate;
+            const QByteArray json =
+                QJsonDocument(creds).toJson(QJsonDocument::Compact);
+            if (!tls.write_packet(json.constData(),
+                                  static_cast<std::size_t>(json.size()))) {
+                ok_step = false;
+                if (error) *error = QStringLiteral("sin respuesta del servidor");
+            }
+        }
+        std::vector<char> reply;
+        if (ok_step &&
+            (!tls.read_packet(&reply) ||
+             std::string(reply.begin(), reply.end()) != "OK")) {
+            ok_step = false;
+            if (error) *error = QStringLiteral("autenticación rechazada");
+        }
+        if (!ok_step) {
+            tls.close();
+            std::lock_guard<std::mutex> lock(session_mutex);
+            session_socket = INVALID_SOCKET;
+            return false;
+        }
+        // Sesión establecida: lectura sin límite (settimeout(None) de la
+        // app); stop() desbloquea con shutdown().
+        int tmo = 0;
+        setsockopt(tls.s, SOL_SOCKET, SO_RCVTIMEO,
+                   reinterpret_cast<const char*>(&tmo), sizeof(tmo));
+        int opus_err = 0;
+        void* dec = codecs && codecs->loaded
+                        ? codecs->dec_create(48000, 2, &opus_err)
+                        : nullptr;
+        void* rs = codecs && codecs->loaded ? codecs->new_resampler() : nullptr;
+        if (!dec || !rs) {
+            if (error) *error = QStringLiteral("audio remoto no disponible");
+            if (dec) codecs->dec_destroy(dec);
+            if (rs) srb_remote_resampler_destroy(rs);
+            tls.close();
+            std::lock_guard<std::mutex> lock(session_mutex);
+            session_socket = INVALID_SOCKET;
+            return false;
+        }
+        set_state(QStringLiteral("conectada"));
+        std::vector<float> pcm(5760 * 2);
+        std::vector<float> conv(8192 * 2);
+        while (!stop.load()) {
+            std::vector<char> packet;
+            if (!tls.read_packet(&packet)) {
+                if (!stop.load() && error)
+                    *error = QStringLiteral("conexión perdida");
+                break;
+            }
+            const int frames =
+                codecs->dec_decode(dec,
+                                   reinterpret_cast<const unsigned char*>(
+                                       packet.data()),
+                                   static_cast<int>(packet.size()),
+                                   pcm.data(), 5760, 0);
+            if (frames <= 0) continue;
+            const int cap = srb_remote_resampler_capacity(rs, frames);
+            if (cap > 0 && static_cast<int>(conv.size()) < cap * 2)
+                conv.resize(static_cast<std::size_t>(cap) * 2);
+            const int out =
+                srb_remote_resampler_convert(rs, conv.data(), cap, pcm.data(),
+                                             frames);
+            if (out > 0) push_pcm(conv.data(), static_cast<std::size_t>(out));
+        }
+        codecs->dec_destroy(dec);
+        srb_remote_resampler_destroy(rs);
+        tls.close();
+        {
+            std::lock_guard<std::mutex> lock(session_mutex);
+            session_socket = INVALID_SOCKET;
+        }
+        return true;
+#else
+        if (error) *error = QStringLiteral("no disponible en esta plataforma");
+        return false;
+#endif
+    }
+
+    void push_pcm(const float* data, std::size_t frames) {
+        std::lock_guard<std::mutex> lock(fifo_mutex);
+        while (fifo_frames + frames > fifo_cap_frames && !fifo.empty()) {
+            fifo_frames -= fifo.front().size() / 2;
+            fifo.pop_front();
+        }
+        fifo.emplace_back(data, data + frames * 2);
+        fifo_frames += frames;
+    }
+
+    // Hilo de reproducción: bloques de 1024 frames (o silencio) por cada
+    // salida abierta; la escritura bloqueante marca el ritmo. Sin salidas,
+    // se drena la cola al mismo ritmo para mantenerla acotada.
+    void play_loop() {
+        std::vector<float> block(1024 * 2, 0.0f);
+        while (!stop.load()) {
+            std::size_t got = 0;
+            {
+                std::lock_guard<std::mutex> lock(fifo_mutex);
+                while (got < 1024 && !fifo.empty()) {
+                    std::vector<float>& head = fifo.front();
+                    const std::size_t avail = head.size() / 2;
+                    const std::size_t take = std::min(avail, 1024 - got);
+                    std::memcpy(block.data() + got * 2, head.data(),
+                                take * 2 * sizeof(float));
+                    if (take == avail) {
+                        fifo.pop_front();
+                    } else {
+                        head.erase(head.begin(),
+                                   head.begin() +
+                                       static_cast<long>(take) * 2);
+                    }
+                    fifo_frames -= take;
+                    got += take;
+                }
+            }
+            if (got < 1024)
+                std::fill(block.begin() + static_cast<long>(got) * 2,
+                          block.end(), 0.0f);
+            if (volume != 1.0)
+                for (float& f : block) f *= static_cast<float>(volume);
+            bool any = false;
+            {
+                std::lock_guard<std::mutex> lock(outs_mutex);
+                for (void* o : outs) {
+                    srb_audio_output_write(o, block.data(), 1024);
+                    any = true;
+                }
+            }
+            if (!any)
+                std::this_thread::sleep_for(std::chrono::milliseconds(23));
+        }
+    }
+
+    // Cambia las salidas de monitorización (ids PortAudio ya resueltos; -1
+    // llega ya convertido al dispositivo por defecto).
+    void set_outputs(const QVector<int>& devices) {
+        std::lock_guard<std::mutex> lock(outs_mutex);
+        for (void* o : outs) srb_audio_output_close(o, 1);
+        outs.clear();
+        for (const int dev : devices) {
+            if (dev < 0) continue;
+            char err[256] = {0};
+            void* o = srb_audio_output_open(dev, 44100.0, 2, 1024, 0.05, 1,
+                                            err, sizeof(err));
+            if (!o) continue;
+            if (srb_audio_output_start(o, err, sizeof(err)) != 0) {
+                outs.push_back(o);
+            } else {
+                srb_audio_output_close(o, 1);
+            }
+        }
+    }
+};
+
 class ShellWindow;
 
 #ifdef Q_OS_WIN
@@ -3046,6 +3752,15 @@ public:
             encoders_wake_reconnect();
             QString rt_error;
             remote_server_runtime_reload(&rt_error, true);
+            receivers_autostart();
+        }
+        // Shift+1..0: monitor remoto de las recepciones 1 a 10 (el dígito
+        // 0 es la décima), como en la app actual.
+        for (int i = 0; i < 10; ++i) {
+            const QChar digit = QLatin1Char("1234567890"[i]);
+            auto* mon_sc = new QShortcut(QKeySequence(QStringLiteral("Shift+%1").arg(digit)), this);
+            connect(mon_sc, &QShortcut::activated, this,
+                    [this, i] { toggle_remote_monitor(i); });
         }
         auto* duck_sc = new QShortcut(QKeySequence(QStringLiteral("M")), this);
         connect(duck_sc, &QShortcut::activated, this, [this] {
@@ -5764,6 +6479,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override {
+        stop_all_receivers();
         {
             std::lock_guard<std::mutex> lock(encoders_mutex_);
             remote_server_.reset();
@@ -8804,7 +9520,7 @@ public:
             load();
         });
         auto* note = new QLabel(tr(
-            "La conexión, el estado y las huellas de confianza se gestionan en la aplicación actual. Aquí se guardan los ajustes."),
+            "Las recepciones configuradas con usuario y clave se conectan solas al abrir el programa. Pulsa Mayús+1 a Mayús+0 en la ventana principal para monitorizar cada recepción. Las huellas de confianza se gestionan en la aplicación actual."),
             &dialog);
         note->setWordWrap(true);
         lay->addWidget(note);
@@ -8873,6 +9589,213 @@ public:
         remote_server_ = std::move(rt);
         if (!quiet)
             announce(tr("Servidor de audio remoto en marcha en el puerto %1").arg(port));
+    }
+
+    // Ajustes de la recepción i (remote_audio.receivers[i]); vacío si no
+    // existe esa ranura.
+    QJsonObject remote_receiver_data(int index) const {
+        const QJsonArray recv = config_object()
+                                    .value(QStringLiteral("remote_audio"))
+                                    .toObject()
+                                    .value(QStringLiteral("receivers"))
+                                    .toArray();
+        if (index < 0 || index >= recv.size()) return QJsonObject();
+        return recv.at(index).toObject();
+    }
+
+    // Arranca el cliente de la recepción i en silencio (sin salidas: la
+    // reproducción la activa el monitor con Shift+N, como la app).
+    bool start_receiver_runtime(int index, bool announce_errors) {
+        const QJsonObject d = remote_receiver_data(index);
+        QString host;
+        int port = 8765;
+        if (!receiver_parse_address(
+                d.value(QStringLiteral("address")).toString(), &host, &port)) {
+            if (announce_errors)
+                announce(tr("La recepción %1 no tiene una dirección válida")
+                             .arg(index + 1));
+            return false;
+        }
+        QString fp;
+        if (!receiver_normalize_fingerprint(
+                d.value(QStringLiteral("fingerprint")).toString(), &fp)) {
+            if (announce_errors) announce(tr("Huella SHA-256 inválida"));
+            return false;
+        }
+        if (!receiver_codecs_.loaded) {
+            QString cerr;
+            if (!receiver_codecs_.load(&cerr)) {
+                if (announce_errors) announce(cerr);
+                return false;
+            }
+        }
+        receivers_rt_[index].reset();
+        auto rt = std::make_unique<RemoteReceiverRuntime>();
+        rt->name = d.value(QStringLiteral("name")).toString();
+        if (rt->name.isEmpty())
+            rt->name = tr("Recepción %1").arg(index + 1);
+        rt->host = host;
+        rt->port = port;
+        rt->username = d.value(QStringLiteral("username")).toString();
+        rt->password = d.value(QStringLiteral("token")).toString();
+        rt->fingerprint_hex = fp;
+        rt->bitrate = migrate_opus_bitrate_cpp(
+            d.value(QStringLiteral("bitrate")).toInt(128000), 128000);
+        rt->volume = d.value(QStringLiteral("volume")).toDouble(1.0);
+        const int buf = d.value(QStringLiteral("buffer_ms")).toInt(400);
+        rt->fifo_cap_frames = static_cast<std::size_t>(
+                                  qBound(40, buf, 5000)) *
+                              44100 / 1000;
+        rt->codecs = &receiver_codecs_;
+        QPointer<ShellWindow> guard(this);
+        const int slot = index;
+        rt->on_state = [guard, slot](const QString& state) {
+            if (!guard) return;
+            QMetaObject::invokeMethod(
+                guard.data(),
+                [guard, slot, state]() {
+                    if (!guard) return;
+                    auto& rt2 = guard->receivers_rt_[slot];
+                    if (rt2)
+                        guard->announce(rt2->name + QStringLiteral(", ") +
+                                        state);
+                },
+                Qt::QueuedConnection);
+        };
+        rt->start();
+        receivers_rt_[index] = std::move(rt);
+        return true;
+    }
+
+    // Salidas de monitorización de la recepción i: solo si su monitor está
+    // activado; destinos "encoder:<id>" y "recording" aún no soportados.
+    void apply_receiver_outputs(int index) {
+        auto& rt = receivers_rt_[index];
+        if (!rt) return;
+        QVector<int> devices;
+        if (remote_monitor_slots_.contains(index)) {
+            const QJsonObject d = remote_receiver_data(index);
+            const QJsonObject audio =
+                config_object().value(QStringLiteral("audio")).toObject();
+            const QJsonArray dests =
+                d.value(QStringLiteral("monitor_destinations")).toArray();
+            for (const QJsonValue& v : dests) {
+                const QString dest = v.toString();
+                int dev = -2;
+                double gain = 1.0;
+                if (dest == QStringLiteral("monitor") ||
+                    dest == QStringLiteral("monitor2")) {
+                    monitor_output(audio, dest, &dev, &gain);
+                } else if (dest == QStringLiteral("principal")) {
+                    master_output(audio, &dev, &gain);
+                } else if (dest == QStringLiteral("master2")) {
+                    master2_output(audio, &dev, &gain);
+                } else {
+                    continue;
+                }
+                if (dev == -1) dev = srb_audio_default_output();
+                if (dev >= 0 && !devices.contains(dev)) devices.append(dev);
+            }
+        }
+        rt->set_outputs(devices);
+    }
+
+    // Shift+1..0: activa o desactiva el monitor de la recepción, como
+    // _toggle_remote_monitor de main_app.py.
+    void toggle_remote_monitor(int index) {
+        if (index < 0 || index >= 10) return;
+        if (remote_monitor_slots_.contains(index)) {
+            remote_monitor_slots_.remove(index);
+            apply_receiver_outputs(index);
+            announce(tr("Monitor remoto %1 desactivado").arg(index + 1));
+            return;
+        }
+        const QJsonObject d = remote_receiver_data(index);
+        if (d.isEmpty()) {
+            announce(tr("La recepción %1 no está configurada").arg(index + 1));
+            return;
+        }
+        bool any_supported = false;
+        const QJsonArray dests =
+            d.value(QStringLiteral("monitor_destinations")).toArray();
+        for (const QJsonValue& v : dests) {
+            const QString s = v.toString();
+            if (s == QStringLiteral("monitor") ||
+                s == QStringLiteral("monitor2") ||
+                s == QStringLiteral("principal") ||
+                s == QStringLiteral("master2")) {
+                any_supported = true;
+                break;
+            }
+        }
+        if (!any_supported) {
+            announce(tr("Seleccione salidas de monitorización en recepciones remotas"));
+            return;
+        }
+        if (!receivers_rt_[index]) {
+            announce(tr("%1, silenciada, conectando")
+                         .arg(d.value(QStringLiteral("name"))
+                                  .toString()
+                                  .isEmpty()
+                              ? tr("Recepción %1").arg(index + 1)
+                              : d.value(QStringLiteral("name")).toString()));
+            if (!start_receiver_runtime(index, true)) return;
+        }
+        remote_monitor_slots_.insert(index);
+        apply_receiver_outputs(index);
+        announce(tr("Monitor remoto %1 activado").arg(index + 1));
+    }
+
+    // Autoconexión al arrancar, como la app: recepciones con usuario,
+    // token y dirección arrancan en silencio (sin salidas).
+    void receivers_autostart() {
+        for (int i = 0; i < 10; ++i) {
+            const QJsonObject d = remote_receiver_data(i);
+            if (d.isEmpty()) continue;
+            if (d.value(QStringLiteral("username")).toString().isEmpty() ||
+                d.value(QStringLiteral("token")).toString().isEmpty() ||
+                d.value(QStringLiteral("address")).toString().isEmpty())
+                continue;
+            start_receiver_runtime(i, false);
+        }
+    }
+
+    void stop_all_receivers() {
+        for (int i = 0; i < 10; ++i) receivers_rt_[i].reset();
+        remote_monitor_slots_.clear();
+    }
+
+    QString recepciones_selftest() {
+        QString h;
+        int prt = 0;
+        if (!receiver_parse_address(QStringLiteral("reina.ejemplo.es:9000"),
+                                    &h, &prt) ||
+            h != QStringLiteral("reina.ejemplo.es") || prt != 9000)
+            return QStringLiteral("fallo: dirección con puerto");
+        if (!receiver_parse_address(QStringLiteral("tls://reina.ejemplo.es"),
+                                    &h, &prt) ||
+            h != QStringLiteral("reina.ejemplo.es") || prt != 8765)
+            return QStringLiteral("fallo: dirección sin puerto");
+        QString fp;
+        QString raw;
+        for (int i = 0; i < 64; ++i) raw += QLatin1Char('a');
+        if (!receiver_normalize_fingerprint(raw, &fp) || fp != raw)
+            return QStringLiteral("fallo: huella válida");
+        if (receiver_normalize_fingerprint(QStringLiteral("zz"), &fp))
+            return QStringLiteral("fallo: huella corta aceptada");
+        if (!receiver_normalize_fingerprint(QString(), &fp) || !fp.isEmpty())
+            return QStringLiteral("fallo: huella vacía");
+        if (migrate_opus_bitrate_cpp(705600, 128000) != 512000)
+            return QStringLiteral("fallo: migración de bitrate");
+        // Resolución de salidas de monitorización sobre una config mínima.
+        QJsonObject audio;
+        audio[QStringLiteral("monitor_enabled")] = true;
+        audio[QStringLiteral("monitor_device_id")] = 3;
+        int dev = -99;
+        double gain = 0;
+        monitor_output(audio, QStringLiteral("monitor"), &dev, &gain);
+        if (dev != 3) return QStringLiteral("fallo: salida monitor");
+        return QStringLiteral("ok");
     }
 
     void configure_remote_server() {
@@ -10626,6 +11549,11 @@ public:
     qint64 rec_split_frames_limit_ = 0;  // frames por archivo (0 = sin corte)
     void* rec_queue_ = nullptr;
     std::unique_ptr<RemoteServerRuntime> remote_server_;
+    // Recepciones remotas (cliente): una por ranura 1..0 y los monitores
+    // activados con Shift+1..0, como _toggle_remote_monitor de la app.
+    ReceiverCodecs receiver_codecs_;
+    std::unique_ptr<RemoteReceiverRuntime> receivers_rt_[10];
+    QSet<int> remote_monitor_slots_;
 
 #ifdef Q_OS_WIN
     // Menús Win32 nativos (hito 5): id de comando -> acción.
@@ -10779,6 +11707,7 @@ int main(int argc, char** argv) {
             ts << "encoders=" << window.encoders_selftest() << "\n";
             ts << "grabacion=" << window.grabacion_selftest() << "\n";
             ts << "remoto=" << window.remoto_selftest() << "\n";
+            ts << "recepciones=" << window.recepciones_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
