@@ -12379,13 +12379,16 @@ class RadioAutomationMainWindow(QMainWindow):
             for shortcut in getattr(self, "_shortcuts", []):
                 shortcut.setEnabled(enabled)
         def after_menu_hide():
+            # 150 ms: NVDA procesa el cierre del menú después de Qt y cancela
+            # los avisos en cola al creer que el foco no cambió; si hablamos en
+            # el mismo instante, nuestro aviso muere antes de oírse (337).
             all_closed = QApplication.activePopupWidget() is None
             set_global_shortcuts(all_closed)
             if all_closed:
                 self._announce_menu_closed_focus()
         for top_menu in menu_bar.findChildren(QMenu):
             top_menu.aboutToShow.connect(lambda: set_global_shortcuts(False))
-            top_menu.aboutToHide.connect(lambda: QTimer.singleShot(0, after_menu_hide))
+            top_menu.aboutToHide.connect(lambda: QTimer.singleShot(150, after_menu_hide))
 
     def _announce_menu_closed_focus(self):
         # NVDA no avisa al cerrar los menús de Qt con Escape (Qt 6 usa UIA y
