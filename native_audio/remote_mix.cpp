@@ -122,7 +122,9 @@ extern "C" SRB_EXPORT void srb_rm_route(
 }
 
 // Monitor por ranura: usa el bloque ANTES del fundido y el volumen sin acotar.
-// Salta los destinos ya enrutados salvo que haya un evento sonando.
+// Suena siempre en todas las salidas de monitorizacion de la ranura, aunque
+// el receptor ya suene ahi por su ruta normal (doble permitido, pedido de
+// Ruben en dic 2026); antes se suprimian los destinos ya enrutados.
 extern "C" SRB_EXPORT void srb_rm_monitor(
     void* h, const SrbRmReceiverCfg* cfg,
     const float* const* blocks, const int* slot_order, int nslots,
@@ -130,6 +132,8 @@ extern "C" SRB_EXPORT void srb_rm_monitor(
     float* const* mon_acc, int ndest) {
     auto* s = static_cast<RemoteMix*>(h);
     if (!s || !cfg || !blocks || !slot_order || !routed_masks || !mon_acc) return;
+    (void)routed_masks;
+    (void)event_active;
     const std::size_t frames = s->frames;
     std::fill(s->touched.begin(), s->touched.end(), 0);
     for (int k = 0; k < nslots; ++k) {
@@ -138,10 +142,9 @@ extern "C" SRB_EXPORT void srb_rm_monitor(
         if (!block) continue;
         const SrbRmReceiverCfg& c = cfg[i];
         if (!c.enabled) continue;
-        std::uint64_t mask = c.monitor_mask;
+        const std::uint64_t mask = c.monitor_mask;
         if (!mask) continue;
         srb_scale_float(s->scratch_a.data(), block, frames * 2, static_cast<float>(c.volume));
-        if (!event_active) mask &= ~routed_masks[i];
         for (int d = 0; d < ndest && d < 64; ++d) {
             if (!(mask & (std::uint64_t(1) << d))) continue;
             if (s->touched[d]) srb_mix_add(mon_acc[d], s->scratch_a.data(), frames, 1.0f);

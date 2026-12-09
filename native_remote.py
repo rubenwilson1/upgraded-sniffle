@@ -160,8 +160,8 @@ class NativeRemoteMix:
                 d = self._table.get(name)
                 if d is None:
                     continue
-                if not event_active and d in routed_by_receiver[i]:
-                    continue
+                # Sin la regla anti-doble: el monitor suena aunque el
+                # receptor ya suene en ese destino (pedido de Ruben, dic 2026).
                 if inv[d] not in monitor_outputs:
                     monitor_outputs[inv[d]] = self._mon_acc[d].copy()
         return remote_outputs, monitor_outputs

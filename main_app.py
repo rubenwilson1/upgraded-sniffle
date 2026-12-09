@@ -1758,10 +1758,16 @@ class BroadcastMasterBus:
                     logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     pass
 
+    def effective_remote_monitor_slots(self):
+        # Ranuras monitorizadas en la mezcla: las manuales (Shift+1..0) mas
+        # las automaticas de eventos del planificador, que viven aparte para
+        # no tocar el estado del monitoreo manual (pedido de Ruben, dic 2026).
+        return set(self.remote_monitor_slots) | set(getattr(self, "_remote_monitor_auto", ()))
+
     def _remote_monitor_uses_output(self, name):
         try:
             receivers = self.remote_audio.receivers
-            for index in tuple(self.remote_monitor_slots):
+            for index in tuple(self.effective_remote_monitor_slots()):
                 receiver = receivers[index]
                 if receiver.enabled and name in receiver.monitor_destinations:
                     return True
@@ -2179,7 +2185,7 @@ class BroadcastMasterBus:
                        pisador_duck=self.pisador_duck, previous_gain=previous_gain,
                        toks_gain=toks_gain, auto_mask=drv.mask_of(automatic),
                        transitions={**transitions, "now": time.monotonic()},
-                       slot_order=tuple(self.remote_monitor_slots))
+                       slot_order=tuple(self.effective_remote_monitor_slots()))
         if drv is not self._npumped_driver:
             drv.pump_stop()  # por si acaso quedo algo
             if not drv.pump_start():
@@ -2320,7 +2326,7 @@ class BroadcastMasterBus:
                       toks_gain=toks_gain, duck_gain=duck_gain,
                       auto_mask=drv.mask_of(automatic),
                       transitions={**transitions, "now": time.monotonic()},
-                      slot_order=tuple(self.remote_monitor_slots))
+                      slot_order=tuple(self.effective_remote_monitor_slots()))
         # La rampa del duck vive en el driver: se sincroniza por si toca el camino Python.
         try:
             self.manual_duck_gain, self.auto_duck_gain, self._duck_voice_until = drv.duck_state()
@@ -2487,7 +2493,7 @@ class BroadcastMasterBus:
                 if self.recorder and self.recorder.is_recording:
                     automatic_destinations.add("recording")
                 monitor_candidates = []
-                for index in tuple(self.remote_monitor_slots):
+                for index in tuple(self.effective_remote_monitor_slots()):
                     receiver = self.remote_audio.receivers[index]
                     block = remote_blocks.get(f"remote:{index+1}")
                     if block is not None and receiver.enabled:
@@ -2530,7 +2536,7 @@ class BroadcastMasterBus:
                     try:
                         remote_outputs, monitor_remote_outputs = native_remote.route_and_monitor(
                             remote_blocks, prefade_blocks, self.remote_audio.receivers, automatic_destinations,
-                            remote_toks_gain, transitions, transition_now, tuple(self.remote_monitor_slots),
+                            remote_toks_gain, transitions, transition_now, tuple(self.effective_remote_monitor_slots()),
                             event_active, self.sample_rate)
                         native_done = True
                     except Exception:
@@ -2562,8 +2568,9 @@ class BroadcastMasterBus:
                             else:
                                 remote_outputs[destination] = routed
                     for index, destination, block in monitor_candidates:
-                        if not event_active and destination in routed_by_receiver.get(index, {}):
-                            continue
+                        # El monitor suena siempre, aunque el receptor ya
+                        # suene en esa salida por su ruta normal (doble),
+                        # a pedido de Ruben (dic 2026): antes se suprimia.
                         if destination in monitor_remote_outputs:
                             if not native_mix_add(monitor_remote_outputs[destination], block, 1.0):
                                 monitor_remote_outputs[destination] += block
@@ -11671,9 +11678,10 @@ class RadioAutomationMainWindow(QMainWindow):
     def _toggle_remote_monitor(self, index):
         bus = self.audio_engine.master_bus
         receiver = bus.remote_audio.receivers[index]
+        # Solo el conjunto manual: el monitoreo automatico de los eventos
+        # vive aparte y no se toca aqui (pedido de Ruben, dic 2026).
         if index in bus.remote_monitor_slots:
             bus.remote_monitor_slots.discard(index)
-            getattr(bus, "_remote_monitor_auto", set()).discard(index)
             accessibility.speak_player(f"Monitor remoto {index+1} desactivado", interrupt=True)
         elif receiver.monitor_destinations:
             # Keep the monitor request armed while the asynchronous receiver connects.
@@ -11745,21 +11753,17 @@ class RadioAutomationMainWindow(QMainWindow):
         if active and not router.receivers[index].enabled:
             router.set_receiver_automatic(index, False)
             return
-        # Un receptor lanzado por el planificador se monitoriza solo (antes la lista
-        # vacia de ranuras significaba "todas"); se retira al terminar el evento.
+        # Un receptor lanzado por el planificador se monitoriza solo, en un
+        # conjunto PROPIO (_remote_monitor_auto): no toca el monitoreo manual
+        # (Shift+N) y se retira al terminar el evento. Suena en todas sus
+        # salidas de monitorizacion aunque ya suene por la ruta normal
+        # (doble permitido, pedido de Ruben en dic 2026).
         auto_mon = bus.__dict__.setdefault("_remote_monitor_auto", set())
         if active:
-            # Solo las salidas que el receptor automatico no alimenta ya: monitorizar una
-            # salida activa mezclaria el audio dos veces (duplicado).
-            routed = {n for n in audio_config.output_routes if audio_config.output_device(n) != -2}
-            routed.update(f"encoder:{enc.id}" for enc in encoder_manager.encoders)
-            routed.add("recording")
-            if (set(router.receivers[index].monitor_destinations) - routed) and index not in bus.remote_monitor_slots:
-                bus.remote_monitor_slots.add(index)
+            if router.receivers[index].monitor_destinations:
                 auto_mon.add(index)
-        elif index in auto_mon:
+        else:
             auto_mon.discard(index)
-            bus.remote_monitor_slots.discard(index)
         try:
             self._refresh_remote_monitor_buttons()
         except Exception:
@@ -13278,6 +13282,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         self._stop_pisador()
         self._tone_timer.stop()
         self.audio_engine.master_bus.remote_monitor_slots.clear()
+        self.audio_engine.master_bus.__dict__.get("_remote_monitor_auto", set()).clear()
         self._stop_tone_detector()
         if hasattr(self, "_tray_icon"):
             self._tray_icon.hide()

@@ -619,7 +619,8 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
         if (!c.enabled) continue;
         for (int t = 0; t < ndest && t < 64; ++t) {
             if (!(c.monitor_mask & (uint64_t(1) << t))) continue;
-            if (!event_active && (d->masks[i] & (uint64_t(1) << t))) continue;
+            // Sin la regla anti-doble: el monitor cuenta aunque el receptor
+            // ya suene en ese destino (pedido de Ruben, dic 2026).
             has_monitor[t] = 1;
         }
     }
