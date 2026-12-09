@@ -108,7 +108,11 @@ class ProgrammeTests(unittest.TestCase):
         event = {"_wait_for_tracks": [(1, 7), (2, 9)]}
         obj = SimpleNamespace(_programme_deck=2, _hidden_event_playback=None,
             _pending_scheduled_events=[event], _blocked_events=[], _dtmf_events=[],
+            _event_lock=False, _immediate_fade_active=False, _dtmf_active=False,
+            relay_live=False, _programme_track_busy=lambda: False,
+            _automatic_time_is_playing=lambda: False,
             _automatic_time_playback=None, audio_engine=SimpleNamespace(
+                scheduler_paused=False,
                 principal_decks=[deck], player_principal=deck,
                 player_sintonias=SimpleNamespace(deck_num=2),
                 player_auxiliar=SimpleNamespace(deck_num=3),

@@ -8381,7 +8381,8 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             activas = presentador.active_rules(rules, weekday, minutes)
             if not activas:
-                log.warning("Presentador: ninguna regla activa en este horario (%d reglas) para %s", len(rules), os.path.basename(track))
+                detalle = "; ".join(f"{r.get('name', '')!r}: {'desactivada' if not r.get('enabled', True) else str(len(r.get('schedules', []))) + ' franjas'}" for r in rules)
+                log.warning("Presentador: ninguna regla activa en este horario (%d reglas) para %s (%s)", len(rules), os.path.basename(track), detalle)
             elif self._hidden_event_active() and all(r.get("songs", {}).get("exclude_music_events", True) for r in activas):
                 log.warning("Presentador: hay un evento de música en el aire y las reglas lo excluyen, %s", os.path.basename(track))
             else:
@@ -8547,7 +8548,19 @@ class RadioAutomationMainWindow(QMainWindow):
                     except (ValueError, OSError):
                         continue
         if not matches:
-            log.warning("AutoIntro: ninguna regla activa coincide con %s", track)
+            now_dt = datetime.datetime.now()
+            reasons = []
+            for rule in cfg.get("rules", [cfg]):
+                music = rule.get("music", "")
+                if not rule.get("enabled", True):
+                    reasons.append(f"{rule.get('name', '')!r}: desactivada")
+                elif not music:
+                    reasons.append(f"{rule.get('name', '')!r}: sin carpeta de música")
+                elif "schedules" in rule and not presentador.schedule_active(rule, now_dt.weekday(), now_dt.hour * 60 + now_dt.minute):
+                    reasons.append(f"{rule.get('name', '')!r}: fuera de horario ({len(rule.get('schedules', []))} franjas)")
+                else:
+                    reasons.append(f"{rule.get('name', '')!r}: su carpeta {music!r} no contiene la pista")
+            log.warning("AutoIntro: ninguna regla activa coincide con %s (%s)", track, "; ".join(reasons) or "sin perfiles")
             return
         rule = max(matches, key=lambda item: item[0])[1]
         if random.random() * 100 >= float(rule.get("chance", 100)):
@@ -8581,6 +8594,20 @@ class RadioAutomationMainWindow(QMainWindow):
                         if (deck_num, play_token) in ev["_wait_for_tracks"]:
                             logging.getLogger("programme").warning("Evento %s: final natural deck=%s token=%s", ev.get("name"), deck_num, play_token)
                         ev["_wait_for_tracks"] = [pair for pair in ev["_wait_for_tracks"] if pair != (deck_num, play_token)]
+        # Cualquier fin de pista da oportunidad a los eventos en cola (las mismas
+        # condiciones del reintento del reloj): antes solo lo hacía el fin del deck
+        # principal actual, y si una salida silenciosa lo saltaba, el reintento exige
+        # que nada suene, así que con música seguida el evento esperaba hasta caducar.
+        if (self._pending_scheduled_events and not self.audio_engine.scheduler_paused
+                and not self._event_lock
+                and not getattr(self, "_immediate_fade_active", False)
+                and not self._programme_track_busy() and not self._automatic_time_is_playing()
+                and not self._dtmf_active and not self.relay_live
+                and not self._pending_scheduled_events[0].get("_wait_for_tracks")
+                and not any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers)):
+            logging.getLogger("programme").warning("Fin de pista: se lanza el evento en cola (deck=%s token=%s eventos=%d)", deck_num, play_token, len(self._pending_scheduled_events))
+            self._execute_scheduled_event(self._pending_scheduled_events.popleft())
+            return
         if play_token is not None:
             engine = self.audio_engine
             deck = next((d for d in [*engine.principal_decks, engine.player_sintonias, engine.player_auxiliar] if d.deck_num == deck_num), None)
@@ -8595,6 +8622,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=receptor remoto automático activo (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             return
         if deck_num in (1, 2, 5) and getattr(self, "_immediate_fade_active", False):
+            if self._pending_scheduled_events:
+                logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=fundido inmediato activo (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             return
         if play_token is not None and getattr(self, "_stop_after_track", None) == (deck_num, play_token):
             self._stop_after_track = None
@@ -8609,11 +8638,17 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         tok = getattr(self, "_deferred_hourly_announcement", None)
         if tok and tok[0].deck_num == deck_num and self._finish_deferred_hourly_announcement():
+            if self._pending_scheduled_events:
+                logging.getLogger("programme").warning("Fin de pista: deck=%s token=%s inicia la locución horaria diferida (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             return
         if deck_num in (1, 5):
             if deck_num != self.audio_engine.player_principal.deck_num:
+                if self._pending_scheduled_events:
+                    logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=el deck principal actual es el %s (eventos_en_cola=%d)", deck_num, play_token, self.audio_engine.player_principal.deck_num, len(self._pending_scheduled_events))
                 return
             if self.audio_engine.player_principal.is_playing:
+                if self._pending_scheduled_events:
+                    logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=el deck principal sigue sonando (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
                 return
             interrupted_programme = bool(self._hidden_event_playback) or getattr(self, "_automatic_time_playback", None) is not None
             if getattr(self, "_programme_deck", 1) == 2 and not interrupted_programme:
