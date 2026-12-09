@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16261188347'
-          run-id: '48256054466'
+          artifact-ids: '16262972467'
+          run-id: '48259459102'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.329-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.329-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.329. La nueva interfaz en C++ (srb_shell) suma reconexion automatica y titulos en los encoders: los encoders con Autoconectar se reconectan solos en unos 10 segundos si caen (una desconexion manual se respeta), y lo que suena en Principal o Sintonias fija el titulo que ven los oyentes (un evento fija su nombre); lo reciben los encoders con 'Enviar metadatos' en Servidor Integrado, Icecast Externo y Shoutcast v1, y al conectar llega el titulo en curso. Incluye todo lo de la 327: emision por encoders con la mezcla de Principal, Sintonias, Auxiliar y pisadores (la preescucha nunca sale), espacio para conectar o desconectar en Ajustes > Red > Encoders y lista EN LINEA o DESCONECTADO como la aplicacion actual." --prerelease --latest=false
+          gh release create v1.70.330-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.330-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.330. La nueva interfaz en C++ (srb_shell) suma la grabación local: botón Grabar, atajo R y entrada en el menú Herramientas, con los mismos avisos hablados que la aplicación actual. Graba la mezcla de emisión (Principal, Sintonías, Auxiliar y pisadores) en MP3 o WAV en la carpeta de Ajustes > Grabador Local, con corte por tiempo si está activado; la casilla 'Iniciar grabación al ejecutar el evento' de los eventos inicia la grabación y la detiene al terminar el evento. Incluye todo lo de la 329: reconexión automática y títulos en los encoders, y emisión por encoders con la mezcla de Principal, Sintonias, Auxiliar y pisadores." --prerelease --latest=false
