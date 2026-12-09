@@ -10457,6 +10457,21 @@ class RadioAutomationMainWindow(QMainWindow):
         if self._event_wait_expired(ev) and not ev.get("_manual_dispatch"):
             logging.getLogger("programme").warning("Evento descartado antes de ejecutar: nombre=%s accion=%s motivo=tiempo de espera agotado", ev.get("name"), ev.get("action"))
             accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')}: tiempo de espera agotado. Evento descartado.", interrupt=False)
+            # Que un evento de la cola caduque no debe dejar la emisión parada:
+            # si no suena nada, se vuelve a la playlist como si no hubiera
+            # evento pendiente (pedido de Rubén, dic 2026).
+            if (not self.audio_engine.scheduler_paused and not self._event_lock
+                    and not self._programme_track_busy() and not self._automatic_remote_busy()
+                    and not self.relay_live and not self._hidden_event_active()
+                    and not self._automatic_time_is_playing()
+                    and not getattr(self, "_dtmf_active", False)
+                    and not getattr(self, "_immediate_fade_active", False)
+                    and not self._silence_timer.isActive()):
+                if getattr(self, "_programme_deck", 1) == 2:
+                    if not self.audio_engine.player_sintonias.is_playing:
+                        self._advance_secondary_playlist(2)
+                else:
+                    self._next_track_deck(1, auto_advance=True)
             return
         if ev.get("disabled", False):
             return
