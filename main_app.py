@@ -11618,6 +11618,12 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _announce_remote_state(self, index, state):
         receiver = self.audio_engine.master_bus.remote_audio.receivers[index]
+        last = getattr(self, "_remote_state_logged", None)
+        if last is None:
+            last = self._remote_state_logged = {}
+        if last.get(index) != state:
+            last[index] = state
+            logging.getLogger("programme").warning("Recepción remota %d (%s): %s", index + 1, receiver.name, state)
         if receiver.enabled:
             if state.startswith("certificado pendiente:"):
                 _, endpoint, pin = state.split(":", 2)

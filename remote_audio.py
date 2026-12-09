@@ -1,5 +1,6 @@
 """Remote audio routing primitives. No network or UI activation yet."""
 from dataclasses import dataclass, field
+import logging
 import threading
 import numpy as np
 from native_mixer import mix_add, remote_fade, peak_level, scale_audio, sanitize_clip_inplace, receiver_state, mix_programme
@@ -62,13 +63,23 @@ class RemoteAudioRouter:
         with self._lock:
             receiver = self.receivers[index]
             receiver.manual_active = not bool(muted)
-            receiver.muted = not (receiver.manual_active or receiver.automatic_active)
+            self._update_muted(index, receiver)
 
     def set_receiver_automatic(self, index, active):
         with self._lock:
             receiver = self.receivers[index]
             receiver.automatic_active = bool(active)
-            receiver.muted = not (receiver.manual_active or receiver.automatic_active)
+            self._update_muted(index, receiver)
+
+    def _update_muted(self, index, receiver):
+        # Punto único donde cambia si el audio del receptor entra en la mezcla:
+        # silenciado = ni manual ni automática. Se registra cada cambio efectivo.
+        was_muted = receiver.muted
+        receiver.muted = not (receiver.manual_active or receiver.automatic_active)
+        if was_muted != receiver.muted:
+            logging.getLogger("programme").warning(
+                "Recepción remota %d (%s): su audio %s la mezcla de emisión",
+                index + 1, receiver.name, "sale de" if receiver.muted else "entra en")
 
     def toggle_receiver(self, index):
         if not 0 <= index < RECEIVER_COUNT:
