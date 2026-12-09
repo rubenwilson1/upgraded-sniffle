@@ -2185,7 +2185,7 @@ class BroadcastMasterBus:
             if not drv.pump_start():
                 raise RuntimeError("no se pudo arrancar la bomba nativa")
             self._npumped_driver = drv
-            logging.getLogger(__name__).info("Bomba nativa C++: en marcha")
+            logging.getLogger("programme").warning("Bomba nativa C++: en marcha")
         elif not drv.pump_running():
             raise RuntimeError("la bomba nativa se detuvo")
         # Sincroniza la rampa del duck por si toca el camino directo o Python.
@@ -2456,6 +2456,13 @@ class BroadcastMasterBus:
             active = self.pisador_source
             target = self.pisador_gain if active and active.is_playing else 1.0
             self.pisador_duck += (target - self.pisador_duck) * .35
+            speaking = target < 1.0
+            if speaking != getattr(self, "_pisador_duck_speaking", False):
+                self._pisador_duck_speaking = speaking
+                logging.getLogger("programme").warning(
+                    "Pisador: música %s (objetivo %d%%, aplicado %d%%, bomba=%s)",
+                    "bajando" if speaking else "volviendo a su volumen",
+                    round(target * 100), round(self.pisador_duck * 100), pump_active)
             if pump_active:
                 try:
                     self._native_pump_sync(wet, dry, variants, remote_raw,
