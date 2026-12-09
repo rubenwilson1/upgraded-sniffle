@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16342806564'
-          run-id: '48419693910'
+          artifact-ids: '16348332419'
+          run-id: '48432206783'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.359-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.359-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.359. Cambios: (1) el volumen del presentador baja y sube con rampas suaves de 1 y 2 segundos, con ajustes por locutor; (2) los volúmenes de la emisión, monitores y grabación se pueden cambiar en caliente sin cortes de audio; (3) el búfer de reproducción local ahora admite desde 25 ms (antes mínimo 50); (4) corrección crítica: los eventos pendientes (informativo, recepción remota) ya no se pierden al terminar la pista aunque suene la locución horaria o el deck principal sea otro. Incluye todo lo de la 354." --prerelease --latest=false
+          gh release create v1.70.363-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.363-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.363. Cambios: (1) corrección crítica: al terminar la pista esperada, el evento pendiente (informativo, recepción remota) suena siempre primero, antes de la siguiente pista de la lista, aunque el fundido ya la hubiera arrancado; (2) la locución horaria y los toks suenan siempre completos y el evento sale justo después, pegado, sin hueco; (3) el registro anota el tiempo desde el fin de la pista hasta el primer audio del evento. Incluye todo lo de la 359." --prerelease --latest=false
