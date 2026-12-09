@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16289178871'
-          run-id: '48312990276'
+          artifact-ids: '16294149176'
+          run-id: '48319441428'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.349-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.349-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.349. Presentador automático: carpetas por franja horaria en los mensajes. En el diálogo del locutor, cada pestaña de mensajes (interactivos, intro de turno, ida a pausa, vuelta de pausa y despedida) tiene el botón Carpetas por franja horaria para gestionar franjas con días, horas y varias carpetas; al actuar se usa la primera franja activa y se elige un audio de sus carpetas sin repetir el último; si la franja no tiene audio suena la carpeta principal del apartado. Sin franjas, todo funciona como antes. Incluye todo lo de la 348: monitores de las recepciones remotas en la ventana nueva." --prerelease --latest=false
+          gh release create v1.70.351-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.351-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.351. Parrilla enlazada del locutor: en la pestaña Horarios del locutor, el botón Perfil de la franja permite elegir carpetas de mensajes y de música para cada franja horaria; al empezar el siguiente tema la Lista Principal cambia a la música enlazada de la franja activa (lo anuncia la voz), y si la franja no tiene música enlazada la lista sigue como estaba. Diagnóstico del pisador: nuevas líneas en error.log para localizar por qué la música no baja durante las presentaciones. Incluye todo lo de la 349: carpetas por franja horaria en los mensajes del presentador." --prerelease --latest=false
