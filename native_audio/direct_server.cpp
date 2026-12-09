@@ -30,6 +30,10 @@
 #define SECURITY_WIN32
 #include <security.h>
 #include <schannel.h>
+// SDK antiguos (runner de CI) no definen SCH_NO_AUTO_CRED_UPDATE.
+#ifndef SCH_NO_AUTO_CRED_UPDATE
+#define SCH_NO_AUTO_CRED_UPDATE 0x00000100
+#endif
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "secur32.lib")
 #pragma comment(lib, "crypt32.lib")
