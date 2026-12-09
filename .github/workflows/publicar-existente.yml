@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16283779997'
-          run-id: '48303909570'
+          artifact-ids: '16289178871'
+          run-id: '48312990276'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.348-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.348-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.348. Ventana nueva en C++: monitores de las recepciones remotas. Las recepciones con usuario y clave se conectan solas al abrir la ventana, en silencio; con Mayús+1 a Mayús+0 se activa o se quita el monitor de cada recepción por sus salidas de monitorización, con los mismos avisos de voz que en el programa actual. De momento no suenan los destinos de monitorización hacia encoders ni hacia la grabación, solo hacia dispositivos de audio. Incluye todo lo de la 345: los botones de la pantalla principal ya no los lee NVDA, y los menús clásicos de Windows." --prerelease --latest=false
+          gh release create v1.70.349-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.349-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.349. Presentador automático: carpetas por franja horaria en los mensajes. En el diálogo del locutor, cada pestaña de mensajes (interactivos, intro de turno, ida a pausa, vuelta de pausa y despedida) tiene el botón Carpetas por franja horaria para gestionar franjas con días, horas y varias carpetas; al actuar se usa la primera franja activa y se elige un audio de sus carpetas sin repetir el último; si la franja no tiene audio suena la carpeta principal del apartado. Sin franjas, todo funciona como antes. Incluye todo lo de la 348: monitores de las recepciones remotas en la ventana nueva." --prerelease --latest=false
