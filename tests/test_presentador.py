@@ -173,3 +173,75 @@ class PresentadorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PresentadorFranjasCarpetasTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        d = self._tmp.name
+        self.manana, self.tarde, self.default = (os.path.join(d, k) for k in ("manana", "tarde", "default"))
+        for k in (self.manana, self.tarde, self.default):
+            os.makedirs(k)
+        open(os.path.join(self.manana, "m1.mp3"), "wb").close()
+        open(os.path.join(self.manana, "m2.mp3"), "wb").close()
+        open(os.path.join(self.tarde, "t1.mp3"), "wb").close()
+        open(os.path.join(self.default, "d1.mp3"), "wb").close()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def section(self, **kw):
+        s = {"folder": self.default, "random": True,
+             "slots": [{"days": [0, 1, 2, 3, 4, 5, 6], "start": "06:00", "end": "12:00", "folders": [self.manana]},
+                       {"days": [0, 1, 2, 3, 4, 5, 6], "start": "12:00", "end": "20:00", "folders": [self.tarde]}]}
+        s.update(kw)
+        return s
+
+    def test_slot_folders_por_hora(self):
+        s = self.section()
+        self.assertEqual(p.slot_folders(s, 2, 8 * 60), [self.manana])
+        self.assertEqual(p.slot_folders(s, 2, 15 * 60), [self.tarde])
+        self.assertEqual(p.slot_folders(s, 2, 23 * 60), [])
+        self.assertIsNone(p.slot_folders(self.section(slots=[]), 2, 8 * 60))
+
+    def test_pick_usa_carpeta_de_la_franja(self):
+        s = self.section()
+        manana_pick = p.pick_section_voice(s, p.new_state(), "k", 2, 8 * 60)
+        self.assertEqual(os.path.dirname(manana_pick), self.manana)
+        self.assertIn(os.path.basename(manana_pick), ("m1.mp3", "m2.mp3"))
+        state2 = p.new_state()
+        self.assertEqual(p.pick_section_voice(s, state2, "k", 2, 15 * 60), os.path.join(self.tarde, "t1.mp3"))
+
+    def test_franja_sin_audio_usa_la_carpeta_por_defecto(self):
+        vacia = os.path.join(self._tmp.name, "vacia")
+        os.makedirs(vacia)
+        s = self.section(slots=[{"days": [0, 1, 2, 3, 4, 5, 6], "start": "06:00", "end": "12:00", "folders": [vacia]}])
+        self.assertEqual(p.pick_section_voice(s, p.new_state(), "k", 2, 8 * 60), os.path.join(self.default, "d1.mp3"))
+        # Sin franja activa a esta hora también suena la carpeta por defecto.
+        self.assertEqual(p.pick_section_voice(s, p.new_state(), "k", 2, 23 * 60), os.path.join(self.default, "d1.mp3"))
+
+    def test_sin_franjas_comportamiento_de_siempre(self):
+        s = self.section(slots=[])
+        self.assertEqual(p.pick_section_voice(s, p.new_state(), "k", 2, 8 * 60), os.path.join(self.default, "d1.mp3"))
+
+    def test_varias_carpetas_en_una_franja_y_sin_repetir(self):
+        s = self.section(slots=[{"days": [0, 1, 2, 3, 4, 5, 6], "start": "06:00", "end": "12:00",
+                                 "folders": [self.manana, self.tarde]}])
+        state = p.new_state()
+        first = p.pick_section_voice(s, state, "k", 2, 8 * 60)
+        self.assertIsNotNone(first)
+        for _ in range(10):
+            nxt = p.pick_section_voice(s, state, "k", 2, 8 * 60)
+            self.assertNotEqual(nxt, first)
+            first = nxt
+
+    def test_normalize_rule_conserva_las_franjas(self):
+        raw = p.new_rule("Ana")
+        raw["interactive"]["slots"] = [{"days": [1, "x", 9], "start": "06:00", "end": "12:00",
+                                        "folders": [self.manana, "", self.manana]}]
+        r = p.normalize_rule(raw)
+        slots = r["interactive"]["slots"]
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(slots[0]["days"], [1])
+        self.assertEqual(slots[0]["folders"], [self.manana])
+        self.assertEqual(r["farewell"]["slots"], [])

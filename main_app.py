@@ -8430,7 +8430,8 @@ class RadioAutomationMainWindow(QMainWindow):
         section = rule.get(kind, {})
         state = self._presenter_state
         key = f"{rule.get('name', '')}:{kind}"
-        voice = presentador.pick_file(section.get("folder", ""), state, key, section.get("random", True))
+        now = datetime.datetime.now()
+        voice = presentador.pick_section_voice(section, state, key, now.weekday(), now.hour * 60 + now.minute)
         if not voice:
             log.warning("Presentador %s: %s sin audio en su carpeta", rule.get("name", ""), kind)
             return None

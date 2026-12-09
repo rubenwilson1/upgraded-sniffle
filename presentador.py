@@ -57,6 +57,8 @@ def normalize_rule(raw):
             for field, default in defaults.items():
                 value = raw[key].get(field, default)
                 rule[key][field] = value
+    for key in ("interactive", "shift_intro", "pause_call", "pause_return", "farewell"):
+        rule[key]["slots"] = normalize_slots(raw[key].get("slots", []) if isinstance(raw.get(key), dict) else [])
     try:
         rule["songs"]["every"] = max(1, min(100, int(rule["songs"].get("every", 1))))
     except (TypeError, ValueError):
@@ -69,6 +71,36 @@ def normalize_rule(raw):
             except (TypeError, ValueError):
                 rule[key]["level"] = DEFAULT_RULE[key]["level"]
     return rule
+
+
+MESSAGE_SECTIONS = ("interactive", "shift_intro", "pause_call", "pause_return", "farewell")
+
+DEFAULT_SLOT = {"days": [0, 1, 2, 3, 4, 5, 6], "start": "06:00", "end": "12:00", "folders": []}
+
+
+def normalize_slot(raw):
+    """Una franja con carpetas: días, inicio, fin y una o varias carpetas."""
+    slot = dict(DEFAULT_SLOT, folders=[])
+    if not isinstance(raw, dict):
+        return slot
+    days = sorted({int(d) for d in raw.get("days", []) if str(d).isdigit() and 0 <= int(d) <= 6})
+    slot["days"] = days if days else list(DEFAULT_SLOT["days"])
+    start, end = str(raw.get("start", "")), str(raw.get("end", ""))
+    if parse_hhmm(start) is not None:
+        slot["start"] = start
+    if parse_hhmm(end) is not None:
+        slot["end"] = end
+    folders = []
+    for f in raw.get("folders", []) or []:
+        f = str(f).strip()
+        if f and f not in folders:
+            folders.append(f)
+    slot["folders"] = folders
+    return slot
+
+
+def normalize_slots(raw_slots):
+    return [normalize_slot(s) for s in raw_slots or [] if isinstance(s, dict)]
 
 
 def parse_hhmm(text):
@@ -204,6 +236,61 @@ def list_audio(folder):
         return []
     return [os.path.join(folder, n) for n in names
             if os.path.splitext(n)[1].lower() in AUDIO_EXTENSIONS and os.path.isfile(os.path.join(folder, n))]
+
+
+def slot_folders(section, weekday, minutes):
+    """Carpetas de la franja activa del apartado, o None si el apartado no
+    tiene franjas (se usa su carpeta de siempre). Lista vacía si hay franjas
+    pero ninguna activa a esta hora."""
+    slots = section.get("slots", []) or []
+    if not slots:
+        return None
+    probe = {"schedules": []}
+    for slot in slots:
+        probe["schedules"] = [{"days": slot.get("days", []), "start": slot.get("start", ""), "end": slot.get("end", "")}]
+        if schedule_active(probe, weekday, minutes):
+            return [f for f in slot.get("folders", []) if f]
+    return []
+
+
+def pick_from_folders(folders, state, key, randomize=True, rng=None):
+    """Elige un archivo del conjunto de carpetas (varias a la vez, sin
+    repetir el último si hay más de uno) o en orden. None si ninguna tiene
+    audio."""
+    files = []
+    for folder in folders or []:
+        for path in list_audio(folder):
+            if path not in files:
+                files.append(path)
+    files.sort()
+    if not files:
+        return None
+    last = state.setdefault("last", {}).get(key)
+    if randomize:
+        options = [f for f in files if f != last] or files
+        choice = (rng or random).choice(options)
+    else:
+        index = state.setdefault("index", {}).get(key, -1) + 1
+        index %= len(files)
+        state["index"][key] = index
+        choice = files[index]
+    state["last"][key] = choice
+    return choice
+
+
+def pick_section_voice(section, state, key, weekday, minutes):
+    """Voz de un apartado de mensajes: si el apartado tiene franjas con
+    carpetas, se elige de las carpetas de la franja activa; si la franja no
+    tiene audio (o no hay franja activa a esta hora), se usa la carpeta de
+    siempre del apartado, para que nunca se quede sin decir nada. Sin
+    franjas, la carpeta de siempre."""
+    randomize = section.get("random", True)
+    folders = slot_folders(section, weekday, minutes)
+    if folders is not None:
+        choice = pick_from_folders(folders, state, key, randomize)
+        if choice:
+            return choice
+    return pick_file(section.get("folder", ""), state, key, randomize)
 
 
 def pick_file(folder, state, key, randomize=True, rng=None):
