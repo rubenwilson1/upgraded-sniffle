@@ -2004,10 +2004,15 @@ class BroadcastMasterBus:
             out_conf.append((name, audio_config.output_volumes[name] / 100.0,
                              audio_config.mute_on_mic.get(name, False),
                              name.startswith("monitor"), vmode, device == -2, routes, hook))
-            sig.append(("out", name, out_conf[-1][1], out_conf[-1][2], out_conf[-1][3],
+            # Volumen (out_conf[-1][1]) y silenciar-con-micro (out_conf[-1][2])
+            # NO entran en la firma: se aplican en caliente con set_dest_level;
+            # reconstruir el driver por un cambio de volumen cortaba el audio.
+            sig.append(("out", name, out_conf[-1][3],
                         vmode, device == -2, tuple(sorted(routes.items())), hook))
         sig = tuple(sig)
         if sig == self._ndriver_sig:
+            for name, volume, mute, *_rest in out_conf:
+                self._ndriver.set_dest_level(name, volume, mute)
             return encoder_routes, encoders
         fresh = NativeCycleDriver.open(self.block_size, self.sample_rate)
         if fresh is None:

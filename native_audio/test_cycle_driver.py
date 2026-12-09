@@ -125,6 +125,24 @@ class CycleDriverTest(unittest.TestCase):
         self.assertEqual(drv.queued(sid), 0)
         drv.close()
 
+    def test_volumen_en_caliente_sin_reconstruir(self):
+        """Cambiar el volumen de un destino se aplica en el siguiente ciclo SIN
+        reconstruir el driver: reconstruir por un deslizador de volumen cortaba
+        el audio de todas las salidas (microcortes al mover el volumen)."""
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_dest("principal", KIND_PHYSICAL, volume=1.0, routes={sid: True})
+        block = np.full((FRAMES, 2), 0.5, dtype=np.float32)
+        handle = drv._h
+        for volume, esperado in ((1.0, 0.5), (0.25, 0.125), (0.5, 0.25)):
+            drv.set_dest_level("principal", volume, False)
+            drv.submit(sid, block)
+            got = drv.run()
+            self.assertAlmostEqual(float(np.abs(got["principal"]).max()), esperado, places=6)
+        self.assertEqual(drv._h, handle)
+        drv.close()
+
     def test_gancho_master(self):
         """El gancho VST de un destino transforma su bloque, como en NativeEngine."""
         drv = NativeCycleDriver.open(FRAMES, RATE)

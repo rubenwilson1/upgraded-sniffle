@@ -309,6 +309,17 @@ extern "C" SRB_EXPORT int srb_cyc_add_dest(void* h, const char* name, int kind, 
     d->mon_ptr.push_back(d->mon_acc.back().data());
     return idx;
 }
+extern "C" SRB_EXPORT void srb_cyc_set_dest_volume(void* h, int dest, double volume, int mute_on_mic) {
+    // Cambio en caliente del volumen (y silenciar-con-micro) de un destino:
+    // solo escribe el valor; el ciclo lo recoge en su instantanea bajo el mismo
+    // candado. No reconstruye el driver ni toca los dispositivos, asi que no
+    // corta el audio de ninguna salida.
+    auto* d = drv(h);
+    if (!d || dest < 0 || dest >= (int)d->dests.size()) return;
+    std::lock_guard<std::mutex> lock(d->m);
+    d->dests[dest].volume = volume;
+    d->dests[dest].mute_on_mic = mute_on_mic;
+}
 extern "C" SRB_EXPORT int srb_cyc_dest_index(void* h, const char* name) {
     auto* d = drv(h);
     if (!d || !name) return -1;
@@ -626,6 +637,17 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     }
 
     // 3. Composicion de destinos con el motor (uno nuevo por ciclo, como la envolvente).
+    // Volumen y silenciar-con-micro pueden cambiar en caliente desde la UI
+    // (srb_cyc_set_dest_volume): instantanea bajo candado, sin reconstruir nada.
+    std::vector<double> dest_vol(ndest, 1.0);
+    std::vector<int> dest_mute(ndest, 0);
+    {
+        std::lock_guard<std::mutex> lock(d->m);
+        for (int t = 0; t < ndest; ++t) {
+            dest_vol[t] = d->dests[t].volume;
+            dest_mute[t] = d->dests[t].mute_on_mic;
+        }
+    }
     void* eng = srb_eng_create(frames);
     if (!eng) return 0;
     std::vector<int> slots(d->sources.size(), -1);
@@ -634,7 +656,7 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     std::vector<int> ed(ndest, -1);
     for (int t = 0; t < ndest; ++t) {
         const CycDest& dst = d->dests[t];
-        ed[t] = srb_eng_add_dest(eng, dst.name.c_str(), dst.kind, dst.volume, dst.mute_on_mic,
+        ed[t] = srb_eng_add_dest(eng, dst.name.c_str(), dst.kind, dest_vol[t], dest_mute[t],
                                  dst.preview, dst.variant, dst.minus2, dst.routes_null);
         for (const auto& r : dst.routes)
             if (r.first >= 0 && r.first < (int)slots.size() && slots[r.first] >= 0)

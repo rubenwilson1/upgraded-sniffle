@@ -102,6 +102,11 @@ class NativeCycleDriver:
         self._sources = {}
         self._pending_routes = {}
         self._dests = {}
+        self._dest_level_cache = {}
+        self._set_dest_volume_fn = getattr(lib, "srb_cyc_set_dest_volume", None)
+        if self._set_dest_volume_fn is not None:
+            self._set_dest_volume_fn.restype = None
+            self._set_dest_volume_fn.argtypes = [ctypes.c_void_p, _I, _D, _I]
         self._cbs = []
         self._hook_failed = False
         self._duck_env_ref = None
@@ -147,6 +152,19 @@ class NativeCycleDriver:
             return
         self._l.srb_cyc_set_source_flags(self._h, self._sources[sid], flags)
         self._flags_cache[sid] = flags
+
+    def set_dest_level(self, name, volume, mute_on_mic):
+        """Volumen y silenciar-con-micro en caliente, sin reconstruir el driver
+        (reconstruir corta el audio de todas las salidas). Solo cruza a C++
+        cuando el valor cambio."""
+        fn = self._set_dest_volume_fn
+        if fn is None or name not in self._dests:
+            return
+        key = (round(float(volume), 6), bool(mute_on_mic))
+        if self._dest_level_cache.get(name) == key:
+            return
+        fn(self._h, self._dests[name], float(volume), 1 if mute_on_mic else 0)
+        self._dest_level_cache[name] = key
 
     def attach_output(self, name, queue):
         """Acopla la cola de salida fisica (NativeBusQueue): tras componer el
