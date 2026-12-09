@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16312686597'
-          run-id: '48358541142'
+          artifact-ids: '16328157244'
+          run-id: '48388215900'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.353-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.353-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.353. Corrección importante: la música de la lista ahora baja bajo el presentador también en la emisión (antes solo bajaba en los monitores; el público y quien escucha la emisión la oía entera). Incluye todo lo de la 351: parrilla enlazada del locutor, trazas de diagnóstico del pisador, y todo lo de la 349." --prerelease --latest=false
+          gh release create v1.70.354-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.354-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.354. Corrección: la locución horaria ya no avisa de «archivo no encontrado» cuando el archivo sí existe (busca también en la carpeta de locuciones manual, acepta nombres en formato 12 y 24 horas, espacios y extensiones de audio habituales). Incluye todo lo de la 353: la música baja bajo el presentador también en la emisión." --prerelease --latest=false
