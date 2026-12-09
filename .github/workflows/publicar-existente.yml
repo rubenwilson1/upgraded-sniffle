@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16277706721'
-          run-id: '48289971923'
+          artifact-ids: '16281171711'
+          run-id: '48295451692'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.344-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.344-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.344. Ventana nueva en C++: menús clásicos de Windows, para que NVDA los lea y anuncie como en los demás programas (abrir con Alt, moverse con flechas, cerrar con Escape); mismos textos y mismos atajos. Incluye todo lo de la 340: el servidor de audio remoto funcionando en la ventana nueva y el reintento del aviso al cerrar menús en el programa actual." --prerelease --latest=false
+          gh release create v1.70.345-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.345-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.345. Ventana nueva en C++: los botones de la pantalla principal ya no los lee NVDA, igual que en el programa actual (siguen visibles para el ratón; todo se maneja con los atajos y los menús de siempre). Incluye todo lo de la 344: menús clásicos de Windows en la ventana nueva, servidor de audio remoto y reintento del aviso al cerrar menús." --prerelease --latest=false
