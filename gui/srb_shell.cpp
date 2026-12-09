@@ -6178,9 +6178,11 @@ private:
             if (name == tr("Principal")) {
                 auto* deck_buttons = new QHBoxLayout;
                 auto* add_button = new QPushButton(tr("Añadir archivos..."));
+                add_button->setFocusPolicy(Qt::NoFocus);
                 add_button->setAccessibleName(tr("Añadir archivos a la lista Principal"));
                 connect(add_button, &QPushButton::clicked, this, [this] { add_tracks(); });
                 auto* remove_button = new QPushButton(tr("Quitar pista"));
+                remove_button->setFocusPolicy(Qt::NoFocus);
                 remove_button->setAccessibleName(tr("Quitar la pista seleccionada de la lista Principal"));
                 connect(remove_button, &QPushButton::clicked, this, [this] { remove_track(); });
                 deck_buttons->addWidget(add_button);
@@ -6195,6 +6197,7 @@ private:
                 const int deck = (name == tr("Sintonías")) ? 1 : 2;
                 auto* deck_buttons = new QHBoxLayout;
                 auto* add_button = new QPushButton(tr("Añadir archivos..."));
+                add_button->setFocusPolicy(Qt::NoFocus);
                 add_button->setAccessibleName(
                     deck == 1
                         ? tr("Añadir archivos al reproductor Sintonías")
@@ -6202,6 +6205,7 @@ private:
                 connect(add_button, &QPushButton::clicked, this,
                         [this, deck] { add_secondary_tracks(deck); });
                 auto* remove_button = new QPushButton(tr("Quitar pista"));
+                remove_button->setFocusPolicy(Qt::NoFocus);
                 remove_button->setAccessibleName(
                     deck == 1
                         ? tr("Quitar la pista seleccionada de Sintonías")
@@ -6209,11 +6213,13 @@ private:
                 connect(remove_button, &QPushButton::clicked, this,
                         [this, deck] { remove_secondary_track(deck); });
                 auto* play_button = new QPushButton(tr("Reproducir"));
+                play_button->setFocusPolicy(Qt::NoFocus);
                 play_button->setAccessibleName(
                     tr("Reproducir en %1").arg(deck_name(deck)));
                 connect(play_button, &QPushButton::clicked, this,
                         [this, deck] { play_selected(deck); });
                 auto* stop_button = new QPushButton(tr("Detener"));
+                stop_button->setFocusPolicy(Qt::NoFocus);
                 stop_button->setAccessibleName(
                     tr("Detener %1").arg(deck_name(deck)));
                 connect(stop_button, &QPushButton::clicked, this,
@@ -6280,15 +6286,19 @@ private:
 
         auto* event_buttons = new QHBoxLayout;
         auto* add_button = new QPushButton(tr("Añadir evento..."));
+        add_button->setFocusPolicy(Qt::NoFocus);
         add_button->setAccessibleName(tr("Añadir evento"));
         connect(add_button, &QPushButton::clicked, this, [this] { add_event(); });
         auto* edit_button = new QPushButton(tr("Editar evento..."));
+        edit_button->setFocusPolicy(Qt::NoFocus);
         edit_button->setAccessibleName(tr("Editar evento"));
         connect(edit_button, &QPushButton::clicked, this, [this] { edit_event(); });
         auto* delete_button = new QPushButton(tr("Eliminar evento"));
+        delete_button->setFocusPolicy(Qt::NoFocus);
         delete_button->setAccessibleName(tr("Eliminar evento"));
         connect(delete_button, &QPushButton::clicked, this, [this] { delete_event(); });
         pause_button_ = new QPushButton;
+        pause_button_->setFocusPolicy(Qt::NoFocus);
         connect(pause_button_, &QPushButton::clicked, this, [this] { toggle_scheduler_pause(); });
         update_pause_button();
         event_buttons->addWidget(add_button);
