@@ -11179,7 +11179,9 @@ class RadioAutomationMainWindow(QMainWindow):
             waiting = waiting and not bus.remote_audio.receivers[index].automatic_active
             self._transition_remote_event(index, not waiting, ev)
             if not bus.remote_audio.receivers[index].enabled:
-                self._toggle_remote_reception(index, desired=False)
+                # Activación por evento: conecta sin marcar la activación
+                # manual (pedido de Rubén, dic 2026).
+                self._toggle_remote_reception(index, desired=False, mark_manual=False)
         for prefix, enabled, kind, code, hz, seconds in (
             ("connection", waiting, ev.get("connection_type", "DTMF"), ev.get("connection_code", "#"), ev.get("mf_c_hz",25), ev.get("mf_c_seconds",2)),
             ("disconnect", ev.get("dtmf_enabled"), ev.get("tone_type","DTMF"), ev.get("dtmf_code","*"), ev.get("mf_d_hz",50), ev.get("mf_d_seconds",2))):
@@ -11749,7 +11751,8 @@ class RadioAutomationMainWindow(QMainWindow):
         was_active = any(r.automatic_active for r in router.receivers)
         router.set_receiver_automatic(index, active)
         if active and not router.receivers[index].enabled:
-            self._toggle_remote_reception(index, desired=False)
+            # Activación por evento: conecta sin marcar la activación manual.
+            self._toggle_remote_reception(index, desired=False, mark_manual=False)
         if active and not router.receivers[index].enabled:
             router.set_receiver_automatic(index, False)
             return
@@ -11796,13 +11799,16 @@ class RadioAutomationMainWindow(QMainWindow):
                             self._next_track_deck(1, auto_advance=True)
                 QTimer.singleShot(0, resume_programme)
 
-    def _toggle_remote_reception(self, index, desired=None):
+    def _toggle_remote_reception(self, index, desired=None, mark_manual=True):
         engine = self.audio_engine
         controller = engine.remote_controller
         receiver = engine.master_bus.remote_audio.receivers[index]
         try:
             if receiver.enabled:
-                engine.master_bus.remote_audio.set_receiver_muted(index, receiver.manual_active if desired is None else not desired)
+                # Los eventos conectan sin marcar la activación manual
+                # (mark_manual=False): su estado vive en automatic_active.
+                if mark_manual:
+                    engine.master_bus.remote_audio.set_receiver_muted(index, receiver.manual_active if desired is None else not desired)
                 message = f"{receiver.name}, manual {'activada' if receiver.manual_active else 'silenciada'}"
             else:
                 bridge = None
@@ -11827,7 +11833,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 controller.start_receiver(index, host, port, receiver.token,
                     on_state=lambda state: self.remote_receiver_state.emit(index, state),
                     fingerprint=receiver.fingerprint, bridge=bridge, automatic=receiver.mode == "automatic", bitrate=receiver.bitrate, username=receiver.username)
-                engine.master_bus.remote_audio.set_receiver_muted(index, desired is False)
+                if mark_manual:
+                    engine.master_bus.remote_audio.set_receiver_muted(index, desired is False)
                 message = f"{receiver.name}, {'silenciada' if receiver.muted else 'activada'}, conectando"
             accessibility.speak_player(message, interrupt=True)
         except Exception as exc:
