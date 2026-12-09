@@ -10215,14 +10215,25 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
 
         time_ann_started = False
-        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not native_scheduler.rules_match(self.audio_engine.automatic_time_exclusions, now.hour, now.minute, now.weekday(), range(60)) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
-            tok = getattr(self, "_hourly_tok_playback", None)
-            if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
-                self._deferred_hourly_announcement = tok
-                self._deferred_hourly_time = now
-                time_ann_started = True
+        events_first = False
+        if new_minute and not self.audio_engine.scheduler_paused:
+            due_now = native_scheduler.due_events(self.audio_engine.scheduled_events, second_key, previous_second)
+            events_first = bool(self._pending_scheduled_events) or any(ev.get("kind") != "Superpuesto" for ev in due_now)
+        if (new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes
+                and not native_scheduler.rules_match(self.audio_engine.automatic_time_exclusions, now.hour, now.minute, now.weekday(), range(60))
+                and not self._event_lock and not (self.relay_live and self.relay.detector is not None)):
+            if events_first:
+                # Los eventos van SIEMPRE primero: con eventos en cola o a punto
+                # de vencer, la locución horaria automática no arranca (Rubén, dic 2026).
+                logging.getLogger("programme").warning("Locución horaria automática no iniciada: hay eventos pendientes o a punto de vencer")
             else:
-                time_ann_started = self._start_automatic_hourly_announcement()
+                tok = getattr(self, "_hourly_tok_playback", None)
+                if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
+                    self._deferred_hourly_announcement = tok
+                    self._deferred_hourly_time = now
+                    time_ann_started = True
+                else:
+                    time_ann_started = self._start_automatic_hourly_announcement()
 
         if not self.audio_engine.scheduler_paused:
             matching_events = native_scheduler.due_events(

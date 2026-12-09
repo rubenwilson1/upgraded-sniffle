@@ -324,3 +324,117 @@ class GapMeasurementTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _FakeDatetimeModule:
+    """datetime congelado para el tick: solo lo que _on_clock_tick usa."""
+    import datetime as _real
+    timedelta = _real.timedelta
+
+    class datetime:  # noqa: D401 - shim mínimo
+        import datetime as _real
+
+        @classmethod
+        def now(cls):
+            return cls._real.datetime(2026, 12, 10, 0, 0, 3)
+
+
+def make_tick_self(started_calls, pending=()):
+    from unittest.mock import Mock
+    deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True)
+    engine = SimpleNamespace(
+        scheduler_paused=False,
+        toks_settings={"enabled": False},
+        master_bus=SimpleNamespace(),
+        scheduled_events=[],
+        principal_decks=[deck1],
+        player_principal=deck1,
+        player_sintonias=SimpleNamespace(deck_num=2, is_playing=False, _play_token=0),
+        time_announcement_enabled=True,
+        automatic_time_minutes=set(range(60)),
+        automatic_time_exclusions=[],
+    )
+    return SimpleNamespace(
+        _m3u_prefetch_at=1e18,
+        _prefetch_event_m3u=lambda: None,
+        _finish_deferred_hourly_announcement=lambda: False,
+        _check_vst_peak_warnings=lambda: None,
+        _check_event_recording=lambda: None,
+        _update_record_button=lambda: None,
+        _check_pending_expiry=lambda: None,
+        _check_event_lock=lambda: False,
+        _pending_event_dispatch_blocker=lambda: "esperando el fin de otra pista" if pending else "sin eventos",
+        _execute_scheduled_event=lambda ev: None,
+        _execute_immediate_event=lambda ev: None,
+        _check_next_event_warning=lambda: None,
+        _check_end_warning=lambda: None,
+        _check_ad_warnings=lambda: None,
+        _automatic_time_is_playing=lambda: False,
+        _refresh_playlist_schedule=lambda: None,
+        _start_automatic_hourly_announcement=Mock(side_effect=lambda: started_calls.append("locución") or True),
+        _queue_pending_events=lambda evs, front=False: None,
+        _programme_track_busy=lambda: True,
+        _automatic_remote_busy=lambda: False,
+        _silence_timer=SimpleNamespace(isActive=lambda: False),
+        _pending_scheduled_events=deque(pending),
+        _blocked_events=deque(),
+        _dtmf_events=deque(),
+        _overlay_decks=[],
+        _immediate_fade_active=False,
+        _event_lock=False,
+        relay_live=False,
+        _last_clock_minute=None,
+        audio_engine=engine,
+    )
+
+
+class HourlyAnnouncementYieldsToEventsTests(unittest.TestCase):
+    """Los eventos van siempre primero: con eventos en cola o a punto de
+    vencer, la locución horaria automática NO arranca (pedido de Rubén)."""
+
+    def _tick(self, due, pending=()):
+        from unittest.mock import Mock  # noqa: F401
+        g = dict(NS)
+        g.update(
+            datetime=_FakeDatetimeModule,
+            json=__import__("json"),
+            native_scheduler=SimpleNamespace(
+                rules_match=lambda *a, **k: [],
+                due_events=lambda events, second, prev: list(due),
+            ),
+            _prevailing_immediate=lambda evs, now: evs[0],
+        )
+        cls = {}
+        exec(extract("_on_clock_tick"), g, cls)
+        started = []
+        obj = make_tick_self(started, pending=pending)
+        records = []
+
+        class Handler(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        logger = logging.getLogger("programme")
+        handler = Handler()
+        logger.addHandler(handler)
+        try:
+            cls["_on_clock_tick"](obj)
+        finally:
+            logger.removeHandler(handler)
+        return started, records, obj
+
+    def test_evento_a_punto_de_vencer_aplaza_la_locucion(self):
+        due = [{"name": "boletín informativo", "action": "Reproducir Archivo de Audio..."}]
+        started, records, obj = self._tick(due)
+        self.assertEqual(started, [])
+        obj._start_automatic_hourly_announcement.assert_not_called()
+        self.assertTrue(any("Locución horaria automática no iniciada" in r for r in records), records)
+
+    def test_evento_en_cola_aplaza_la_locucion(self):
+        started, records, obj = self._tick([], pending=[{"name": "pendiente"}])
+        self.assertEqual(started, [])
+        obj._start_automatic_hourly_announcement.assert_not_called()
+
+    def test_sin_eventos_la_locucion_arranca(self):
+        started, records, obj = self._tick([])
+        self.assertEqual(started, ["locución"])
