@@ -86,6 +86,7 @@
 #include <QVector>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <thread>
@@ -172,6 +173,9 @@ int srb_iserver_start(void*);
 int srb_iserver_running(void*);
 void srb_iserver_stop(void*);
 int srb_iserver_listener_count(void*, const char*);
+int srb_iserver_set_title(void*, const char*, const char*);
+int srb_enc_metadata_update(int, const char*, int, const char*, const char*,
+                            const char*, const char*, unsigned, char*, size_t);
 void srb_pcm16le(unsigned char*, const float*, size_t);
 int64_t srb_deck_mix_read(void*, float*, int64_t, int);
 // Enumeración de dispositivos (audio_io.cpp), para los ajustes de audio.
@@ -2631,6 +2635,16 @@ struct EncoderRuntime {
     HANDLE stdin_write = nullptr;
     HANDLE stdout_read = nullptr;
     int stdout_fd = -1;
+    // Cerrojo de operación (conectar/desconectar/limpiar), como _op_lock.
+    std::mutex op_lock;
+    // Verdadero si la última desconexión fue manual: la reconexión lo salta.
+    std::atomic<bool> manual_disconnect{false};
+    // Parámetros fijados al conectar, para los metadatos (títulos).
+    bool meta_integrated = false;
+    bool meta_shoutcast = false;
+    int meta_port = 0;
+    QByteArray meta_host, meta_user, meta_password, meta_mount;
+    void* meta_iserver = nullptr;
 };
 
 class ShellWindow : public QMainWindow {
@@ -2679,11 +2693,12 @@ public:
         });
         pisador_player_ = srb_deck_create();
         preview_player_ = srb_deck_create();
-        // Encoders al aire (F6c): estado en vivo y autoconexión silenciosa,
-        // como la app actual al arrancar.
+        // Encoders al aire (F6c/F6d): estado en vivo y reconexión, que
+        // además hace la autoconexión inicial en silencio, como la app.
         encoders_reload_runtime();
         if (QGuiApplication::platformName() != QStringLiteral("offscreen")) {
-            QTimer::singleShot(1000, this, [this] { encoders_autoconnect(); });
+            ensure_reconnect();
+            encoders_wake_reconnect();
         }
         auto* duck_sc = new QShortcut(QKeySequence(QStringLiteral("M")), this);
         connect(duck_sc, &QShortcut::activated, this, [this] {
@@ -2831,7 +2846,8 @@ public:
     }
 
     // Detiene hilos, ffmpeg, sesión y cola de un encoder. Sin anuncios.
-    static void encoder_runtime_cleanup(EncoderRuntime* rt) {
+    // El llamador debe tener tomado rt->op_lock.
+    static void encoder_runtime_cleanup_locked(EncoderRuntime* rt) {
         if (!rt) return;
         rt->connected.store(false);
         if (rt->queue) srb_encoder_queue_close(rt->queue);
@@ -2848,7 +2864,7 @@ public:
         else if (rt->stdout_read) { CloseHandle(rt->stdout_read); }
         rt->stdout_read = nullptr;
         if (rt->stdin_write) { CloseHandle(rt->stdin_write); rt->stdin_write = nullptr; }
-        if (rt->ffmpeg) { rt->ffmpeg->deleteLater(); rt->ffmpeg = nullptr; }
+        if (rt->ffmpeg) { delete rt->ffmpeg; rt->ffmpeg = nullptr; }
     }
 
     // Recarga el estado en vivo desde encoders_config.json: conserva los
@@ -2856,29 +2872,39 @@ public:
     // desconecta los que ya no están o cambiaron.
     void encoders_reload_runtime() {
         const QJsonArray list = encoders_config();
-        std::lock_guard<std::mutex> lock(encoders_mutex_);
-        QVector<EncoderRuntime*> next;
-        for (const QJsonValue& v : list) {
-            const QJsonObject e = v.toObject();
-            const QString id = e.value(QStringLiteral("id")).toString();
-            EncoderRuntime* rt = nullptr;
-            for (EncoderRuntime* old_rt : encoders_rt_) {
-                if (old_rt && !id.isEmpty()
-                    && old_rt->config.value(QStringLiteral("id")).toString() == id
-                    && old_rt->config == e) {
-                    rt = old_rt;
-                    break;
+        QVector<std::shared_ptr<EncoderRuntime>> next;
+        QVector<std::shared_ptr<EncoderRuntime>> stale;
+        {
+            std::lock_guard<std::mutex> lock(encoders_mutex_);
+            for (const QJsonValue& v : list) {
+                const QJsonObject e = v.toObject();
+                const QString id = e.value(QStringLiteral("id")).toString();
+                std::shared_ptr<EncoderRuntime> rt;
+                for (const auto& old_rt : encoders_rt_) {
+                    if (old_rt && !id.isEmpty()
+                        && old_rt->config.value(QStringLiteral("id")).toString() == id
+                        && old_rt->config == e) {
+                        rt = old_rt;
+                        break;
+                    }
                 }
+                if (rt) encoders_rt_.removeAll(rt);
+                else { rt = std::make_shared<EncoderRuntime>(); rt->config = e; }
+                next.append(rt);
             }
-            if (rt) encoders_rt_.removeAll(rt);
-            else { rt = new EncoderRuntime; rt->config = e; }
-            next.append(rt);
+            stale = encoders_rt_;
+            encoders_rt_ = next;
         }
-        for (EncoderRuntime* old_rt : encoders_rt_) {
-            encoder_runtime_cleanup(old_rt);
-            delete old_rt;
+        // Fuera del cerrojo del mezclador: la limpieza toma op_lock y el
+        // orden de cerrojos sería el contrario del de conexión. Al salir,
+        // stale suelta las últimas referencias.
+        for (const auto& old_rt : stale) {
+            std::lock_guard<std::mutex> op_lock(old_rt->op_lock);
+            encoder_runtime_cleanup_locked(old_rt.get());
         }
-        encoders_rt_ = next;
+        // Despierta a la reconexión: puede haber encoders nuevos con
+        // Autoconectar.
+        encoders_wake_reconnect();
     }
 
     // Conecta el encoder de la fila: sesión nativa, ffmpeg con tuberías
@@ -2889,13 +2915,19 @@ public:
             if (error) *error = tr("encoder desconocido");
             return false;
         }
-        EncoderRuntime* rt = encoders_rt_.at(row);
+        std::shared_ptr<EncoderRuntime> rt;
+        {
+            std::lock_guard<std::mutex> enc_lock(encoders_mutex_);
+            if (row < encoders_rt_.size()) rt = encoders_rt_.at(row);
+        }
         if (!rt) return false;
+        EncoderRuntime* rtp = rt.get();
+        std::lock_guard<std::mutex> op_lock(rt->op_lock);
         if (rt->connected.load()) return true;
         {
             // Restos de una caída anterior; bajo el cerrojo del mezclador.
             std::lock_guard<std::mutex> lock(encoders_mutex_);
-            encoder_runtime_cleanup(rt);
+            encoder_runtime_cleanup_locked(rt.get());
         }
         const QJsonObject e = rt->config;
         const QString name = e.value(QStringLiteral("name")).toString();
@@ -2913,11 +2945,22 @@ public:
         if (!mount.startsWith(QLatin1Char('/'))) mount.prepend(QLatin1Char('/'));
         QString user = e.value(QStringLiteral("user")).toString(QStringLiteral("source"));
         QString password = e.value(QStringLiteral("password")).toString(QStringLiteral("hackme"));
+        // Parámetros para los metadatos: los configurados, sin el +1 de
+        // Shoutcast (admin.cgi vive en el puerto de escucha).
+        rt->meta_integrated = integrated;
+        rt->meta_shoutcast = shoutcast;
+        rt->meta_port = port;
+        rt->meta_host = host.toUtf8();
+        rt->meta_user = user.toUtf8();
+        rt->meta_password = password.toUtf8();
+        rt->meta_mount = mount.toUtf8();
+        rt->meta_iserver = nullptr;
         if (integrated) {
             if (!ensure_integrated_server(e)) {
                 if (error) *error = tr("no se pudo iniciar el servidor integrado en el puerto %1").arg(port);
                 return false;
             }
+            rt->meta_iserver = integrated_servers_.value((unsigned)port, nullptr);
             host = QStringLiteral("127.0.0.1");
             user = QStringLiteral("source");
             password = QStringLiteral("local");
@@ -2977,7 +3020,9 @@ public:
         // Solo heredan los extremos del hijo.
         SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
         SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
-        auto* proc = new QProcess(this);
+        // Sin padre: la conexión automática lo crea desde el hilo de
+        // reconexión y los QObject con padre deben vivir en su hilo.
+        auto* proc = new QProcess();
         proc->setCreateProcessArgumentsModifier(
             [in_read, out_write](QProcess::CreateProcessArguments* args) {
                 args->startupInfo->dwFlags |= STARTF_USESTDHANDLES;
@@ -3009,7 +3054,7 @@ public:
             const QString why = proc->errorString();
             CloseHandle(in_read); CloseHandle(in_write);
             CloseHandle(out_read); CloseHandle(out_write);
-            proc->deleteLater();
+            delete proc;
             srb_enc_session_close(session);
             srb_enc_session_destroy(session);
             if (error) *error = tr("no se pudo lanzar ffmpeg: %1").arg(why);
@@ -3025,27 +3070,38 @@ public:
         rt->stdout_fd = -1;
         rt->ffmpeg = proc;
         rt->connected.store(true);
-        rt->feeder = std::thread([rt] {
-            srb_encoder_queue_feed(rt->queue, rt->stdin_write);
+        rt->feeder = std::thread([rtp] {
+            srb_encoder_queue_feed(rtp->queue, rtp->stdin_write);
         });
-        rt->sender = std::thread([rt] {
-            const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(rt->stdout_read),
+        rt->sender = std::thread([rtp] {
+            const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(rtp->stdout_read),
                                            _O_RDONLY | _O_BINARY);
-            rt->stdout_fd = fd;
+            rtp->stdout_fd = fd;
             unsigned long pump_error = 0;
-            srb_enc_session_pump_fd(rt->session, (intptr_t)fd,
+            srb_enc_session_pump_fd(rtp->session, (intptr_t)fd,
                 +[](const unsigned char*, size_t) -> int { return 1; },
                 &pump_error);
-            rt->connected.store(false);
+            rtp->connected.store(false);
         });
         ensure_mixer();
+        // Como la app actual: al conectar recibe el título en curso.
+        if (rt->config.value(QStringLiteral("send_metadata")).toBool(true)
+            && !last_music_title_.isEmpty()) {
+            queue_metadata(last_music_title_);
+        }
         return true;
     }
 
     void encoder_disconnect_row(int row) {
-        if (row < 0 || row >= encoders_rt_.size()) return;
+        std::shared_ptr<EncoderRuntime> rt;
+        {
+            std::lock_guard<std::mutex> enc_lock(encoders_mutex_);
+            if (row >= 0 && row < encoders_rt_.size()) rt = encoders_rt_.at(row);
+        }
+        if (!rt) return;
+        std::lock_guard<std::mutex> op_lock(rt->op_lock);
         std::lock_guard<std::mutex> lock(encoders_mutex_);
-        encoder_runtime_cleanup(encoders_rt_.at(row));
+        encoder_runtime_cleanup_locked(rt.get());
     }
 
     // Espacio o clic en la casilla: conectar o desconectar, con los mismos
@@ -3055,10 +3111,12 @@ public:
         const QJsonObject e = encoders_rt_.at(row)->config;
         const QString name = e.value(QStringLiteral("name")).toString();
         if (encoder_is_connected(row)) {
+            encoders_rt_.at(row)->manual_disconnect.store(true);
             encoder_disconnect_row(row);
             announce(tr("Encoder %1 desconectado").arg(name));
             return;
         }
+        encoders_rt_.at(row)->manual_disconnect.store(false);
         QString error;
         if (encoder_connect_row(row, &error)) {
             announce(tr("Encoder '%1' conectado (%2 %3 kbps)")
@@ -3072,15 +3130,126 @@ public:
         }
     }
 
-    // Autoconexión al arrancar: silenciosa, como la app actual.
-    void encoders_autoconnect() {
-        for (int i = 0; i < encoders_rt_.size(); ++i) {
-            EncoderRuntime* rt = encoders_rt_.at(i);
-            if (rt && rt->config.value(QStringLiteral("auto_connect")).toBool(false)
-                && !rt->connected.load()) {
-                encoder_connect_row(i, nullptr);
+    // Reconexión automática: cada 10 segundos (o al guardar la
+    // configuración) conecta en silencio los encoders con Autoconectar que
+    // estén caídos y no se hayan desconectado a mano, como la app actual.
+    void ensure_reconnect() {
+        if (reconnect_thread_.joinable()) return;
+        reconnect_stop_.store(false);
+        reconnect_thread_ = std::thread([this] {
+            std::unique_lock<std::mutex> lock(reconnect_mutex_);
+            while (!reconnect_stop_.load()) {
+                reconnect_cv_.wait_for(lock, std::chrono::seconds(10), [this] {
+                    return reconnect_stop_.load() || reconnect_wake_.load();
+                });
+                if (reconnect_stop_.load()) return;
+                reconnect_wake_.store(false);
+                QVector<std::shared_ptr<EncoderRuntime>> snapshot;
+                {
+                    std::lock_guard<std::mutex> enc_lock(encoders_mutex_);
+                    snapshot = encoders_rt_;
+                }
+                for (const auto& rt : snapshot) {
+                    if (reconnect_stop_.load()) return;
+                    if (!rt) continue;
+                    if (!rt->config.value(QStringLiteral("auto_connect")).toBool(false)) continue;
+                    if (rt->connected.load() || rt->manual_disconnect.load()) continue;
+                    int row;
+                    {
+                        std::lock_guard<std::mutex> enc_lock(encoders_mutex_);
+                        row = encoders_rt_.indexOf(rt);
+                    }
+                    if (row >= 0) encoder_connect_row(row, nullptr);
+                }
             }
+        });
+    }
+
+    void encoders_wake_reconnect() {
+        reconnect_wake_.store(true);
+        reconnect_cv_.notify_all();
+    }
+
+    void stop_reconnect() {
+        if (!reconnect_thread_.joinable()) return;
+        reconnect_stop_.store(true);
+        reconnect_cv_.notify_all();
+        reconnect_thread_.join();
+    }
+
+    // Título en emisión: lo fijan las pistas del programa (Principal y
+    // Sintonías) y los eventos; se envía a los encoders conectados con
+    // "Enviar metadatos", como update_music_metadata de la app actual.
+    void set_emission_title(const QString& title) {
+        const QString clean = title.trimmed();
+        if (clean.isEmpty() || clean == last_music_title_) return;
+        last_music_title_ = clean;
+        queue_metadata(clean);
+    }
+
+    void queue_metadata(const QString& title) {
+        {
+            std::lock_guard<std::mutex> lock(metadata_mutex_);
+            pending_title_ = title;
+            ensure_metadata_thread();
         }
+        metadata_cv_.notify_all();
+    }
+
+    void ensure_metadata_thread() {
+        if (metadata_thread_.joinable()) return;
+        metadata_stop_.store(false);
+        metadata_thread_ = std::thread([this] {
+            std::unique_lock<std::mutex> lock(metadata_mutex_);
+            while (!metadata_stop_.load()) {
+                metadata_cv_.wait(lock, [this] {
+                    return metadata_stop_.load() || !pending_title_.isEmpty();
+                });
+                if (metadata_stop_.load()) return;
+                const QString title = pending_title_;
+                pending_title_.clear();
+                lock.unlock();
+                send_metadata_to_encoders(title);
+                lock.lock();
+            }
+        });
+    }
+
+    void send_metadata_to_encoders(const QString& title) {
+        QVector<std::shared_ptr<EncoderRuntime>> snapshot;
+        {
+            std::lock_guard<std::mutex> enc_lock(encoders_mutex_);
+            snapshot = encoders_rt_;
+        }
+        const QByteArray title8 = title.toUtf8();
+        for (const auto& rt : snapshot) {
+            if (!rt || !rt->connected.load()) continue;
+            if (!rt->config.value(QStringLiteral("send_metadata")).toBool(true)) continue;
+            if (rt->meta_integrated) {
+                if (rt->meta_iserver) {
+                    srb_iserver_set_title(rt->meta_iserver,
+                                          rt->meta_mount.constData(),
+                                          title8.constData());
+                }
+                continue;
+            }
+            const QString type = rt->config.value(QStringLiteral("server_type")).toString();
+            if (type != QLatin1String("Icecast Externo")
+                && type != QLatin1String("Shoutcast v1")) continue;
+            char err[256] = {0};
+            srb_enc_metadata_update(rt->meta_shoutcast ? 1 : 0,
+                rt->meta_host.constData(), rt->meta_port,
+                rt->meta_user.constData(), rt->meta_password.constData(),
+                rt->meta_mount.constData(), title8.constData(),
+                4000, err, sizeof(err));
+        }
+    }
+
+    void stop_metadata_thread() {
+        if (!metadata_thread_.joinable()) return;
+        metadata_stop_.store(true);
+        metadata_cv_.notify_all();
+        metadata_thread_.join();
     }
 
     // Mezclador del bus de emisión: bloques de 1024 frames a 44100 Hz en
@@ -3106,7 +3275,7 @@ public:
                 }
                 {
                     std::lock_guard<std::mutex> lock(encoders_mutex_);
-                    for (EncoderRuntime* rt : encoders_rt_) {
+                    for (const auto& rt : encoders_rt_) {
                         if (!rt || !rt->connected.load() || !rt->queue) continue;
                         const bool processed = rt->config.value(QStringLiteral("processed"))
                                                    .toBool(true);
@@ -3136,10 +3305,12 @@ public:
     }
 
     void encoders_shutdown() {
+        stop_reconnect();
+        stop_metadata_thread();
         stop_mixer();
-        for (EncoderRuntime* rt : encoders_rt_) {
-            encoder_runtime_cleanup(rt);
-            delete rt;
+        for (const auto& rt : encoders_rt_) {
+            std::lock_guard<std::mutex> op_lock(rt->op_lock);
+            encoder_runtime_cleanup_locked(rt.get());
         }
         encoders_rt_.clear();
         for (void* srv : integrated_servers_) {
@@ -3455,6 +3626,11 @@ public:
                              QStringLiteral("HH:mm:ss")))
                          .arg(kind)
                          .arg(deck_name(deck)));
+        }
+        // Título para los metadatos de los encoders: pistas del programa
+        // (Principal y Sintonías), como update_music_metadata de la app.
+        if (deck <= 1 && !name.isEmpty()) {
+            set_emission_title(QFileInfo(name).completeBaseName());
         }
         if (deck_poll_) deck_poll_->start(500);
     }
@@ -4684,6 +4860,8 @@ public:
                 128, 44100, 2, 3000, 3000, &http_code, err, sizeof(err));
             if (rc != 0 || srb_enc_session_is_connected(session) != 1) {
                 result = QStringLiteral("conexion_%1_%2").arg(rc).arg(http_code);
+            } else if (srb_iserver_set_title(srv, "/prueba", "Prueba") != 1) {
+                result = QStringLiteral("titulo");
             }
             srb_enc_session_close(session);
             srb_enc_session_destroy(session);
@@ -8241,6 +8419,8 @@ public:
         stop_deck(0, false);
         slots_[0].playing_row = resume_row;
         decode_and_play(0, path, QFileInfo(path).fileName(), is_random);
+        // El título del evento manda sobre el del archivo, como la app actual.
+        set_emission_title(name.isEmpty() ? tr("Evento") : name);
         return true;
     }
 
@@ -9070,11 +9250,23 @@ public:
     // Cartuchera: un pisador a la vez.
     void* pisador_player_ = nullptr;
     // Encoders al aire (F6c).
-    QVector<EncoderRuntime*> encoders_rt_;
+    QVector<std::shared_ptr<EncoderRuntime>> encoders_rt_;
     QHash<unsigned, void*> integrated_servers_;
     std::thread mixer_thread_;
     std::atomic<bool> mixer_stop_{false};
     std::mutex encoders_mutex_;
+    // Reconexión y metadatos (F6d).
+    std::thread reconnect_thread_;
+    std::atomic<bool> reconnect_stop_{false};
+    std::atomic<bool> reconnect_wake_{false};
+    std::mutex reconnect_mutex_;
+    std::condition_variable reconnect_cv_;
+    QString last_music_title_;
+    std::thread metadata_thread_;
+    std::atomic<bool> metadata_stop_{false};
+    std::mutex metadata_mutex_;
+    std::condition_variable metadata_cv_;
+    QString pending_title_;
     QProcess* pisador_decode_ = nullptr;
     QTimer* pisador_timeout_ = nullptr;
     QString pisador_playing_label_;
