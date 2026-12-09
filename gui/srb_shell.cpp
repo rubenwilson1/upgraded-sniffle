@@ -178,6 +178,12 @@ int srb_enc_metadata_update(int, const char*, int, const char*, const char*,
                             const char*, const char*, unsigned, char*, size_t);
 void srb_pcm16le(unsigned char*, const float*, size_t);
 int64_t srb_deck_mix_read(void*, float*, int64_t, int);
+// Cola de grabación local (mixer.cpp): flotante estéreo, con cierre.
+void* srb_recording_queue_create();
+void srb_recording_queue_destroy(void*);
+void srb_recording_queue_close(void*);
+void srb_recording_queue_push(void*, const float*, size_t, size_t);
+size_t srb_recording_queue_read(void*, float*, size_t, size_t*);
 // Enumeración de dispositivos (audio_io.cpp), para los ajustes de audio.
 int srb_audio_load(const char*, char*, size_t);
 int srb_audio_device_count();
@@ -1011,6 +1017,12 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     immediate->setChecked(ev.value(QStringLiteral("immediate")).toBool());
     form->addRow(immediate);
 
+    auto* record_event = new QCheckBox(
+        QObject::tr("Iniciar grabación al ejecutar el evento"), &dialog);
+    record_event->setChecked(
+        ev.value(QStringLiteral("record_event")).toBool(false));
+    form->addRow(record_event);
+
     // Horarios: lista editable. El editor de hora y días trabaja sobre el
     // horario seleccionado en la lista; los botones añaden o quitan. Al
     // cambiar la selección se vuelca primero el horario que se deja.
@@ -1258,6 +1270,7 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     result[QStringLiteral("kind")] = kind->currentText();
     result[QStringLiteral("disabled")] = !enabled->isChecked();
     result[QStringLiteral("immediate")] = immediate->isChecked();
+    result[QStringLiteral("record_event")] = record_event->isChecked();
     result[QStringLiteral("wait_minutes")] = wait_min->value();
     result[QStringLiteral("wait_seconds")] = wait_sec->value();
 
@@ -2759,6 +2772,7 @@ public:
     }
 
     ~ShellWindow() override {
+        if (recording_.load()) stop_recording_local();
         encoders_shutdown();
         save_playlist_session();
         if (pisador_player_) {
@@ -3292,6 +3306,12 @@ public:
                         srb_encoder_queue_push(rt->queue,
                             reinterpret_cast<const char*>(pcm.data()), pcm.size());
                     }
+                    // La grabación local toma la mezcla cruda de emisión,
+                    // como la ruta sin procesar de la app actual.
+                    if (recording_.load() && rec_queue_) {
+                        srb_recording_queue_push(rec_queue_, mix.data(),
+                                                 kFrames, (std::size_t)44100 * 5);
+                    }
                 }
                 std::this_thread::sleep_until(tick);
             }
@@ -3302,6 +3322,281 @@ public:
         if (!mixer_thread_.joinable()) return;
         mixer_stop_.store(true);
         mixer_thread_.join();
+    }
+
+    // --- Grabación local (port de LocalRecorder de la app actual) ---
+    // El mezclador empuja la mezcla de emisión (decks + pisador, sin
+    // procesar) a la cola nativa; un hilo escritor la vuelca a WAV
+    // (PCM 16 bits) o a MP3 vía ffmpeg, según los ajustes del Grabador
+    // Local. Los archivos se guardan como emision_fecha_hora.ext en la
+    // carpeta configurada (por defecto, RadioRecordings del perfil).
+
+    static QString rec_timestamp() {
+        return QDateTime::currentDateTime().toString(
+            QStringLiteral("yyyyMMdd_HHmmss_zzz"));
+    }
+
+    static void wav_patch_u32(QFile* f, qint64 pos, quint32 v) {
+        unsigned char b[4] = {(unsigned char)(v & 0xff),
+                              (unsigned char)((v >> 8) & 0xff),
+                              (unsigned char)((v >> 16) & 0xff),
+                              (unsigned char)((v >> 24) & 0xff)};
+        f->seek(pos);
+        f->write(reinterpret_cast<const char*>(b), 4);
+    }
+
+    bool rec_open_wav(const QString& path) {
+        rec_wav_file_.setFileName(path);
+        if (!rec_wav_file_.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        // Cabecera RIFF/WAVE PCM16 estéreo a 44100 Hz; los tamaños se
+        // rellenan al cerrar el archivo.
+        unsigned char h[44] = {};
+        memcpy(h + 0, "RIFF", 4);
+        memcpy(h + 8, "WAVE", 4);
+        memcpy(h + 12, "fmt ", 4);
+        h[16] = 16;                  // tamaño del bloque fmt
+        h[20] = 1;                   // PCM
+        h[22] = 2;                   // canales
+        h[24] = 0x44; h[25] = 0xAC;  // 44100 Hz
+        const quint32 byte_rate = 44100u * 4u;
+        h[28] = (unsigned char)(byte_rate & 0xff);
+        h[29] = (unsigned char)((byte_rate >> 8) & 0xff);
+        h[30] = (unsigned char)((byte_rate >> 16) & 0xff);
+        h[31] = (unsigned char)((byte_rate >> 24) & 0xff);
+        h[32] = 4;                   // alineación de bloque
+        h[34] = 16;                  // bits por muestra
+        memcpy(h + 36, "data", 4);
+        rec_wav_file_.write(reinterpret_cast<const char*>(h), 44);
+        rec_wav_bytes_ = 0;
+        return true;
+    }
+
+    bool rec_open_mp3(const QString& path, QString* error) {
+        // Codifica a MP3 alimentando ffmpeg por su entrada estándar, como
+        // hace el bus de emisión para los encoders.
+        const QString exe = find_ffmpeg();
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        HANDLE in_read = nullptr, in_write = nullptr;
+        if (!CreatePipe(&in_read, &in_write, &sa, 0)) {
+            if (error) *error = tr("no se pudieron crear las tuberías de ffmpeg");
+            return false;
+        }
+        SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
+        auto* proc = new QProcess();
+        proc->setCreateProcessArgumentsModifier(
+            [in_read](QProcess::CreateProcessArguments* args) {
+                args->startupInfo->dwFlags |= STARTF_USESTDHANDLES;
+                args->startupInfo->hStdInput = in_read;
+                args->startupInfo->hStdOutput = GetStdHandle(STD_ERROR_HANDLE);
+                args->startupInfo->hStdError = GetStdHandle(STD_ERROR_HANDLE);
+                args->inheritHandles = true;
+            });
+        QStringList fargs;
+        fargs << QStringLiteral("-hide_banner") << QStringLiteral("-loglevel")
+              << QStringLiteral("error") << QStringLiteral("-f")
+              << QStringLiteral("s16le") << QStringLiteral("-ar")
+              << QStringLiteral("44100") << QStringLiteral("-ac")
+              << QStringLiteral("2") << QStringLiteral("-i")
+              << QStringLiteral("pipe:0") << QStringLiteral("-c:a")
+              << QStringLiteral("libmp3lame") << QStringLiteral("-b:a")
+              << QStringLiteral("%1k").arg(rec_bitrate_)
+              << QStringLiteral("-y") << QDir::toNativeSeparators(path);
+        proc->start(exe, fargs);
+        if (!proc->waitForStarted(5000)) {
+            delete proc;
+            CloseHandle(in_read);
+            CloseHandle(in_write);
+            if (error) *error = tr("no se pudo iniciar ffmpeg");
+            return false;
+        }
+        CloseHandle(in_read);  // el hijo ya heredó su extremo
+        rec_ffmpeg_ = proc;
+        rec_mp3_stdin_ = in_write;
+        return true;
+    }
+
+    bool rec_open_sink(QString* error) {
+        rec_close_sink();
+        // Si falta ffmpeg se cae a WAV en silencio, como la app actual.
+        const bool mp3 = rec_format_ == QStringLiteral("MP3") &&
+                         !find_ffmpeg().isEmpty();
+        QString path;
+        for (int i = 0; i < 10; ++i) {
+            path = QDir(rec_dir_).filePath(
+                QStringLiteral("emision_%1.%2")
+                    .arg(rec_timestamp(),
+                         mp3 ? QStringLiteral("mp3") : QStringLiteral("wav")));
+            if (!QFile::exists(path)) break;
+            if (i == 9) path.clear();
+        }
+        if (path.isEmpty()) {
+            if (error) *error = tr("el nombre del archivo ya existe");
+            return false;
+        }
+        if (mp3) {
+            if (!rec_open_mp3(path, error)) return false;
+        } else if (!rec_open_wav(path)) {
+            if (error) *error = tr("no se pudo crear el archivo");
+            return false;
+        }
+        rec_last_file_ = path;
+        return true;
+    }
+
+    bool rec_sink_write(const unsigned char* pcm, qint64 bytes) {
+        if (rec_mp3_stdin_) {
+            qint64 done = 0;
+            while (done < bytes) {
+                DWORD wrote = 0;
+                if (!WriteFile(rec_mp3_stdin_, pcm + done,
+                               (DWORD)(bytes - done), &wrote, nullptr))
+                    return false;
+                done += wrote;
+            }
+            return true;
+        }
+        if (rec_wav_file_.isOpen()) {
+            if (rec_wav_file_.write(reinterpret_cast<const char*>(pcm),
+                                    bytes) != bytes)
+                return false;
+            rec_wav_bytes_ += bytes;
+            return true;
+        }
+        return false;
+    }
+
+    void rec_close_sink() {
+        if (rec_mp3_stdin_) {
+            CloseHandle(rec_mp3_stdin_);
+            rec_mp3_stdin_ = nullptr;
+        }
+        if (rec_ffmpeg_) {
+            // Al cerrar la entrada, ffmpeg escribe el final del MP3 y sale.
+            rec_ffmpeg_->waitForFinished(15000);
+            delete rec_ffmpeg_;
+            rec_ffmpeg_ = nullptr;
+        }
+        if (rec_wav_file_.isOpen()) {
+            const quint32 data = (quint32)rec_wav_bytes_;
+            wav_patch_u32(&rec_wav_file_, 4, 36 + data);
+            wav_patch_u32(&rec_wav_file_, 40, data);
+            rec_wav_file_.close();
+        }
+    }
+
+    void rec_writer_loop() {
+        constexpr std::size_t kFrames = 4096;
+        std::vector<float> buf(kFrames * 2);
+        std::vector<unsigned char> pcm(kFrames * 4);
+        qint64 frames_in_file = 0;
+        for (;;) {
+            std::size_t dropped = 0;
+            const std::size_t got =
+                srb_recording_queue_read(rec_queue_, buf.data(), kFrames, &dropped);
+            if (got == 0) break;  // cola cerrada y vacía
+            srb_pcm16le(pcm.data(), buf.data(), got * 2);
+            if (!rec_sink_write(pcm.data(), (qint64)got * 4)) break;
+            frames_in_file += (qint64)got;
+            // Corte por tiempo, como split_enabled/split_interval_minutes
+            // de la app actual.
+            if (rec_split_frames_limit_ > 0 &&
+                frames_in_file >= rec_split_frames_limit_) {
+                rec_close_sink();
+                QString err;
+                if (!rec_open_sink(&err)) break;
+                frames_in_file = 0;
+            }
+        }
+        rec_close_sink();
+    }
+
+    bool start_recording_local(QString* what) {
+        const QJsonObject rec =
+            config_object().value(QStringLiteral("recorder")).toObject();
+        rec_dir_ = rec.value(QStringLiteral("output_dir")).toString().trimmed();
+        if (rec_dir_.isEmpty()) {
+            // Por defecto SRB_PROFILE_DIR/RadioRecordings o el hogar, como
+            // la app actual.
+            const QByteArray over = qgetenv("SRB_PROFILE_DIR");
+            const QString base = !over.isEmpty() ? QString::fromUtf8(over)
+                                                 : QDir::homePath();
+            rec_dir_ = QDir(base).filePath(QStringLiteral("RadioRecordings"));
+        }
+        QDir().mkpath(rec_dir_);
+        rec_format_ =
+            rec.value(QStringLiteral("format")).toString(QStringLiteral("MP3"));
+        rec_bitrate_ = rec.value(QStringLiteral("bitrate")).toInt(192);
+        const bool split =
+            rec.value(QStringLiteral("split_enabled")).toBool(false);
+        const int mins =
+            rec.value(QStringLiteral("split_interval_minutes")).toInt(60);
+        rec_split_frames_limit_ = split ? (qint64)mins * 60 * 44100 : 0;
+        rec_queue_ = srb_recording_queue_create();
+        if (!rec_queue_) return false;
+        QString err;
+        if (!rec_open_sink(&err)) {
+            srb_recording_queue_destroy(rec_queue_);
+            rec_queue_ = nullptr;
+            return false;
+        }
+        recording_.store(true);
+        rec_writer_ = std::thread([this] { rec_writer_loop(); });
+        ensure_mixer();
+        if (what) {
+            *what = (rec_format_ == QStringLiteral("MP3") && rec_mp3_stdin_)
+                        ? tr("MP3 (bitrate automático)")
+                        : tr("WAV (PCM 16-bit)");
+        }
+        return true;
+    }
+
+    QString stop_recording_local() {
+        recording_.store(false);
+        {
+            std::lock_guard<std::mutex> lock(encoders_mutex_);
+            if (rec_queue_) srb_recording_queue_close(rec_queue_);
+        }
+        if (rec_writer_.joinable()) rec_writer_.join();
+        {
+            std::lock_guard<std::mutex> lock(encoders_mutex_);
+            if (rec_queue_) {
+                srb_recording_queue_destroy(rec_queue_);
+                rec_queue_ = nullptr;
+            }
+        }
+        return rec_last_file_;
+    }
+
+    void toggle_recording() {
+        if (recording_.load()) {
+            rec_event_owned_ = false;
+            const QString saved = stop_recording_local();
+            announce(tr("Grabación local guardada: %1")
+                         .arg(QFileInfo(saved).fileName()));
+        } else {
+            QString what;
+            if (start_recording_local(&what)) {
+                announce(tr("Grabación local iniciada: %1").arg(what));
+            } else {
+                announce(tr("Error al iniciar grabación local"));
+            }
+        }
+        update_recording_ui();
+    }
+
+    void update_recording_ui() {
+        const bool on = recording_.load();
+        if (record_button_) {
+            record_button_->setText(on ? tr("Detener grabación")
+                                       : tr("Grabar"));
+        }
+        if (record_action_) {
+            record_action_->setText(on ? tr("Detener grabación (R)")
+                                       : tr("Iniciar grabación (R)"));
+        }
     }
 
     void encoders_shutdown() {
@@ -3684,6 +3979,18 @@ public:
             play_event_entry(event_m3u_remaining_.takeFirst());
             return;
         }
+        // El evento que sonaba en Principal terminó: se detiene la
+        // grabación que él mismo inició, si la hay.
+        if (deck == 0 && event_playing_) {
+            event_playing_ = false;
+            if (rec_event_owned_ && recording_.load()) {
+                rec_event_owned_ = false;
+                const QString saved = stop_recording_local();
+                announce(tr("Grabación local guardada: %1")
+                             .arg(QFileInfo(saved).fileName()));
+                update_recording_ui();
+            }
+        }
         // Al terminar una pista sale primero el evento en espera, como
         // _on_deck_finished de la app actual; la lista retoma su cursor
         // cuando el evento termina.
@@ -3913,6 +4220,19 @@ public:
     }
 
     void stop_deck(int deck, bool announce_it) {
+        // Detener Principal a mano durante un evento también detiene la
+        // grabación que el evento inició, como _check_event_recording de
+        // la app actual al morir el reproductor del evento.
+        if (deck == 0 && announce_it && event_playing_) {
+            event_playing_ = false;
+            if (rec_event_owned_ && recording_.load()) {
+                rec_event_owned_ = false;
+                const QString saved = stop_recording_local();
+                announce(tr("Grabación local guardada: %1")
+                             .arg(QFileInfo(saved).fileName()));
+                update_recording_ui();
+            }
+        }
         DeckSlot& slot = slots_[deck];
         if (slot.decode) {
             slot.decode->kill();
@@ -4872,6 +5192,41 @@ public:
         return result;
     }
 
+    // Cola nativa de grabación + escritor WAV: ida y vuelta sin audio real.
+    QString grabacion_selftest() {
+        void* q = srb_recording_queue_create();
+        if (!q) return QStringLiteral("fallo:cola");
+        float src[8] = {0.0f, 0.5f, -0.5f, 1.0f, -1.0f, 0.25f, 0.0f, 0.0f};
+        float dst[8] = {};
+        srb_recording_queue_push(q, src, 4, 1024);
+        std::size_t dropped = 1;
+        const std::size_t got = srb_recording_queue_read(q, dst, 4, &dropped);
+        srb_recording_queue_close(q);
+        srb_recording_queue_destroy(q);
+        if (got != 4 || dropped != 0 || dst[1] != 0.5f || dst[2] != -0.5f)
+            return QStringLiteral("fallo:cola_datos");
+        const QString path = QDir(QDir::tempPath()).filePath(
+            QStringLiteral("srb_selftest_rec.wav"));
+        QFile::remove(path);
+        if (!rec_open_wav(path)) return QStringLiteral("fallo:wav_abrir");
+        unsigned char pcm[32];
+        srb_pcm16le(pcm, src, 8);
+        if (!rec_sink_write(pcm, sizeof(pcm))) {
+            rec_close_sink();
+            return QStringLiteral("fallo:wav_escribir");
+        }
+        rec_close_sink();
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return QStringLiteral("fallo:wav_leer");
+        const QByteArray all = f.readAll();
+        f.close();
+        QFile::remove(path);
+        const bool hdr = all.size() == 44 + 32 &&
+                         all.mid(0, 4) == "RIFF" && all.mid(8, 4) == "WAVE" &&
+                         (quint8)all.at(40) == 32;  // tamaño de datos = 32
+        return hdr ? QStringLiteral("ok") : QStringLiteral("fallo:wav_cabecera");
+    }
+
     QString reloj_selftest() {
         if (!session_) return QStringLiteral("fallo: sin sesión");
         const int base = events_.size();
@@ -5177,6 +5532,12 @@ private:
 
         QMenu* menu_tools = bar->addMenu(tr("&Herramientas"));
         menu_tools->setAccessibleName(tr("Menú Herramientas"));
+        auto* record_action = new QAction(tr("Iniciar grabación (R)"), this);
+        record_action->setShortcut(QKeySequence(QStringLiteral("R")));
+        connect(record_action, &QAction::triggered, this,
+                [this] { if (!typing_focus()) toggle_recording(); });
+        menu_tools->addAction(record_action);
+        record_action_ = record_action;
         auto* remote_action =
             new QAction(tr("Recepciones de audio remoto..."), this);
         connect(remote_action, &QAction::triggered, this,
@@ -5327,6 +5688,17 @@ private:
             decks_layout->addWidget(group);
         }
         main_layout->addLayout(decks_layout, 1);
+
+        // Grabar: inicia o detiene la grabación local (atajo R), como el
+        // botón de la app actual. NoFocus para no romper la navegación.
+        record_button_ = new QPushButton(tr("Grabar"));
+        record_button_->setFocusPolicy(Qt::NoFocus);
+        record_button_->setAccessibleName(tr("Grabar"));
+        record_button_->setAccessibleDescription(
+            tr("Inicia o detiene la grabación local. Atajo: R"));
+        connect(record_button_, &QPushButton::clicked, this,
+                [this] { toggle_recording(); });
+        main_layout->addWidget(record_button_);
 
         auto* cart = new QGroupBox(tr("Cartuchera de pisadores"));
         cart->setAccessibleName(tr("Cartuchera de pisadores"));
@@ -8415,12 +8787,25 @@ public:
         if (slots_[0].player && srb_deck_state(slots_[0].player) == 1) {
             resume_row = slots_[0].playing_row;
         }
+        // Grabación por evento: se inicia si no hay otra en marcha y se
+        // detiene cuando el evento termina de sonar en Principal, como
+        // _start_event_recording/_check_event_recording de la app actual.
+        if (ev.value(QStringLiteral("record_event")).toBool(false) &&
+            !recording_.load()) {
+            QString what;
+            if (start_recording_local(&what)) {
+                rec_event_owned_ = true;
+                announce(tr("Grabación local iniciada: %1").arg(what));
+                update_recording_ui();
+            }
+        }
         stop_deck(1, false);
         stop_deck(0, false);
         slots_[0].playing_row = resume_row;
         decode_and_play(0, path, QFileInfo(path).fileName(), is_random);
         // El título del evento manda sobre el del archivo, como la app actual.
         set_emission_title(name.isEmpty() ? tr("Evento") : name);
+        event_playing_ = true;
         return true;
     }
 
@@ -9254,6 +9639,24 @@ public:
     QHash<unsigned, void*> integrated_servers_;
     std::thread mixer_thread_;
     std::atomic<bool> mixer_stop_{false};
+
+    // Grabación local: cola nativa + hilo escritor (ver rec_writer_loop).
+    std::atomic<bool> recording_{false};
+    bool rec_event_owned_ = false;  // la grabación la inició un evento
+    bool event_playing_ = false;    // hay un evento sonando en Principal
+    qint64 rec_split_frames_limit_ = 0;  // frames por archivo (0 = sin corte)
+    void* rec_queue_ = nullptr;
+    std::thread rec_writer_;
+    QString rec_dir_;
+    QString rec_format_ = QStringLiteral("MP3");
+    int rec_bitrate_ = 192;
+    QString rec_last_file_;
+    QFile rec_wav_file_;
+    qint64 rec_wav_bytes_ = 0;
+    QProcess* rec_ffmpeg_ = nullptr;
+    HANDLE rec_mp3_stdin_ = nullptr;
+    QPushButton* record_button_ = nullptr;
+    QAction* record_action_ = nullptr;
     std::mutex encoders_mutex_;
     // Reconexión y metadatos (F6d).
     std::thread reconnect_thread_;
@@ -9376,6 +9779,7 @@ int main(int argc, char** argv) {
             ts << "atenuador=" << window.atenuador_selftest() << "\n";
             ts << "reloj=" << window.reloj_selftest() << "\n";
             ts << "encoders=" << window.encoders_selftest() << "\n";
+            ts << "grabacion=" << window.grabacion_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
