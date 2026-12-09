@@ -112,10 +112,11 @@ class ProgrammeTests(unittest.TestCase):
             relay_live=False, _programme_track_busy=lambda: False,
             _automatic_time_is_playing=lambda: False,
             _silence_timer=SimpleNamespace(isActive=lambda: False),
+            _hidden_event_active=lambda: False,
             _automatic_time_playback=None, audio_engine=SimpleNamespace(
                 scheduler_paused=False,
                 principal_decks=[deck], player_principal=deck,
-                player_sintonias=SimpleNamespace(deck_num=2),
+                player_sintonias=SimpleNamespace(deck_num=2, is_playing=True, _play_token=9),
                 player_auxiliar=SimpleNamespace(deck_num=3),
                 master_bus=SimpleNamespace(remote_audio=SimpleNamespace(receivers=[]))),
             _advance_secondary_playlist=Mock(), _next_track_deck=Mock())
