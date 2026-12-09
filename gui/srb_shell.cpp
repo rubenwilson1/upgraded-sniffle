@@ -39,6 +39,8 @@
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenuBar>
+#include <QMessageAuthenticationCode>
+#include <QHostInfo>
 #include <QMessageBox>
 #include <QCryptographicHash>
 #include <QNetworkAccessManager>
@@ -1593,6 +1595,96 @@ QString encoders_json_path(const QString& config_path,
 #endif
     return QDir::home().filePath(QStringLiteral(
         "ServiciosRadioBroadcaster/encoders/encoders_config.json"));
+}
+
+
+// --- Servidor de audio remoto (usuarios e identidad) ---------------------
+// Directorio de datos del perfil activo: misma precedencia que DATA_DIR en
+// la app actual (SRB_PROFILE_DIR; si no, la carpeta del config del perfil).
+QString remote_data_dir(const QString& config_path) {
+    const QByteArray over = qgetenv("SRB_PROFILE_DIR");
+    if (!over.isEmpty()) return QString::fromUtf8(over);
+    return QFileInfo(config_path).absolutePath();
+}
+
+// Formatos PCM heredados (remote_pcm.py): sus códigos se migran a Opus.
+QSet<int> pcm_format_codes() {
+    QSet<int> codes;
+    for (int rate : {8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000}) {
+        for (int ch : {1, 2}) {
+            const int bits = rate * ch * 16;
+            codes.insert(ch == 2 && (rate == 44100 || rate == 48000) ? bits : bits + ch);
+        }
+    }
+    return codes;
+}
+
+int wire_bitrate_cpp(int code) {
+    static const QSet<int> pcm = pcm_format_codes();
+    if (!pcm.contains(code)) return code;
+    // wire_bitrate: rate * channels * 16; el código lo contiene salvo en
+    // estéreo 44.1/48 kHz, donde coincide con el propio bits.
+    for (int rate : {8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000}) {
+        for (int ch : {1, 2}) {
+            const int bits = rate * ch * 16;
+            const int c = (ch == 2 && (rate == 44100 || rate == 48000)) ? bits : bits + ch;
+            if (c == code) return bits;
+        }
+    }
+    return code;
+}
+
+int migrate_opus_bitrate_cpp(int code, int fallback = 256000) {
+    static const QSet<int> pcm = pcm_format_codes();
+    if (pcm.contains(code)) return 512000;
+    if (code >= 6000 && code <= 512000 && code % 1000 == 0) return code;
+    return fallback;
+}
+
+// PBKDF2-HMAC-SHA256 (dkLen 32), igual que RemoteUsers.digest de la app.
+QByteArray remote_user_digest(const QString& password, const QByteArray& salt,
+                              int iterations = 600000) {
+    const QByteArray pw = password.toUtf8();
+    QByteArray block = salt;
+    block.append(char(0)); block.append(char(0));
+    block.append(char(0)); block.append(char(1));
+    QMessageAuthenticationCode mac(QCryptographicHash::Sha256, pw);
+    mac.addData(block);
+    QByteArray u = mac.result();
+    QByteArray out = u;
+    for (int i = 1; i < iterations; ++i) {
+        QMessageAuthenticationCode m(QCryptographicHash::Sha256, pw);
+        m.addData(u);
+        u = m.result();
+        for (int j = 0; j < out.size() && j < u.size(); ++j)
+            out[j] = out[j] ^ u[j];
+    }
+    return out;
+}
+
+// remote_users.json del perfil: {nombre: {salt, digest, enabled, maximum}}.
+QJsonObject remote_users_read(const QString& path) {
+    QJsonObject users;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return users;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject()) return users;
+    users = doc.object();
+    for (auto it = users.begin(); it != users.end(); ++it) {
+        QJsonObject entry = it.value().toObject();
+        entry[QStringLiteral("maximum")] = migrate_opus_bitrate_cpp(
+            entry.value(QStringLiteral("maximum")).toInt(256000));
+        it.value() = entry;
+    }
+    return users;
+}
+
+bool remote_users_save(const QString& path, const QJsonObject& users) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    f.write(QJsonDocument(users).toJson(QJsonDocument::Compact));
+    return f.commit();
 }
 
 QJsonArray load_encoders_file(const QString& path) {
@@ -5543,6 +5635,26 @@ private:
         connect(remote_action, &QAction::triggered, this,
                 [this] { manage_remote_receptions(); });
         menu_tools->addAction(remote_action);
+        auto* sources_action =
+            new QAction(tr("Fuentes del servidor de audio remoto..."), this);
+        connect(sources_action, &QAction::triggered, this,
+                [this] { manage_remote_sources(); });
+        menu_tools->addAction(sources_action);
+        auto* identity_action =
+            new QAction(tr("Datos del servidor de audio remoto..."), this);
+        connect(identity_action, &QAction::triggered, this,
+                [this] { show_remote_server_identity(); });
+        menu_tools->addAction(identity_action);
+        auto* users_action =
+            new QAction(tr("Gestionar usuarios de audio remoto..."), this);
+        connect(users_action, &QAction::triggered, this,
+                [this] { manage_remote_users(); });
+        menu_tools->addAction(users_action);
+        auto* server_cfg_action =
+            new QAction(tr("Configurar servidor de audio remoto..."), this);
+        connect(server_cfg_action, &QAction::triggered, this,
+                [this] { configure_remote_server(); });
+        menu_tools->addAction(server_cfg_action);
         auto* pisadores_action =
             new QAction(tr("Gestor de pisadores..."), this);
         pisadores_action->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
@@ -8282,6 +8394,394 @@ public:
                                  tr("Recepciones guardadas."));
     }
 
+    // --- Servidor de audio remoto (hito 4a: diálogos y configuración) ----
+    // Espejo de los cuatro diálogos de main_app.py. El servidor en sí
+    // (TLS, autenticación y streaming) llega en el hito 4b; aquí se guarda
+    // la configuración y se gestionan los usuarios con el mismo formato de
+    // archivo que la app actual (remote_users.json).
+
+    void configure_remote_server() {
+        const QJsonObject cfg = config_object();
+        QJsonObject rs = cfg.value(QStringLiteral("remote_server")).toObject();
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Configurar servidor de audio remoto"));
+        dialog.setAccessibleName(dialog.windowTitle());
+        auto* form = new QFormLayout(&dialog);
+        auto* enabled = new QCheckBox(tr("Activar servidor de audio remoto"), &dialog);
+        enabled->setChecked(rs.value(QStringLiteral("enabled")).toBool(false));
+        auto* port = new QSpinBox(&dialog);
+        port->setRange(1, 65535);
+        port->setValue(rs.value(QStringLiteral("port")).toInt(8765));
+        port->setAccessibleName(tr("Puerto de escucha"));
+        form->addRow(enabled);
+        form->addRow(tr("Puerto de escucha:"), port);
+        auto* use_vst = new QCheckBox(tr("Enviar señal procesada por VST"), &dialog);
+        use_vst->setChecked(rs.value(QStringLiteral("use_vst")).toBool(false));
+        form->addRow(use_vst);
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        form->addRow(buttons);
+        if (dialog.exec() != QDialog::Accepted) return;
+        rs[QStringLiteral("enabled")] = enabled->isChecked();
+        rs[QStringLiteral("port")] = port->value();
+        rs[QStringLiteral("use_vst")] = use_vst->isChecked();
+        QJsonObject sections;
+        sections[QStringLiteral("remote_server")] = rs;
+        QString error;
+        if (!save_sections(sections, &error)) {
+            QMessageBox::warning(this, tr("Servidor remoto"),
+                                 tr("No se pudo guardar la configuración."));
+            return;
+        }
+        // 4b: aquí se arrancará o parará el servidor nativo en vivo.
+        announce(tr("Configuración del servidor remoto guardada"));
+    }
+
+    void manage_remote_users() {
+        const QString path = QDir(remote_data_dir(config_path_))
+            .filePath(QStringLiteral("remote_users.json"));
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Gestionar usuarios de audio remoto"));
+        dialog.setAccessibleName(dialog.windowTitle());
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* listing = new QListWidget(&dialog);
+        listing->setAccessibleName(tr("Usuarios del servidor de esta instancia"));
+        layout->addWidget(listing);
+
+        auto selected = [&]() -> QString {
+            QListWidgetItem* item = listing->currentItem();
+            return item ? item->data(Qt::UserRole).toString() : QString();
+        };
+        auto refresh = [&]() {
+            const QString current = selected();
+            listing->clear();
+            // 4b: con el servidor nativo activo se listarán las conexiones.
+            const QJsonObject users = remote_users_read(path);
+            const QStringList names = users.keys();
+            for (const QString& name : names) {
+                const QJsonObject entry = users.value(name).toObject();
+                const bool on = entry.value(QStringLiteral("enabled")).toBool(true);
+                const int kb = wire_bitrate_cpp(
+                    entry.value(QStringLiteral("maximum")).toInt(256000)) / 1000;
+                QListWidgetItem* item = new QListWidgetItem(
+                    name + (on ? tr(" - Activo") : tr(" - Desactivado"))
+                    + tr(" - Máximo %1 kbps").arg(kb)
+                    + tr(" - Sin conexiones"));
+                item->setData(Qt::UserRole, name);
+                listing->addItem(item);
+                if (name == current) listing->setCurrentItem(item);
+            }
+            if (listing->currentRow() < 0 && listing->count())
+                listing->setCurrentRow(0);
+        };
+
+        auto edit = [&](bool create) {
+            const QString name = create ? QString() : selected();
+            if (!create && name.isEmpty()) return;
+            const QJsonObject users = remote_users_read(path);
+            const QJsonObject entry = users.value(name).toObject();
+            QDialog editor(&dialog);
+            editor.setWindowTitle(create ? tr("Crear usuario") : tr("Editar usuario"));
+            editor.setAccessibleName(editor.windowTitle());
+            auto* form = new QFormLayout(&editor);
+            auto* user = new QLineEdit(name, &editor);
+            user->setAccessibleName(tr("Nombre de usuario"));
+            user->setReadOnly(!create);
+            auto* password = new QLineEdit(&editor);
+            password->setAccessibleName(create
+                ? tr("Contraseña")
+                : tr("Nueva contraseña, dejar vacía para conservar"));
+            password->setEchoMode(QLineEdit::Password);
+            auto* enabled = new QCheckBox(tr("Usuario activo"), &editor);
+            enabled->setChecked(entry.value(QStringLiteral("enabled")).toBool(true));
+            auto* maximum = new QComboBox(&editor);
+            maximum->setAccessibleName(tr("Bitrate máximo autorizado"));
+            for (int kb = 6; kb <= 512; ++kb)
+                maximum->addItem(tr("Opus %1 kbps").arg(kb), kb * 1000);
+            const int cur = migrate_opus_bitrate_cpp(
+                entry.value(QStringLiteral("maximum")).toInt(256000));
+            const int idx = maximum->findData(cur);
+            if (idx >= 0) maximum->setCurrentIndex(idx);
+            form->addRow(tr("Usuario"), user);
+            form->addRow(tr("Contraseña"), password);
+            form->addRow(enabled);
+            form->addRow(tr("Bitrate máximo"), maximum);
+            auto* buttons = new QDialogButtonBox(
+                QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &editor);
+            QObject::connect(buttons, &QDialogButtonBox::accepted, &editor, &QDialog::accept);
+            QObject::connect(buttons, &QDialogButtonBox::rejected, &editor, &QDialog::reject);
+            form->addRow(buttons);
+            if (editor.exec() != QDialog::Accepted) return;
+            // RemoteUsers.put de la app: mismas validaciones y formato.
+            QJsonObject all = remote_users_read(path);
+            const QString uname = user->text().trimmed();
+            QString fail;
+            if (uname.isEmpty() || uname.size() > 128
+                || (create && password->text().isEmpty()))
+                fail = tr("Usuario o contraseña inválidos");
+            else if (create && all.contains(uname))
+                fail = tr("El usuario ya existe");
+            QJsonObject e = all.value(uname).toObject();
+            if (fail.isEmpty() && !password->text().isEmpty()) {
+                QByteArray salt(16, 0);
+                auto* rng = QRandomGenerator::system();
+                for (int i = 0; i < 16; i += 4) {
+                    const quint32 v = rng->generate();
+                    salt[i] = char(v & 0xff);
+                    salt[i + 1] = char((v >> 8) & 0xff);
+                    salt[i + 2] = char((v >> 16) & 0xff);
+                    salt[i + 3] = char((v >> 24) & 0xff);
+                }
+                e[QStringLiteral("salt")] = QString::fromLatin1(salt.toHex());
+                e[QStringLiteral("digest")] = QString::fromLatin1(
+                    remote_user_digest(password->text(), salt).toHex());
+            }
+            if (fail.isEmpty()
+                && e.value(QStringLiteral("digest")).toString().isEmpty())
+                fail = tr("Se requiere contraseña");
+            if (!fail.isEmpty()) {
+                QMessageBox::warning(&dialog, tr("Usuario"), fail);
+                return;
+            }
+            e[QStringLiteral("enabled")] = enabled->isChecked();
+            e[QStringLiteral("maximum")] = migrate_opus_bitrate_cpp(
+                maximum->currentData().toInt());
+            all[uname] = e;
+            remote_users_save(path, all);
+            refresh();
+        };
+
+        auto remove_user = [&]() {
+            const QString name = selected();
+            if (name.isEmpty()) return;
+            if (QMessageBox::question(&dialog, tr("Eliminar usuario"),
+                                      tr("¿Eliminar %1?").arg(name))
+                    != QMessageBox::Yes)
+                return;
+            QJsonObject all = remote_users_read(path);
+            all.remove(name);
+            remote_users_save(path, all);
+            refresh();
+        };
+
+        const QVector<QPair<QString, std::function<void()>>> buttons = {
+            {tr("Crear usuario"), [&] { edit(true); }},
+            {tr("Editar usuario"), [&] { edit(false); }},
+            {tr("Eliminar usuario"), remove_user},
+            // 4b: desconexión en vivo; sin servidor activo no hace nada.
+            {tr("Desconectar usuario"), [] {}},
+            {tr("Actualizar conexiones"), refresh},
+            {tr("Cerrar"), [&dialog] { dialog.accept(); }},
+        };
+        for (const auto& b : buttons) {
+            auto* button = new QPushButton(b.first, &dialog);
+            QObject::connect(button, &QPushButton::clicked, &dialog, b.second);
+            layout->addWidget(button);
+        }
+        refresh();
+        dialog.exec();
+    }
+
+    void manage_remote_sources() {
+        const QJsonObject cfg = config_object();
+        const QJsonObject ra = cfg.value(QStringLiteral("remote_audio")).toObject();
+        QSet<QString> selected;
+        for (const QJsonValue& v : ra.value(QStringLiteral("send_sources")).toArray())
+            selected.insert(v.toString());
+
+        QVector<QPair<QString, QStringList>> sources = {
+            {tr("Principal"), {QStringLiteral("deck_1_Principal"),
+                               QStringLiteral("deck_5_Principal B")}},
+            {tr("Sintonías"), {QStringLiteral("deck_2_Sintonías")}},
+            {tr("Auxiliar"), {QStringLiteral("deck_3_Auxiliar")}},
+            {tr("Locuciones horarias"), {QStringLiteral("deck_4_Hora")}},
+            {tr("Toks"), {QStringLiteral("deck_90_Toks")}},
+            {tr("AutoIntros"), {QStringLiteral("deck_6_AutoIntro")}},
+            {tr("Cartuchera"), {QStringLiteral("deck_92_Pisador")}},
+            {tr("Retransmisión"), {QStringLiteral("relay")}},
+        };
+        for (int i = 1; i <= 4; ++i)
+            sources.append({tr("Micrófono %1").arg(i),
+                            {QStringLiteral("mic_%1").arg(i)}});
+        for (int i = 1; i <= 4; ++i)
+            sources.append({tr("Línea de entrada %1").arg(i),
+                            {QStringLiteral("line_%1").arg(i)}});
+        // La app muestra siempre las diez recepciones, con nombre o sin él.
+        QJsonArray recv = ra.value(QStringLiteral("receivers")).toArray();
+        while (recv.size() < 10) recv.append(QJsonObject());
+        for (int i = 0; i < 10; ++i) {
+            const QString rname =
+                recv.at(i).toObject().value(QStringLiteral("name")).toString();
+            sources.append({tr("Recepción %1: %2").arg(i + 1).arg(rname),
+                            {QStringLiteral("remote:%1").arg(i + 1)}});
+        }
+
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Fuentes del servidor de audio remoto"));
+        dialog.setAccessibleName(dialog.windowTitle());
+        auto* layout = new QVBoxLayout(&dialog);
+        layout->addWidget(new QLabel(
+            tr("Selecciona únicamente las fuentes que deseas transmitir."), &dialog));
+        auto* scroll = new QScrollArea(&dialog);
+        scroll->setWidgetResizable(true);
+        auto* panel = new QWidget;
+        auto* items = new QVBoxLayout(panel);
+        QVector<QPair<QCheckBox*, QStringList>> checks;
+        for (const auto& s : sources) {
+            auto* check = new QCheckBox(s.first, panel);
+            check->setAccessibleName(s.first);
+            bool on = false;
+            for (const QString& key : s.second)
+                if (selected.contains(key)) { on = true; break; }
+            check->setChecked(on);
+            items->addWidget(check);
+            checks.append({check, s.second});
+        }
+        scroll->setWidget(panel);
+        layout->addWidget(scroll);
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        buttons->button(QDialogButtonBox::Ok)->setText(tr("Guardar"));
+        buttons->button(QDialogButtonBox::Cancel)->setText(tr("Cancelar"));
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        if (dialog.exec() != QDialog::Accepted) return;
+
+        QSet<QString> new_sources;
+        for (const auto& c : checks)
+            if (c.first->isChecked())
+                for (const QString& key : c.second) new_sources.insert(key);
+        bool any_remote = false;
+        for (const QString& key : new_sources)
+            if (key.startsWith(QStringLiteral("remote:"))) { any_remote = true; break; }
+        if (any_remote
+            && QMessageBox::question(this, tr("Retorno de audio"),
+                tr("Has seleccionado recepciones remotas para transmitir. "
+                   "Esto puede producir un bucle de audio. ¿Guardar igualmente?"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+                != QMessageBox::Yes)
+            return;
+        QStringList list = new_sources.values();
+        list.sort();
+        QJsonObject ra_new = ra;
+        ra_new[QStringLiteral("send_sources")] = QJsonArray::fromStringList(list);
+        QJsonObject sections;
+        sections[QStringLiteral("remote_audio")] = ra_new;
+        QString error;
+        if (!save_sections(sections, &error)) {
+            QMessageBox::warning(this, tr("Fuentes del servidor de audio remoto"),
+                                 tr("No se pudo guardar: %1").arg(error));
+        }
+    }
+
+    void show_remote_server_identity() {
+        const QJsonObject rs = config_object()
+            .value(QStringLiteral("remote_server")).toObject();
+        const QString cert_path = rs.value(QStringLiteral("certificate")).toString();
+        if (cert_path.isEmpty()) {
+            QMessageBox::warning(this, tr("Servidor remoto"),
+                tr("La identidad del servidor todavía no está disponible. "
+                   "Consulta error.log."));
+            return;
+        }
+        QFile cert_file(cert_path);
+        QString fingerprint;
+        if (cert_file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString pem = QString::fromLatin1(cert_file.readAll());
+            const QString begin = QStringLiteral("-----BEGIN CERTIFICATE-----");
+            const QString end = QStringLiteral("-----END CERTIFICATE-----");
+            const int b = pem.indexOf(begin);
+            const int e = pem.indexOf(end);
+            if (b >= 0 && e > b) {
+                const QByteArray der = QByteArray::fromBase64(
+                    pem.mid(b + begin.size(), e - b - begin.size()).toLatin1());
+                if (!der.isEmpty())
+                    fingerprint = QString::fromLatin1(
+                        QCryptographicHash::hash(der, QCryptographicHash::Sha256).toHex());
+            }
+        }
+        if (fingerprint.isEmpty()) {
+            QMessageBox::warning(this, tr("Servidor remoto"),
+                                 tr("No se pudo leer el certificado."));
+            return;
+        }
+        QString host = rs.value(QStringLiteral("host")).toString();
+        if (host.isEmpty() || host == QStringLiteral("0.0.0.0")
+            || host == QStringLiteral("::"))
+            host = QHostInfo::localHostName();
+        const QString port = QString::number(
+            rs.value(QStringLiteral("port")).toInt(8765));
+
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Datos del servidor de audio remoto"));
+        dialog.setAccessibleName(dialog.windowTitle());
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* form = new QFormLayout;
+        layout->addLayout(form);
+        const QVector<QPair<QString, QString>> fields = {
+            {tr("Nombre local del servidor"), host},
+            {tr("Puerto"), port},
+            {tr("Huella SHA-256"), fingerprint},
+        };
+        for (const auto& f : fields) {
+            auto* field = new QLineEdit(f.second, &dialog);
+            field->setReadOnly(true);
+            field->setAccessibleName(f.first);
+            form->addRow(f.first, field);
+            auto* copy = new QPushButton(tr("Copiar %1").arg(f.first.toLower()), &dialog);
+            const QString value = f.second;
+            QObject::connect(copy, &QPushButton::clicked, &dialog, [value] {
+                QApplication::clipboard()->setText(value);
+            });
+            form->addRow(QString(), copy);
+        }
+        layout->addWidget(new QLabel(tr(
+            "Para conexiones externas utiliza la dirección pública o DNS "
+            "alcanzable. Comparte las credenciales individuales y la huella "
+            "por un canal de confianza."), &dialog));
+        auto* close = new QPushButton(tr("Cerrar"), &dialog);
+        QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+        layout->addWidget(close);
+        dialog.exec();
+    }
+
+    // Sin diálogos (modo --selftest): digest pbkdf2 idéntico al de la app
+    // (vector de referencia de hashlib.pbkdf2_hmac), roundtrip del archivo
+    // de usuarios y migración de bitrates heredados.
+    QString remoto_selftest() {
+        const QByteArray salt = QByteArray::fromHex("00112233445566778899aabbccddeeff");
+        const QString digest = QString::fromLatin1(
+            remote_user_digest(QStringLiteral("Clave de prueba \u00f1"), salt).toHex());
+        if (digest != QStringLiteral(
+                "845f2e0115cbfabe5864f55ad6749b5f4d02561da55ea9a297e31d5bf889b614"))
+            return QStringLiteral("fallo-digest");
+        const QString dir = QDir::temp().filePath(
+            QStringLiteral("srb_shell_selftest_remoto"));
+        QDir().mkpath(dir);
+        const QString path = QDir(dir).filePath(QStringLiteral("remote_users.json"));
+        QJsonObject users;
+        QJsonObject entry;
+        entry[QStringLiteral("salt")] = QString::fromLatin1(salt.toHex());
+        entry[QStringLiteral("digest")] = digest;
+        entry[QStringLiteral("enabled")] = true;
+        entry[QStringLiteral("maximum")] = 128000;
+        users[QStringLiteral("locutor")] = entry;
+        if (!remote_users_save(path, users)) return QStringLiteral("fallo-guardar");
+        const QJsonObject back = remote_users_read(path);
+        const QJsonObject be = back.value(QStringLiteral("locutor")).toObject();
+        if (be.value(QStringLiteral("digest")).toString() != digest
+            || be.value(QStringLiteral("maximum")).toInt() != 128000)
+            return QStringLiteral("fallo-leer");
+        if (migrate_opus_bitrate_cpp(705601) != 512000
+            || migrate_opus_bitrate_cpp(99999) != 256000
+            || wire_bitrate_cpp(256002) != 256000)
+            return QStringLiteral("fallo-migracion");
+        return QStringLiteral("ok");
+    }
+
     // Ayuda: mismos textos y comportamiento que la app actual.
     void show_text_dialog(const QString& title, const QString& accessible,
                           const QString& text, int w, int h) {
@@ -9780,6 +10280,7 @@ int main(int argc, char** argv) {
             ts << "reloj=" << window.reloj_selftest() << "\n";
             ts << "encoders=" << window.encoders_selftest() << "\n";
             ts << "grabacion=" << window.grabacion_selftest() << "\n";
+            ts << "remoto=" << window.remoto_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;
