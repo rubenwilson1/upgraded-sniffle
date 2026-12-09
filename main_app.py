@@ -736,6 +736,8 @@ class AudioDevicesConfig:
         self.ducking_voice_down_ms = 100
         self.ducking_voice_up_ms = 500
         self.ducking_voice_hold_ms = 350
+        self.ducking_presenter_down_ms = 1000
+        self.ducking_presenter_up_ms = 2000
 
         for i in range(1, INPUT_COUNT + 1):
             setattr(self, f"mic{i}_active", False)
@@ -1898,6 +1900,24 @@ class BroadcastMasterBus:
     def _duck_ramp(current, target, down_ms, up_ms, frames, rate, floor=0.0):
         return duck_ramp(current, target, down_ms, up_ms, frames, rate, floor)
 
+    def _pisador_ramp_step(self, target, now=None):
+        """Rampa lineal del pad del pisador hacia el objetivo, en el tiempo y
+        configurable (Ducking: Presentador, bajada/subida). Si el objetivo
+        cambia a mitad de rampa, la nueva empieza desde el valor actual."""
+        now = time.monotonic() if now is None else now
+        if target != getattr(self, "_pisador_ramp_target", None):
+            self._pisador_ramp_target = target
+            self._pisador_ramp_from = self.pisador_duck
+            self._pisador_ramp_start = now
+        ramp_ms = (audio_config.ducking_presenter_down_ms if target < self._pisador_ramp_from
+                   else audio_config.ducking_presenter_up_ms)
+        if ramp_ms <= 0:
+            self.pisador_duck = target
+        else:
+            t = (now - self._pisador_ramp_start) * 1000.0 / ramp_ms
+            self.pisador_duck = target if t >= 1.0 else self._pisador_ramp_from + (target - self._pisador_ramp_from) * t
+        return self.pisador_duck
+
     def _ducking_envelope(self, dry):
         cfg = audio_config
         now = time.monotonic()
@@ -2473,7 +2493,7 @@ class BroadcastMasterBus:
             # (que hace continue); si no, con la bomba activa nunca se actualizaba.
             active = self.pisador_source
             target = self.pisador_gain if active and active.is_playing else 1.0
-            self.pisador_duck += (target - self.pisador_duck) * .35
+            self._pisador_ramp_step(target)
             speaking = target < 1.0
             if speaking != getattr(self, "_pisador_duck_speaking", False):
                 self._pisador_duck_speaking = speaking
@@ -3528,6 +3548,8 @@ class ConfigManager:
                 "ducking_voice_down_ms": audio_config.ducking_voice_down_ms,
                 "ducking_voice_up_ms": audio_config.ducking_voice_up_ms,
                 "ducking_voice_hold_ms": audio_config.ducking_voice_hold_ms,
+                "ducking_presenter_down_ms": audio_config.ducking_presenter_down_ms,
+                "ducking_presenter_up_ms": audio_config.ducking_presenter_up_ms,
                 "mics": {
                     str(i): {
                         "device_id": getattr(audio_config, f"mic{i}_device_id", -1),
@@ -3706,6 +3728,8 @@ class ConfigManager:
         audio_config.ducking_voice_down_ms = max(0, min(10000, int(audio.get("ducking_voice_down_ms", 100))))
         audio_config.ducking_voice_up_ms = max(0, min(10000, int(audio.get("ducking_voice_up_ms", 500))))
         audio_config.ducking_voice_hold_ms = max(0, min(10000, int(audio.get("ducking_voice_hold_ms", 350))))
+        audio_config.ducking_presenter_down_ms = max(0, min(10000, int(audio.get("ducking_presenter_down_ms", 1000))))
+        audio_config.ducking_presenter_up_ms = max(0, min(10000, int(audio.get("ducking_presenter_up_ms", 2000))))
 
         mics = audio.get("mics", {})
         for i in range(1, INPUT_COUNT + 1):
@@ -5687,6 +5711,8 @@ class AudioSettingsDialog(QDialog):
         duck_spin("ducking_voice_down_ms", "Automática: tiempo de bajada", 0, 10000, " ms")
         duck_spin("ducking_voice_hold_ms", "Automática: espera sin voz", 0, 10000, " ms")
         duck_spin("ducking_voice_up_ms", "Automática: tiempo de subida", 0, 10000, " ms")
+        duck_spin("ducking_presenter_down_ms", "Presentador: tiempo de bajada", 0, 10000, " ms")
+        duck_spin("ducking_presenter_up_ms", "Presentador: tiempo de subida", 0, 10000, " ms")
         self.tabs.addTab(tab_att, "Ducking")
 
         # Red: Encoders (se construye al abrir la pestaña) y DNS dinámico.
