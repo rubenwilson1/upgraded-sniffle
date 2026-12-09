@@ -99,6 +99,7 @@ class FinishDispatchesPendingEventTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["name"], "ev1")
         self.assertTrue(calls[0]["_queue_dispatch"])
+        self.assertGreater(calls[0]["_finish_mono"], 0)
         self.assertEqual(len(obj._pending_scheduled_events), 0)
 
     def test_espera_pendiente_no_lanza(self):
@@ -244,6 +245,81 @@ class QueueDispatchSkipsRequeueTests(unittest.TestCase):
         kinds = [c[0] for c in calls]
         self.assertIn("requeue", kinds)
         self.assertNotIn("executed", kinds)
+
+
+class GapMeasurementTests(unittest.TestCase):
+    """El arranque de un evento lanzado al fin de una pista deja en el log el
+    tiempo fin de pista -> primer audio (pedido de Rubén para vigilar el
+    bache entre la locución horaria y el informativo)."""
+
+    def _run(self, extra_ev):
+        played = {}
+        made = {}
+
+        def fake_marks(name, log):
+            m = {"called": lambda: None, "opened": lambda: None,
+                 "started": lambda: made.setdefault("orig_started", True)}
+            made["marks"] = m
+            return m
+
+        g = dict(NS)
+        g.update(
+            event_start_marks=fake_marks,
+            virtual_spec=lambda p: None,
+            os=SimpleNamespace(path=SimpleNamespace(exists=lambda p: True)),
+            audio_config=SimpleNamespace(principal_volume=80, emision_use_dsp=False),
+        )
+        cls = {}
+        exec(extract("_execute_event_action"), g, cls)
+        obj = SimpleNamespace(
+            audio_engine=SimpleNamespace(
+                master_bus=SimpleNamespace(remote_previous_transition=None),
+                player_sintonias=SimpleNamespace(is_playing=False, stop=lambda: None),
+                player_intro=SimpleNamespace(stop=lambda: None, source_id="intro"),
+                player_principal=SimpleNamespace(
+                    is_playing=False,
+                    play_track=lambda *a, **k: played.update(kwargs=k)),
+                stop_principal=lambda: None,
+                should_trim_silence=lambda p: False,
+                fade_settings={"silence_db": -50},
+            ),
+            _silence_timer=SimpleNamespace(stop=lambda: None),
+            _intro_timer=SimpleNamespace(stop=lambda: None),
+            _crossfading=False,
+            _event_m3u_remaining=deque(),
+            _set_deck_status=lambda *a: None,
+            _resolve_playable_path=lambda p, *a: ("/tmp/x.mp3", False, None),
+            _mark_hidden_event=lambda: None,
+            _send_event_metadata=lambda ev: None,
+            _protect_event=lambda ev, deck: None,
+        )
+        records = []
+
+        class Handler(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+
+        logger = logging.getLogger("programme")
+        handler = Handler()
+        logger.addHandler(handler)
+        self.addCleanup(logger.removeHandler, handler)
+        ev = {"name": "informativo", "action": "Reproducir Archivo de Audio...", "param": "x.mp3"}
+        ev.update(extra_ev)
+        cls["_execute_event_action"](obj, ev)
+        return played, made, records
+
+    def test_registra_fin_a_primer_audio(self):
+        played, made, records = self._run({"_finish_mono": time.monotonic()})
+        on_started = played["kwargs"]["on_started"]
+        on_started()
+        self.assertTrue(made.get("orig_started"))
+        self.assertTrue(any("fin de pista -> primer audio en" in r for r in records), records)
+
+    def test_sin_marca_no_registra_ni_envuelve(self):
+        played, made, records = self._run({})
+        self.assertIs(played["kwargs"]["on_started"], made["marks"]["started"])
+        made["marks"]["started"]()
+        self.assertFalse(any("fin de pista -> primer audio en" in r for r in records), records)
 
 
 if __name__ == "__main__":

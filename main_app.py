@@ -8772,7 +8772,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # que nada suene, así que con música seguida el evento esperaba hasta caducar.
         if self._pending_scheduled_events and self._pending_event_dispatch_blocker() is None:
             logging.getLogger("programme").warning("Fin de pista: se lanza el evento en cola (deck=%s token=%s eventos=%d)", deck_num, play_token, len(self._pending_scheduled_events))
-            self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True))
+            self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True, _finish_mono=time.monotonic()))
             return
         if play_token is not None:
             engine = self.audio_engine
@@ -8848,7 +8848,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             if self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
                 next_ev = self._pending_scheduled_events.popleft()
-                self._execute_scheduled_event(dict(next_ev, _queue_dispatch=True))
+                self._execute_scheduled_event(dict(next_ev, _queue_dispatch=True, _finish_mono=time.monotonic()))
                 return
             if getattr(self, "_programme_deck", 1) == 2:
                 if not self.audio_engine.player_sintonias.is_playing:
@@ -8866,7 +8866,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._set_deck_status(2, "Detenido")
                 return
             if not self._event_lock and self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
-                self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True))
+                self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True, _finish_mono=time.monotonic()))
                 return
             if self._advance_secondary_playlist(2):
                 return
@@ -10976,6 +10976,15 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._playing_duration_sec = 0.0
 
                 marks = event_start_marks(ev.get("name"), logging.getLogger("programme"))
+                finish_mono = ev.get("_finish_mono")
+                if finish_mono is not None:
+                    prev_started_mark = marks["started"]
+                    def started_mark_with_gap(prev_mark=prev_started_mark, t0=finish_mono, ev_name=ev.get("name")):
+                        logging.getLogger("programme").warning(
+                            "Evento %s: fin de pista -> primer audio en %d ms",
+                            ev_name, round((time.monotonic() - t0) * 1000))
+                        prev_mark()
+                    marks["started"] = started_mark_with_gap
                 marks["called"]()
                 self.audio_engine.player_principal.play_track(
                     resolved_path, -2, audio_config.principal_volume,
