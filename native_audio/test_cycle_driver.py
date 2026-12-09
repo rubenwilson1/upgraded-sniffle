@@ -470,6 +470,26 @@ class CycleDriverTest(unittest.TestCase):
         np.testing.assert_allclose(q.get(timeout=1.0), 0.5, atol=1e-6)
         drv.close()
 
+    def test_servidor_aplica_el_pad_del_pisador(self):
+        """La mezcla del servidor baja el programa local con el pisador: sin el
+        pad aqui la emision no bajaba la musica bajo el presentador aunque los
+        monitores si (fallo de diciembre de 2026)."""
+        from native_mixer import NativeBusQueue, _lib as mixer_lib
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        sid = "deck_1_Principal"
+        drv.add_source(sid, _flags(sid, set()))
+        drv.add_source("deck_6_AutoIntro", _flags("deck_6_AutoIntro", set()))
+        drv.add_dest("master", KIND_MASTER)
+        drv.server_config(True, [sid, "deck_6_AutoIntro"], [])
+        q = NativeBusQueue(mixer_lib, FRAMES, 4)
+        drv.attach_server(q)
+        drv.submit(sid, np.full((FRAMES, 2), 0.5, dtype=np.float32))
+        drv.submit("deck_6_AutoIntro", np.full((FRAMES, 2), 0.25, dtype=np.float32))
+        drv.run(pisador_duck=0.1)
+        # La musica baja al 10% (0.05); la voz del presentador pasa intacta (0.25).
+        np.testing.assert_allclose(q.get(timeout=1.0), 0.05 + 0.25, atol=1e-6)
+        drv.close()
+
     def test_gancho_servidor(self):
         """El gancho VST del envío al servidor transforma la mezcla antes de la
         cola; retirado sale intacta; uno que lanza avisa en run()."""

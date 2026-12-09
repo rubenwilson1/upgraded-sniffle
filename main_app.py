@@ -2595,9 +2595,17 @@ class BroadcastMasterBus:
                         scalar_duck = np.isscalar(duck_gain)
                         unity_duck = scalar_duck and duck_gain == 1.0
                         for sid, block in wet.items():
+                            # El pad del pisador tambien vale para la emision:
+                            # antes solo lo llevaban las salidas y el publico
+                            # oia la musica entera bajo el presentador.
+                            local_programme = sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías")
+                            pad = self.pisador_duck if local_programme else 1.0
                             if sid in duck_sources and not unity_duck:
-                                server_sources[sid] = (scale_audio(block, duck_gain)
-                                    if scalar_duck else scale_envelope(block, duck_gain))
+                                scaled = (scale_audio(block, duck_gain)
+                                          if scalar_duck else scale_envelope(block, duck_gain))
+                                server_sources[sid] = scale_audio(scaled, pad) if pad != 1.0 else scaled
+                            elif pad != 1.0:
+                                server_sources[sid] = scale_audio(block, pad)
                             else:
                                 server_sources[sid] = block
                         server_sources.update(remote_blocks)

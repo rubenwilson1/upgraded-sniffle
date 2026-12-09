@@ -714,8 +714,10 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     }
 
     // 4b. Mezcla del servidor: fuentes locales (wet, pre-escaladas por duck si
-    // son fuentes de duck y el duck no es la unidad) + remotos con fundido,
-    // seleccionados y saneados como mix_for_server / NativeRemoteMix.server.
+    // son fuentes de duck y el duck no es la unidad, y por el pad del pisador
+    // si son programa local) + remotos con fundido, seleccionados y saneados
+    // como mix_for_server / NativeRemoteMix.server. Sin el pad aqui la
+    // emision no bajaba la musica bajo el presentador aunque los monitores si.
     if (server_out || d->server_q) {
         float* server_dst = server_out ? server_out : d->server_buf.data();
         if (!d->server_enabled) {
@@ -727,11 +729,20 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
             for (const std::string& id : d->server_sources) {
                 for (std::size_t s = 0; s < d->sources.size(); ++s) {
                     if (d->sources[s].id != id || !wet_ptrs[s]) continue;
-                    if ((d->sources[s].flags & 2u) && !unity_duck) {
+                    const float pad = (d->sources[s].flags & 1u)
+                                          ? static_cast<float>(pisador)
+                                          : 1.0f;
+                    const bool duck_scale = (d->sources[s].flags & 2u) && !unity_duck;
+                    if (duck_scale || pad != 1.0f) {
                         scaled_store.emplace_back(frames * 2);
                         float* dst = scaled_store.back().data();
-                        if (duck_env_use) srb_scale_envelope(dst, wet_ptrs[s], duck_env_use, frames);
-                        else srb_scale_float(dst, wet_ptrs[s], frames * 2, static_cast<float>(duck_scalar_use));
+                        if (duck_scale) {
+                            if (duck_env_use) srb_scale_envelope(dst, wet_ptrs[s], duck_env_use, frames);
+                            else srb_scale_float(dst, wet_ptrs[s], frames * 2, static_cast<float>(duck_scalar_use));
+                            if (pad != 1.0f) srb_scale_float(dst, dst, frames * 2, pad);
+                        } else {
+                            srb_scale_float(dst, wet_ptrs[s], frames * 2, pad);
+                        }
                         in.push_back(dst);
                     } else {
                         in.push_back(wet_ptrs[s]);
