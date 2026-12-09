@@ -3214,7 +3214,7 @@ struct ReceiverTls {
     }
 
     bool handshake(const QString& host, bool manual_creds, QString* error) {
-        if (AcquireCredentialsHandleA(nullptr, UNISP_NAME_A,
+        if (AcquireCredentialsHandleA(nullptr, const_cast<LPSTR>(UNISP_NAME_A),
                                       SECPKG_CRED_OUTBOUND, nullptr, nullptr,
                                       nullptr, nullptr, &cred,
                                       nullptr) != 0) {
