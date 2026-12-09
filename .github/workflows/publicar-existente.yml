@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16234307919'
-          run-id: '48195783206'
+          artifact-ids: '16236384171'
+          run-id: '48202877996'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.321-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.321-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.321. Los eventos en cola se lanzan al terminar cualquier pista (antes podían quedarse sin sonar hasta caducar), el registro dice el motivo exacto si un fin de pista no lanza un evento, el presentador registra sus franjas y por qué no actúa, y las AutoIntros registran por qué cada regla no aplica." --prerelease --latest=false
+          gh release create v1.70.324-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.324-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.324. Los eventos en cola se lanzan al terminar cualquier pista; el registro dice el motivo exacto si un fin de pista no lanza un evento; el presentador registra sus franjas y por qué no actúa; las AutoIntros registran por qué cada regla no aplica; el registro anota el fin de pista de cada reproductor, avisa si la misma pista suena en dos reproductores a la vez, anota cuándo el audio de cada receptor remoto entra o sale de la emisión y sus cambios de conexión, y registra cada bajada de música del presentador o pisador con su nivel objetivo." --prerelease --latest=false
