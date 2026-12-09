@@ -84,6 +84,14 @@
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QVector>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+#include <vector>
+#include <io.h>
+#include <fcntl.h>
 
 #include <QCoreApplication>
 #include <QLibrary>
@@ -137,6 +145,35 @@ int srb_deck_playn(void*, const int*, const double*, int, char*, size_t);
 void srb_deck_set_duck(void*, double, double, double);
 void srb_deck_stop(void*);
 int64_t srb_deck_error(void*, char*, int64_t);
+// Encoders al aire (F6c): sesión nativa, cola de PCM, servidor integrado
+// (integrated_server.cpp / encoder_session.cpp / mixer.cpp) y lectura
+// mezclada de los decks para el bus de emisión (deck_player.cpp).
+void* srb_enc_session_create();
+void srb_enc_session_close(void*);
+void srb_enc_session_destroy(void*);
+int srb_enc_session_is_connected(void*);
+int srb_enc_session_open(void*, const char*, int, int, const char*,
+                         const char*, const char*, const char*, const char*,
+                         int, int, int, unsigned, unsigned, int*, char*,
+                         size_t);
+int srb_enc_session_pump_fd(void*, intptr_t,
+                            int (*)(const unsigned char*, size_t),
+                            unsigned long*);
+void* srb_encoder_queue_create(size_t);
+void srb_encoder_queue_destroy(void*);
+int srb_encoder_queue_push(void*, const char*, size_t);
+void srb_encoder_queue_close(void*);
+unsigned long srb_encoder_queue_feed(void*, void*);
+void* srb_iserver_create(const char*, unsigned);
+void srb_iserver_destroy(void*);
+int srb_iserver_register_mount(void*, const char*, const char*, const char*,
+                               const char*, int, int, int, const char*);
+int srb_iserver_start(void*);
+int srb_iserver_running(void*);
+void srb_iserver_stop(void*);
+int srb_iserver_listener_count(void*, const char*);
+void srb_pcm16le(unsigned char*, const float*, size_t);
+int64_t srb_deck_mix_read(void*, float*, int64_t, int);
 // Enumeración de dispositivos (audio_io.cpp), para los ajustes de audio.
 int srb_audio_load(const char*, char*, size_t);
 int srb_audio_device_count();
@@ -1572,7 +1609,7 @@ bool save_encoders_file(const QString& path, const QJsonArray& arr) {
     return f.commit();
 }
 
-QString encoder_label(const QJsonObject& e) {
+QString encoder_label(const QJsonObject& e, bool connected) {
     const QString type = e.value(QStringLiteral("server_type"))
                              .toString(QStringLiteral("Servidor Integrado"));
     const QString host = e.value(QStringLiteral("host")).toString();
@@ -1593,9 +1630,14 @@ QString encoder_label(const QJsonObject& e) {
         info = QStringLiteral("%1 %2:%3%4").arg(type, host).arg(port, 0, 10)
                    .arg(mount);
     }
-    return QStringLiteral("%1%2 - %3 %4 kbps (%5)")
-        .arg(e.value(QStringLiteral("auto_connect")).toBool(false)
-                 ? QStringLiteral("[Autoconectar] ") : QString(),
+    // Formato idéntico a la app actual: "[EN LÍNEA] [Autoconectar] Nombre -
+    // MP3 128 kbps (servidor)".
+    const QString status = connected ? QStringLiteral("[EN LÍNEA]")
+                                     : QStringLiteral("[DESCONECTADO]");
+    const QString auto_txt = e.value(QStringLiteral("auto_connect")).toBool(false)
+                                 ? QStringLiteral(" [Autoconectar]") : QString();
+    return QStringLiteral("%1%2 %3 - %4 %5 kbps (%6)")
+        .arg(status, auto_txt,
              e.value(QStringLiteral("name")).toString(),
              e.value(QStringLiteral("codec")).toString(QStringLiteral("MP3")))
         .arg(e.value(QStringLiteral("bitrate")).toInt(128))
@@ -2240,47 +2282,56 @@ void show_servers_dialog(QWidget* parent, const QJsonArray& encoders,
 
 // Pestaña Encoders: lista, Añadir, Editar y Eliminar sobre el archivo.
 QWidget* make_encoders_page(QWidget* parent, const QString& json_path,
-                            const QString& server_config_path) {
+                            const QString& server_config_path,
+                            const std::function<void()>& on_config_changed,
+                            const std::function<void(int)>& toggle_connect,
+                            const std::function<bool(int)>& is_connected) {
     auto* page = new QWidget;
     auto* lay = new QVBoxLayout(page);
     auto* list = new QListWidget(page);
     list->setAccessibleName(QObject::tr("Encoders"));
     list->setAccessibleDescription(QObject::tr(
-        "Casilla marcada: Autoconectar. Espacio la alterna. Añadir, editar y "
-        "eliminar encoders. La conexión se hace en la aplicación actual."));
+        "Casilla marcada: encoder en línea. Pulsa espacio para conectar o "
+        "desconectar el encoder seleccionado"));
     lay->addWidget(list);
     auto* state = new QJsonArray(load_encoders_file(json_path));
     QObject::connect(page, &QObject::destroyed, [state] { delete state; });
-    auto refresh = [list, state] {
+    auto refresh = [list, state, is_connected] {
         const int row = list->currentRow();
         const QSignalBlocker blocker(list);
         list->clear();
-        for (const QJsonValue& v : *state) {
-            // Casilla nativa: marcada = Autoconectar. El lector anuncia
-            // marcado o no marcado y Espacio la alterna.
-            auto* it = new QListWidgetItem(encoder_label(v.toObject()), list);
+        for (int i = 0; i < state->size(); ++i) {
+            // Casilla nativa: marcada = EN LÍNEA, como la app actual. Espacio
+            // o un clic conectan o desconectan el encoder.
+            auto* it = new QListWidgetItem(
+                encoder_label(state->at(i).toObject(), is_connected(i)), list);
             it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
-            it->setCheckState(v.toObject().value(QStringLiteral("auto_connect"))
-                                  .toBool(false) ? Qt::Checked : Qt::Unchecked);
+            it->setCheckState(is_connected(i) ? Qt::Checked : Qt::Unchecked);
         }
         if (list->count() > 0) {
             list->setCurrentRow(std::max(0, std::min(row, list->count() - 1)));
         }
     };
-    auto persist = [json_path, state, parent]() -> bool {
-        if (save_encoders_file(json_path, *state)) return true;
-        QMessageBox::warning(parent, QObject::tr("Encoders"),
-            QObject::tr("No se pudo guardar encoders_config.json."));
-        return false;
+    auto persist = [json_path, state, parent, on_config_changed]() -> bool {
+        if (!save_encoders_file(json_path, *state)) {
+            QMessageBox::warning(parent, QObject::tr("Encoders"),
+                QObject::tr("No se pudo guardar encoders_config.json."));
+            return false;
+        }
+        on_config_changed();
+        return true;
     };
+    // Casilla o espacio: conectar o desconectar. La casilla vuelve en
+    // seguida al estado real (si la conexión falla queda desmarcada).
     QObject::connect(list, &QListWidget::itemChanged, page,
-                     [=](QListWidgetItem* it) {
+                     [list, state, toggle_connect, is_connected](QListWidgetItem* it) {
         const int r = list->row(it);
         if (r < 0 || r >= state->size()) return;
-        QJsonObject e = state->at(r).toObject();
-        e[QStringLiteral("auto_connect")] = it->checkState() == Qt::Checked;
-        state->replace(r, e);
-        if (persist()) QTimer::singleShot(0, page, refresh);
+        const bool checked = it->checkState() == Qt::Checked;
+        if (checked == is_connected(r)) return;
+        toggle_connect(r);
+        const QSignalBlocker blocker(list);
+        it->setCheckState(is_connected(r) ? Qt::Checked : Qt::Unchecked);
     });
     auto* row = new QHBoxLayout;
     auto* add = new QPushButton(QObject::tr("Añadir Encoder..."), page);
@@ -2319,6 +2370,24 @@ QWidget* make_encoders_page(QWidget* parent, const QString& json_path,
     row->addWidget(servers);
     lay->addLayout(row);
     refresh();
+    // El estado puede cambiar fuera de esta página (autoconexión al
+    // arrancar, caída de ffmpeg o del servidor): refresco cada segundo.
+    auto* poll = new QTimer(page);
+    QObject::connect(poll, &QTimer::timeout, page,
+                     [list, state, is_connected] {
+        if (list->count() != state->size()) return;
+        const QSignalBlocker blocker(list);
+        for (int i = 0; i < state->size(); ++i) {
+            auto* it = list->item(i);
+            if (!it) continue;
+            const bool conn = is_connected(i);
+            const QString label = encoder_label(state->at(i).toObject(), conn);
+            if (it->text() != label) it->setText(label);
+            const Qt::CheckState want = conn ? Qt::Checked : Qt::Unchecked;
+            if (it->checkState() != want) it->setCheckState(want);
+        }
+    });
+    poll->start(1000);
     return page;
 }
 
@@ -2549,6 +2618,21 @@ static QString help_history_text() {
 - Menú Ayuda al final, historial y contacto por correo.)SRBX");
 }
 
+// Estado en vivo de un encoder (F6c): sesión nativa, proceso ffmpeg y los
+// dos hilos que mueven el PCM (mezclador -> ffmpeg -> servidor).
+struct EncoderRuntime {
+    QJsonObject config;
+    void* session = nullptr;
+    void* queue = nullptr;
+    QProcess* ffmpeg = nullptr;
+    std::thread feeder;
+    std::thread sender;
+    std::atomic<bool> connected{false};
+    HANDLE stdin_write = nullptr;
+    HANDLE stdout_read = nullptr;
+    int stdout_fd = -1;
+};
+
 class ShellWindow : public QMainWindow {
 public:
     explicit ShellWindow(const QString& config_path)
@@ -2595,6 +2679,12 @@ public:
         });
         pisador_player_ = srb_deck_create();
         preview_player_ = srb_deck_create();
+        // Encoders al aire (F6c): estado en vivo y autoconexión silenciosa,
+        // como la app actual al arrancar.
+        encoders_reload_runtime();
+        if (QGuiApplication::platformName() != QStringLiteral("offscreen")) {
+            QTimer::singleShot(1000, this, [this] { encoders_autoconnect(); });
+        }
         auto* duck_sc = new QShortcut(QKeySequence(QStringLiteral("M")), this);
         connect(duck_sc, &QShortcut::activated, this, [this] {
             if (!typing_focus()) toggle_manual_ducking();
@@ -2654,6 +2744,7 @@ public:
     }
 
     ~ShellWindow() override {
+        encoders_shutdown();
         save_playlist_session();
         if (pisador_player_) {
             srb_deck_stop(pisador_player_);
@@ -2670,6 +2761,393 @@ public:
             }
         }
         if (session_) srb_session_destroy(session_);
+    }
+
+    // ── Encoders al aire (F6c) ─────────────────────────────────────────────
+    // Conexión y desconexión como la app actual: la lista marca EN LÍNEA y
+    // espacio alterna. El bus de emisión mezcla Principal + sintonías +
+    // auxiliar + pisadores (la preescucha nunca sale al aire).
+
+    QJsonArray encoders_config() const {
+        return load_encoders_file(encoders_json_path(config_path_, profile_name_));
+    }
+
+    bool encoder_is_connected(int row) const {
+        return row >= 0 && row < encoders_rt_.size() && encoders_rt_.at(row)
+               && encoders_rt_.at(row)->connected.load();
+    }
+
+    // Texto de rechazo idéntico al de la app actual.
+    QString encoder_rejection_text(int code) const {
+        QString reason;
+        switch (code) {
+        case 401: reason = tr("Autenticación requerida"); break;
+        case 403: reason = tr("Acceso denegado"); break;
+        case 405: reason = tr("Método no permitido"); break;
+        case 409: reason = tr("Conflicto en el punto de montaje"); break;
+        case 415: reason = tr("Formato de audio no admitido"); break;
+        case 501: reason = tr("Método SOURCE no implementado por el servidor"); break;
+        case 503: reason = tr("Servidor no disponible o límite de fuentes alcanzado"); break;
+        default:
+            reason = code == 0 ? tr("Respuesta HTTP no válida o vacía")
+                               : tr("Solicitud rechazada");
+            break;
+        }
+        return tr("Servidor rechazó la conexión (%1): %2")
+            .arg(code > 0 ? QString::number(code) : tr("sin código"), reason);
+    }
+
+    // Crea (si hace falta) el servidor integrado del puerto del encoder,
+    // registra el punto de montaje y lo arranca. Como ensure_server_for_encoder.
+    bool ensure_integrated_server(const QJsonObject& e) {
+        const unsigned port = (unsigned)e.value(QStringLiteral("port")).toInt(8000);
+        void* srv = integrated_servers_.value(port, nullptr);
+        if (!srv) {
+            const QString bind = e.value(QStringLiteral("integrated_bind_host"))
+                                     .toString(QStringLiteral("0.0.0.0"));
+            srv = srb_iserver_create(bind.toUtf8().constData(), port);
+            if (!srv) return false;
+            integrated_servers_.insert(port, srv);
+        }
+        QString mount = e.value(QStringLiteral("mount")).toString(QStringLiteral("/live"));
+        if (!mount.startsWith(QLatin1Char('/'))) mount.prepend(QLatin1Char('/'));
+        const QString codec = e.value(QStringLiteral("codec")).toString(QStringLiteral("MP3"));
+        const QString name = e.value(QStringLiteral("name")).toString();
+        const int bitrate = e.value(QStringLiteral("bitrate")).toInt(128);
+        const int max_l = std::max(1, e.value(QStringLiteral("integrated_max_listeners")).toInt(100));
+        const bool auth = e.value(QStringLiteral("http_auth_enabled")).toBool(false);
+        QString users;
+        const QJsonObject uobj = e.value(QStringLiteral("http_auth_users")).toObject();
+        for (auto it = uobj.begin(); it != uobj.end(); ++it) {
+            users += it.key() + QLatin1Char('\t') + it.value().toString() + QLatin1Char('\n');
+        }
+        const QByteArray users8 = users.toUtf8();
+        srb_iserver_register_mount(srv, mount.toUtf8().constData(),
+            codec.toUtf8().constData(), name.toUtf8().constData(), "",
+            bitrate, max_l, auth ? 1 : 0,
+            users8.isEmpty() ? nullptr : users8.constData());
+        if (!srb_iserver_running(srv)) return srb_iserver_start(srv) == 1;
+        return true;
+    }
+
+    // Detiene hilos, ffmpeg, sesión y cola de un encoder. Sin anuncios.
+    static void encoder_runtime_cleanup(EncoderRuntime* rt) {
+        if (!rt) return;
+        rt->connected.store(false);
+        if (rt->queue) srb_encoder_queue_close(rt->queue);
+        if (rt->ffmpeg) {
+            rt->ffmpeg->terminate();
+            rt->ffmpeg->waitForFinished(3000);
+        }
+        if (rt->session) srb_enc_session_close(rt->session);
+        if (rt->feeder.joinable()) rt->feeder.join();
+        if (rt->sender.joinable()) rt->sender.join();
+        if (rt->queue) { srb_encoder_queue_destroy(rt->queue); rt->queue = nullptr; }
+        if (rt->session) { srb_enc_session_destroy(rt->session); rt->session = nullptr; }
+        if (rt->stdout_fd >= 0) { _close(rt->stdout_fd); rt->stdout_fd = -1; }
+        else if (rt->stdout_read) { CloseHandle(rt->stdout_read); }
+        rt->stdout_read = nullptr;
+        if (rt->stdin_write) { CloseHandle(rt->stdin_write); rt->stdin_write = nullptr; }
+        if (rt->ffmpeg) { rt->ffmpeg->deleteLater(); rt->ffmpeg = nullptr; }
+    }
+
+    // Recarga el estado en vivo desde encoders_config.json: conserva los
+    // encoders conectados cuya configuración no cambió, crea los nuevos y
+    // desconecta los que ya no están o cambiaron.
+    void encoders_reload_runtime() {
+        const QJsonArray list = encoders_config();
+        std::lock_guard<std::mutex> lock(encoders_mutex_);
+        QVector<EncoderRuntime*> next;
+        for (const QJsonValue& v : list) {
+            const QJsonObject e = v.toObject();
+            const QString id = e.value(QStringLiteral("id")).toString();
+            EncoderRuntime* rt = nullptr;
+            for (EncoderRuntime* old_rt : encoders_rt_) {
+                if (old_rt && !id.isEmpty()
+                    && old_rt->config.value(QStringLiteral("id")).toString() == id
+                    && old_rt->config == e) {
+                    rt = old_rt;
+                    break;
+                }
+            }
+            if (rt) encoders_rt_.removeAll(rt);
+            else { rt = new EncoderRuntime; rt->config = e; }
+            next.append(rt);
+        }
+        for (EncoderRuntime* old_rt : encoders_rt_) {
+            encoder_runtime_cleanup(old_rt);
+            delete old_rt;
+        }
+        encoders_rt_ = next;
+    }
+
+    // Conecta el encoder de la fila: sesión nativa, ffmpeg con tuberías
+    // heredadas, hilo alimentador (cola -> stdin) y hilo emisor
+    // (stdout -> servidor). Devuelve false con el motivo en error.
+    bool encoder_connect_row(int row, QString* error) {
+        if (row < 0 || row >= encoders_rt_.size()) {
+            if (error) *error = tr("encoder desconocido");
+            return false;
+        }
+        EncoderRuntime* rt = encoders_rt_.at(row);
+        if (!rt) return false;
+        if (rt->connected.load()) return true;
+        {
+            // Restos de una caída anterior; bajo el cerrojo del mezclador.
+            std::lock_guard<std::mutex> lock(encoders_mutex_);
+            encoder_runtime_cleanup(rt);
+        }
+        const QJsonObject e = rt->config;
+        const QString name = e.value(QStringLiteral("name")).toString();
+        const QString type = e.value(QStringLiteral("server_type"))
+                                 .toString(QStringLiteral("Servidor Integrado"));
+        const bool integrated = type == QLatin1String("Servidor Integrado");
+        const bool shoutcast = type == QLatin1String("Shoutcast v1");
+        const QString codec = e.value(QStringLiteral("codec")).toString(QStringLiteral("MP3"));
+        const int bitrate = e.value(QStringLiteral("bitrate")).toInt(128);
+        const int sample_rate = 44100;
+        const int channels = 2;
+        QString host = e.value(QStringLiteral("host")).toString(QStringLiteral("127.0.0.1"));
+        int port = e.value(QStringLiteral("port")).toInt(8000);
+        QString mount = e.value(QStringLiteral("mount")).toString(QStringLiteral("/live"));
+        if (!mount.startsWith(QLatin1Char('/'))) mount.prepend(QLatin1Char('/'));
+        QString user = e.value(QStringLiteral("user")).toString(QStringLiteral("source"));
+        QString password = e.value(QStringLiteral("password")).toString(QStringLiteral("hackme"));
+        if (integrated) {
+            if (!ensure_integrated_server(e)) {
+                if (error) *error = tr("no se pudo iniciar el servidor integrado en el puerto %1").arg(port);
+                return false;
+            }
+            host = QStringLiteral("127.0.0.1");
+            user = QStringLiteral("source");
+            password = QStringLiteral("local");
+        }
+        // Shoutcast v1: el usuario teclea el puerto de escucha y la
+        // conexión se hace al siguiente.
+        if (shoutcast) port += 1;
+        void* session = srb_enc_session_create();
+        if (!session) {
+            if (error) *error = tr("sin memoria para la sesión");
+            return false;
+        }
+        int http_code = 0;
+        char err[512] = {0};
+        const QByteArray host8 = host.toUtf8();
+        const QByteArray user8 = user.toUtf8();
+        const QByteArray pass8 = shoutcast ? password.toLatin1() : password.toUtf8();
+        const QByteArray mount8 = mount.toLatin1();
+        const QByteArray name8 = name.toLatin1();
+        const QByteArray ct8 = codec == QLatin1String("MP3")
+                                   ? QByteArray("audio/mpeg") : QByteArray("audio/aacp");
+        const int rc = srb_enc_session_open(session, host8.constData(), port,
+            shoutcast ? 1 : 0, user8.constData(), pass8.constData(),
+            mount8.constData(), name8.constData(), ct8.constData(), bitrate,
+            sample_rate, channels, 10000, 10000, &http_code, err, sizeof(err));
+        if (rc != 0) {
+            const QString msg = err[0] ? QString::fromUtf8(err)
+                                       : encoder_rejection_text(http_code);
+            srb_enc_session_destroy(session);
+            if (error) *error = msg;
+            return false;
+        }
+        const QString exe = find_ffmpeg();
+        if (exe.isEmpty()) {
+            srb_enc_session_close(session);
+            srb_enc_session_destroy(session);
+            if (error) *error = tr("no se encontró 'ffmpeg' en el sistema");
+            return false;
+        }
+        SECURITY_ATTRIBUTES sa;
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        sa.lpSecurityDescriptor = nullptr;
+        HANDLE in_read = nullptr, in_write = nullptr;
+        HANDLE out_read = nullptr, out_write = nullptr;
+        if (!CreatePipe(&in_read, &in_write, &sa, 0)
+            || !CreatePipe(&out_read, &out_write, &sa, 0)) {
+            if (in_read) CloseHandle(in_read);
+            if (in_write) CloseHandle(in_write);
+            if (out_read) CloseHandle(out_read);
+            if (out_write) CloseHandle(out_write);
+            srb_enc_session_close(session);
+            srb_enc_session_destroy(session);
+            if (error) *error = tr("no se pudieron crear las tuberías de ffmpeg");
+            return false;
+        }
+        // Solo heredan los extremos del hijo.
+        SetHandleInformation(in_write, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
+        auto* proc = new QProcess(this);
+        proc->setCreateProcessArgumentsModifier(
+            [in_read, out_write](QProcess::CreateProcessArguments* args) {
+                args->startupInfo->dwFlags |= STARTF_USESTDHANDLES;
+                args->startupInfo->hStdInput = in_read;
+                args->startupInfo->hStdOutput = out_write;
+                args->startupInfo->hStdError = GetStdHandle(STD_ERROR_HANDLE);
+                args->inheritHandles = true;
+            });
+        QStringList fargs;
+        fargs << QStringLiteral("-hide_banner") << QStringLiteral("-loglevel")
+              << QStringLiteral("error") << QStringLiteral("-f")
+              << QStringLiteral("s16le") << QStringLiteral("-ar")
+              << QString::number(sample_rate) << QStringLiteral("-ac")
+              << QStringLiteral("2") << QStringLiteral("-i")
+              << QStringLiteral("pipe:0") << QStringLiteral("-ac")
+              << QString::number(channels);
+        if (codec == QLatin1String("MP3")) {
+            fargs << QStringLiteral("-c:a") << QStringLiteral("libmp3lame")
+                  << QStringLiteral("-b:a") << QString::number(bitrate) + QLatin1String("k")
+                  << QStringLiteral("-f") << QStringLiteral("mp3");
+        } else {
+            fargs << QStringLiteral("-c:a") << QStringLiteral("aac")
+                  << QStringLiteral("-b:a") << QString::number(bitrate) + QLatin1String("k")
+                  << QStringLiteral("-f") << QStringLiteral("adts");
+        }
+        fargs << QStringLiteral("pipe:1");
+        proc->start(exe, fargs);
+        if (!proc->waitForStarted(5000)) {
+            const QString why = proc->errorString();
+            CloseHandle(in_read); CloseHandle(in_write);
+            CloseHandle(out_read); CloseHandle(out_write);
+            proc->deleteLater();
+            srb_enc_session_close(session);
+            srb_enc_session_destroy(session);
+            if (error) *error = tr("no se pudo lanzar ffmpeg: %1").arg(why);
+            return false;
+        }
+        // Los extremos del hijo ya no hacen falta en este proceso.
+        CloseHandle(in_read);
+        CloseHandle(out_write);
+        rt->session = session;
+        rt->queue = srb_encoder_queue_create(64);
+        rt->stdin_write = in_write;
+        rt->stdout_read = out_read;
+        rt->stdout_fd = -1;
+        rt->ffmpeg = proc;
+        rt->connected.store(true);
+        rt->feeder = std::thread([rt] {
+            srb_encoder_queue_feed(rt->queue, rt->stdin_write);
+        });
+        rt->sender = std::thread([rt] {
+            const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(rt->stdout_read),
+                                           _O_RDONLY | _O_BINARY);
+            rt->stdout_fd = fd;
+            unsigned long pump_error = 0;
+            srb_enc_session_pump_fd(rt->session, (intptr_t)fd,
+                +[](const unsigned char*, size_t) -> int { return 1; },
+                &pump_error);
+            rt->connected.store(false);
+        });
+        ensure_mixer();
+        return true;
+    }
+
+    void encoder_disconnect_row(int row) {
+        if (row < 0 || row >= encoders_rt_.size()) return;
+        std::lock_guard<std::mutex> lock(encoders_mutex_);
+        encoder_runtime_cleanup(encoders_rt_.at(row));
+    }
+
+    // Espacio o clic en la casilla: conectar o desconectar, con los mismos
+    // anuncios que la app actual.
+    void encoder_toggle_row(int row) {
+        if (row < 0 || row >= encoders_rt_.size()) return;
+        const QJsonObject e = encoders_rt_.at(row)->config;
+        const QString name = e.value(QStringLiteral("name")).toString();
+        if (encoder_is_connected(row)) {
+            encoder_disconnect_row(row);
+            announce(tr("Encoder %1 desconectado").arg(name));
+            return;
+        }
+        QString error;
+        if (encoder_connect_row(row, &error)) {
+            announce(tr("Encoder '%1' conectado (%2 %3 kbps)")
+                         .arg(name, e.value(QStringLiteral("codec"))
+                                        .toString(QStringLiteral("MP3")))
+                         .arg(e.value(QStringLiteral("bitrate")).toInt(128)));
+        } else {
+            announce(tr("Error conectando %1: %2").arg(name, error));
+            QMessageBox::critical(this, tr("Encoder"),
+                                  tr("Error conectando %1: %2").arg(name, error));
+        }
+    }
+
+    // Autoconexión al arrancar: silenciosa, como la app actual.
+    void encoders_autoconnect() {
+        for (int i = 0; i < encoders_rt_.size(); ++i) {
+            EncoderRuntime* rt = encoders_rt_.at(i);
+            if (rt && rt->config.value(QStringLiteral("auto_connect")).toBool(false)
+                && !rt->connected.load()) {
+                encoder_connect_row(i, nullptr);
+            }
+        }
+    }
+
+    // Mezclador del bus de emisión: bloques de 1024 frames a 44100 Hz en
+    // tiempo de reloj; suma los decks que salen al aire y empuja a la cola
+    // de cada encoder conectado, con su volumen independiente si es plano.
+    void ensure_mixer() {
+        if (mixer_thread_.joinable()) return;
+        mixer_stop_.store(false);
+        mixer_thread_ = std::thread([this] {
+            constexpr std::size_t kFrames = 1024;
+            std::vector<float> mix(kFrames * 2);
+            std::vector<float> scaled(kFrames * 2);
+            std::vector<unsigned char> pcm(kFrames * 4);
+            auto tick = std::chrono::steady_clock::now();
+            while (!mixer_stop_.load()) {
+                tick += std::chrono::microseconds(1000000LL * (long long)kFrames / 44100);
+                std::fill(mix.begin(), mix.end(), 0.0f);
+                for (void* player : {slots_[0].player, slots_[1].player,
+                                     slots_[2].player, pisador_player_}) {
+                    if (player) {
+                        srb_deck_mix_read(player, mix.data(), (int64_t)kFrames, 1);
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lock(encoders_mutex_);
+                    for (EncoderRuntime* rt : encoders_rt_) {
+                        if (!rt || !rt->connected.load() || !rt->queue) continue;
+                        const bool processed = rt->config.value(QStringLiteral("processed"))
+                                                   .toBool(true);
+                        const int vol = processed ? 100
+                            : rt->config.value(QStringLiteral("volume")).toInt(100);
+                        const float* srcp = mix.data();
+                        if (vol != 100) {
+                            const float g = vol / 100.0f;
+                            for (std::size_t i = 0; i < mix.size(); ++i)
+                                scaled[i] = mix[i] * g;
+                            srcp = scaled.data();
+                        }
+                        srb_pcm16le(pcm.data(), srcp, mix.size());
+                        srb_encoder_queue_push(rt->queue,
+                            reinterpret_cast<const char*>(pcm.data()), pcm.size());
+                    }
+                }
+                std::this_thread::sleep_until(tick);
+            }
+        });
+    }
+
+    void stop_mixer() {
+        if (!mixer_thread_.joinable()) return;
+        mixer_stop_.store(true);
+        mixer_thread_.join();
+    }
+
+    void encoders_shutdown() {
+        stop_mixer();
+        for (EncoderRuntime* rt : encoders_rt_) {
+            encoder_runtime_cleanup(rt);
+            delete rt;
+        }
+        encoders_rt_.clear();
+        for (void* srv : integrated_servers_) {
+            if (!srv) continue;
+            srb_iserver_stop(srv);
+            srb_iserver_destroy(srv);
+        }
+        integrated_servers_.clear();
     }
 
     // Verdadero si el foco está en un campo de texto/numérico (atajos P/S/N
@@ -4177,6 +4655,45 @@ public:
     // siguiente ni en otro día de la semana; deshabilitado no vence; un
     // inmediato se recupera en la ventana de segundos perdidos y uno normal
     // no. Valida el formato del sello (weekday 0 = lunes, ymd) y el FFI.
+    // Prueba de humo de encoders: servidor integrado + apretón de manos de
+    // sesión nativa contra 127.0.0.1 (sin ffmpeg ni audio). "ok" o motivo.
+    QString encoders_selftest() {
+        const unsigned port = 18987;
+        void* srv = srb_iserver_create("127.0.0.1", port);
+        if (!srv) return QStringLiteral("sin_servidor");
+        QString result = QStringLiteral("ok");
+        for (;;) {
+            if (srb_iserver_register_mount(srv, "/prueba", "MP3", "Prueba", "",
+                                           128, 10, 0, nullptr) != 1) {
+                result = QStringLiteral("registro");
+                break;
+            }
+            if (srb_iserver_start(srv) != 1) {
+                result = QStringLiteral("arranque");
+                break;
+            }
+            void* session = srb_enc_session_create();
+            if (!session) {
+                result = QStringLiteral("sesion");
+                break;
+            }
+            int http_code = 0;
+            char err[256] = {0};
+            const int rc = srb_enc_session_open(session, "127.0.0.1", (int)port, 0,
+                "source", "local", "/prueba", "Prueba", "audio/mpeg",
+                128, 44100, 2, 3000, 3000, &http_code, err, sizeof(err));
+            if (rc != 0 || srb_enc_session_is_connected(session) != 1) {
+                result = QStringLiteral("conexion_%1_%2").arg(rc).arg(http_code);
+            }
+            srb_enc_session_close(session);
+            srb_enc_session_destroy(session);
+            break;
+        }
+        srb_iserver_stop(srv);
+        srb_iserver_destroy(srv);
+        return result;
+    }
+
     QString reloj_selftest() {
         if (!session_) return QStringLiteral("fallo: sin sesión");
         const int base = events_.size();
@@ -5412,7 +5929,10 @@ private:
         auto* red_tabs = new QTabWidget;
         red_tabs->setAccessibleName(tr("Apartados de Red"));
         red_tabs->addTab(make_encoders_page(&dialog, encoders_json_path(config_path_, profile_name_),
-                             QDir(QFileInfo(config_path_).absolutePath()).filePath(QStringLiteral("server_config.json"))),
+                             QDir(QFileInfo(config_path_).absolutePath()).filePath(QStringLiteral("server_config.json")),
+                             [this] { encoders_reload_runtime(); },
+                             [this](int row) { encoder_toggle_row(row); },
+                             [this](int row) { return encoder_is_connected(row); }),
                          tr("Encoders"));
         {
             auto* dns_page = new QWidget;
@@ -8549,6 +9069,12 @@ public:
     bool auxiliar_m3u_ = false;
     // Cartuchera: un pisador a la vez.
     void* pisador_player_ = nullptr;
+    // Encoders al aire (F6c).
+    QVector<EncoderRuntime*> encoders_rt_;
+    QHash<unsigned, void*> integrated_servers_;
+    std::thread mixer_thread_;
+    std::atomic<bool> mixer_stop_{false};
+    std::mutex encoders_mutex_;
     QProcess* pisador_decode_ = nullptr;
     QTimer* pisador_timeout_ = nullptr;
     QString pisador_playing_label_;
@@ -8657,6 +9183,7 @@ int main(int argc, char** argv) {
             ts << "salida=" << window.salida_selftest() << "\n";
             ts << "atenuador=" << window.atenuador_selftest() << "\n";
             ts << "reloj=" << window.reloj_selftest() << "\n";
+            ts << "encoders=" << window.encoders_selftest() << "\n";
             // Cálculo del próximo evento con hora fija (lunes 2026-12-07
             // 10:00): el evento diario de las 12:00 debe caer ese mismo día.
             QJsonObject probe;

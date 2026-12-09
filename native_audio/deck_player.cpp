@@ -50,6 +50,9 @@ struct Deck {
     std::atomic<double> duck_target{1.0};
     std::atomic<double> duck_down_ms{80.0};
     std::atomic<double> duck_up_ms{150.0};
+    // Atenuación suavizada viva: la escribe run() cada bloque y la lee el
+    // mezclador de emisión del shell (srb_deck_mix_read).
+    std::atomic<double> duck_live{1.0};
     std::thread worker;
     void* outs[4] = {nullptr, nullptr, nullptr, nullptr};
     double vols[4] = {0, 0, 0, 0};
@@ -111,6 +114,7 @@ void run(Deck* d, void* const* outs, const double* vols, int nsinks, bool null_s
                 (void)srb_audio_output_write(outs[k], block.data(), kBlock);
             }
         }
+        d->duck_live.store(duck);
         pos += n;
         d->position.store(pos);
     }
@@ -223,6 +227,7 @@ extern "C" SRB_EXPORT int srb_deck_playn(void* h, const int* devices,
         d->vols[0] = volumes[0] < 0.0 ? 0.0 : volumes[0];
         nopen = 1;
     }
+    d->duck_live.store(d->duck_target.load());
     d->state.store(1);
     try {
         d->worker = std::thread(run, d, d->outs, d->vols, nopen, null_sink);
@@ -282,4 +287,31 @@ extern "C" SRB_EXPORT std::int64_t srb_deck_error(void* h, char* out,
     std::memcpy(out, d->error.data(), n);
     out[n] = '\0';
     return static_cast<std::int64_t>(d->error.size());
+}
+
+// Mezcla de emisión (F6c): copia hasta n frames estéreo desde la posición
+// actual del deck aplicando la atenuación viva y el volumen de Master 1
+// (vols[0]), sumando sobre dst si add != 0 o reemplazando si no. Devuelve
+// los frames copiados (0 si el deck no está sonando). El mezclador del
+// shell suma los decks que salen al aire y alimenta los encoders.
+extern "C" SRB_EXPORT std::int64_t srb_deck_mix_read(void* h, float* dst,
+                                                     std::int64_t frames,
+                                                     int add) {
+    Deck* d = deck(h);
+    if (!d || !dst || frames <= 0) return -1;
+    if (d->state.load() != 1) return 0;
+    const std::int64_t pos = d->position.load();
+    const double duck = d->duck_live.load();
+    std::lock_guard<std::mutex> lock(d->mutex);
+    const std::int64_t total = static_cast<std::int64_t>(d->pcm.size() / 2);
+    if (pos >= total) return 0;
+    const std::int64_t n = std::min(frames, total - pos);
+    const float* src = d->pcm.data() + pos * 2;
+    const float gain = static_cast<float>(duck * d->vols[0]);
+    if (add) {
+        for (std::int64_t i = 0; i < n * 2; ++i) dst[i] += src[i] * gain;
+    } else {
+        for (std::int64_t i = 0; i < n * 2; ++i) dst[i] = src[i] * gain;
+    }
+    return n;
 }
