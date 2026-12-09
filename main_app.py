@@ -1808,7 +1808,7 @@ class BroadcastMasterBus:
         if existing is None:
             if time.monotonic() < self._output_retry.get((name, device), 0):
                 return
-            reserve_ms = max(50, buffer_ms)
+            reserve_ms = max(25, buffer_ms)
             reserve_blocks = max(2, int(np.ceil(reserve_ms * self.sample_rate / (1000 * self.block_size))))
             capacity = reserve_blocks * 2 + 4
             try:
@@ -3725,7 +3725,7 @@ class ConfigManager:
         audio_config.audio_buffer_ms = audio.get("audio_buffer_ms", 100)
         if not audio.get("local_latency_v2", False) and audio_config.audio_buffer_ms == 500:
             audio_config.audio_buffer_ms = 100
-        if audio_config.audio_buffer_ms not in (50, 75, 100, 150, 250, 500, 1000, 2000):
+        if audio_config.audio_buffer_ms not in (25, 50, 75, 100, 150, 250, 500, 1000, 2000):
             audio_config.audio_buffer_ms = 100
         audio_config.audio_mmcss_enabled = bool(audio.get("audio_mmcss_enabled", True))
         audio_config.ducking_attenuation_pct = int(audio.get("ducking_attenuation_pct", 30))
@@ -5667,7 +5667,7 @@ class AudioSettingsDialog(QDialog):
         performance_layout = QFormLayout(tab_performance)
         self.combo_audio_buffer = QComboBox()
         self.combo_audio_buffer.setAccessibleName("Búfer de reproducción local")
-        for ms in (50, 75, 100, 150, 250, 500, 1000, 2000):
+        for ms in (25, 50, 75, 100, 150, 250, 500, 1000, 2000):
             self.combo_audio_buffer.addItem(f"{ms} milisegundos", ms)
         self.combo_audio_buffer.setCurrentIndex(max(0, self.combo_audio_buffer.findData(audio_config.audio_buffer_ms)))
         self.combo_performance_profile = QComboBox()

@@ -861,7 +861,7 @@ class AudioPlayerDeck:
                     buffer_ms = int(getattr(config, 'audio_buffer_ms', 500))
                 except (TypeError, ValueError):
                     buffer_ms = 500
-                if buffer_ms not in (100, 250, 500, 1000, 2000):
+                if buffer_ms not in (25, 100, 250, 500, 1000, 2000):
                     buffer_ms = 500
                 local_stream = None
                 if device_id != -2 and native_audio_io.HAS_NATIVE:
