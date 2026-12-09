@@ -8368,6 +8368,43 @@ class RadioAutomationMainWindow(QMainWindow):
                 QMessageBox.warning(self, "Presentador automático", "No se pudo guardar la configuración.")
         PresenterManagerDialog(self, rules, changed, lambda text: accessibility.speak_player(text, interrupt=True)).exec()
 
+    def _maybe_swap_slot_music(self):
+        """Cambia la Lista Principal a las carpetas de música del perfil de la
+        franja activa del locutor, al empezar un tema nuevo. Si la franja no
+        tiene música enlazada, la lista sigue como estaba."""
+        rules = self.audio_engine.presenter_settings.get("rules", [])
+        if not rules:
+            return
+        now = datetime.datetime.now()
+        found = presentador.presenter_music_profile(rules, now.weekday(), now.hour * 60 + now.minute)
+        key = found[1] if found else None
+        if key == getattr(self, "_slot_music_key", None):
+            return
+        self._slot_music_key = key
+        if not found:
+            return
+        name, _key, folders, shuffle = found
+        files = []
+        for folder in folders:
+            try:
+                entries = sorted(f for f in os.listdir(folder)
+                                 if os.path.splitext(f)[1].lower() in VALID_AUDIO_EXTENSIONS - {".rot"})
+            except OSError:
+                continue
+            files.extend(os.path.join(folder, f) for f in entries)
+        if not files:
+            accessibility.speak_player(f"Franja {name}: las carpetas de música están vacías, la lista no cambia", interrupt=True)
+            return
+        if shuffle:
+            random.shuffle(files)
+        self._priority_queue = [entry for entry in getattr(self, "_priority_queue", []) if entry[0] != 1]
+        self.list_tracks.clear()
+        for f in files:
+            self.list_tracks.add_track_path(f)
+        self._playing_row = -1
+        self._refresh_playlist_schedule()
+        accessibility.speak_player(f"Música de la franja {name}, {len(files)} pistas", interrupt=True)
+
     def _presenter_intro(self, track, deck, token):
         """Presentador automático al empezar una canción: presentación de la
         canción o, si toca, un mensaje interactivo. True si un locutor habla
@@ -8431,7 +8468,7 @@ class RadioAutomationMainWindow(QMainWindow):
         state = self._presenter_state
         key = f"{rule.get('name', '')}:{kind}"
         now = datetime.datetime.now()
-        voice = presentador.pick_section_voice(section, state, key, now.weekday(), now.hour * 60 + now.minute)
+        voice = presentador.pick_rule_voice(rule, kind, state, key, now.weekday(), now.hour * 60 + now.minute)
         if not voice:
             log.warning("Presentador %s: %s sin audio en su carpeta", rule.get("name", ""), kind)
             return None
@@ -8525,6 +8562,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if other is not deck and other.is_playing and getattr(other, "current_track", None) == track:
                 logging.getLogger("programme").warning("Música duplicada: %s suena a la vez en deck %s y deck %s", track, getattr(other, "deck_num", "?"), getattr(deck, "deck_num", "?"))
         if deck is self.audio_engine.player_principal and deck._play_token == token and deck.is_playing and not self.relay_live:
+            self._maybe_swap_slot_music()
             if self._presenter_intro(track, deck, token):
                 return
             self._schedule_intro(track, deck, token)

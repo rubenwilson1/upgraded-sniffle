@@ -417,6 +417,103 @@ class FolderSlotsDialog(QDialog):
             self._refresh()
 
 
+class _FolderListPage(QWidget):
+    """Una pestaña con una lista marcable de carpetas y sus botones."""
+
+    def __init__(self, parent, title, folders):
+        super().__init__(parent)
+        self.folders = list(folders)
+        self._title = title
+        layout = QVBoxLayout(self)
+        self.folder_list = MarkableList(self)
+        self.folder_list.setAccessibleName(title)
+        self.folder_list.delete_pressed.connect(self._del)
+        layout.addWidget(self.folder_list)
+        row = QHBoxLayout()
+        add = QPushButton("Añadir carpeta...", self)
+        add.setAccessibleName("Añadir carpeta: " + title)
+        add.clicked.connect(self._add)
+        delete = QPushButton("Eliminar carpeta", self)
+        delete.setAccessibleName("Eliminar las carpetas marcadas: " + title)
+        delete.clicked.connect(self._del)
+        row.addWidget(add)
+        row.addWidget(delete)
+        layout.addLayout(row)
+        self._refresh()
+
+    def _refresh(self):
+        self.folder_list.clear()
+        for folder in self.folders:
+            self.folder_list.add_marked_item(folder)
+        if self.folders:
+            self.folder_list.setCurrentRow(0)
+
+    def _add(self):
+        folder = QFileDialog.getExistingDirectory(self, self._title, self.folders[-1] if self.folders else "")
+        if folder and folder not in self.folders:
+            self.folders.append(folder)
+            self._refresh()
+
+    def _del(self):
+        rows = sorted(self.folder_list.rows_to_act_on(), reverse=True)
+        for row in rows:
+            if 0 <= row < len(self.folders):
+                self.folders.pop(row)
+        if rows:
+            self._refresh()
+
+
+class _SlotProfileDialog(QDialog):
+    """Perfil enlazado a una franja del locutor: para cada apartado de
+    mensajes puede tener sus propias carpetas (tienen prioridad sobre las
+    franjas del apartado), y carpetas de música para que ese tramo suene con
+    otra música. Vacío = se usa lo de siempre."""
+
+    SECTION_TITLES = (("interactive", "Mensajes interactivos"), ("shift_intro", "Intro de turno"),
+                      ("pause_call", "Ida a pausa"), ("pause_return", "Vuelta de pausa"),
+                      ("farewell", "Despedida"))
+
+    def __init__(self, parent, item):
+        super().__init__(parent)
+        self.setWindowTitle("Perfil de la franja " + schedule_label(item))
+        self.resize(560, 420)
+        profile = presentador.normalize_slot_profile(item.get("profile"))
+        layout = QVBoxLayout(self)
+        note = QLabel("Lo que dejes vacío funciona como hasta ahora. Las carpetas de un apartado tienen prioridad sobre sus franjas propias; si tampoco tienen audio, suena la carpeta principal. Si la franja tiene carpetas de música, la Lista Principal cambia a esa música al empezar el siguiente tema.", self)
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.tabs = QTabWidget(self)
+        self.tabs.setAccessibleName("Apartados del perfil de la franja")
+        layout.addWidget(self.tabs)
+        self._pages = {}
+        for kind, title in self.SECTION_TITLES:
+            folders = (profile["sections"].get(kind) or {}).get("folders", [])
+            page = _FolderListPage(self.tabs, "Carpetas de " + title.lower() + " de esta franja", folders)
+            self.tabs.addTab(page, title)
+            self._pages[kind] = page
+        music_page = QWidget(self.tabs)
+        music_layout = QVBoxLayout(music_page)
+        self._music = _FolderListPage(music_page, "Carpetas de música de esta franja", profile["music_folders"])
+        music_layout.addWidget(self._music)
+        self._shuffle = QCheckBox("Reproducir la música de la franja al azar", music_page)
+        self._shuffle.setChecked(profile["music_shuffle"])
+        music_layout.addWidget(self._shuffle)
+        self.tabs.addTab(music_page, "Música")
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def value(self):
+        sections = {}
+        for kind, title in self.SECTION_TITLES:
+            folders = list(self._pages[kind].folders)
+            if folders:
+                sections[kind] = {"folders": folders}
+        return {"sections": sections, "music_folders": list(self._music.folders),
+                "music_shuffle": self._shuffle.isChecked()}
+
+
 class PresenterRuleDialog(QDialog):
     def __init__(self, parent, rule):
         super().__init__(parent)
@@ -495,6 +592,7 @@ class PresenterRuleDialog(QDialog):
         row = QHBoxLayout()
         for text, slot, name in (("Añadir franja...", self._add_schedule, "Añadir franja horaria"),
                                  ("Editar...", self._edit_schedule, "Editar franja horaria"),
+                                 ("Perfil de la franja...", self._profile_schedule, "Editar el perfil de la franja seleccionada: carpetas de mensajes y música propias"),
                                  ("Eliminar", self._del_schedule, "Eliminar franja horaria")):
             b = QPushButton(text, page)
             b.setAccessibleName(name)
@@ -525,6 +623,14 @@ class PresenterRuleDialog(QDialog):
             dlg = _ScheduleDialog(self, self.schedules[row])
             if dlg.exec() == QDialog.Accepted:
                 self.schedules[row] = dlg.value()
+                self._refresh_schedules()
+
+    def _profile_schedule(self):
+        row = self.schedule_list.currentRow()
+        if 0 <= row < len(self.schedules):
+            dlg = _SlotProfileDialog(self, self.schedules[row])
+            if dlg.exec() == QDialog.Accepted:
+                self.schedules[row]["profile"] = dlg.value()
                 self._refresh_schedules()
 
     def _del_schedule(self):
@@ -612,7 +718,7 @@ class PresenterRuleDialog(QDialog):
         r = copy.deepcopy(self.rule)
         r["name"] = self.name.text().strip()
         r["enabled"] = self.enabled.isChecked()
-        r["schedules"] = [dict(i) for i in self.schedules]
+        r["schedules"] = copy.deepcopy(self.schedules)
         r["songs"] = {"folder": self.songs_folder.text().strip(), "own_folder": self.songs_own.text().strip(),
                       "level": self.songs_level.value(), "exclude_music_events": self.songs_exclude.isChecked(),
                       "every": self.songs_every.value()}

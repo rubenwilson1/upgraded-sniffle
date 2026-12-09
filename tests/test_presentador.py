@@ -245,3 +245,92 @@ class PresentadorFranjasCarpetasTests(unittest.TestCase):
         self.assertEqual(slots[0]["days"], [1])
         self.assertEqual(slots[0]["folders"], [self.manana])
         self.assertEqual(r["farewell"]["slots"], [])
+
+
+class PresentadorParrillaPerfilesTests(unittest.TestCase):
+    """Parrilla enlazada: el perfil de la franja del locutor manda en los
+    mensajes (antes que las franjas del apartado) y puede llevar su música."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = self.tmp.name
+        self.default = os.path.join(base, "defecto")
+        self.slotsec = os.path.join(base, "apartado")
+        self.perfil = os.path.join(base, "perfil")
+        self.musica = os.path.join(base, "musica")
+        for d, names in ((self.default, ["d1.mp3"]), (self.slotsec, ["a1.mp3"]),
+                         (self.perfil, ["p1.mp3", "p2.mp3"]), (self.musica, ["m1.mp3", "m2.mp3"])):
+            os.makedirs(d)
+            for n in names:
+                open(os.path.join(d, n), "wb").close()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _rule(self, profile=None, section_slots=None):
+        rule = p.new_rule("Ana")
+        sched = {"days": [0, 1, 2, 3, 4, 5, 6], "start": "06:00", "end": "12:00"}
+        if profile is not None:
+            sched["profile"] = profile
+        rule["schedules"] = [sched]
+        rule["interactive"]["folder"] = self.default
+        if section_slots:
+            rule["interactive"]["slots"] = section_slots
+        return p.normalize_rule(rule)
+
+    def test_perfil_manda_sobre_franjas_del_apartado(self):
+        rule = self._rule(profile={"sections": {"interactive": {"folders": [self.perfil]}}, "music_folders": []},
+                          section_slots=[{"days": list(range(7)), "start": "06:00", "end": "12:00", "folders": [self.slotsec]}])
+        voice = p.pick_rule_voice(rule, "interactive", p.new_state(), "k", 2, 8 * 60)
+        self.assertEqual(os.path.dirname(voice), self.perfil)
+
+    def test_perfil_sin_apartado_usa_las_franjas_del_apartado(self):
+        rule = self._rule(profile={"sections": {"shift_intro": {"folders": [self.perfil]}}, "music_folders": []},
+                          section_slots=[{"days": list(range(7)), "start": "06:00", "end": "12:00", "folders": [self.slotsec]}])
+        voice = p.pick_rule_voice(rule, "interactive", p.new_state(), "k", 2, 8 * 60)
+        self.assertEqual(os.path.dirname(voice), self.slotsec)
+
+    def test_sin_perfil_comportamiento_de_siempre(self):
+        rule = self._rule()
+        voice = p.pick_rule_voice(rule, "interactive", p.new_state(), "k", 2, 8 * 60)
+        self.assertEqual(voice, os.path.join(self.default, "d1.mp3"))
+
+    def test_perfil_vacio_en_la_carpeta_cae_a_la_carpeta_por_defecto(self):
+        rule = self._rule(profile={"sections": {"interactive": {"folders": [os.path.join(self.tmp.name, "vacia")]}}, "music_folders": []})
+        os.makedirs(os.path.join(self.tmp.name, "vacia"))
+        voice = p.pick_rule_voice(rule, "interactive", p.new_state(), "k", 2, 8 * 60)
+        self.assertEqual(voice, os.path.join(self.default, "d1.mp3"))
+
+    def test_fuera_de_horario_no_aplica_el_perfil(self):
+        rule = self._rule(profile={"sections": {"interactive": {"folders": [self.perfil]}}, "music_folders": []})
+        voice = p.pick_rule_voice(rule, "interactive", p.new_state(), "k", 2, 23 * 60)
+        self.assertEqual(voice, os.path.join(self.default, "d1.mp3"))
+
+    def test_normalize_rule_conserva_el_perfil(self):
+        raw = self._rule()
+        raw["schedules"][0]["profile"] = {"sections": {"interactive": {"folders": [self.perfil, "", self.perfil]}},
+                                          "music_folders": [self.musica], "music_shuffle": False}
+        r = p.normalize_rule(raw)
+        prof = r["schedules"][0]["profile"]
+        self.assertEqual(prof["sections"]["interactive"]["folders"], [self.perfil])
+        self.assertEqual(prof["music_folders"], [self.musica])
+        self.assertFalse(prof["music_shuffle"])
+
+    def test_musica_de_la_franja(self):
+        rule = self._rule(profile={"sections": {}, "music_folders": [self.musica], "music_shuffle": True})
+        found = p.presenter_music_profile([rule], 2, 8 * 60)
+        self.assertIsNotNone(found)
+        name, key, folders, shuffle = found
+        self.assertEqual(name, "Ana")
+        self.assertEqual(folders, [self.musica])
+        self.assertTrue(shuffle)
+        # Fuera de horario y sin carpetas de música no hay perfil musical.
+        self.assertIsNone(p.presenter_music_profile([rule], 2, 23 * 60))
+        self.assertIsNone(p.presenter_music_profile([self._rule()], 2, 8 * 60))
+
+    def test_clave_de_franja_cambia_con_la_franja(self):
+        r1 = self._rule(profile={"sections": {}, "music_folders": [self.musica]})
+        r2 = self._rule()
+        r2["schedules"] = [dict(r2["schedules"][0], end="13:00")]
+        self.assertNotEqual(p.presenter_music_profile([r1], 2, 8 * 60)[1],
+                            p.presenter_music_profile([r2], 2, 8 * 60)[1] if p.presenter_music_profile([r2], 2, 8 * 60) else "otra")

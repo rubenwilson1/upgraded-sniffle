@@ -50,7 +50,10 @@ def normalize_rule(raw):
         days = sorted({int(d) for d in item.get("days", []) if str(d).isdigit() and 0 <= int(d) <= 6})
         start, end = str(item.get("start", "")), str(item.get("end", ""))
         if parse_hhmm(start) is not None and parse_hhmm(end) is not None:
-            schedules.append({"days": days, "start": start, "end": end})
+            entry = {"days": days, "start": start, "end": end}
+            if item.get("profile") is not None:
+                entry["profile"] = normalize_slot_profile(item.get("profile"))
+            schedules.append(entry)
     rule["schedules"] = schedules
     for key, defaults in DEFAULT_RULE.items():
         if isinstance(defaults, dict) and isinstance(raw.get(key), dict):
@@ -74,6 +77,37 @@ def normalize_rule(raw):
 
 
 MESSAGE_SECTIONS = ("interactive", "shift_intro", "pause_call", "pause_return", "farewell")
+
+DEFAULT_SLOT_PROFILE = {"sections": {}, "music_folders": [], "music_shuffle": True}
+
+
+def normalize_slot_profile(raw):
+    """Perfil enlazado a una franja del locutor: carpetas propias por
+    apartado de mensajes y, si se quiere, carpetas de música para ese tramo."""
+    profile = {"sections": {}, "music_folders": [], "music_shuffle": True}
+    if not isinstance(raw, dict):
+        return profile
+    sections = raw.get("sections", {})
+    if isinstance(sections, dict):
+        for kind in MESSAGE_SECTIONS:
+            entry = sections.get(kind)
+            if not isinstance(entry, dict):
+                continue
+            folders = []
+            for f in entry.get("folders", []) or []:
+                f = str(f).strip()
+                if f and f not in folders:
+                    folders.append(f)
+            if folders:
+                profile["sections"][kind] = {"folders": folders}
+    music = []
+    for f in raw.get("music_folders", []) or []:
+        f = str(f).strip()
+        if f and f not in music:
+            music.append(f)
+    profile["music_folders"] = music
+    profile["music_shuffle"] = bool(raw.get("music_shuffle", True))
+    return profile
 
 DEFAULT_SLOT = {"days": [0, 1, 2, 3, 4, 5, 6], "start": "06:00", "end": "12:00", "folders": []}
 
@@ -276,6 +310,49 @@ def pick_from_folders(folders, state, key, randomize=True, rng=None):
         choice = files[index]
     state["last"][key] = choice
     return choice
+
+
+def active_schedule_item(rule, weekday, minutes):
+    """La franja horaria del locutor activa a esta hora, o None."""
+    for item in rule.get("schedules", []) or []:
+        probe = {"schedules": [item]}
+        if schedule_active(probe, weekday, minutes):
+            return item
+    return None
+
+
+def pick_rule_voice(rule, kind, state, key, weekday, minutes):
+    """Voz de un apartado de mensajes con la parrilla enlazada: primero las
+    carpetas del perfil de la franja del locutor activa (si las tiene para
+    este apartado); si no, las franjas propias del apartado; y si ninguna da
+    audio, la carpeta de siempre."""
+    section = rule.get(kind, {})
+    item = active_schedule_item(rule, weekday, minutes)
+    if item is not None:
+        profile = item.get("profile") or {}
+        folders = (profile.get("sections", {}) or {}).get(kind, {}).get("folders", [])
+        if folders:
+            choice = pick_from_folders(folders, state, key, section.get("random", True))
+            if choice:
+                return choice
+    return pick_section_voice(section, state, key, weekday, minutes)
+
+
+def presenter_music_profile(rules, weekday, minutes):
+    """(nombre del locutor, clave de franja, carpetas, al azar) de la música
+    enlazada a la franja activa del primer locutor en horario que la tenga, o
+    None. La clave cambia al cambiar de franja o de locutor."""
+    for rule in active_rules(rules, weekday, minutes):
+        item = active_schedule_item(rule, weekday, minutes)
+        if item is None:
+            continue
+        profile = item.get("profile") or {}
+        music = profile.get("music_folders", [])
+        if music:
+            name = rule.get("name", "")
+            slot_key = f"{name}|{item.get('start', '')}-{item.get('end', '')}|{','.join(str(d) for d in item.get('days', []))}"
+            return name, slot_key, list(music), bool(profile.get("music_shuffle", True))
+    return None
 
 
 def pick_section_voice(section, state, key, weekday, minutes):
