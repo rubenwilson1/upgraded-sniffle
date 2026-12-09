@@ -109,17 +109,32 @@ class FinishDispatchesPendingEventTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertEqual(obj._pending_scheduled_events[0]["_wait_for_tracks"], [(1, 10)])
 
-    def test_locucion_horaria_no_bloquea_el_evento(self):
-        # La locución horaria automática sonando en el otro deck (marcada como
-        # evento oculto y como locución) NO retiene el evento.
+    def test_locucion_horaria_retiene_el_evento_hasta_su_fin(self):
+        # La locución horaria y los toks son inevitables (Rubén, 00:33): suenan
+        # siempre; el evento NO las desplaza aunque su pista esperada termine.
         obj, calls = make_self()
         deck5 = obj.audio_engine.principal_decks[1]
         deck5.is_playing = True
         obj._automatic_time_playback = (deck5, 20)
         obj._hidden_event_playback = (deck5, 20)
-        self.fn(obj, 1, 10)
+        self.assertEqual(obj._pending_event_dispatch_blocker(), "locución horaria o toks sonando")
+        self.fn(obj, 1, 10)  # acaba la pista esperada mientras suena la locución
+        self.assertEqual(calls, [])
+        self.assertEqual(len(obj._pending_scheduled_events), 1)
+
+    def test_fin_de_la_locucion_lanza_el_evento_pegado(self):
+        # Al acabar la locución, el evento sale inmediatamente, antes de la
+        # lista (no avanza la pista siguiente).
+        obj, calls = make_self()
+        deck1 = obj.audio_engine.principal_decks[0]
+        obj._automatic_time_playback = (deck1, 10)  # la locución sonaba en deck1
+        obj._hidden_event_playback = (deck1, 10)
+        obj._pending_scheduled_events[0]["_wait_for_tracks"] = [(1, 10)]
+        self.fn(obj, 1, 10)  # fin de la locución
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["name"], "ev1")
+        self.assertTrue(calls[0]["_queue_dispatch"])
+        self.assertNotIn("_next_track_deck", [c.get("name") for c in calls])
         self.assertEqual(len(obj._pending_scheduled_events), 0)
 
     def test_otro_evento_sonando_si_retiene(self):
@@ -388,9 +403,9 @@ def make_tick_self(started_calls, pending=()):
     )
 
 
-class HourlyAnnouncementYieldsToEventsTests(unittest.TestCase):
-    """Los eventos van siempre primero: con eventos en cola o a punto de
-    vencer, la locución horaria automática NO arranca (pedido de Rubén)."""
+class HourlyAnnouncementAlwaysPlaysTests(unittest.TestCase):
+    """La locución horaria es inevitable (Rubén, 00:33): arranca SIEMPRE,
+    también con eventos en cola o a punto de vencer; el evento sale después."""
 
     def _tick(self, due, pending=()):
         from unittest.mock import Mock  # noqa: F401
@@ -423,18 +438,41 @@ class HourlyAnnouncementYieldsToEventsTests(unittest.TestCase):
             logger.removeHandler(handler)
         return started, records, obj
 
-    def test_evento_a_punto_de_vencer_aplaza_la_locucion(self):
+    def test_evento_a_punto_de_vencer_no_impide_la_locucion(self):
         due = [{"name": "boletín informativo", "action": "Reproducir Archivo de Audio..."}]
         started, records, obj = self._tick(due)
-        self.assertEqual(started, [])
-        obj._start_automatic_hourly_announcement.assert_not_called()
-        self.assertTrue(any("Locución horaria automática no iniciada" in r for r in records), records)
+        self.assertEqual(started, ["locución"])
 
-    def test_evento_en_cola_aplaza_la_locucion(self):
+    def test_evento_en_cola_no_impide_la_locucion(self):
         started, records, obj = self._tick([], pending=[{"name": "pendiente"}])
-        self.assertEqual(started, [])
-        obj._start_automatic_hourly_announcement.assert_not_called()
+        self.assertEqual(started, ["locución"])
 
     def test_sin_eventos_la_locucion_arranca(self):
         started, records, obj = self._tick([])
         self.assertEqual(started, ["locución"])
+
+
+class LocucionWaitBuildTests(unittest.TestCase):
+    """Un evento encolado mientras suena la locución horaria/toks espera su fin
+    (antes se excluía el deck de la locución de la lista de espera)."""
+
+    def test_espera_incluye_el_deck_de_la_locucion(self):
+        g = dict(NS)
+        g["_drop_hourly_fade_out_for_events"] = None  # no se usa como global
+        cls = {}
+        exec(extract("_queue_pending_events"), g, cls)
+        deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True)   # locución
+        deck5 = SimpleNamespace(deck_num=5, _play_token=20, is_playing=False)
+        engine = SimpleNamespace(
+            principal_decks=[deck1, deck5],
+            player_sintonias=SimpleNamespace(deck_num=2, _play_token=30, is_playing=False),
+        )
+        obj = SimpleNamespace(
+            _pending_scheduled_events=deque(),
+            _automatic_time_playback=(deck1, 10),
+            audio_engine=engine,
+            _drop_hourly_fade_out_for_events=lambda: False,
+        )
+        cls["_queue_pending_events"](obj, [{"name": "ev1"}])
+        ev = obj._pending_scheduled_events[0]
+        self.assertEqual(ev["_wait_for_tracks"], [(1, 10)])

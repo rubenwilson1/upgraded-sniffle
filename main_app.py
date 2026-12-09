@@ -8712,12 +8712,12 @@ class RadioAutomationMainWindow(QMainWindow):
     def _pending_event_dispatch_blocker(self):
         """None si el primer evento en cola puede lanzarse ya; si no, el motivo.
 
-        La música de la lista, las sintonías y la locución horaria NO retienen
-        los eventos en cola: cuando la pista esperada termina, el evento se
-        lanza aunque la lista ya haya pasado a otra pista (fundido) o suene la
-        hora (pedido de Rubén, dic 2026: al terminar una pista, primero los
-        eventos pendientes, antes de seguir con la lista). Sí retienen: otro
-        evento sonando, relé, recepción remota automática, DTMF, un fundido
+        La música de la lista y las sintonías NO retienen los eventos en cola:
+        cuando la pista esperada termina, el evento se lanza aunque la lista ya
+        haya pasado a otra pista (fundido). La locución horaria y los toks SÍ
+        retienen el evento: son inevitables y suenan siempre; el evento sale
+        justo después, pegado a su fin (Rubén, dic 2026). También retienen:
+        otro evento sonando, relé, recepción remota automática, DTMF, un fundido
         inmediato, el bloqueo de eventos o el planificador en pausa."""
         if not self._pending_scheduled_events:
             return "sin eventos"
@@ -8747,6 +8747,13 @@ class RadioAutomationMainWindow(QMainWindow):
             return "retransmisión en curso"
         if any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
             return "receptor remoto automático activo"
+        time_state = getattr(self, "_automatic_time_playback", None)
+        if time_state is not None:
+            deck, token = time_state
+            if deck.is_playing and deck._play_token == token:
+                # La locución horaria y los toks son inevitables: suenan siempre
+                # y el evento sale justo después, pegado a su fin (Rubén, dic 2026).
+                return "locución horaria o toks sonando"
         state = getattr(self, "_hidden_event_playback", None)
         if state is not None:
             deck, token = state
@@ -8847,6 +8854,12 @@ class RadioAutomationMainWindow(QMainWindow):
                     logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=retransmisión en curso (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
                 return
             if self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
+                blocker = self._pending_event_dispatch_blocker()
+                if blocker is not None:
+                    # P. ej. suena la locución horaria o los toks: el evento espera
+                    # a su fin y sale pegado (Rubén, dic 2026).
+                    logging.getLogger("programme").warning("Fin de pista: evento en cola retenido: motivo=%s (eventos_en_cola=%d)", blocker, len(self._pending_scheduled_events))
+                    return
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(dict(next_ev, _queue_dispatch=True, _finish_mono=time.monotonic()))
                 return
@@ -10215,25 +10228,14 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
 
         time_ann_started = False
-        events_first = False
-        if new_minute and not self.audio_engine.scheduler_paused:
-            due_now = native_scheduler.due_events(self.audio_engine.scheduled_events, second_key, previous_second)
-            events_first = bool(self._pending_scheduled_events) or any(ev.get("kind") != "Superpuesto" for ev in due_now)
-        if (new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes
-                and not native_scheduler.rules_match(self.audio_engine.automatic_time_exclusions, now.hour, now.minute, now.weekday(), range(60))
-                and not self._event_lock and not (self.relay_live and self.relay.detector is not None)):
-            if events_first:
-                # Los eventos van SIEMPRE primero: con eventos en cola o a punto
-                # de vencer, la locución horaria automática no arranca (Rubén, dic 2026).
-                logging.getLogger("programme").warning("Locución horaria automática no iniciada: hay eventos pendientes o a punto de vencer")
+        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not native_scheduler.rules_match(self.audio_engine.automatic_time_exclusions, now.hour, now.minute, now.weekday(), range(60)) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
+            tok = getattr(self, "_hourly_tok_playback", None)
+            if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
+                self._deferred_hourly_announcement = tok
+                self._deferred_hourly_time = now
+                time_ann_started = True
             else:
-                tok = getattr(self, "_hourly_tok_playback", None)
-                if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
-                    self._deferred_hourly_announcement = tok
-                    self._deferred_hourly_time = now
-                    time_ann_started = True
-                else:
-                    time_ann_started = self._start_automatic_hourly_announcement()
+                time_ann_started = self._start_automatic_hourly_announcement()
 
         if not self.audio_engine.scheduler_paused:
             matching_events = native_scheduler.due_events(
@@ -10338,9 +10340,10 @@ class RadioAutomationMainWindow(QMainWindow):
             if not ev.get("immediate") and ev.get("kind") != "Superpuesto" and "_wait_for_tracks" not in ev:
                 engine = getattr(self, "audio_engine", None)
                 if engine is not None:
-                    time_state = getattr(self, "_automatic_time_playback", None)
+                    # Incluye el deck de la locución horaria/toks si suena: son
+                    # inevitables y el evento sale pegado a su fin (Rubén, dic 2026).
                     ev["_wait_for_tracks"] = [(d.deck_num, d._play_token) for d in [*engine.principal_decks, engine.player_sintonias]
-                                              if d.is_playing and not (time_state is not None and d is time_state[0] and d._play_token == time_state[1])]
+                                              if d.is_playing]
             if not ev.get("_waiting_announced"):
                 ev["_waiting_announced"] = True
                 logging.getLogger("programme").warning("Evento en espera: nombre=%s inmediato=%s accion=%s pistas=%s", ev.get("name"), ev.get("immediate"), ev.get("action"), ev.get("_wait_for_tracks"))
