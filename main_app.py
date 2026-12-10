@@ -8923,7 +8923,10 @@ class RadioAutomationMainWindow(QMainWindow):
         # condiciones del reintento del reloj): antes solo lo hacía el fin del deck
         # principal actual, y si una salida silenciosa lo saltaba, el reintento exige
         # que nada suene, así que con música seguida el evento esperaba hasta caducar.
-        if self._pending_scheduled_events and self._pending_event_dispatch_blocker() is None:
+        # Un Superpuesto no reemplaza la pista que terminó. Su despacho lo hace
+        # el reloj y la ruta de fin de pista conserva la continuidad de la lista.
+        if (self._pending_scheduled_events and self._pending_scheduled_events[0].get("kind") != "Superpuesto"
+                and self._pending_event_dispatch_blocker() is None):
             logging.getLogger("programme").warning("Fin de pista: se lanza el evento en cola (deck=%s token=%s eventos=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True, _finish_mono=time.monotonic()))
             return
@@ -8999,7 +9002,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 if self._pending_scheduled_events:
                     logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=retransmisión en curso (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
                 return
-            if self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
+            if (self._pending_scheduled_events and not self.audio_engine.scheduler_paused
+                    and self._pending_scheduled_events[0].get("kind") != "Superpuesto"):
                 blocker = self._pending_event_dispatch_blocker()
                 if blocker is not None:
                     # P. ej. suena la locución horaria o los toks: el evento espera
@@ -9024,7 +9028,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 getattr(self, "_secondary_replaced_playing", set()).discard(2)
                 self._set_deck_status(2, "Detenido")
                 return
-            if not self._event_lock and self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
+            if (not self._event_lock and self._pending_scheduled_events and not self.audio_engine.scheduler_paused
+                    and self._pending_scheduled_events[0].get("kind") != "Superpuesto"):
                 self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True, _finish_mono=time.monotonic()))
                 return
             if self._advance_secondary_playlist(2):
@@ -9420,7 +9425,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 if self._pending_scheduled_events:
                     logging.getLogger("programme").warning("Avance detenido con eventos en cola (%d): motivo=bloqueo=%s dtmf=%s", len(self._pending_scheduled_events), bool(self._event_lock), self._dtmf_active)
                 return
-            if self._pending_scheduled_events and not self.audio_engine.scheduler_paused:
+            if (self._pending_scheduled_events and not self.audio_engine.scheduler_paused
+                    and self._pending_scheduled_events[0].get("kind") != "Superpuesto"):
                 if not self._programme_track_busy():
                     self._execute_scheduled_event(self._pending_scheduled_events.popleft())
                 else:

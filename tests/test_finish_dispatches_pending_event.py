@@ -94,6 +94,13 @@ class FinishDispatchesPendingEventTests(unittest.TestCase):
         self.assertTrue(calls[0]["_queue_dispatch"])
         self.assertEqual(len(obj._pending_scheduled_events), 0)
 
+    def test_fin_de_pista_no_deja_el_programa_en_silencio_por_un_superpuesto(self):
+        obj, calls = make_self()
+        obj._pending_scheduled_events[0]["kind"] = "Superpuesto"
+        self.fn(obj, 1, 10)
+        self.assertEqual([ev["name"] for ev in calls], ["_next_track_deck"])
+        self.assertEqual(obj._pending_scheduled_events[0]["name"], "ev1")
+
     def test_cancion_en_otro_deck_no_retiene_el_evento(self):
         # La secuencia exacta del 10 dic 00:00: la lista pasó al deck 5
         # (fundido) mientras el evento esperaba el fin del deck 1: al terminar
