@@ -10662,6 +10662,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._execute_scheduled_event(ev)
 
     def _download_podcast_event(self, ev):
+        log = logging.getLogger("programme")
+        log.warning("Podcast: descargando feed: nombre=%s url=%s", ev.get("name"), ev.get("param"))
         def worker():
             temp_path = None
             try:
@@ -10705,11 +10707,17 @@ class RadioAutomationMainWindow(QMainWindow):
                                 out.write(chunk)
                         if not size:
                             raise ValueError("Episodio vacío")
+                    with open(temp_path, "rb") as check:
+                        magic = check.read(16)
+                    if not (magic.startswith(b"ID3") or magic.startswith(b"OggS") or magic.startswith(b"fLaC")
+                            or magic.startswith(b"RIFF") or (len(magic) > 1 and magic[0] == 0xFF and magic[1] & 0xE0 == 0xE0)):
+                        raise ValueError("El episodio descargado no es audio (la URL no sirvió un mp3)")
                     os.replace(temp_path, path)
                     temp_path = None
+                log.warning("Podcast descargado: nombre=%s archivo=%s", ev.get("name"), path)
                 self.podcast_ready.emit((ev, path, ""))
             except Exception as exc:
-                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+                log.error("Podcast: error al descargar: nombre=%s url=%s error=%s", ev.get("name"), ev.get("param"), exc, exc_info=True)
                 self.podcast_ready.emit((ev, "", str(exc)))
             finally:
                 if temp_path:
@@ -10723,6 +10731,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _finish_podcast_download(self, result):
         ev, path, error = result
         if error:
+            logging.getLogger("programme").warning("Podcast no reproducido: nombre=%s motivo=%s", ev.get("name"), error)
             accessibility.speak_player("Error en podcast: " + error, interrupt=True)
             return
         ready = dict(ev, action="Reproducir Archivo de Audio...", param=path)
