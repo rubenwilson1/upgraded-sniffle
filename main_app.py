@@ -7244,13 +7244,22 @@ class AudioSettingsDialog(QDialog):
                   1: "Sincronizando", 2: "Sincronizado con NTP", 3: "Sin respuesta del servidor NTP",
                   4: "Sin respuesta reciente; se conserva el último desfase"}
         text = states.get(code, "Estado desconocido") + f". Desfase: {offset:+.1f} ms."
-        chain_state, chain_delta = native_clock.chain_status()
-        if chain_state == 3:
-            text = f"Siguiendo al principal. Desfase UTC: {chain_delta:+.1f} ms."
-        elif chain_state in (1, 2):
+        if native_clock.CHAIN_AVAILABLE:
+            chain_send, chain_follow, _chain_src = native_clock.chain_config()
+            chain_state, chain_delta = native_clock.chain_status()
             fallback = "NTP propio" if code in (2, 4) else "reloj local"
-            reason = "Elige la recepción principal" if chain_state == 1 else "Sin hora del principal"
-            text = f"{reason}. Usando {fallback}."
+            parts = []
+            if chain_send:
+                parts.append("Enviando mi hora a los equipos conectados")
+            if chain_follow:
+                if chain_state == 3:
+                    parts.append(f"siguiendo al principal (desfase UTC {chain_delta:+.1f} ms)")
+                elif chain_state == 1:
+                    parts.append(f"sin recepción elegida; usando {fallback}")
+                else:
+                    parts.append(f"sin hora del principal; usando {fallback}")
+            if parts:
+                text = ". ".join(p[:1].upper() + p[1:] for p in parts) + "."
         if (not saved and native_clock.AVAILABLE) or self._chain_fields() != self._chain_saved:
             text = "Cambios sin guardar. " + text
         if text != self.ntp_status.text():

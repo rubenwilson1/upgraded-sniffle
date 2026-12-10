@@ -114,6 +114,12 @@ public:
         }
         return 1; // mensaje de reloj: nunca pasa al decodificador
     }
+    void config(int* send, int* follow, int* source) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (send) *send = send_;
+        if (follow) *follow = follow_;
+        if (source) *source = source_;
+    }
     int current(int64_t* civil_epoch, int64_t* utc_offset, int64_t* civil_offset) {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (!follow_) return 0;
@@ -141,6 +147,7 @@ extern "C" SRB_EXPORT uint64_t srb_chain_clock_begin(int index) { return chain()
 extern "C" SRB_EXPORT void srb_chain_clock_disconnect(int index, uint64_t session) { chain().disconnect(index, session); }
 extern "C" SRB_EXPORT int srb_chain_clock_packet(uint8_t* out, int cap) { return chain().make(out, cap); }
 extern "C" SRB_EXPORT int srb_chain_clock_accept(int index, uint64_t session, const uint8_t* data, int size) { return chain().accept(index, session, data, size); }
+extern "C" SRB_EXPORT void srb_chain_clock_config(int* send, int* follow, int* source) { chain().config(send, follow, source); }
 extern "C" SRB_EXPORT int srb_chain_clock_now(int64_t* civil_epoch, int64_t* utc_offset, int64_t* civil_offset) {
     return chain().current(civil_epoch, utc_offset, civil_offset);
 }

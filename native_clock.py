@@ -93,8 +93,11 @@ try:
     _ptr64 = ctypes.POINTER(ctypes.c_int64)
     _chain_now.argtypes = (_ptr64, _ptr64, _ptr64)
     _chain_now.restype = ctypes.c_int
+    _chain_cfg = _lib.srb_chain_clock_config
+    _chain_cfg.argtypes = (ctypes.POINTER(ctypes.c_int),) * 3
+    _chain_cfg.restype = None
 except AttributeError:
-    _chain_config = _chain_begin = _chain_end = _chain_packet = _chain_read = _chain_now = None
+    _chain_config = _chain_begin = _chain_end = _chain_packet = _chain_read = _chain_now = _chain_cfg = None
 
 CHAIN_AVAILABLE = _chain_config is not None
 CHAIN_DEFAULTS = {"send": False, "follow": False, "source": -1}
@@ -130,6 +133,15 @@ def chain_packet():
 
 def chain_accept(index, session, packet):
     return bool(session and _chain_read(index, session, packet, len(packet)))
+
+
+def chain_config():
+    """Configuración aplicada de la cadena: (envía, sigue, fuente)."""
+    if not CHAIN_AVAILABLE:
+        return False, False, -1
+    send, follow, source = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+    _chain_cfg(ctypes.byref(send), ctypes.byref(follow), ctypes.byref(source))
+    return bool(send.value), bool(follow.value), source.value
 
 
 def chain_status():
