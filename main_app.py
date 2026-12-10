@@ -10334,7 +10334,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._update_record_button()
         if not self.audio_engine.scheduler_paused:
             for pending_queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
-                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto") and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or (not getattr(self, "_immediate_fade_active", False) and (ev.get("kind") == "Superpuesto" or not self._hidden_event_active())))), None)
+                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto") and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or (not getattr(self, "_immediate_fade_active", False) and (ev.get("kind") == "Superpuesto" or not self._automatic_time_is_playing())))), None)
                 if urgent is not None:
                     pending_queue.remove(urgent)
                     self._execute_immediate_event(urgent)
@@ -10789,9 +10789,11 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         # Doble evento a la misma hora: el segundo espera al primero en la cola
         # y sale pegado a su fin, sin cortarlo (Rubén, dic 2026).
+        # Rubén 10-12-2026 19:04: el inmediato corta lo que suene, incluso otro evento;
+        # solo respeta la locución horaria y los toks horarios.
         if (ev.get("kind") != "Superpuesto" and not ev.get("_manual_dispatch")
-                and self._hidden_event_active()):
-            logging.getLogger("programme").warning("Evento encadenado tras el evento en curso: nombre=%s", ev.get("name"))
+                and self._automatic_time_is_playing()):
+            logging.getLogger("programme").warning("Evento encadenado tras la locución horaria o los toks: nombre=%s", ev.get("name"))
             self._pending_scheduled_events.append(ev)
             return
         ev = dict(ev, _immediate_dispatch=True)
