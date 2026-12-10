@@ -6208,6 +6208,11 @@ class AudioSettingsDialog(QDialog):
                 button = QPushButton("Fundidos personalizados por carpetas...")
                 button.clicked.connect(self._folder_fades_dialog)
                 form.addRow(button)
+                fade_on_stop = QCheckBox("Fundido al parar la pista a mano")
+                fade_on_stop.setChecked(bool(settings.get("fade_on_stop", False)))
+                fade_on_stop.setAccessibleName("Fundido al parar la pista a mano: al detener la reproducción manualmente, la pista baja con el fundido de salida en vez de cortar en seco")
+                fields["fade_on_stop"] = fade_on_stop
+                form.addRow(fade_on_stop)
             setattr(self, "fade_fields" if title == "Fundidos" else "intro_fields", fields)
             if title == "AutoIntros":
                 self.locuciones_tabs.addTab(tab, "Auto intros")
@@ -9307,7 +9312,15 @@ class RadioAutomationMainWindow(QMainWindow):
             deck.stop()
             self.audio_engine.master_bus.clear_source(deck.source_id)
         self._overlay_decks.clear()
-        self.audio_engine.stop_principal()
+        _stop_fades = self.audio_engine.fade_settings
+        _stop_seconds = float(_stop_fades.get("out", 0)) if _stop_fades.get("enabled") and _stop_fades.get("fade_on_stop") else 0.0
+        _stop_playing = [d for d in [*self.audio_engine.principal_decks, self.audio_engine.player_intro] if d.is_playing]
+        if _stop_seconds > 0 and _stop_playing:
+            # Fundido al parar a mano (casilla de Fundidos): baja con el fundido
+            # de salida global en vez de cortar en seco (Rubén, dic 2026).
+            self._fade_out_decks_then(_stop_seconds, self.audio_engine.stop_principal, decks=_stop_playing)
+        else:
+            self.audio_engine.stop_principal()
         self._playing_row = -1
         self._drop_played_event_entry(self.list_tracks.count(), self.list_tracks.currentRow())
         self._playing_start_dt = None
@@ -11282,9 +11295,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                     send_to_broadcast=True, config=audio_config,
                     on_opened=marks["opened"], on_started=marks["started"],
-                    **(self._event_track_fades(resolved_path) if param.lower().endswith(".m3u") or self._crossfading else
-                       dict(trim_silence=self.audio_engine.should_trim_silence(resolved_path),
-                            silence_db=self.audio_engine.fade_settings.get("silence_db", -50))),
+                    # Los eventos suenan con los fundidos globales (+ la regla de su
+                    # carpeta), igual que la lista de reproducción (Rubén, dic 2026).
+                    **self._event_track_fades(resolved_path),
                 )
                 self._mark_hidden_event()
                 self._send_event_metadata(ev)
