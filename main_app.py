@@ -10334,7 +10334,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._update_record_button()
         if not self.audio_engine.scheduler_paused:
             for pending_queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
-                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto") and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or (not getattr(self, "_immediate_fade_active", False) and (ev.get("kind") == "Superpuesto" or not self._automatic_time_is_playing())))), None)
+                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto") and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or (not getattr(self, "_immediate_fade_active", False) and True))), None)
                 if urgent is not None:
                     pending_queue.remove(urgent)
                     self._execute_immediate_event(urgent)
@@ -10789,13 +10789,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         # Doble evento a la misma hora: el segundo espera al primero en la cola
         # y sale pegado a su fin, sin cortarlo (Rubén, dic 2026).
-        # Rubén 10-12-2026 19:04: el inmediato corta lo que suene, incluso otro evento;
-        # solo respeta la locución horaria y los toks horarios.
-        if (ev.get("kind") != "Superpuesto" and not ev.get("_manual_dispatch")
-                and self._automatic_time_is_playing()):
-            logging.getLogger("programme").warning("Evento encadenado tras la locución horaria o los toks: nombre=%s", ev.get("name"))
-            self._pending_scheduled_events.append(ev)
-            return
+        # Rubén 10-12-2026 19:05: el inmediato corta todo lo que suene (eventos, lista,
+        # locución horaria y toks). Solo lo frena el bloqueo de eventos (arriba).
         ev = dict(ev, _immediate_dispatch=True)
         # Immediate insertion of audio must play it, not just enqueue it.
         if ev.get("action") in ("Insertar pista aleatoria", "Insertar rotación (.rot)"):
@@ -10845,6 +10840,8 @@ class RadioAutomationMainWindow(QMainWindow):
                         try:
                             e.stop_principal()
                             e.player_sintonias.stop()
+                            e.player_hora.stop()
+                            e.player_toks.stop()
                         finally:
                             for deck, token, volume in decks:
                                 deck.volume_pct = volume
@@ -10872,6 +10869,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 if "_prepared_m3u_first" not in ev:
                     self.audio_engine.stop_principal()
                     self.audio_engine.player_sintonias.stop()
+                    self.audio_engine.player_hora.stop()
+                    self.audio_engine.player_toks.stop()
         self._execute_scheduled_event(ev)
 
     def _download_podcast_event(self, ev, prefetch=False):
