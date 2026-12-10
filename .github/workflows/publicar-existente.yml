@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16406674330'
-          run-id: '48549245630'
+          artifact-ids: '16421452054'
+          run-id: '48578000875'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.374-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.374-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.374. Cambios: entradas en directo en la shell (micrófonos y líneas con enrutado por salida, ducking por voz y silencio de monitores al abrir el micro) y trazas de diagnóstico en el registro para el fundido previo a los toks horarios. Incluye todo lo de la 371." --prerelease --latest=false
+          gh release create v1.70.375-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.375-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.375. Cambios: cuando dos eventos coinciden a la misma hora, el segundo ya no corta al primero: se encadena y suena en cuanto termina el que está en curso. Incluye todo lo de la 374." --prerelease --latest=false
