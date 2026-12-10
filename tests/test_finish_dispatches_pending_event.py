@@ -1,5 +1,6 @@
 import ast
 import logging
+import math
 import time
 import unittest
 from functools import partial
@@ -24,6 +25,14 @@ def extract(name):
 
 ACCESSIBILITY = SimpleNamespace(speak_player=lambda *a, **k: None)
 
+def extract_module(name):
+    tree = ast.parse(SRC)
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return compile(ast.Module(body=[node], type_ignores=[]), "<x>", "exec")
+    raise AssertionError(name)
+
+
 NS = {
     "logging": logging,
     "time": time,
@@ -32,6 +41,10 @@ NS = {
     "play_instead_of_insert": lambda ev: ev,
     "native_scheduler": native_scheduler,
 }
+
+_env = {}
+exec(extract_module("fade_envelope_shape"), {"math": math}, _env)
+NS["fade_envelope_shape"] = _env["fade_envelope_shape"]
 
 
 def make_self(deck5_playing=False):

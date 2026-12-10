@@ -1,4 +1,5 @@
 import ctypes
+import math
 import sys
 import struct
 import os
@@ -632,6 +633,22 @@ def without_fade_out(params):
     """(fade_in, fade_out, overlap) con el fundido de salida a 0."""
     fade_in, _fade_out, overlap = params
     return (fade_in, 0.0, overlap)
+
+
+def fade_envelope_shape(remaining, curve):
+    """Ganancia 0..1 de un fundido cuando queda la fracción `remaining` (1 =
+    volumen pleno), igual que player_fade_inplace del motor: lineal, power
+    (seno), log, fast (cuadrática) o smooth."""
+    e = min(1.0, max(0.0, float(remaining)))
+    if curve == "power":
+        return math.sin(e * (math.pi / 2))
+    if curve == "log":
+        return math.log10(1 + 9 * e)
+    if curve == "fast":
+        return e * e
+    if curve == "smooth":
+        return e * e * (3 - 2 * e)
+    return e
 
 
 def _parse_feed_duration(text):
@@ -9629,7 +9646,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if _stop_seconds > 0 and _stop_playing:
             # Fundido al parar a mano (casilla de Fundidos): baja con el fundido
             # de salida global en vez de cortar en seco (Rubén, dic 2026).
-            self._fade_out_decks_then(_stop_seconds, self.audio_engine.stop_principal, decks=_stop_playing)
+            self._fade_out_decks_then(_stop_seconds, self.audio_engine.stop_principal, decks=_stop_playing, curve=_stop_fades.get("curve", "linear"))
         else:
             self.audio_engine.stop_principal()
         self._playing_row = -1
@@ -10037,7 +10054,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     _sint.stop()
                     self.audio_engine.master_bus.clear_source(_sint.source_id)
                 _start_sintonias_track()
-            self._fade_out_decks_then(_secs, _after_fade, decks=[_sint])
+            self._fade_out_decks_then(_secs, _after_fade, decks=[_sint], curve=_fades.get("curve", "linear"))
         else:
             _start_sintonias_track()
         return True
@@ -10887,12 +10904,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 if d._play_token == t:
                     d.stop()
                     e.master_bus.clear_source(d.source_id)
-        self._fade_out_decks_then(seconds, finish, decks=decks)
+        self._fade_out_decks_then(seconds, finish, decks=decks, curve=fades.get("curve", "linear"))
 
-    def _fade_out_decks_then(self, seconds, after, decks=None):
+    def _fade_out_decks_then(self, seconds, after, decks=None, curve="linear"):
         """Baja el volumen de los decks que suenan durante `seconds` y ejecuta
         `after` al final (que los para ya en silencio): la entrada de un evento
-        nunca corta la música en seco (Rubén, dic 2026)."""
+        nunca corta la música en seco (Rubén, dic 2026). La rampa sigue la
+        misma curva configurada que el fundido de las pistas del motor."""
         e = self.audio_engine
         if decks is None:
             decks = [d for d in [*e.principal_decks, e.player_sintonias, e.player_intro] if d.is_playing]
@@ -10903,9 +10921,10 @@ class RadioAutomationMainWindow(QMainWindow):
         start = time.monotonic()
         def fade_step():
             fraction = min(1.0, (time.monotonic() - start) / seconds)
+            remaining = 1.0 - fraction
             for deck, token, volume in volumes:
                 if deck._play_token == token:
-                    deck.volume_pct = volume * (1.0 - fraction)
+                    deck.volume_pct = volume * fade_envelope_shape(remaining, curve)
             if fraction < 1 and any(d.is_playing and d._play_token == t for d, t, v in volumes):
                 QTimer.singleShot(20, fade_step)
                 return
@@ -11426,8 +11445,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 and ("Reproducir Archivo" in action or "Locución Horaria" in action
                      or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF"))):
             self._dtmf_active = True
-            self.relay.local_break.set()
-            self.audio_engine.master_bus.clear_source("relay")
+            self._pause_relay_for_event()
         logging.getLogger("programme").warning("Evento ejecutado: nombre=%s accion=%s inmediato=%s", ev.get("name"), action, ev.get("immediate"))
         self._check_event_recording()
         if not overlay and ev.get("action") != "Detener retransmisión":
@@ -11454,6 +11472,24 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._check_event_recording()
             if self._dtmf_active and not self._hidden_event_active() and not self.audio_engine.player_principal.is_playing:
                 QTimer.singleShot(0, self._dtmf_next)
+
+    def _pause_relay_for_event(self):
+        """Pausa la retransmisión para que entre un evento: con fundidos
+        globales activos baja con el fundido de salida mientras el evento
+        entra, en vez de cortarla en seco (Rubén, dic 2026); sin fundido,
+        la pausa en el acto como antes."""
+        fades = self.audio_engine.fade_settings
+        seconds = max(0.0, float(fades.get("out", 0))) if fades.get("enabled") else 0.0
+        if seconds > 0 and self.relay.pause_stream(seconds):
+            delay_ms = int(seconds * 1000) + 400
+            QTimer.singleShot(delay_ms, self._clear_relay_source_if_paused)
+        else:
+            self.relay.local_break.set()
+            self.audio_engine.master_bus.clear_source("relay")
+
+    def _clear_relay_source_if_paused(self):
+        if self.relay.local_break.is_set():
+            self.audio_engine.master_bus.clear_source("relay")
 
     def _start_event_recording(self, ev):
         if ev.get("record_event", False) and not self.audio_engine.recorder.is_recording:
@@ -11728,7 +11764,7 @@ class RadioAutomationMainWindow(QMainWindow):
                             for d in decks:
                                 d.stop()
                                 e.master_bus.clear_source(d.source_id)
-                        self._fade_out_decks_then(seconds, _stop_displaced, decks=displaced)
+                        self._fade_out_decks_then(seconds, _stop_displaced, decks=displaced, curve=fades.get("curve", "linear"))
                     else:
                         e.stop_principal()
                 # Preserve the programme cursor while the scheduled file plays.

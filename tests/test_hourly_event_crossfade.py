@@ -36,7 +36,7 @@ class HourlyEventCrossfadeTests(unittest.TestCase):
         # otro deck cuando salta el evento: baja con fundido, no se corta.
         body = self._method("_execute_event_action")
         self.assertIn('ev.get("_queue_dispatch")', body)
-        self.assertIn("self._fade_out_decks_then(seconds, _stop_displaced, decks=displaced)", body)
+        self.assertIn('self._fade_out_decks_then(seconds, _stop_displaced, decks=displaced, curve=fades.get("curve", "linear"))', body)
         self.assertIn("e.player_principal = free", body)
 
 

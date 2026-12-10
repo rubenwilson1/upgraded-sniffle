@@ -38,6 +38,9 @@ class PersistentURLStreamManager:
         self._fade_frames = 0
         self._fade_total = 0
         self._fade_requested = threading.Event()
+        self._pause_frames = 0
+        self._pause_total = 0
+        self._pause_requested = threading.Event()
 
     def start_stream(self, url, device):
         if self.thread and self.thread.is_alive():
@@ -45,12 +48,26 @@ class PersistentURLStreamManager:
         self.stop_event.clear()
         self._fade_requested.clear()
         self._fade_frames = self._fade_total = 0
+        self._pause_requested.clear()
+        self._pause_frames = self._pause_total = 0
         self.local_break.clear()
         if self.detector:
             self.detector.reset()
         self.thread = threading.Thread(target=self._run, args=(url, device), daemon=True)
         self.thread.start()
         return True
+
+    def pause_stream(self, fade_seconds=0):
+        """Pausa la retransmisión (local_break) bajando antes con un fundido de
+        fade_seconds con la forma de relay_fade_inplace; devuelve True si el
+        fundido arrancó y el hilo pondrá local_break al completarlo."""
+        if (fade_seconds > 0 and self.thread and self.thread.is_alive() and self.ready.is_set()
+                and not self.local_break.is_set() and not self.stop_event.is_set()
+                and not self._fade_requested.is_set() and not self._pause_requested.is_set()):
+            self._pause_frames = self._pause_total = max(1, int(fade_seconds * 44100))
+            self._pause_requested.set()
+            return True
+        return False
 
     def stop_stream(self, fade_seconds=0):
         if fade_seconds > 0 and self.thread and self.thread.is_alive() and self.ready.is_set() and not self.local_break.is_set() and not self.stop_event.is_set():
@@ -239,6 +256,11 @@ class PersistentURLStreamManager:
                             remaining = self._fade_frames
                             relay_fade_inplace(audio, remaining, self._fade_total)
                             self._fade_frames = max(0, remaining - len(audio))
+                        pausing = self._pause_requested.is_set()
+                        if pausing:
+                            remaining = self._pause_frames
+                            relay_fade_inplace(audio, remaining, self._pause_total)
+                            self._pause_frames = max(0, remaining - len(audio))
                         if not self.local_break.is_set():
                             if device == -2 and hasattr(self.bus, "source_buffer_frames"):
                                 while self.bus.source_buffer_frames("relay") >= bus_limit_frames and not self.stop_event.is_set() and not self.local_break.is_set():
@@ -254,6 +276,9 @@ class PersistentURLStreamManager:
                             pacer.wait(len(audio), 1)
                         else:
                             pacer.reset()
+                        if pausing and self._pause_frames == 0:
+                            self._pause_requested.clear()
+                            self.local_break.set()
                         if fading and self._fade_frames == 0:
                             if device == -2 and hasattr(self.bus, "source_buffer_frames"):
                                 drain_deadline = time.monotonic() + 1.0
