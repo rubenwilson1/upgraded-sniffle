@@ -11187,6 +11187,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
 
         if action in ("Emitir secuencia DTMF", "Iniciar retransmisión", "Detener retransmisión"):
+            relay_started = False
             try:
                 if action == "Emitir secuencia DTMF":
                     gen = DTMFGenerator()
@@ -11250,6 +11251,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._relay_metadata_event = dict(ev)
                     self._send_event_metadata(ev)
                     self._protect_event(ev, "relay")
+                    relay_started = True
                 elif action == "Detener retransmisión":
                     fades = self.audio_engine.fade_settings
                     seconds = max(0.0, float(fades.get("out", 0))) if fades.get("enabled") and self.relay_live else 0
@@ -11265,7 +11267,9 @@ class RadioAutomationMainWindow(QMainWindow):
             except Exception as exc:
                 logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 accessibility.speak_player(f"Error en evento: {exc}", interrupt=True)
-            if self._pending_scheduled_events:
+            # Con la retransmisión recién iniciada los eventos en cola esperan a que
+            # acabe (antes se lanzaba el siguiente encima, p. ej. el informativo).
+            if self._pending_scheduled_events and not relay_started:
                 self._execute_scheduled_event(self._pending_scheduled_events.popleft())
             return
 
