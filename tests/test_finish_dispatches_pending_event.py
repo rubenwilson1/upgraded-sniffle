@@ -290,13 +290,14 @@ class GapMeasurementTests(unittest.TestCase):
             audio_engine=SimpleNamespace(
                 master_bus=SimpleNamespace(remote_previous_transition=None),
                 player_sintonias=SimpleNamespace(is_playing=False, stop=lambda: None),
-                player_intro=SimpleNamespace(stop=lambda: None, source_id="intro"),
+                principal_decks=[],
+                player_intro=SimpleNamespace(stop=lambda: None, source_id="intro", is_playing=False),
                 player_principal=SimpleNamespace(
                     is_playing=False,
                     play_track=lambda *a, **k: played.update(kwargs=k)),
                 stop_principal=lambda: None,
                 should_trim_silence=lambda p: False,
-                fade_settings={"silence_db": -50},
+                fade_settings={"silence_db": -50, "enabled": False},
             ),
             _silence_timer=SimpleNamespace(stop=lambda: None),
             _intro_timer=SimpleNamespace(stop=lambda: None),
@@ -476,3 +477,113 @@ class LocucionWaitBuildTests(unittest.TestCase):
         cls["_queue_pending_events"](obj, [{"name": "ev1"}])
         ev = obj._pending_scheduled_events[0]
         self.assertEqual(ev["_wait_for_tracks"], [(1, 10)])
+
+
+class TransitionCrossfadeEventTests(unittest.TestCase):
+    """Si la pista esperada llega a su solape con el evento ya en cola, el
+    evento entra fundido como una canción (no arranca en seco al final, y la
+    lista no corta). Secuencia del 10 dic 01:00."""
+
+    def setUp(self):
+        self.cls = {}
+        for name in ("_transition_ready", "_pending_event_dispatch_blocker", "_hidden_event_active"):
+            exec(extract(name), dict(NS, os=__import__("os"), RANDOM_PREFIX="RANDOM:"), self.cls)
+        self.fn = self.cls["_transition_ready"]
+
+    def make_obj(self, wait=((1, 10),), pending=True):
+        deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True)
+        deck5 = SimpleNamespace(deck_num=5, _play_token=20, is_playing=False)
+        calls = []
+        ev = {"name": "boletín informativo", "_wait_for_tracks": list(wait)}
+        engine = SimpleNamespace(
+            scheduler_paused=False,
+            principal_decks=[deck1, deck5],
+            player_principal=deck1,
+            player_sintonias=SimpleNamespace(deck_num=2, _play_token=30, is_playing=False),
+            player_auxiliar=SimpleNamespace(deck_num=3, _play_token=40, is_playing=False),
+            player_intro=SimpleNamespace(_play_token=50, is_playing=False),
+            fade_settings={"enabled": True, "in": 2.0, "out": 3.0, "overlap": 3.0},
+            time_fades={"enabled": True, "overlap": 0.0},
+            master_bus=SimpleNamespace(remote_audio=SimpleNamespace(receivers=[])),
+        )
+        obj = SimpleNamespace(
+            _pending_scheduled_events=deque([ev]) if pending else deque(),
+            _blocked_events=deque(), _dtmf_events=deque(),
+            _automatic_time_playback=None, _hidden_event_playback=None,
+            _event_m3u_remaining=deque(), _event_lock=False,
+            _immediate_fade_active=False, _dtmf_active=False, relay_live=False,
+            _stop_after_track=None, _time_fade_token=None, _programme_deck=1,
+            _priority_queue=[], _playing_row=0,
+            list_tracks=SimpleNamespace(count=lambda: 5, item=lambda row: "it",
+                                        get_item_path=lambda it: "/tmp/cancion.mp3"),
+            deck_sintonias_list=SimpleNamespace(count=lambda: 0),
+            audio_engine=engine,
+            _prune_priority_queue=lambda: None,
+            _continue_event_m3u=lambda crossfade=False: False,
+            _execute_scheduled_event=lambda ev2: calls.append(ev2),
+            _next_track_deck=lambda *a, **k: calls.append({"name": "_next_track_deck"}),
+            _play_deck=lambda *a, **k: calls.append({"name": "_play_deck"}),
+            _play_sintonias=lambda **k: False,
+            _advance_secondary_playlist=lambda n: False,
+            _resolve_playable_path=lambda *a, **k: (None, False, "x"),
+        )
+        cls = self.cls
+        obj._pending_event_dispatch_blocker = lambda **k: cls["_pending_event_dispatch_blocker"](obj, **k)
+        obj._hidden_event_active = lambda: cls["_hidden_event_active"](obj)
+        return obj, calls
+
+    def test_evento_en_cola_entra_en_el_solape(self):
+        obj, calls = self.make_obj()
+        self.fn(obj, 1, 10)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["name"], "boletín informativo")
+        self.assertTrue(calls[0]["_crossfade_dispatch"])
+        self.assertEqual(len(obj._pending_scheduled_events), 0)
+
+    def test_sin_eventos_la_lista_funde_normal(self):
+        obj, calls = self.make_obj(pending=False)
+        self.fn(obj, 1, 10)
+        self.assertEqual(calls, [{"name": "_next_track_deck"}])
+
+    def test_evento_que_espera_otra_pista_no_entra(self):
+        obj, calls = self.make_obj(wait=((5, 20),))
+        self.fn(obj, 1, 10)
+        # Espera otra pista: no despacha aquí; sigue el flujo normal de la lista.
+        self.assertNotIn("boletín informativo", [c.get("name") for c in calls])
+
+
+class FadeOutDecksThenTests(unittest.TestCase):
+    """El fundido de desplazamiento baja el volumen y para en silencio."""
+
+    def test_baja_volumen_y_ejecuta_after(self):
+        timers = []
+        fake_qtimer = SimpleNamespace(singleShot=lambda ms, fn: timers.append(fn))
+        cls = {}
+        exec(extract("_fade_out_decks_then"), dict(NS, QTimer=fake_qtimer), cls)
+        deck = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True, volume_pct=80)
+        engine = SimpleNamespace(principal_decks=[deck],
+                                 player_sintonias=SimpleNamespace(is_playing=False),
+                                 player_intro=SimpleNamespace(is_playing=False))
+        done = []
+        obj = SimpleNamespace(audio_engine=engine)
+        cls["_fade_out_decks_then"](obj, 0.05, lambda: done.append(True), decks=[deck])
+        self.assertTrue(timers)  # fundido en curso, after aún no
+        self.assertEqual(done, [])
+        self.assertLess(deck.volume_pct, 80)
+        import time as _t
+        _t.sleep(0.06)
+        while timers and not done:
+            timers.pop(0)()
+        self.assertEqual(done, [True])
+        self.assertEqual(deck.volume_pct, 80)  # volumen restaurado para la próxima pista
+
+    def test_sin_nada_sonando_ejecuta_after_ya(self):
+        cls = {}
+        exec(extract("_fade_out_decks_then"), dict(NS, QTimer=None), cls)
+        engine = SimpleNamespace(principal_decks=[],
+                                 player_sintonias=SimpleNamespace(is_playing=False),
+                                 player_intro=SimpleNamespace(is_playing=False))
+        done = []
+        obj = SimpleNamespace(audio_engine=engine)
+        cls["_fade_out_decks_then"](obj, 3.0, lambda: done.append(True))
+        self.assertEqual(done, [True])

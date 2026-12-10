@@ -30,7 +30,14 @@ class HourlyEventCrossfadeTests(unittest.TestCase):
         idx = body.index("elif self._crossfading:")
         tail = body[idx:idx + 900]
         self.assertIn("e.player_principal = next(deck for deck in e.principal_decks", tail)
-        self.assertIn("else:\n                    self.audio_engine.stop_principal()", tail)
+
+    def test_desplazamiento_con_evento_en_cola_va_con_fundido(self):
+        # El caso del 10 dic 01:00: la siguiente pista ya había arrancado en el
+        # otro deck cuando salta el evento: baja con fundido, no se corta.
+        body = self._method("_execute_event_action")
+        self.assertIn('ev.get("_queue_dispatch")', body)
+        self.assertIn("self._fade_out_decks_then(seconds, _stop_displaced, decks=displaced)", body)
+        self.assertIn("e.player_principal = free", body)
 
 
 if __name__ == "__main__":

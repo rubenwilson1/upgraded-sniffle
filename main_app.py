@@ -8343,6 +8343,21 @@ class RadioAutomationMainWindow(QMainWindow):
             finally:
                 self._crossfading = False
             return
+        pending = getattr(self, "_pending_scheduled_events", ())
+        if (play_token is not None and pending
+                and (pending[0].get("_wait_for_tracks") or []) == [(deck_num, play_token)]
+                and self._pending_event_dispatch_blocker(ignore_wait=True) is None
+                and e.fade_settings.get("enabled") and float(e.fade_settings.get("overlap", 0)) > 0):
+            # La pista esperada llega a su fundido con el evento ya en cola: el
+            # evento entra en el solape, como una canción, y la pista termina su
+            # fundido en vez de acabar en seco (Rubén, dic 2026).
+            next_ev = pending.popleft()
+            self._crossfading = True
+            try:
+                self._execute_scheduled_event(dict(next_ev, _crossfade_dispatch=True, _finish_mono=time.monotonic()))
+            finally:
+                self._crossfading = False
+            return
         if hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing and not self._event_lock and not self.relay_live and not self._pending_scheduled_events and (self.list_tracks.count() or self.deck_sintonias_list.count() or getattr(self, "_priority_queue", [])) and e.time_fades.get("overlap", 0) > 0:
             queue = getattr(self, "_priority_queue", [])
             if queue and queue[0][0] == 1 and getattr(self, "_programme_deck", 1) == 2:
@@ -8709,7 +8724,7 @@ class RadioAutomationMainWindow(QMainWindow):
         else:
             self._intro_timer.start(delay)
 
-    def _pending_event_dispatch_blocker(self):
+    def _pending_event_dispatch_blocker(self, ignore_wait=False):
         """None si el primer evento en cola puede lanzarse ya; si no, el motivo.
 
         La música de la lista y las sintonías NO retienen los eventos en cola:
@@ -8729,7 +8744,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return "fundido inmediato activo"
         first = self._pending_scheduled_events[0]
         wait = first.get("_wait_for_tracks")
-        if wait:
+        if wait and not ignore_wait:
             engine = self.audio_engine
             decks = {deck.deck_num: deck for deck in [*engine.principal_decks, engine.player_sintonias]}
             live = [pair for pair in wait
@@ -10299,6 +10314,32 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._queue_pending_events(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
 
+    def _fade_out_decks_then(self, seconds, after, decks=None):
+        """Baja el volumen de los decks que suenan durante `seconds` y ejecuta
+        `after` al final (que los para ya en silencio): la entrada de un evento
+        nunca corta la música en seco (Rubén, dic 2026)."""
+        e = self.audio_engine
+        if decks is None:
+            decks = [d for d in [*e.principal_decks, e.player_sintonias, e.player_intro] if d.is_playing]
+        volumes = [(d, d._play_token, d.volume_pct) for d in decks]
+        if seconds <= 0 or not volumes:
+            after()
+            return
+        start = time.monotonic()
+        def fade_step():
+            fraction = min(1.0, (time.monotonic() - start) / seconds)
+            for deck, token, volume in volumes:
+                if deck._play_token == token:
+                    deck.volume_pct = volume * (1.0 - fraction)
+            if fraction < 1 and any(d.is_playing and d._play_token == t for d, t, v in volumes):
+                QTimer.singleShot(20, fade_step)
+                return
+            for deck, token, volume in volumes:
+                if deck._play_token == token:
+                    deck.volume_pct = volume
+            after()
+        fade_step()
+
     def _start_automatic_hourly_announcement(self, scheduled_time=None):
         played = self._play_time_announcement_action(hidden=True, scheduled_time=scheduled_time)
         if played:
@@ -10984,7 +11025,23 @@ class RadioAutomationMainWindow(QMainWindow):
                     e.master_bus.clear_source(e.player_intro.source_id)
                     e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
                 else:
-                    self.audio_engine.stop_principal()
+                    e = self.audio_engine
+                    displaced = [d for d in [*e.principal_decks, e.player_intro] if d.is_playing]
+                    free = next((d for d in e.principal_decks if not d.is_playing), None)
+                    fades = getattr(self, "_current_track_fades", None) or e.fade_settings
+                    seconds = float(fades.get("out", 0)) if fades.get("enabled") else 0
+                    if displaced and free is not None and seconds > 0 and ev.get("_queue_dispatch"):
+                        # La pista desplazada (la siguiente de la lista, que ya había
+                        # arrancado en el otro deck) baja con fundido y se para ya en
+                        # silencio: el evento entra sin corte brusco (Rubén, dic 2026).
+                        e.player_principal = free
+                        def _stop_displaced(decks=displaced):
+                            for d in decks:
+                                d.stop()
+                                e.master_bus.clear_source(d.source_id)
+                        self._fade_out_decks_then(seconds, _stop_displaced, decks=displaced)
+                    else:
+                        e.stop_principal()
                 # Preserve the programme cursor while the scheduled file plays.
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
