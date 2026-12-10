@@ -592,27 +592,44 @@ def get_audio_duration_seconds(file_path: str) -> float:
     return 0.0
 
 
+# Historial de carpetas aleatorias: cada carpeta recuerda lo ya sonado para no
+# repetir hasta que haya sonado todo (al agotarse la bolsa se reinicia sin
+# repetir la última pista).
+_random_folder_played = {}
+_random_folder_lock = threading.Lock()
+
+
 def pick_random_audio_from_folder(folder_path: str):
+    """Elige un audio al azar de la carpeta y sus subcarpetas. No repite hasta
+    que han sonado todos; al reiniciar la bolsa evita repetir la última."""
     if not folder_path or not os.path.isdir(folder_path):
         return None
     try:
-        # Listado en cache (nativo si está): evita un stat por archivo en cada refresco.
-        listed = media_probe_native.audio_files(folder_path, AUDIO_EXTENSIONS)
-        if listed:
-            for _ in range(3):
-                choice = random.choice(listed)
+        for _ in range(2):
+            listed = media_probe_native.audio_files_recursive(folder_path, AUDIO_EXTENSIONS)
+            if not listed:
+                return None
+            key = os.path.normcase(os.path.abspath(folder_path))
+            with _random_folder_lock:
+                if len(_random_folder_played) > 512:
+                    _random_folder_played.clear()
+                played = _random_folder_played.setdefault(key, set())
+                listed_set = set(listed)
+                played &= listed_set
+                available = [p for p in listed if p not in played]
+                if not available:
+                    played.clear()
+                    available = listed
+                choice = random.choice(available)
                 if os.path.isfile(choice):
+                    played.add(choice)
+                    if len(listed_set) > 1 and played >= listed_set:
+                        # Bolsa agotada: se reinicia conservando la última para
+                        # que no suene dos veces seguidas.
+                        played &= {choice}
                     return choice
             media_probe_native.invalidate_folder(folder_path)
-        candidates = [
-            os.path.join(folder_path, name)
-            for name in os.listdir(folder_path)
-            if name.lower().endswith(AUDIO_EXTENSIONS)
-            and os.path.isfile(os.path.join(folder_path, name))
-        ]
-        if not candidates:
-            return None
-        return random.choice(candidates)
+        return None
     except Exception:
         logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         return None

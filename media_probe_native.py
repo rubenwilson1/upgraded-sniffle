@@ -134,6 +134,42 @@ def _scan(folder, extensions):
     return found
 
 
+def _scan_recursive(folder, extensions):
+    exts = tuple(e.lower() for e in extensions)
+    found = []
+    for root, dirs, names in os.walk(folder):
+        dirs.sort()
+        for name in names:
+            if name.lower().endswith(exts):
+                found.append(os.path.join(root, name))
+    return found
+
+
+def audio_files_recursive(folder, extensions):
+    """Archivos de audio de una carpeta y sus subcarpetas, con cache. None si falla."""
+    if not folder:
+        return None
+    try:
+        mtime = os.stat(folder).st_mtime_ns
+    except OSError:
+        return None
+    key = (os.path.normcase(os.path.abspath(folder)), tuple(extensions), "rec")
+    now = time.monotonic()
+    with _lock:
+        hit = _folders.get(key)
+    if hit is not None and hit[0] == mtime and now - hit[1] < _FOLDER_TTL:
+        return list(hit[2])
+    try:
+        files = _scan_recursive(folder, extensions)
+    except Exception:
+        return None
+    with _lock:
+        if len(_folders) > 512:
+            _folders.clear()
+        _folders[key] = (mtime, now, files)
+    return list(files)
+
+
 def audio_files(folder, extensions):
     """Archivos de audio de una carpeta con cache por fecha de carpeta. None si falla."""
     if not folder:
