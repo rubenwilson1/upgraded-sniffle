@@ -10801,10 +10801,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._event_m3u_remaining = deque()
                 self._hidden_event_playback = None
                 if self.relay_live or (self.relay.thread and self.relay.thread.is_alive()):
-                    # Pausa, no cierre: al terminar el evento la retransmisión
-                    # vuelve sola, igual que tras un evento programado.
-                    self._dtmf_active = True
-                    self.relay.local_break.set()
+                    self.relay_live = False
+                    self._dtmf_active = False
+                    self._dtmf_events.clear()
+                    self.relay.stop_stream()
                     self.audio_engine.master_bus.clear_source("relay")
                 if "_prepared_m3u_first" not in ev:
                     self.audio_engine.stop_principal()
