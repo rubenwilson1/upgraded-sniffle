@@ -8884,7 +8884,7 @@ private:
         auto* perf_form = new QFormLayout(sys_perf);
         auto* perf_buffer = new QComboBox;
         perf_buffer->setAccessibleName(tr("Búfer de reproducción local"));
-        for (int ms : {50, 75, 100, 150, 250, 500, 1000, 2000}) {
+        for (int ms : {25, 50, 75, 100, 150, 250, 500, 1000, 2000}) {
             perf_buffer->addItem(tr("%1 milisegundos").arg(ms), ms);
         }
         {
@@ -8903,7 +8903,7 @@ private:
         QObject::connect(perf_profile, &QComboBox::currentIndexChanged, perf_buffer,
                          [perf_profile, perf_buffer](int) {
             const QString k = perf_profile->currentData().toString();
-            const int ms = k == QStringLiteral("low") ? 250 : k == QStringLiteral("high") ? 50 : 100;
+            const int ms = k == QStringLiteral("low") ? 100 : k == QStringLiteral("high") ? 25 : 50;
             perf_buffer->setCurrentIndex(perf_buffer->findData(ms));
         });
         perf_form->addRow(tr("Perfil de rendimiento:"), perf_profile);

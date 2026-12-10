@@ -5810,7 +5810,7 @@ class AudioSettingsDialog(QDialog):
         for label, key in (("Bajo consumo", "low"), ("Equilibrado", "balanced"), ("Alto rendimiento", "high")):
             self.combo_performance_profile.addItem(label, key)
         self.combo_performance_profile.setCurrentIndex(self.combo_performance_profile.findData(audio_config.performance_profile))
-        self.combo_performance_profile.currentIndexChanged.connect(lambda _: self.combo_audio_buffer.setCurrentIndex(self.combo_audio_buffer.findData({"low": 250, "balanced": 100, "high": 50}[self.combo_performance_profile.currentData()])))
+        self.combo_performance_profile.currentIndexChanged.connect(lambda _: self.combo_audio_buffer.setCurrentIndex(self.combo_audio_buffer.findData({"low": 100, "balanced": 50, "high": 25}[self.combo_performance_profile.currentData()])))
         performance_layout.addRow("Perfil de rendimiento:", self.combo_performance_profile)
         performance_layout.addRow("Búfer de reproducción local:", self.combo_audio_buffer)
         self.chk_audio_mmcss = QCheckBox("Activar prioridad multimedia en Windows")
