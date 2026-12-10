@@ -473,6 +473,7 @@ class LocucionWaitBuildTests(unittest.TestCase):
             _automatic_time_playback=(deck1, 10),
             audio_engine=engine,
             _drop_hourly_fade_out_for_events=lambda: False,
+            _sort_pending_events_by_priority=lambda: None,
         )
         cls["_queue_pending_events"](obj, [{"name": "ev1"}])
         ev = obj._pending_scheduled_events[0]

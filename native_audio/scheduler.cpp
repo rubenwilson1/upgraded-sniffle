@@ -146,3 +146,22 @@ extern "C" SRB_EXPORT int32_t srb_rules_match(
     if (found > out_capacity) return -1 - found;
     return found;
 }
+
+// Orden de la cola de eventos por prioridad (Rubén, 10-12-2026).
+//
+// priorities[i] vale 1 para un evento de prioridad ALTA y 0 para BAJA.
+// out_order recibe los índices 0..n-1 con los ALTA primero y, dentro de cada
+// prioridad, en el orden original (estable). Devuelve n, o -1 si los
+// argumentos no son válidos.
+extern "C" SRB_EXPORT int32_t srb_events_order(
+        const int32_t* priorities, int32_t n, int32_t* out_order) {
+    if (n < 0 || (n > 0 && (!priorities || !out_order))) return -1;
+    int32_t pos = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        if (priorities[i] > 0) out_order[pos++] = i;
+    }
+    for (int32_t i = 0; i < n; ++i) {
+        if (priorities[i] <= 0) out_order[pos++] = i;
+    }
+    return n;
+}

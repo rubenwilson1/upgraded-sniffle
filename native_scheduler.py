@@ -50,6 +50,13 @@ def _prepare():
             ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
             ctypes.c_void_p, ctypes.c_int32]
         _lib.srb_rules_match.restype = ctypes.c_int32
+        try:
+            _lib.srb_events_order.argtypes = [
+                ctypes.POINTER(ctypes.c_int32), ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_int32)]
+            _lib.srb_events_order.restype = ctypes.c_int32
+        except AttributeError:
+            pass  # biblioteca sin la ordenación por prioridad: respaldo Python
         return True
     except AttributeError:
         return False
@@ -230,3 +237,34 @@ def rules_match(rules, hour, minute, weekday, default_minutes=(29, 59)):
     if rc < 0:  # defensivo
         return _rules_match_py(rules, hour, minute, weekday, default_minutes)
     return [rules[out[i]] for i in range(rc)]
+
+
+PRIORITY_HIGH = "Alta"
+PRIORITY_LOW = "Baja"
+
+
+def event_priority(ev):
+    """1 si el evento es de prioridad Alta; 0 (Baja) por defecto."""
+    return 1 if str((ev or {}).get("priority", PRIORITY_LOW)).strip().lower() == "alta" else 0
+
+
+def order_by_priority(events):
+    """Lista de eventos con los de prioridad Alta primero y, dentro de cada
+    prioridad, en su orden original (ordenación estable en C++; respaldo Python)."""
+    events = list(events)
+    n = len(events)
+    if n < 2:
+        return events
+    priorities = [event_priority(ev) for ev in events]
+    if not any(priorities):
+        return events
+    if HAS_NATIVE and hasattr(_lib, "srb_events_order"):
+        try:
+            arr = (ctypes.c_int32 * n)(*priorities)
+            out = (ctypes.c_int32 * n)()
+            if _lib.srb_events_order(arr, n, out) == n:
+                return [events[i] for i in out]
+        except Exception:
+            pass
+    return ([e for e, p in zip(events, priorities) if p]
+            + [e for e, p in zip(events, priorities) if not p])

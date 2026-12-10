@@ -4650,6 +4650,11 @@ class RadioScheduler(QDialog):
         kind.addItems(["Normal", "Superpuesto"])
         kind.setCurrentText(old.get("kind", "Normal"))
         kind_form.addRow("Tipo de evento:", kind)
+        priority = QComboBox()
+        priority.addItems(["Baja", "Alta"])
+        priority.setCurrentText("Alta" if str(old.get("priority", "Baja")).strip().lower() == "alta" else "Baja")
+        priority.setAccessibleName("Prioridad del evento")
+        kind_form.addRow("Prioridad del evento (Alta entra siempre antes que Baja):", priority)
         record_event = QCheckBox("Iniciar grabación al ejecutar el evento")
         record_event.setChecked(old.get("record_event", False))
         record_form.addRow(record_event)
@@ -4999,7 +5004,7 @@ class RadioScheduler(QDialog):
             if event["category"] not in self.audio_engine.event_categories:
                 self.audio_engine.event_categories.append(event["category"])
             event.update(schedules=selected_schedules, emission_dates=list(selected_dates), days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
-                         kind=kind.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
+                         kind=kind.currentText(), priority=priority.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_duration_seconds=block_duration_seconds(), block_minutes=(block_duration_seconds() + 59) // 60, wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action="Descartar evento", expiry_bypass_lock=False)
             if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
@@ -10499,9 +10504,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 for ev in matching_events:
                     accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
                 return
+            matching_events = native_scheduler.order_by_priority(matching_events)
             if matching_events:
                 logging.getLogger("programme").warning("Estado al vencer evento: pistas=%s silencio=%s remoto_automatico=%s", [(d.deck_num, d.is_playing, d._play_token) for d in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias)], self._silence_timer.isActive(), self._automatic_remote_busy())
-                if self._programme_track_busy() or self._automatic_remote_busy() or (self.relay_live and self.relay.detector is not None):
+                if (self._programme_track_busy() or self._automatic_remote_busy() or (self.relay_live and self.relay.detector is not None)
+                        or (self._high_priority_pending() and not native_scheduler.event_priority(matching_events[0]))):
                     self._queue_pending_events(matching_events)
                 elif time_ann_started:
                     self._queue_pending_events(matching_events)
@@ -10634,7 +10641,22 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._pending_scheduled_events.appendleft(ev)
             else:
                 self._pending_scheduled_events.append(ev)
+        self._sort_pending_events_by_priority()
         self._drop_hourly_fade_out_for_events()
+
+    def _sort_pending_events_by_priority(self):
+        """Cola de eventos: prioridad Alta delante, Baja detrás, respetando el orden
+        de llegada dentro de cada una (ordenación en C++, native_scheduler)."""
+        pending = self._pending_scheduled_events
+        if len(pending) < 2:
+            return
+        ordered = native_scheduler.order_by_priority(pending)
+        if any(a is not b for a, b in zip(ordered, pending)):
+            pending.clear()
+            pending.extend(ordered)
+
+    def _high_priority_pending(self):
+        return any(native_scheduler.event_priority(ev) for ev in self._pending_scheduled_events)
 
     def _drop_hourly_fade_out_for_events(self):
         """Con eventos en cola detrás de la locución horaria, la locución no baja de volumen

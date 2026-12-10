@@ -153,6 +153,28 @@ class DueEventsFuzzTests(unittest.TestCase):
                              f"trial {trial}: {events} {second_key} {previous}")
 
 
+class PriorityOrderTests(unittest.TestCase):
+    def names(self, events):
+        return [e["name"] for e in native_scheduler.order_by_priority(events)]
+
+    def test_alta_primero_y_estable(self):
+        evs = [{"name": "b1"}, {"name": "A1", "priority": "Alta"}, {"name": "b2", "priority": "Baja"},
+               {"name": "A2", "priority": "alta"}, {"name": "b3"}]
+        self.assertEqual(self.names(evs), ["A1", "A2", "b1", "b2", "b3"])
+
+    def test_sin_altas_no_cambia(self):
+        evs = [{"name": "x"}, {"name": "y"}, {"name": "z"}]
+        self.assertEqual(self.names(evs), ["x", "y", "z"])
+
+    def test_vacio_y_uno(self):
+        self.assertEqual(native_scheduler.order_by_priority([]), [])
+        self.assertEqual(self.names([{"name": "u", "priority": "Alta"}]), ["u"])
+
+    def test_prioridad_desconocida_es_baja(self):
+        self.assertEqual(native_scheduler.event_priority({"priority": "otra"}), 0)
+        self.assertEqual(native_scheduler.event_priority({}), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 
