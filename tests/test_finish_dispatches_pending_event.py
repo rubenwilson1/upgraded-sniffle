@@ -637,6 +637,7 @@ class DueSoonTests(unittest.TestCase):
     def _extract(self, name, due=None, rules=None, now=None):
         g = dict(NS)
         g["datetime"] = now or _FakeDatetimeModule
+        g["native_clock"] = SimpleNamespace(now=g["datetime"].datetime.now)
         g["native_scheduler"] = SimpleNamespace(
             due_events=lambda events, second, prev: list(due or []),
             rules_match=lambda *a, **k: list(rules or []),
