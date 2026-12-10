@@ -75,6 +75,9 @@ def seek_step_from(settings):
         return 5
 
 
+_REMOTE_RECEPTION_ACTIONS = ("Activar recepción remota", "Desactivar recepción remota",
+                             "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas")
+
 class _BufferedToneInput:
     """Keep tone processing outside PortAudio's Windows capture callback."""
 
@@ -10331,7 +10334,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._update_record_button()
         if not self.audio_engine.scheduler_paused:
             for pending_queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
-                urgent = next((ev for ev in pending_queue if not getattr(self, "_immediate_fade_active", False) and ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto") and (ev.get("kind") == "Superpuesto" or not self._hidden_event_active())), None)
+                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto") and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or (not getattr(self, "_immediate_fade_active", False) and (ev.get("kind") == "Superpuesto" or not self._hidden_event_active())))), None)
                 if urgent is not None:
                     pending_queue.remove(urgent)
                     self._execute_immediate_event(urgent)
@@ -10777,6 +10780,12 @@ class RadioAutomationMainWindow(QMainWindow):
         if self._event_lock and ev.get("kind") != "Superpuesto" and not ev.get("_manual_dispatch"):
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
+            return
+        if ev.get("action") in _REMOTE_RECEPTION_ACTIONS:
+            # Activar/desactivar recepción remota no suena: entra en el acto, sin
+            # esperar a un evento en curso (Rubén, 10-12-2026). El bloqueo de eventos
+            # ya se ha comprobado arriba.
+            self._execute_event_action(ev)
             return
         # Doble evento a la misma hora: el segundo espera al primero en la cola
         # y sale pegado a su fin, sin cortarlo (Rubén, dic 2026).
