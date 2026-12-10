@@ -57,6 +57,11 @@ RANDOM_PREFIX = "[ALEATORIA]"
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".alac", ".aiff", ".aif", ".wma", ".opus")
 
 
+class _VirtualTrackError(Exception):
+    """Salto interno: la pista es virtual y no se abre con SoundFile.
+    Se captura en silencio unas lineas mas abajo; nunca llega al registro."""
+
+
 def resample_stereo(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     """Re-muestreo lineal rápido y seguro para bloques estéreo float32."""
     if audio is None or len(audio) == 0 or src_sr == dst_sr or src_sr <= 0 or dst_sr <= 0:
@@ -770,7 +775,7 @@ class AudioPlayerDeck:
                         self.fade_parameters = (0.0, 0.0, 0.0)
                 try:
                     if virtual is not None:
-                        raise LookupError("Pista virtual")
+                        raise _VirtualTrackError()
                     candidate = sf.SoundFile(local_path)
                     if candidate.frames * candidate.channels * 4 > 32 * 1024 * 1024:
                         file_stream = candidate
@@ -830,6 +835,8 @@ class AudioPlayerDeck:
                             samplerate = native_sr
                     else:
                         candidate.close()
+                except _VirtualTrackError:
+                    pass
                 except Exception:
                     logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                     if file_stream is not None:
