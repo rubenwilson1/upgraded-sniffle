@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16449717664'
-          run-id: '48631819212'
+          artifact-ids: '16451318206'
+          run-id: '48636926291'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.393-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.393-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.393. Red: sincronización de hora por la conexión remota existente, opcional y desactivada por defecto: el equipo principal puede enviar su hora y los equipos conectados pueden seguirla, con selector de recepción cuando hay varias y vuelta al reloj propio si se pierde la conexión. No modifica la hora ni la zona horaria de Windows. Eventos: al marcar un evento como inmediato se oculta el campo de prioridad, que no se aplica a los inmediatos." --prerelease --latest=false
+          gh release create v1.70.394-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.394-dev" --notes "Sincronizador de hora: gestor de servidores NTP para añadir varios (hasta 8) con respaldo automático si el preferido no responde; el estado muestra el servidor activo. Menú Herramientas: se retiran del menú las entradas «Presentador automático» y «Guardar rotaciones»; ambas funciones siguen disponibles desde su sitio habitual. Incluye todo lo de la 393-dev (cadena de reloj remoto y prioridad oculta en inmediatos)." --prerelease --latest=false
