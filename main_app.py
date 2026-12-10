@@ -11600,6 +11600,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     else:
                         self._clear_event_tones(index)
                         self._transition_remote_event(index, activate, ev)
+                # El nombre del evento llega al encoder también al activar o
+                # desactivar un receptor (Rubén, dic 2026).
+                self._send_event_metadata(ev)
             except Exception:
                 logging.getLogger(__name__).exception("Error en evento de recepción remota")
             return
