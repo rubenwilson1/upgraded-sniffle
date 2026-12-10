@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16354966858'
-          run-id: '48445706684'
+          artifact-ids: '16388535595'
+          run-id: '48512630058'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.367-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.367-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.367. Cambios: las pistas virtuales (tonos y toks de la hora) ya no anotan un error falso en error.log cada vez que suenan; el registro solo mostrará errores de verdad. Incluye todo lo de la 366 (eventos siempre antes que la lista, y aleatorias con subcarpetas sin repetición)." --prerelease --latest=false
+          gh release create v1.70.369-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.369-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.369. Cambios: (1) los eventos de podcast (RSS) descargan el episodio unos minutos ANTES de la hora para que entre al instante al vencer; (2) si el evento vence mientras el episodio aún baja, se suma a la misma descarga en vez de empezar otra en paralelo; (3) error.log anota cada paso con el nombre del evento y se rechazan descargas que no son audio de verdad. Incluye todo lo de la 367." --prerelease --latest=false
