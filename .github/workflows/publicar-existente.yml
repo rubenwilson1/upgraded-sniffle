@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16442651744'
-          run-id: '48619954225'
+          artifact-ids: '16443064003'
+          run-id: '48623333774'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.389-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.389-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.389. El editor de eventos permite elegir prioridad Alta o Baja (por defecto Baja). Los eventos no inmediatos de prioridad Baja esperan si queda uno de Alta pendiente. La regla incluye los Superpuestos y los podcasts en preparación, respetando la caducidad. Los inmediatos y la mezcla de los Superpuestos conservan su funcionamiento." --prerelease --latest=false
+          gh release create v1.70.390-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.390-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.390. Red: sincronización NTP opcional para el reloj interno del automatizador. Desactivada por defecto; no modifica la hora de Windows. Permite elegir servidor e intervalo y consultar el estado y el desfase. No incluye todavía la sincronización por cadena remota." --prerelease --latest=false
