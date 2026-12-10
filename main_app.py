@@ -9091,7 +9091,8 @@ class RadioAutomationMainWindow(QMainWindow):
             getattr(self, "_secondary_playing_rows", {}).pop(2, None)
             getattr(self, "_secondary_replaced_playing", set()).discard(2)
             if self.audio_engine.player_sintonias.is_playing:
-                self.audio_engine.player_sintonias.stop()
+                # Traspaso Sintonías -> Principal con el fundido global de salida.
+                self._stop_decks_with_fade([self.audio_engine.player_sintonias])
                 self._set_deck_status(2, "Detenido")
 
         now = datetime.datetime.now()
@@ -9207,8 +9208,17 @@ class RadioAutomationMainWindow(QMainWindow):
             fades = {**e.fade_settings, **origin_rule}
         self._current_track_fades = dict(fades)
         self._current_fade_origin = raw_entry
+        _playing_now = [d for d in e.principal_decks if d.is_playing]
+        _free_deck = next((d for d in e.principal_decks if not d.is_playing), None)
+        _fade_secs = float(e.fade_settings.get("out", 0)) if e.fade_settings.get("enabled") else 0.0
         if self._crossfading:
             e.player_principal = next(deck for deck in e.principal_decks if deck is not e.player_principal)
+        elif _playing_now and _free_deck is not None and _fade_secs > 0 and len(_playing_now) == 1:
+            # Cambio manual de pista (o salto) sobre una pista que suena: la
+            # anterior baja con el fundido global de salida en el otro deck
+            # en vez de cortarse en seco (Rubén, dic 2026).
+            self._stop_decks_with_fade([*_playing_now])
+            e.player_principal = _free_deck
         else:
             e.stop_principal()
         self._intro_timer.stop()
@@ -9673,12 +9683,15 @@ class RadioAutomationMainWindow(QMainWindow):
         self._programme_deck = 2
         self._silence_timer.stop()
         self._intro_timer.stop()
-        self.audio_engine.player_intro.stop()
         if self.audio_engine.player_principal.is_playing and not getattr(self, "_hourly_sintonias_overlap", False):
-            self.audio_engine.stop_principal()
+            # Traspaso Principal -> Sintonías: el Principal baja con el fundido
+            # global de salida mientras entra Sintonías (Rubén, dic 2026).
+            self._stop_decks_with_fade([*self.audio_engine.principal_decks, self.audio_engine.player_intro])
             self._playing_start_dt = None
             self._playing_duration_sec = 0.0
             self._set_deck_status(1, "Detenido")
+        else:
+            self.audio_engine.player_intro.stop()
 
         filename = format_track_display(resolved)
         dur_sec = self._get_cached_duration(resolved, sync=True)
@@ -10490,6 +10503,24 @@ class RadioAutomationMainWindow(QMainWindow):
             if not native_scheduler.rules_match(engine.automatic_time_exclusions, later.hour, later.minute, later.weekday(), range(60)):
                 return True
         return False
+
+    def _stop_decks_with_fade(self, decks):
+        """Para los decks dados con el fundido GLOBAL de salida (si está activo)
+        en vez de cortar en seco; solo para las reproducciones capturadas
+        (por token), de modo que una pista nueva en el mismo deck no se toca."""
+        e = self.audio_engine
+        decks = [d for d in decks if d.is_playing]
+        if not decks:
+            return
+        fades = e.fade_settings
+        seconds = max(0.0, float(fades.get("out", 0))) if fades.get("enabled") else 0.0
+        tokens = [(d, d._play_token) for d in decks]
+        def finish():
+            for d, t in tokens:
+                if d._play_token == t:
+                    d.stop()
+                    e.master_bus.clear_source(d.source_id)
+        self._fade_out_decks_then(seconds, finish, decks=decks)
 
     def _fade_out_decks_then(self, seconds, after, decks=None):
         """Baja el volumen de los decks que suenan durante `seconds` y ejecuta
