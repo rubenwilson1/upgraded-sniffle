@@ -90,6 +90,7 @@ struct PortAudio {
     const PaDeviceInfo* (*GetDeviceInfo)(int);
     const PaHostApiInfo* (*GetHostApiInfo)(int);
     int (*GetDefaultOutputDevice)();
+    int (*GetDefaultInputDevice)();
     PaError (*OpenStream)(void**, const PaStreamParameters*, const PaStreamParameters*,
                           double, unsigned long, unsigned long, void*, void*);
     PaError (*CloseStream)(void*);
@@ -116,6 +117,7 @@ bool pull_symbols(PortAudio& pa) {
         {"Pa_GetDeviceInfo", reinterpret_cast<void**>(&pa.GetDeviceInfo)},
         {"Pa_GetHostApiInfo", reinterpret_cast<void**>(&pa.GetHostApiInfo)},
         {"Pa_GetDefaultOutputDevice", reinterpret_cast<void**>(&pa.GetDefaultOutputDevice)},
+        {"Pa_GetDefaultInputDevice", reinterpret_cast<void**>(&pa.GetDefaultInputDevice)},
         {"Pa_OpenStream", reinterpret_cast<void**>(&pa.OpenStream)},
         {"Pa_CloseStream", reinterpret_cast<void**>(&pa.CloseStream)},
         {"Pa_StartStream", reinterpret_cast<void**>(&pa.StartStream)},
@@ -221,6 +223,12 @@ extern "C" SRB_EXPORT int srb_audio_default_output() {
     const std::lock_guard<std::mutex> lock(g_pa_mutex);
     if (!g_pa.ready) return -1;
     return g_pa.GetDefaultOutputDevice();
+}
+
+extern "C" SRB_EXPORT int srb_audio_default_input() {
+    const std::lock_guard<std::mutex> lock(g_pa_mutex);
+    if (!g_pa.ready) return -1;
+    return g_pa.GetDefaultInputDevice();
 }
 
 extern "C" SRB_EXPORT int srb_audio_device_info(int index, char* name, std::size_t name_size,

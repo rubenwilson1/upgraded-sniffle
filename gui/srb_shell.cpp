@@ -157,7 +157,24 @@ int srb_deck_play(void*, int, double, char*, size_t);
 int srb_deck_play2(void*, int, double, int, double, char*, size_t);
 int srb_deck_playn(void*, const int*, const double*, int, char*, size_t);
 void srb_deck_set_duck(void*, double, double, double);
+void srb_deck_set_output_gain(void*, int, double);
 void srb_deck_stop(void*);
+// Entradas en directo (presentador): colas nativas de captura y streams
+// por callback (mixer.cpp / audio_io.cpp), como la app actual.
+void* srb_capture_create(size_t, size_t);
+void srb_capture_destroy(void*);
+void srb_capture_clear(void*);
+int srb_capture_append(void*, const float*, size_t);
+size_t srb_capture_read(void*, float*, size_t);
+float srb_voice_rms(const float*, size_t);
+int srb_audio_default_input();
+void* srb_audio_stream_open_cb(int, int, int, int, double, unsigned long,
+                               double, int, int, void*, char*, size_t);
+void* srb_audio_output_open(int, double, int, unsigned long, double, int,
+                            char*, size_t);
+int srb_audio_output_start(void*, char*, size_t);
+int srb_audio_output_write(void*, const float*, unsigned long);
+void srb_audio_output_close(void*, int);
 int64_t srb_deck_error(void*, char*, int64_t);
 // Encoders al aire (F6c): sesión nativa, cola de PCM, servidor integrado
 // (integrated_server.cpp / encoder_session.cpp / mixer.cpp) y lectura
@@ -3771,6 +3788,34 @@ public:
         connect(preview_sc, &QShortcut::activated, this, [this] {
             if (!typing_focus()) toggle_preview();
         });
+        // Entradas en directo (presentador): Ctrl+Mayús+1..4 abren o
+        // cierran los micrófonos 1-4 y Ctrl+Mayús+5..8 las líneas 1-4,
+        // como la app actual.
+        for (int i = 0; i < 4; ++i) {
+            auto mic = std::make_unique<LiveInput>();
+            mic->kind = QStringLiteral("mic");
+            mic->index = i + 1;
+            inputs_.push_back(std::move(mic));
+        }
+        for (int i = 0; i < 4; ++i) {
+            auto line = std::make_unique<LiveInput>();
+            line->kind = QStringLiteral("line");
+            line->index = i + 1;
+            inputs_.push_back(std::move(line));
+        }
+        for (int i = 0; i < 8; ++i) {
+            auto* in_sc = new QShortcut(
+                QKeySequence(QStringLiteral("Ctrl+Shift+%1").arg(i + 1)), this);
+            connect(in_sc, &QShortcut::activated, this, [this, i] {
+                if (!typing_focus()) toggle_input(i);
+            });
+        }
+        refresh_inputs_cfg();
+        // Con el micro abierto, un latido lento reaplica "silenciar al
+        // abrir el micrófono" a los decks que empiezan después.
+        mute_timer_ = new QTimer(this);
+        connect(mute_timer_, &QTimer::timeout, this,
+                [this] { apply_mute_on_mic(); });
 
         // Cartuchera: 1..0 reproduce el pisador de la página activa,
         // Ctrl+1..0 cambia de página y Escape lo detiene, como la app
@@ -3824,6 +3869,7 @@ public:
         if (recording_.load()) stop_recording_local();
         encoders_shutdown();
         save_playlist_session();
+        shutdown_inputs();
         if (pisador_player_) {
             srb_deck_stop(pisador_player_);
             srb_deck_destroy(pisador_player_);
@@ -4335,6 +4381,14 @@ public:
                     if (player) {
                         srb_deck_mix_read(player, mix.data(), (int64_t)kFrames, 1);
                     }
+                }
+                // Entradas en directo (micrófonos/líneas marcadas para
+                // encoders): su anillo entra en la mezcla de emisión.
+                if (bus_ring_) {
+                    std::vector<float> in(kFrames * 2);
+                    const std::size_t got =
+                        srb_capture_read(bus_ring_, in.data(), kFrames);
+                    for (std::size_t i = 0; i < got * 2; ++i) mix[i] += in[i];
                 }
                 {
                     std::lock_guard<std::mutex> lock(encoders_mutex_);
@@ -5823,8 +5877,12 @@ public:
     // Sintonías al "música %" del pisador; el atenuador manual (tecla M)
     // baja Principal, Sintonías y Auxiliar al porcentaje configurado.
     static double duck_target_for(int deck, bool manual, double manual_pct,
-                                  bool pisador_playing, double pisador_music) {
+                                  bool pisador_playing, double pisador_music,
+                                  bool voice = false, double voice_pct = 100.0) {
         double g = manual ? qBound(0.0, manual_pct, 100.0) / 100.0 : 1.0;
+        if (voice) {
+            g *= qBound(0.0, voice_pct, 100.0) / 100.0;
+        }
         if (deck != 2 && pisador_playing) {
             g *= qBound(0.0, pisador_music, 100.0) / 100.0;
         }
@@ -5868,6 +5926,55 @@ public:
         return QStringLiteral("ok");
     }
 
+    QString entradas_selftest() {
+        // Ganancia de entrada: volumen (0-200 %) por preamplificación en dB,
+        // con los límites de la app actual (-24..24 dB, 0..200 %).
+        if (qAbs(input_gain(100, 0) - 1.0) > 1e-9)
+            return QStringLiteral("fallo: ganancia unidad");
+        if (qAbs(input_gain(50, 0) - 0.5) > 1e-9)
+            return QStringLiteral("fallo: volumen 50");
+        if (qAbs(input_gain(300, 0) - 2.0) > 1e-9)
+            return QStringLiteral("fallo: volumen tope");
+        if (qAbs(input_gain(100, 6) - std::pow(10.0, 6.0 / 20.0)) > 1e-9)
+            return QStringLiteral("fallo: preamplificación");
+        if (qAbs(input_gain(100, -40) - std::pow(10.0, -24.0 / 20.0)) > 1e-9)
+            return QStringLiteral("fallo: preamplificación tope");
+        // Enrutado: sin marca explícita la entrada sale por la salida.
+        QJsonObject routes;
+        if (!input_routed_to(routes, QStringLiteral("monitor"),
+                             QStringLiteral("mic_1")))
+            return QStringLiteral("fallo: ruta por defecto");
+        QJsonObject mon;
+        mon[QStringLiteral("mic_1")] = false;
+        routes[QStringLiteral("monitor")] = mon;
+        if (input_routed_to(routes, QStringLiteral("monitor"),
+                            QStringLiteral("mic_1")))
+            return QStringLiteral("fallo: ruta desmarcada");
+        if (!input_routed_to(routes, QStringLiteral("monitor"),
+                             QStringLiteral("line_2")))
+            return QStringLiteral("fallo: otra entrada por defecto");
+        // Silenciar al abrir el micrófono: solo con micro abierto y salida
+        // marcada.
+        QJsonObject mom;
+        if (mute_on_mic_gain(mom, QStringLiteral("principal"), true) != 1.0)
+            return QStringLiteral("fallo: silencio sin marcar");
+        mom[QStringLiteral("principal")] = true;
+        if (mute_on_mic_gain(mom, QStringLiteral("principal"), true) != 0.0)
+            return QStringLiteral("fallo: silencio con micro");
+        if (mute_on_mic_gain(mom, QStringLiteral("principal"), false) != 1.0)
+            return QStringLiteral("fallo: silencio sin micro");
+        if (mute_on_mic_gain(mom, QStringLiteral("monitor"), true) != 1.0)
+            return QStringLiteral("fallo: silencio otra salida");
+        // Ducking por voz: multiplica como el manual, sobre todos los decks.
+        if (duck_target_for(0, false, 30, false, 30, true, 30) != 0.3)
+            return QStringLiteral("fallo: voz");
+        if (duck_target_for(2, false, 30, true, 40, true, 50) != 0.5)
+            return QStringLiteral("fallo: voz auxiliar");
+        if (qAbs(duck_target_for(0, true, 50, true, 40, true, 50) - 0.1) > 1e-9)
+            return QStringLiteral("fallo: voz combinada");
+        return QStringLiteral("ok");
+    }
+
     void apply_ducks(bool manual_changed) {
         const QJsonObject audio =
             config_object().value(QStringLiteral("audio")).toObject();
@@ -5875,18 +5982,424 @@ public:
             audio.value(QStringLiteral("ducking_attenuation_pct")).toInt(30);
         const bool pis = pisador_player_ &&
                          srb_deck_state(pisador_player_) == 1;
-        const double down = manual_changed
-            ? audio.value(QStringLiteral("ducking_manual_down_ms")).toInt(80)
-            : 60.0;
-        const double up = manual_changed
-            ? audio.value(QStringLiteral("ducking_manual_up_ms")).toInt(150)
-            : 60.0;
+        const bool voice = voice_ducking_.load();
+        const double voice_pct =
+            audio.value(QStringLiteral("ducking_voice_pct")).toInt(30);
+        double down = 60.0;
+        double up = 60.0;
+        if (voice_ramp_pending_.exchange(false)) {
+            down = audio.value(QStringLiteral("ducking_voice_down_ms")).toInt(100);
+            up = audio.value(QStringLiteral("ducking_voice_up_ms")).toInt(500);
+        } else if (manual_changed) {
+            down = audio.value(QStringLiteral("ducking_manual_down_ms")).toInt(80);
+            up = audio.value(QStringLiteral("ducking_manual_up_ms")).toInt(150);
+        }
         for (int deck = 0; deck < 3; ++deck) {
             if (!slots_[deck].player) continue;
             srb_deck_set_duck(slots_[deck].player,
                               duck_target_for(deck, manual_ducking_, pct, pis,
-                                              pisador_music_),
+                                              pisador_music_, voice, voice_pct),
                               down, up);
+        }
+    }
+
+    // ── Entradas en directo (presentador) ──────────────────────────────
+    // Micrófonos 1-4 y líneas 1-4 con captura nativa, volumen y
+    // preamplificación, enrutado por salida, envío al bus de emisión,
+    // ducking por voz y "silenciar al abrir el micrófono", como la app
+    // actual. La configuración vive en audio.mics / audio.lines /
+    // audio.output_routes / audio.mute_on_mic / audio.ducking_*.
+
+    static double input_gain(int volume_pct, int preamp_db) {
+        return qBound(0, volume_pct, 200) / 100.0 *
+               std::pow(10.0, qBound(-24, preamp_db, 24) / 20.0);
+    }
+
+    static bool input_routed_to(const QJsonObject& routes,
+                                const QString& output, const QString& sid) {
+        return routes.value(output).toObject().value(sid).toBool(true);
+    }
+
+    static double mute_on_mic_gain(const QJsonObject& mom,
+                                   const QString& output, bool mic_open) {
+        return (mic_open && mom.value(output).toBool(false)) ? 0.0 : 1.0;
+    }
+
+    static QJsonObject input_cfg_entry(const QJsonObject& audio,
+                                       const QString& kind, int index) {
+        return audio
+            .value(kind == QLatin1String("mic") ? QStringLiteral("mics")
+                                                : QStringLiteral("lines"))
+            .toObject()
+            .value(QString::number(index))
+            .toObject();
+    }
+
+    // Foto de la sección audio para el hilo de entradas (la GUI es la
+    // única que lee la sesión; el hilo nunca toca config_object()).
+    void refresh_inputs_cfg() {
+        const QJsonObject audio =
+            config_object().value(QStringLiteral("audio")).toObject();
+        {
+            std::lock_guard<std::mutex> lock(inputs_cfg_mutex_);
+            inputs_audio_cfg_ = audio;
+        }
+        reconcile_input_outputs();
+        apply_mute_on_mic();
+    }
+
+    static QString input_output_name(int o) {
+        static const char* names[4] = {"principal", "master2", "monitor",
+                                       "monitor2"};
+        return QString::fromLatin1(names[o]);
+    }
+
+    // Abre o cierra los streams de salida por donde salen las entradas:
+    // una salida lo tiene si está activa con dispositivo y alguna entrada
+    // la tiene marcada en su matriz de enrutado.
+    void reconcile_input_outputs() {
+        QJsonObject audio;
+        {
+            std::lock_guard<std::mutex> lock(inputs_cfg_mutex_);
+            audio = inputs_audio_cfg_;
+        }
+        const QJsonObject routes =
+            audio.value(QStringLiteral("output_routes")).toObject();
+        char err[256] = {0};
+        std::lock_guard<std::mutex> lock(inputs_outs_mutex_);
+        for (int o = 0; o < 4; ++o) {
+            int dev = -4;
+            double g = 1.0;
+            if (o == 0) master_output(audio, &dev, &g);
+            else if (o == 1) master2_output(audio, &dev, &g);
+            else if (o == 2) monitor_output(audio, QStringLiteral("monitor"), &dev, &g);
+            else monitor_output(audio, QStringLiteral("monitor2"), &dev, &g);
+            bool wanted = dev != -4;
+            if (wanted) {
+                wanted = false;
+                for (int s = 0; s < 8 && !wanted; ++s) {
+                    const LiveInput& in = *inputs_[size_t(s)];
+                    const QString sid = QStringLiteral("%1_%2")
+                                            .arg(in.kind)
+                                            .arg(in.index);
+                    if (input_routed_to(routes, input_output_name(o), sid))
+                        wanted = true;
+                }
+            }
+            if (!wanted) {
+                if (inputs_outs_[o]) {
+                    srb_audio_output_close(inputs_outs_[o], 0);
+                    inputs_outs_[o] = nullptr;
+                }
+                continue;
+            }
+            if (inputs_outs_[o]) continue;
+            if (dev < 0) dev = srb_audio_default_output();
+            void* out = srb_audio_output_open(dev, 44100.0, 2, 1024, 0.05, 1,
+                                              err, sizeof(err));
+            if (out && srb_audio_output_start(out, err, sizeof(err)) != 0) {
+                srb_audio_output_close(out, 1);
+                out = nullptr;
+            }
+            inputs_outs_[o] = out;
+        }
+    }
+
+    void close_input_outputs() {
+        std::lock_guard<std::mutex> lock(inputs_outs_mutex_);
+        for (int o = 0; o < 4; ++o) {
+            if (inputs_outs_[o]) {
+                srb_audio_output_close(inputs_outs_[o], 0);
+                inputs_outs_[o] = nullptr;
+            }
+        }
+    }
+
+    bool any_input_active() const {
+        for (const auto& in : inputs_)
+            if (in->active.load()) return true;
+        return false;
+    }
+
+    void ensure_inputs_thread() {
+        if (inputs_thread_.joinable()) return;
+        // Anillo corto: la cola suelta los bloques viejos si el mezclador
+        // no consume (sin encoders) y el arrastre al cerrar una entrada es
+        // como mucho ~140 ms.
+        if (!bus_ring_) bus_ring_ = srb_capture_create(2, 6);
+        if (bus_ring_) srb_capture_clear(bus_ring_);
+        inputs_stop_.store(false);
+        inputs_thread_ = std::thread([this] { inputs_loop(); });
+    }
+
+    void maybe_stop_inputs_thread() {
+        if (any_input_active()) return;
+        if (inputs_thread_.joinable()) {
+            inputs_stop_.store(true);
+            inputs_thread_.join();
+        }
+        close_input_outputs();
+        if (bus_ring_) srb_capture_clear(bus_ring_);
+    }
+
+    void shutdown_inputs() {
+        for (auto& in : inputs_) in->active.store(false);
+        mic_open_.store(false);
+        if (inputs_thread_.joinable()) {
+            inputs_stop_.store(true);
+            inputs_thread_.join();
+        }
+        close_input_outputs();
+        for (auto& in : inputs_) {
+            if (in->stream) {
+                srb_audio_output_close(in->stream, 1);
+                in->stream = nullptr;
+            }
+            if (in->queue) {
+                srb_capture_destroy(in->queue);
+                in->queue = nullptr;
+            }
+        }
+        if (bus_ring_) {
+            srb_capture_destroy(bus_ring_);
+            bus_ring_ = nullptr;
+        }
+    }
+
+    void toggle_input(int slot) {
+        if (slot < 0 || slot >= int(inputs_.size())) return;
+        LiveInput& in = *inputs_[size_t(slot)];
+        const bool is_mic = in.kind == QLatin1String("mic");
+        const QString nombre =
+            is_mic ? tr("Micrófono %1").arg(in.index)
+                   : tr("Línea de entrada %1").arg(in.index);
+        if (in.active.load()) {
+            in.active.store(false);
+            if (in.stream) {
+                srb_audio_output_close(in.stream, 1);
+                in.stream = nullptr;
+            }
+            if (in.queue) srb_capture_clear(in.queue);
+            announce(tr("%1 desactivado").arg(nombre));
+        } else {
+            QString error;
+            if (!start_input(in, &error)) {
+                announce(error.isEmpty()
+                             ? tr("No se pudo activar %1").arg(nombre)
+                             : error);
+                return;
+            }
+            announce(tr("%1 activado").arg(nombre));
+        }
+        bool mic_open = false;
+        bool any_active = false;
+        for (const auto& p : inputs_) {
+            if (p->active.load()) {
+                any_active = true;
+                if (p->kind == QLatin1String("mic")) mic_open = true;
+            }
+        }
+        mic_open_.store(mic_open);
+        if (!any_active && bus_ring_) srb_capture_clear(bus_ring_);
+        if (mic_open) {
+            if (!mute_timer_->isActive()) mute_timer_->start(250);
+        } else {
+            mute_timer_->stop();
+        }
+        apply_mute_on_mic();
+        maybe_stop_inputs_thread();
+    }
+
+    bool start_input(LiveInput& in, QString* error) {
+        refresh_inputs_cfg();
+        const QJsonObject cfg =
+            input_cfg_entry(inputs_audio_cfg_, in.kind, in.index);
+        int dev = cfg.value(QStringLiteral("device_id")).toInt(-1);
+        if (dev == -1) dev = srb_audio_default_input();
+        if (dev < 0) {
+            *error = tr("Configure un dispositivo de entrada en Ajustes de audio");
+            return false;
+        }
+        // Canales del dispositivo, como la app actual: 1 si es mono, 2 si no.
+        int channels = 1;
+        {
+            char name[256] = {0};
+            int max_in = 0, max_out = 0;
+            double rate = 0.0;
+            char derr[64] = {0};
+            srb_audio_load(nullptr, derr, sizeof(derr));
+            if (srb_audio_device_info(dev, name, sizeof(name), &max_in,
+                                      &max_out, &rate, nullptr, 0)) {
+                channels = max_in >= 2 ? 2 : 1;
+            }
+        }
+        in.channels = channels;
+        if (!in.queue) in.queue = srb_capture_create(size_t(channels), 8);
+        if (!in.queue) {
+            *error = tr("No se pudo crear la cola de captura");
+            return false;
+        }
+        srb_capture_clear(in.queue);
+        char err[256] = {0};
+        // 1 = SRB_AUDIO_CB_CAPTURE_QUEUE (audio_io.cpp).
+        in.stream = srb_audio_stream_open_cb(dev, -1, channels, 0, 44100.0,
+                                             1024, 0.05, 1, 1, in.queue,
+                                             err, sizeof(err));
+        if (!in.stream ||
+            srb_audio_output_start(in.stream, err, sizeof(err)) != 0) {
+            if (in.stream) {
+                srb_audio_output_close(in.stream, 1);
+                in.stream = nullptr;
+            }
+            *error = tr("No se pudo abrir el dispositivo de entrada");
+            return false;
+        }
+        in.active.store(true);
+        ensure_inputs_thread();
+        return true;
+    }
+
+    // Hilo de mezcla de las entradas: cada bloque lee las colas de
+    // captura, aplica volumen y preamplificación, reparte por las salidas
+    // enrutadas y empuja al anillo del bus de emisión lo marcado con
+    // send_encoder. El reloj lo dan las escrituras bloqueantes de las
+    // salidas abiertas; sin salidas, un reloj de 1024 frames a 44100 Hz.
+    void inputs_loop() {
+        constexpr std::size_t kFrames = 1024;
+        std::vector<float> mix[4];
+        for (auto& m : mix) m.resize(kFrames * 2);
+        std::vector<float> bus(kFrames * 2);
+        std::vector<float> dry(kFrames * 2);
+        std::vector<float> scratch(kFrames * 2);
+        auto tick = std::chrono::steady_clock::now();
+        while (!inputs_stop_.load()) {
+            tick += std::chrono::microseconds(1000000LL * (long long)kFrames / 44100);
+            QJsonObject audio;
+            {
+                std::lock_guard<std::mutex> lock(inputs_cfg_mutex_);
+                audio = inputs_audio_cfg_;
+            }
+            const QJsonObject routes =
+                audio.value(QStringLiteral("output_routes")).toObject();
+            const QJsonObject volumes =
+                audio.value(QStringLiteral("output_volumes")).toObject();
+            const QJsonObject mom =
+                audio.value(QStringLiteral("mute_on_mic")).toObject();
+            const bool voice_enabled =
+                audio.value(QStringLiteral("ducking_active")).toBool(true) &&
+                audio.value(QStringLiteral("ducking_voice_enabled")).toBool(false);
+            QStringList voice_sources;
+            for (const auto& v : audio
+                     .value(QStringLiteral("ducking_voice_sources")).toArray())
+                voice_sources << v.toString();
+            const double voice_threshold = std::pow(
+                10.0, audio.value(QStringLiteral("ducking_voice_threshold_db"))
+                          .toDouble(-35) / 20.0);
+            const qint64 hold_ms =
+                audio.value(QStringLiteral("ducking_voice_hold_ms")).toInt(350);
+            bool voice = false;
+            {
+                std::lock_guard<std::mutex> lock(inputs_outs_mutex_);
+                for (auto& m : mix) std::fill(m.begin(), m.end(), 0.0f);
+                for (auto& in : inputs_) {
+                    if (!in->active.load() || !in->queue) continue;
+                    const std::size_t got =
+                        srb_capture_read(in->queue, scratch.data(), kFrames);
+                    for (std::size_t f = 0; f < kFrames; ++f) {
+                        float l = 0.0f, r = 0.0f;
+                        if (f < got) {
+                            if (in->channels == 1) {
+                                l = r = scratch[f];
+                            } else {
+                                l = scratch[2 * f];
+                                r = scratch[2 * f + 1];
+                            }
+                        }
+                        dry[2 * f] = l;
+                        dry[2 * f + 1] = r;
+                    }
+                    const QString sid = QStringLiteral("%1_%2")
+                                            .arg(in->kind)
+                                            .arg(in->index);
+                    // RMS en seco, antes de la ganancia: nunca silencia la
+                    // entrada, como la app actual.
+                    if (voice_enabled && voice_sources.contains(sid) &&
+                        double(srb_voice_rms(dry.data(), kFrames)) >=
+                            voice_threshold) {
+                        voice = true;
+                    }
+                    const QJsonObject cfg =
+                        input_cfg_entry(audio, in->kind, in->index);
+                    const double g = input_gain(
+                        cfg.value(QStringLiteral("volume")).toInt(100),
+                        cfg.value(QStringLiteral("preamp_db")).toInt(0));
+                    if (g != 1.0)
+                        for (auto& s : dry) s = float(s * g);
+                    for (int o = 0; o < 4; ++o) {
+                        if (!inputs_outs_[o]) continue;
+                        if (!input_routed_to(routes, input_output_name(o), sid))
+                            continue;
+                        for (std::size_t i = 0; i < dry.size(); ++i)
+                            mix[o][i] += dry[i];
+                    }
+                    if (cfg.value(QStringLiteral("send_encoder")).toBool(true))
+                        for (std::size_t i = 0; i < dry.size(); ++i)
+                            bus[i] += dry[i];
+                }
+                const bool mic_open = mic_open_.load();
+                for (int o = 0; o < 4; ++o) {
+                    if (!inputs_outs_[o]) continue;
+                    if (mute_on_mic_gain(mom, input_output_name(o), mic_open) == 0.0) {
+                        // Salida silenciada: se escribe silencio para no
+                        // perder el reloj del dispositivo, como la app.
+                        std::fill(mix[o].begin(), mix[o].end(), 0.0f);
+                    } else {
+                        const double g = qBound(
+                            0, volumes.value(input_output_name(o)).toInt(100),
+                            100) / 100.0;
+                        if (g != 1.0)
+                            for (auto& s : mix[o]) s = float(s * g);
+                    }
+                    (void)srb_audio_output_write(inputs_outs_[o], mix[o].data(),
+                                                 kFrames);
+                }
+            }
+            if (bus_ring_)
+                srb_capture_append(bus_ring_, bus.data(), kFrames);
+            std::fill(bus.begin(), bus.end(), 0.0f);
+            // Ducking por voz con retención, como la app actual.
+            const qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
+            if (voice) voice_until_ms_ = now_ms + hold_ms;
+            const bool duck_voice =
+                voice_enabled && (voice || now_ms < voice_until_ms_);
+            if (duck_voice != voice_ducking_.load()) {
+                voice_ducking_.store(duck_voice);
+                voice_ramp_pending_.store(true);
+                QTimer::singleShot(0, this, [this] { apply_ducks(false); });
+            }
+            std::this_thread::sleep_until(tick);
+        }
+    }
+
+    // "Silenciar al abrir el micrófono": las salidas marcadas enmudecen
+    // por completo (programa incluido) mientras haya un micro abierto. Se
+    // aplica en vivo con la ganancia por destino de cada deck, sin
+    // reconstruir streams.
+    void apply_mute_on_mic() {
+        const QJsonObject audio =
+            config_object().value(QStringLiteral("audio")).toObject();
+        const QJsonObject mom =
+            audio.value(QStringLiteral("mute_on_mic")).toObject();
+        const bool mic_open = mic_open_.load();
+        for (int sink = 0; sink < 4; ++sink) {
+            const double g =
+                mute_on_mic_gain(mom, input_output_name(sink), mic_open);
+            for (int deck = 0; deck < 3; ++deck) {
+                if (slots_[deck].player)
+                    srb_deck_set_output_gain(slots_[deck].player, sink, g);
+            }
+            if (pisador_player_)
+                srb_deck_set_output_gain(pisador_player_, sink, g);
         }
     }
 
@@ -7238,7 +7751,11 @@ private:
     bool save_audio_settings(const QJsonObject& audio, QString* error) {
         QJsonObject sections;
         sections[QStringLiteral("audio")] = audio;
-        return save_sections(sections, error);
+        if (!save_sections(sections, error)) return false;
+        // La configuración nueva (dispositivos, enrutado, volúmenes) se
+        // aplica en vivo a las entradas abiertas.
+        refresh_inputs_cfg();
+        return true;
     }
 
     // Sustituye secciones de primer nivel del radio_config.json (audio,
@@ -11524,6 +12041,31 @@ public:
     bool manual_ducking_ = false;
     double pisador_music_ = 30.0;
     QTimer* duck_timer_ = nullptr;
+    // Entradas en directo (presentador): micrófonos 1-4 (índices 0-3) y
+    // líneas 1-4 (índices 4-7). La captura la alimenta PortAudio; un hilo
+    // mezcla cada bloque hacia las salidas enrutadas y hacia el bus de
+    // emisión (anillo bus_ring_ que lee ensure_mixer), como la app actual.
+    struct LiveInput {
+        QString kind;                 // "mic" o "line"
+        int index = 1;                // 1..4
+        std::atomic<bool> active{false};
+        int channels = 1;
+        void* queue = nullptr;        // cola nativa de captura
+        void* stream = nullptr;       // stream de entrada PortAudio
+    };
+    std::vector<std::unique_ptr<LiveInput>> inputs_;
+    std::thread inputs_thread_;
+    std::atomic<bool> inputs_stop_{false};
+    std::mutex inputs_outs_mutex_;
+    void* inputs_outs_[4] = {nullptr, nullptr, nullptr, nullptr};  // principal, master2, monitor, monitor2
+    void* bus_ring_ = nullptr;
+    std::mutex inputs_cfg_mutex_;
+    QJsonObject inputs_audio_cfg_;    // foto de audio para el hilo de entradas
+    std::atomic<bool> mic_open_{false};
+    std::atomic<bool> voice_ducking_{false};
+    std::atomic<bool> voice_ramp_pending_{false};
+    qint64 voice_until_ms_ = 0;       // solo la toca el hilo de entradas
+    QTimer* mute_timer_ = nullptr;
     // Preescucha (Shift+P): un deck propio en su dispositivo independiente.
     void* preview_player_ = nullptr;
     QProcess* preview_decode_ = nullptr;
@@ -11703,6 +12245,7 @@ int main(int argc, char** argv) {
             ts << "oculto=" << window.nvda_hidden_selftest() << "\n";
             ts << "salida=" << window.salida_selftest() << "\n";
             ts << "atenuador=" << window.atenuador_selftest() << "\n";
+            ts << "entradas=" << window.entradas_selftest() << "\n";
             ts << "reloj=" << window.reloj_selftest() << "\n";
             ts << "encoders=" << window.encoders_selftest() << "\n";
             ts << "grabacion=" << window.grabacion_selftest() << "\n";

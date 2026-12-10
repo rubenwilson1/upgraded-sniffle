@@ -91,6 +91,7 @@ const PaDeviceInfo* Pa_GetDeviceInfo(int index) {
 }
 const PaHostApiInfo* Pa_GetHostApiInfo(int index) { return index == 0 ? &g_api : NULL; }
 int Pa_GetDefaultOutputDevice(void) { return 0; }
+int Pa_GetDefaultInputDevice(void) { return 0; }
 
 typedef int (*PaStreamCallback)(const void* input, void* output,
                                 unsigned long frameCount, const void* timeInfo,

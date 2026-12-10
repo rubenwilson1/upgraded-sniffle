@@ -53,6 +53,9 @@ struct Deck {
     // Atenuación suavizada viva: la escribe run() cada bloque y la lee el
     // mezclador de emisión del shell (srb_deck_mix_read).
     std::atomic<double> duck_live{1.0};
+    // Ganancia viva por destino (0 = silencia esa salida): la usa la shell
+    // para "silenciar al abrir el micrófono" sin reconstruir los streams.
+    std::atomic<double> out_gain[4] = {1.0, 1.0, 1.0, 1.0};
     std::thread worker;
     void* outs[4] = {nullptr, nullptr, nullptr, nullptr};
     double vols[4] = {0, 0, 0, 0};
@@ -105,8 +108,9 @@ void run(Deck* d, void* const* outs, const double* vols, int nsinks, bool null_s
         if (!null_sink) {
             for (int k = 0; k < nsinks; ++k) {
                 if (!outs[k]) continue;
+                const double og = d->out_gain[k].load();
                 for (unsigned long i = 0; i < n * 2; ++i) {
-                    const double v = static_cast<double>(src[i]) * vols[k];
+                    const double v = static_cast<double>(src[i]) * vols[k] * og;
                     block[i] = static_cast<float>(v < -1.0 ? -1.0 : (v > 1.0 ? 1.0 : v));
                 }
                 if (n < kBlock) std::fill(block.begin() + n * 2, block.end(), 0.0f);
@@ -268,6 +272,15 @@ extern "C" SRB_EXPORT void srb_deck_set_duck(void* h, double target,
     d->duck_down_ms.store(down_ms < 0 ? 0 : down_ms);
     d->duck_up_ms.store(up_ms < 0 ? 0 : up_ms);
     d->duck_target.store(target < 0 ? 0 : (target > 1 ? 1 : target));
+}
+
+// Silencia o recupera un destino concreto en vivo (sin reconstruir el
+// stream, como pide la regla de no reabrir dispositivos en cambios vivos).
+extern "C" SRB_EXPORT void srb_deck_set_output_gain(void* h, int sink,
+                                                    double gain) {
+    Deck* d = deck(h);
+    if (!d || sink < 0 || sink >= 4) return;
+    d->out_gain[sink].store(gain < 0.0 ? 0.0 : gain);
 }
 
 extern "C" SRB_EXPORT void srb_deck_stop(void* h) {
