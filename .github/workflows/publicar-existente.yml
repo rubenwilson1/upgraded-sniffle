@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16401308219'
-          run-id: '48536987297'
+          artifact-ids: '16406674330'
+          run-id: '48549245630'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.371-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.371-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.371. Cambios: corregido el fundido de la música antes de las señales horarias (toks): con el motor de audio actual la bajada no llegaba al mezclador y los toks entraban de golpe; ahora la música vuelve a desvanecerse con la duración configurada en Tonos horarios. Incluye todo lo de la 370 (podcasts en streaming)." --prerelease --latest=false
+          gh release create v1.70.374-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.374-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.374. Cambios: entradas en directo en la shell (micrófonos y líneas con enrutado por salida, ducking por voz y silencio de monitores al abrir el micro) y trazas de diagnóstico en el registro para el fundido previo a los toks horarios. Incluye todo lo de la 371." --prerelease --latest=false
