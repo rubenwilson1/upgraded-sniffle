@@ -124,11 +124,12 @@ def _flatten(events):
     return disabled, immediate, has_dates, rules, dates
 
 
-def due_events(events, second_key, previous_second=None):
+def due_events(events, second_key, previous_second=None, *, stamps=None):
     """Eventos que vencen, en el orden de la lista, con la regla exacta de
     siempre. second_key y previous_second son datetime; previous_second puede
-    ser None (primer latido)."""
-    due_seconds = _due_seconds(second_key, previous_second)
+    ser None (primer latido). Stamps permite excluir segundos ya procesados
+    al corregir el reloj; el último elemento ha de ser el segundo actual."""
+    due_seconds = _due_seconds(second_key, previous_second) if stamps is None else stamps
     if not HAS_NATIVE or not events or not due_seconds:
         return _due_events_py(events, second_key, due_seconds)
     disabled, immediate, has_dates, rules, dates = _flatten(events)

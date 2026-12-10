@@ -10590,7 +10590,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
         if not self.audio_engine.scheduler_paused:
             matching_events = native_scheduler.due_events(
-                self.audio_engine.scheduled_events, second_key, previous_second)
+                self.audio_engine.scheduled_events, second_key, stamps=due_seconds)
             def event_key(ev):
                 return json.dumps({k: v for k, v in ev.items() if not k.startswith("_")}, sort_keys=True, default=str)
             waiting = {ev.get("_podcast_event_key") or event_key(ev)

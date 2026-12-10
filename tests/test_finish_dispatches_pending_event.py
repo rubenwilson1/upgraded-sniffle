@@ -431,7 +431,7 @@ class HourlyAnnouncementAlwaysPlaysTests(unittest.TestCase):
                 rules_match=lambda *a, **k: [],
                 event_priority=native_scheduler.event_priority,
                 order_by_priority=native_scheduler.order_by_priority,
-                due_events=lambda events, second, prev: list(due),
+                due_events=lambda events, second, **kwargs: list(due),
             ),
             _prevailing_immediate=lambda evs, now: evs[0],
         )

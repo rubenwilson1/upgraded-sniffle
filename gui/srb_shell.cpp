@@ -146,6 +146,9 @@ int srb_session_events_set_json(void*, const char*, size_t, char*, size_t);
 int64_t srb_session_events_json(const void*, char*, int64_t);
 // Vencimiento de la parrilla (scheduler.cpp / srb_session.cpp).
 int32_t srb_session_events_due(void*, const void*, int32_t, int32_t*, int32_t);
+int srb_clock_ntp_configure(int, const char*, int, int);
+int64_t srb_clock_offset_us();
+int64_t srb_clock_utc_us();
 // Reproductor de deck (deck_player.cpp) y tonos virtuales (mixer.cpp).
 void* srb_deck_create();
 void srb_deck_destroy(void*);
@@ -3843,6 +3846,15 @@ public:
                 config_status_ = QStringLiteral("error: %1").arg(QString::fromUtf8(err));
                 announce(tr("No se pudo leer la configuración: %1")
                          .arg(QString::fromUtf8(err)));
+            }
+            if (QGuiApplication::platformName() != QStringLiteral("offscreen")) {
+                const QJsonObject ntp = config_object().value(QStringLiteral("system")).toObject()
+                                         .value(QStringLiteral("ntp")).toObject();
+                const auto host = QUrl::toAce(ntp.value(QStringLiteral("server")).toString());
+                const int interval = std::clamp(ntp.value(QStringLiteral("interval_minutes")).toInt(15), 1, 1440);
+                if (ntp.value(QStringLiteral("enabled")).toBool()) {
+                    srb_clock_ntp_configure(1, host.constData(), interval * 60, 0);
+                }
             }
             sync_events_from_config();
             update_pause_button();  // scheduler_paused_ ya viene de la config
@@ -11232,12 +11244,21 @@ public:
         return true;
     }
 
+    static QDateTime programme_now() {
+        if (!srb_clock_offset_us()) return QDateTime::currentDateTime();
+        return QDateTime::fromMSecsSinceEpoch(srb_clock_utc_us() / 1000);
+    }
+
     void clock_tick() {
-        const QDateTime now = QDateTime::currentDateTime();
+        const QDateTime now = programme_now();
         const qint64 sec = now.toSecsSinceEpoch();
         if (sec == last_event_second_) return;
-        const qint64 prev = last_event_second_;
+        const qint64 correction = srb_clock_offset_us();
+        const bool adjusted = correction != last_clock_correction_;
+        const qint64 prev = adjusted ? -1 : last_event_second_;
+        last_clock_correction_ = correction;
         last_event_second_ = sec;
+        ntp_repeat_guard_ = ntp_repeat_guard_ || adjusted;
         if (scheduler_paused_) return;
 
         // Un evento en espera sale cuando el programa queda libre (uno por
@@ -11262,7 +11283,18 @@ public:
         std::vector<SrbEventStamp> stamps;
         qint64 first = sec;
         if (prev > 0 && sec - prev > 1 && sec - prev <= 60) first = prev + 1;
+        const auto point = std::chrono::steady_clock::now();
+        const auto limit = point - std::chrono::hours(1);
+        while (!recent_clock_seconds_.empty() && recent_clock_seconds_.front().second < limit)
+            recent_clock_seconds_.pop_front();
+        const auto seen = [this](qint64 stamp) {
+            return std::any_of(recent_clock_seconds_.begin(), recent_clock_seconds_.end(),
+                               [stamp](const auto& v) { return v.first == stamp; });
+        };
+        if (ntp_repeat_guard_ && seen(sec)) return;
         for (qint64 s = first; s <= sec; ++s) {
+            if (ntp_repeat_guard_ && seen(s)) continue;
+            recent_clock_seconds_.emplace_back(s, point);
             stamps.push_back(stamp_from_epoch(s));
         }
         const QVector<int> due = due_indices(stamps);
@@ -11343,7 +11375,7 @@ public:
             last_warning_key_.clear();
             return;
         }
-        const QDateTime now = QDateTime::currentDateTime();
+        const QDateTime now = programme_now();
         QDateTime best;
         for (const QJsonObject& ev : events_) {
             const QDateTime when = next_occurrence(ev, now);
@@ -12039,6 +12071,9 @@ public:
     // (programa ocupado) y entradas .m3u encadenadas del evento en curso.
     QTimer* clock_timer_ = nullptr;
     qint64 last_event_second_ = -1;
+    qint64 last_clock_correction_ = 0;
+    bool ntp_repeat_guard_ = false;
+    std::deque<std::pair<qint64, std::chrono::steady_clock::time_point>> recent_clock_seconds_;
     QList<QJsonObject> pending_events_;
     QStringList event_m3u_remaining_;
     // Atenuación: tecla M (manual) y música restante bajo un pisador.
