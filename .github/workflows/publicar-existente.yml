@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16390911582'
-          run-id: '48514185285'
+          artifact-ids: '16401308219'
+          run-id: '48536987297'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.370-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.370-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.370. Cambios: (1) los eventos de podcast (RSS) suenan en STREAMING por defecto: el episodio se reproduce directamente desde internet y ya no se guardan archivos en disco; (2) la duración se lee del propio feed (o se estima leyendo solo la cabecera del mp3) para que los fundidos y el solape sigan funcionando; (3) casilla nueva en el evento: \"Descargar el episodio en vez de escucharlo en streaming\", por si en algún podcast se prefiere la descarga de siempre con precarga automática. Incluye todo lo de la 369 (precarga, descargas compartidas, diagnósticos) y la 367." --prerelease --latest=false
+          gh release create v1.70.371-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.371-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.371. Cambios: corregido el fundido de la música antes de las señales horarias (toks): con el motor de audio actual la bajada no llegaba al mezclador y los toks entraban de golpe; ahora la música vuelve a desvanecerse con la duración configurada en Tonos horarios. Incluye todo lo de la 370 (podcasts en streaming)." --prerelease --latest=false
