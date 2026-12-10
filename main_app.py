@@ -2288,6 +2288,12 @@ class BroadcastMasterBus:
                        toks_gain=toks_gain, auto_mask=drv.mask_of(automatic),
                        transitions={**transitions, "now": time.monotonic()},
                        slot_order=tuple(self.effective_remote_monitor_slots()))
+        if toks_gain < 0.999:
+            if not getattr(self, "_toks_gain_sent_log", False):
+                self._toks_gain_sent_log = True
+                logging.getLogger("programme").warning("Toks diag: ganancia de fundido %.3f enviada al motor C++", toks_gain)
+        elif getattr(self, "_toks_gain_sent_log", False):
+            self._toks_gain_sent_log = False
         # Diagnóstico del pisador: confirma en el log que el duck calculado
         # llega al motor C++ (una línea por bajada, no una por ciclo).
         if self.pisador_duck < 0.999:
@@ -2590,6 +2596,13 @@ class BroadcastMasterBus:
             toks_gain = self._toks_fade_gain(self.toks_fade_deadline, time.monotonic(), self.toks_fade_duration)
             prev_transition = getattr(self, "remote_previous_transition", None)
             previous_gain = self._toks_fade_gain(prev_transition[0], time.monotonic(), prev_transition[1]) if prev_transition else 1.0
+            if toks_gain < 0.999:
+                if not getattr(self, "_toks_fade_active_log", False):
+                    self._toks_fade_active_log = True
+                    logging.getLogger("programme").warning("Toks diag: fundido de música en curso (bomba=%s)", pump_active)
+            elif getattr(self, "_toks_fade_active_log", False):
+                self._toks_fade_active_log = False
+                logging.getLogger("programme").warning("Toks diag: fundido de música inactivo")
             if pump_active:
                 try:
                     self._native_pump_sync(wet, dry, variants, remote_raw,
@@ -10312,6 +10325,17 @@ class RadioAutomationMainWindow(QMainWindow):
                 bus.toks_fade_deadline = 0.0
         elif not toks_due or not toks.get("fade_stop", False) or now.second >= 56:
             bus.toks_fade_deadline = 0.0
+        # Diagnóstico del fundido previo a los toks: una línea por minuto de toks
+        # con el resultado de la evaluación del armado.
+        if toks_due and now.second < 56:
+            _toks_diag_key = now.strftime("%H:%M")
+            if getattr(self, "_toks_diag_logged", None) != _toks_diag_key:
+                self._toks_diag_logged = _toks_diag_key
+                logging.getLogger("programme").warning(
+                    "Toks diag: minuto=%s fade_stop=%s bloqueo=%s reglas=%s duracion_previa=%s vencimiento=%.3f",
+                    _toks_diag_key, toks.get("fade_stop"), bool(self._event_lock),
+                    [rule.get("mode") for rule in native_scheduler.rules_match(toks.get("exclusions", []), now.hour, now.minute, now.weekday(), (29, 59))],
+                    toks.get("previous_fade_duration"), bus.toks_fade_deadline)
         if second_key == getattr(self, "_last_event_second", None):
             return
         previous_second = getattr(self, "_last_event_second", None)
@@ -10338,6 +10362,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.audio_engine.player_intro.stop()
                     self._event_m3u_remaining = deque()
                     deck = self.audio_engine.player_principal
+                logging.getLogger("programme").warning(
+                    "Toks diag: disparo (modo=%s, deck=%s, fundido_armado=%s)",
+                    "superposición" if overlay else "normal", deck.deck_num, bool(bus.toks_fade_deadline))
                 bus.toks_fade_deadline = 0.0
                 deck.play_track(self._toks_virtual_path(toks), -2, toks["volume"], engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, fade_in=toks.get("fades", {}).get("in", 0.0), fade_out=toks.get("fades", {}).get("out", 0.0), overlap=0)
                 self._hourly_tok_playback = (deck, deck._play_token)
