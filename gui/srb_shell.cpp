@@ -170,11 +170,6 @@ float srb_voice_rms(const float*, size_t);
 int srb_audio_default_input();
 void* srb_audio_stream_open_cb(int, int, int, int, double, unsigned long,
                                double, int, int, void*, char*, size_t);
-void* srb_audio_output_open(int, double, int, unsigned long, double, int,
-                            char*, size_t);
-int srb_audio_output_start(void*, char*, size_t);
-int srb_audio_output_write(void*, const float*, unsigned long);
-void srb_audio_output_close(void*, int);
 int64_t srb_deck_error(void*, char*, int64_t);
 // Encoders al aire (F6c): sesión nativa, cola de PCM, servidor integrado
 // (integrated_server.cpp / encoder_session.cpp / mixer.cpp) y lectura
@@ -6009,6 +6004,15 @@ public:
     // ducking por voz y "silenciar al abrir el micrófono", como la app
     // actual. La configuración vive en audio.mics / audio.lines /
     // audio.output_routes / audio.mute_on_mic / audio.ducking_*.
+
+    struct LiveInput {
+        QString kind;                 // "mic" o "line"
+        int index = 1;                // 1..4
+        std::atomic<bool> active{false};
+        int channels = 1;
+        void* queue = nullptr;        // cola nativa de captura
+        void* stream = nullptr;       // stream de entrada PortAudio
+    };
 
     static double input_gain(int volume_pct, int preamp_db) {
         return qBound(0, volume_pct, 200) / 100.0 *
@@ -12045,14 +12049,6 @@ public:
     // líneas 1-4 (índices 4-7). La captura la alimenta PortAudio; un hilo
     // mezcla cada bloque hacia las salidas enrutadas y hacia el bus de
     // emisión (anillo bus_ring_ que lee ensure_mixer), como la app actual.
-    struct LiveInput {
-        QString kind;                 // "mic" o "line"
-        int index = 1;                // 1..4
-        std::atomic<bool> active{false};
-        int channels = 1;
-        void* queue = nullptr;        // cola nativa de captura
-        void* stream = nullptr;       // stream de entrada PortAudio
-    };
     std::vector<std::unique_ptr<LiveInput>> inputs_;
     std::thread inputs_thread_;
     std::atomic<bool> inputs_stop_{false};
