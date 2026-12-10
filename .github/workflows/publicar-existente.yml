@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16451318206'
-          run-id: '48636926291'
+          artifact-ids: '16456759658'
+          run-id: '48645542688'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.394-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.394-dev" --notes "Sincronizador de hora: gestor de servidores NTP para añadir varios (hasta 8) con respaldo automático si el preferido no responde; el estado muestra el servidor activo. Menú Herramientas: se retiran del menú las entradas «Presentador automático» y «Guardar rotaciones»; ambas funciones siguen disponibles desde su sitio habitual. Incluye todo lo de la 393-dev (cadena de reloj remoto y prioridad oculta en inmediatos)." --prerelease --latest=false
+          gh release create v1.70.395-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.395-dev" --notes "Sincronizador de hora: el gestor de servidores NTP ya no tiene tope y permite editar un servidor sin borrarlo (Escape cancela la edición); el respaldo sigue recorriendo solo los servidores de tu lista. Incluye todo lo de la 394-dev (gestor NTP, menú Herramientas simplificado, cadena de reloj remoto y prioridad oculta en inmediatos)." --prerelease --latest=false
