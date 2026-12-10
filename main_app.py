@@ -9354,6 +9354,20 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger("programme").info("M3U leido: archivos=%s pistas=%s tiempo=%.3fs desde_cache=%s", len(files), len(result), elapsed, hit)
         return result
 
+    def _prefetch_event_podcasts(self):
+        """Descarga en segundo plano el episodio de los eventos de podcast que
+        vencen en los próximos minutos, para que al vencer entren al instante."""
+        now = datetime.datetime.now()
+        horizon = now + datetime.timedelta(minutes=10)
+        try:
+            due = native_scheduler.due_events(self.audio_engine.scheduled_events, horizon, now)
+        except Exception:
+            logging.getLogger("programme").warning("Podcast: no se pudo calcular la precarga", exc_info=True)
+            return
+        for ev in due:
+            if ev.get("action") == "Reproducir podcast (RSS)" and ev.get("param") and not ev.get("disabled", False):
+                self._download_podcast_event(dict(ev), prefetch=True)
+
     def _prefetch_event_m3u(self):
         """Lee en segundo plano los .m3u de los eventos para que al vencer el evento no haya lectura en el hilo de la interfaz."""
         paths = sorted({ev.get("param", "") for ev in self.audio_engine.scheduled_events
@@ -10162,6 +10176,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if time.monotonic() >= getattr(self, "_m3u_prefetch_at", 0):
             self._m3u_prefetch_at = time.monotonic() + 300
             self._prefetch_event_m3u()
+            self._prefetch_event_podcasts()
         self._finish_deferred_hourly_announcement()
         self._check_vst_peak_warnings()
         self._check_event_recording()
@@ -10661,9 +10676,23 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.audio_engine.player_sintonias.stop()
         self._execute_scheduled_event(ev)
 
-    def _download_podcast_event(self, ev):
+    def _download_podcast_event(self, ev, prefetch=False):
+        """Descarga feed y episodio. Con prefetch=True solo llena la caché, sin emitir.
+        Si ya hay una descarga en curso del mismo feed, el evento se suma a ella
+        en vez de empezar otra descarga paralela."""
         log = logging.getLogger("programme")
-        log.warning("Podcast: descargando feed: nombre=%s url=%s", ev.get("name"), ev.get("param"))
+        feed_param = ev.get("param", "")
+        inflight = self.__dict__.setdefault("_podcast_inflight", {})
+        if feed_param in inflight:
+            if not prefetch:
+                inflight[feed_param].append(dict(ev))
+                log.warning("Podcast: descarga ya en curso, el evento se suma: nombre=%s url=%s", ev.get("name"), feed_param)
+            return
+        inflight[feed_param] = []
+        if prefetch:
+            log.warning("Podcast: precargando episodio antes del evento: url=%s", feed_param)
+        else:
+            log.warning("Podcast: descargando feed: nombre=%s url=%s", ev.get("name"), ev.get("param"))
         def worker():
             temp_path = None
             try:
@@ -10714,11 +10743,19 @@ class RadioAutomationMainWindow(QMainWindow):
                         raise ValueError("El episodio descargado no es audio (la URL no sirvió un mp3)")
                     os.replace(temp_path, path)
                     temp_path = None
+                subscribers = inflight.pop(feed_param, [])
                 log.warning("Podcast descargado: nombre=%s archivo=%s", ev.get("name"), path)
-                self.podcast_ready.emit((ev, path, ""))
+                if not prefetch:
+                    self.podcast_ready.emit((ev, path, ""))
+                for sub in subscribers:
+                    self.podcast_ready.emit((sub, path, ""))
             except Exception as exc:
+                subscribers = inflight.pop(feed_param, [])
                 log.error("Podcast: error al descargar: nombre=%s url=%s error=%s", ev.get("name"), ev.get("param"), exc, exc_info=True)
-                self.podcast_ready.emit((ev, "", str(exc)))
+                if not prefetch:
+                    self.podcast_ready.emit((ev, "", str(exc)))
+                for sub in subscribers:
+                    self.podcast_ready.emit((sub, "", str(exc)))
             finally:
                 if temp_path:
                     try:

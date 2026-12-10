@@ -149,6 +149,49 @@ class PodcastEventTests(unittest.TestCase):
         self.assertEqual(error, "")
         self.assertTrue(os.path.isfile(path))
 
+    def test_prefetch_llena_cache_sin_emitir(self):
+        self._url_map = {"https://ejemplo.test/feed.xml": FEED, "https://ejemplo.test/ep1.mp3": MP3}
+        ev = {"name": "Hit Clubbin", "param": "https://ejemplo.test/feed.xml"}
+        self.obj._download_podcast_event(dict(ev), prefetch=True)
+        # la precarga no emite nada, pero deja el episodio en caché
+        self.assertEqual(self.emitted, [])
+        self.assertIn("Podcast: precargando episodio", "\n".join(self.logs))
+        # al vencer el evento entra al instante desde caché, sin red para el episodio
+        del self._url_map["https://ejemplo.test/ep1.mp3"]
+        self._run()
+        self.assertEqual(len(self.emitted), 1)
+        self.assertEqual(self.emitted[0][2], "")
+
+    def test_evento_que_vence_durante_prefetch_se_suma_a_la_descarga(self):
+        self._url_map = {"https://ejemplo.test/feed.xml": FEED, "https://ejemplo.test/ep1.mp3": MP3}
+        lanzadas = []
+        real_thread = self.obj._download_podcast_event.__globals__["threading"].Thread
+        class SlowThread:
+            def __init__(self, target=None, daemon=None):
+                self._target = target
+            def start(self):
+                lanzadas.append(self._target)
+        self.obj._download_podcast_event.__globals__["threading"].Thread = SlowThread
+        try:
+            ev = {"name": "Hit Clubbin", "param": "https://ejemplo.test/feed.xml"}
+            self.obj._download_podcast_event(dict(ev), prefetch=True)   # queda en curso
+            self._run()                                                 # el evento vence a mitad
+            self.assertEqual(len(lanzadas), 1)                          # no hay segunda descarga
+            self.assertEqual(self.emitted, [])
+            lanzadas[0]()                                               # termina la descarga
+        finally:
+            self.obj._download_podcast_event.__globals__["threading"].Thread = real_thread
+        self.assertEqual(len(self.emitted), 1)                          # el evento se emite al terminar
+        self.assertEqual(self.emitted[0][2], "")
+        self.assertIn("se suma", "\n".join(self.logs))
+
+    def test_prefetch_event_podcasts_solo_podcasts_proximos(self):
+        src = open("main_app.py", encoding="utf-8").read()
+        self.assertIn("def _prefetch_event_podcasts(self):", src)
+        self.assertIn("timedelta(minutes=10)", src)
+        self.assertIn('ev.get("action") == "Reproducir podcast (RSS)"', src)
+        self.assertIn("self._prefetch_event_podcasts()", src)
+
 
 if __name__ == "__main__":
     unittest.main()
