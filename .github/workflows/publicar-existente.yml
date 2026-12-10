@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16423308177'
-          run-id: '48581804214'
+          artifact-ids: '16431031858'
+          run-id: '48598383037'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.376-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.376-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.376. Cambios: los eventos del planificador suenan con los fundidos globales configurados (las señales horarias y las locuciones horarias siguen con sus propios ajustes) y nueva casilla en Fundidos para que la parada manual de la pista baje con fundido en vez de cortar en seco. Incluye todo lo de la 375." --prerelease --latest=false
+          gh release create v1.70.381-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.381-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.381. Cambios: con los fundidos globales activados, al elegir otra pista en Principal o en Sintonías, o al pasar entre Principal y Sintonías, la pista anterior baja con el fundido (en Sintonías la nueva entra al acabar el fundido). Registro más claro de la retransmisión y cierre de ffmpeg sin falsos errores. Incluye todo lo de la 376." --prerelease --latest=false
