@@ -2,6 +2,9 @@ import ast
 import logging
 import time
 import unittest
+from functools import partial
+
+import native_scheduler
 from collections import deque
 from types import SimpleNamespace
 
@@ -27,6 +30,7 @@ NS = {
     "deque": deque,
     "accessibility": ACCESSIBILITY,
     "play_instead_of_insert": lambda ev: ev,
+    "native_scheduler": native_scheduler,
 }
 
 
@@ -208,6 +212,7 @@ def make_exec_self(programme_busy):
         relay_live=False,
         audio_engine=engine,
         _event_wait_expired=lambda ev: False,
+        _high_priority_pending=lambda: False,
         _programme_track_busy=lambda: programme_busy,
         _automatic_remote_busy=lambda: False,
         _queue_pending_events=lambda evs, front=False: calls.append(("requeue", list(evs), front)),
@@ -416,14 +421,20 @@ class HourlyAnnouncementAlwaysPlaysTests(unittest.TestCase):
             json=__import__("json"),
             native_scheduler=SimpleNamespace(
                 rules_match=lambda *a, **k: [],
+                event_priority=native_scheduler.event_priority,
+                order_by_priority=native_scheduler.order_by_priority,
                 due_events=lambda events, second, prev: list(due),
             ),
             _prevailing_immediate=lambda evs, now: evs[0],
         )
         cls = {}
-        exec(extract("_on_clock_tick"), g, cls)
+        for name in ("_on_clock_tick", "_clock_due_events", "_dispatch_pending_clock_event"):
+            exec(extract(name), g, cls)
         started = []
         obj = make_tick_self(started, pending=pending)
+        for name, method in cls.items():
+            setattr(obj, name, partial(method, obj))
+        obj._high_priority_pending = lambda: False
         records = []
 
         class Handler(logging.Handler):

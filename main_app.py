@@ -8443,6 +8443,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if (hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
                 and not self._event_lock and not self.relay_live and not getattr(self, "_dtmf_active", False)
                 and self._pending_scheduled_events and not e.scheduler_paused
+                and not self._pending_scheduled_events[0].get("_podcast_wait")
+                and self._pending_scheduled_events[0].get("action") != "Reproducir podcast (RSS)"
+                and self._pending_scheduled_events[0].get("kind") != "Superpuesto"
                 and e.time_fades.get("overlap", 0) > 0):
             # Tras la locución horaria con un evento en cola: el evento arranca en el
             # otro deck durante el solape, como una canción; si espera al final, el
@@ -8860,11 +8863,17 @@ class RadioAutomationMainWindow(QMainWindow):
             return "sin eventos"
         if self.audio_engine.scheduler_paused:
             return "planificador pausado"
+        first = self._pending_scheduled_events[0]
+        if first.get("_podcast_wait"):
+            return "podcast en preparación"
+        # Superponer no desplaza el audio en curso; al salir de la cola
+        # conserva exactamente su ruta de reproducción y su volumen.
+        if first.get("kind") == "Superpuesto":
+            return None
         if self._event_lock:
             return "bloqueo de eventos"
         if getattr(self, "_immediate_fade_active", False):
             return "fundido inmediato activo"
-        first = self._pending_scheduled_events[0]
         wait = first.get("_wait_for_tracks")
         if wait and not ignore_wait:
             engine = self.audio_engine
@@ -10355,15 +10364,22 @@ class RadioAutomationMainWindow(QMainWindow):
                     break
         self._check_pending_expiry()
         dispatched = self._check_event_lock()
+        if not self._clock_due_events() and not dispatched:
+            self._dispatch_pending_clock_event()
+
+    def _dispatch_pending_clock_event(self):
         blocker = self._pending_event_dispatch_blocker()
-        if not dispatched and blocker is None:
+        if blocker is None:
             self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True))
-        elif not dispatched and blocker != "sin eventos":
+        elif blocker != "sin eventos":
             now_mono = time.monotonic()
             last_reason, last_at = getattr(self, "_pending_blocker_log", (None, 0.0))
             if blocker != last_reason or now_mono - last_at >= 10:
                 self._pending_blocker_log = (blocker, now_mono)
                 logging.getLogger("programme").warning("Evento en cola sin lanzar: nombre=%s motivo=%s", self._pending_scheduled_events[0].get("name"), blocker)
+
+    def _clock_due_events(self):
+        """Devuelve True si ya tomó el turno de despacho de este tick."""
         self._overlay_decks = [d for d in self._overlay_decks if d.is_playing]
         self._check_next_event_warning()
         self._check_end_warning()
@@ -10459,13 +10475,16 @@ class RadioAutomationMainWindow(QMainWindow):
                 self.audio_engine.scheduled_events, second_key, previous_second)
             def event_key(ev):
                 return json.dumps({k: v for k, v in ev.items() if not k.startswith("_")}, sort_keys=True, default=str)
-            waiting = {event_key(ev) for pending in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events) for ev in pending}
+            waiting = {ev.get("_podcast_event_key") or event_key(ev)
+                       for pending in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events) for ev in pending}
             unique_events = []
             for ev in matching_events:
                 key = event_key(ev)
                 if key not in waiting:
                     waiting.add(key)
                     queued_ev = dict(ev, _queued_at=time.monotonic(), _queued_wall=time.time())
+                    if ev.get("action") == "Reproducir podcast (RSS)":
+                        queued_ev["_podcast_event_key"] = key
                     if ev.get("immediate") and len(due_seconds) > 1:
                         # Recuperado tras un cuelgue: cuenta desde su segundo programado real.
                         for stamp in due_seconds:
@@ -10476,8 +10495,10 @@ class RadioAutomationMainWindow(QMainWindow):
                                 break
                     unique_events.append(queued_ev)
             matching_events = unique_events
+            priority_active = self._high_priority_pending() or any(
+                not ev.get("immediate") and native_scheduler.event_priority(ev) for ev in matching_events)
             for ev in matching_events[:]:
-                if ev.get("kind") == "Superpuesto":
+                if ev.get("kind") == "Superpuesto" and (ev.get("immediate") or not priority_active):
                     self._execute_scheduled_event(ev)
                     matching_events.remove(ev)
             active_time = getattr(self, "_automatic_time_playback", None)
@@ -10495,7 +10516,19 @@ class RadioAutomationMainWindow(QMainWindow):
                     accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} descartado por coincidir con {winner.get('name', 'sin nombre')}", interrupt=False)
                 self._queue_pending_events(ev for ev in matching_events if ev is not winner and not ev.get("immediate"))
                 self._execute_immediate_event(winner)
-                return
+                return True
+            if matching_events and priority_active:
+                # Un Superpuesto en cabeza puede arrancar sobre la emisión, pero
+                # nunca adelantarse a un Alta que siga esperando (incluido RSS).
+                remaining = []
+                for ev in matching_events:
+                    if self._event_lock and ev.get("kind") != "Superpuesto":
+                        self._blocked_events.append(ev)
+                        accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
+                    else:
+                        remaining.append(ev)
+                self._queue_pending_events(remaining)
+                return False
             if time_ann_started or active_time is not None:
                 self._queue_pending_events(matching_events)
                 return
@@ -10504,19 +10537,17 @@ class RadioAutomationMainWindow(QMainWindow):
                 for ev in matching_events:
                     accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
                 return
-            matching_events = native_scheduler.order_by_priority(matching_events)
             if matching_events:
                 logging.getLogger("programme").warning("Estado al vencer evento: pistas=%s silencio=%s remoto_automatico=%s", [(d.deck_num, d.is_playing, d._play_token) for d in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias)], self._silence_timer.isActive(), self._automatic_remote_busy())
-                if (self._programme_track_busy() or self._automatic_remote_busy() or (self.relay_live and self.relay.detector is not None)
-                        or (self._high_priority_pending() and not native_scheduler.event_priority(matching_events[0]))):
-                    self._queue_pending_events(matching_events)
-                elif time_ann_started:
+                if self._programme_track_busy() or self._automatic_remote_busy() or (self.relay_live and self.relay.detector is not None):
                     self._queue_pending_events(matching_events)
                 else:
                     first_ev = matching_events[0]
                     if len(matching_events) > 1:
                         self._queue_pending_events(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
+                    return True
+        return False
 
     def _event_due_soon(self, seconds):
         """True si vence un evento no Superpuesto en los próximos `seconds`."""
@@ -10656,7 +10687,9 @@ class RadioAutomationMainWindow(QMainWindow):
             pending.extend(ordered)
 
     def _high_priority_pending(self):
-        return any(native_scheduler.event_priority(ev) for ev in self._pending_scheduled_events)
+        return any(not ev.get("immediate") and native_scheduler.event_priority(ev)
+                   and not self._event_wait_expired(ev)
+                   for ev in self._pending_scheduled_events)
 
     def _drop_hourly_fade_out_for_events(self):
         """Con eventos en cola detrás de la locución horaria, la locución no baja de volumen
@@ -10776,7 +10809,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if param.lower().endswith(".m3u"):
                 raise ValueError("Las listas M3U requieren un evento normal")
             path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
-            if error or not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
+            if error or not path or not (path.startswith("stream+") or os.path.isfile(path) or virtual_spec(path) is not None):
                 raise ValueError(error or "Archivo no disponible")
             self._overlay_serial += 1
             deck = AudioPlayerDeck("Superpuesto", deck_num=self._overlay_serial)
@@ -11015,6 +11048,21 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _finish_podcast_download(self, result):
         ev, path, error = result
+        ticket = ev.get("_podcast_wait")
+        if ticket is not None:
+            pending = self._pending_scheduled_events
+            index = next((i for i, item in enumerate(pending) if item.get("_podcast_wait") is ticket), None)
+            if index is None:  # caducó, se canceló o ya se procesó el resultado
+                return
+            if self._event_wait_expired(pending[index]):
+                self._check_pending_expiry()
+                return
+            if not error:
+                ready = dict(pending[index], action="Reproducir Archivo de Audio...", param=path)
+                ready.pop("_podcast_wait", None)
+                pending[index] = ready
+                return
+            del pending[index]
         if error:
             logging.getLogger("programme").warning("Podcast no reproducido: nombre=%s motivo=%s", ev.get("name"), error)
             accessibility.speak_player("Error en podcast: " + error, interrupt=True)
@@ -11037,6 +11085,15 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if ev.get("disabled", False):
             return
+        delayed = not ev.get("immediate") and not ev.get("_manual_dispatch")
+        if delayed and ev.get("_podcast_wait"):
+            # Algunos caminos antiguos sacan directamente la cabeza de la cola.
+            # Un resultado pendiente vuelve al mismo lugar, sin repetir descarga.
+            self._queue_pending_events([ev], front=True)
+            return
+        if delayed and not native_scheduler.event_priority(ev) and self._high_priority_pending():
+            self._queue_pending_events([ev])
+            return
         if ev.get("action") in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
             self._execute_event_action(ev)
             return
@@ -11047,6 +11104,10 @@ class RadioAutomationMainWindow(QMainWindow):
             if self._event_lock and ev.get("kind") != "Superpuesto":
                 self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
                 accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
+            elif delayed:
+                ev = dict(ev, _podcast_wait=object())
+                self._queue_pending_events([ev], front=True)
+                self._download_podcast_event(ev)
             else:
                 self._download_podcast_event(dict(ev))
             return
@@ -12116,7 +12177,9 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if self._event_lock and self._event_lock[0] == "relay":
             self._event_lock = None
-        for ev, path in ready:
+        paths = {id(ev): path for ev, path in ready}
+        for ev in native_scheduler.order_by_priority(ev for ev, _ in ready):
+            path = paths[id(ev)]
             if ev in self._pending_scheduled_events:
                 self._pending_scheduled_events.remove(ev)
             elif ev in self._blocked_events:
@@ -12139,7 +12202,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     return
             QTimer.singleShot(0, self._dtmf_next)
             return
-        if self._pending_scheduled_events and not self._event_lock and not self.audio_engine.scheduler_paused and not self._programme_track_busy():
+        if (self._pending_scheduled_events and not self._pending_scheduled_events[0].get("_podcast_wait")
+                and not self._event_lock and not self.audio_engine.scheduler_paused and not self._programme_track_busy()):
             self._execute_scheduled_event(self._pending_scheduled_events.popleft())
             if not self._hidden_event_active():
                 QTimer.singleShot(0, self._dtmf_next)
