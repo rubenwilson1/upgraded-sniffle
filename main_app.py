@@ -9309,6 +9309,15 @@ class RadioAutomationMainWindow(QMainWindow):
         self._finish_event_recording("principal")
         self.audio_engine.stop_principal()
 
+    def _stop_overlay_decks_for_immediate(self):
+        """El inmediato de audio corta todo, también los Superpuestos que suenan
+        (Rubén, 10-12-2026). Fuera de este corte los Superpuestos no cambian."""
+        for deck in list(self._overlay_decks):
+            self._finish_event_recording(id(deck))
+            deck.stop()
+            self.audio_engine.master_bus.clear_source(deck.source_id)
+        self._overlay_decks.clear()
+
     def _stop_deck(self, deck_num):
         self._cancel_manual_event_playback()
         self._finish_event_recording("principal")
@@ -10842,6 +10851,7 @@ class RadioAutomationMainWindow(QMainWindow):
                             e.player_sintonias.stop()
                             e.player_hora.stop()
                             e.player_toks.stop()
+                            self._stop_overlay_decks_for_immediate()
                         finally:
                             for deck, token, volume in decks:
                                 deck.volume_pct = volume
@@ -10871,6 +10881,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.audio_engine.player_sintonias.stop()
                     self.audio_engine.player_hora.stop()
                     self.audio_engine.player_toks.stop()
+                    self._stop_overlay_decks_for_immediate()
         self._execute_scheduled_event(ev)
 
     def _download_podcast_event(self, ev, prefetch=False):
