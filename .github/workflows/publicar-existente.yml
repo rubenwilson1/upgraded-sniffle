@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16350044620'
-          run-id: '48438082654'
+          artifact-ids: '16350919541'
+          run-id: '48440934816'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,4 +26,4 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          gh release create v1.70.365-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.365-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.365. Cambios: (1) los eventos pendientes van siempre antes que la lista: si un evento, los toks o la locución horaria están a punto de entrar, la lista ya no arranca la siguiente canción, entra primero el evento; (2) la locución horaria y los toks suenan siempre completos y el evento entra pegado después, sin hueco; (3) si aun así algo ya había arrancado, baja con fundido en vez de cortarse de golpe; (4) nuevo registro en error.log: \"fin de pista -> primer audio en N ms\" para medir el hueco real. Incluye todo lo de la 363." --prerelease --latest=false
+          gh release create v1.70.366-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.366-dev" --notes "Instalador Windows x64 de pruebas; versión interna 1.70.366. Cambios: las pistas aleatorias de las carpetas (listas m3u, eventos \"Insertar pista aleatoria\" y rotaciones .rot) ahora leen también todas las subcarpetas, y no repiten ninguna canción hasta que han sonado todas las de la carpeta. Incluye todo lo de la 365 (eventos siempre antes que la lista, sin cortes bruscos)." --prerelease --latest=false
