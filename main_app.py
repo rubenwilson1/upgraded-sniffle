@@ -2584,6 +2584,12 @@ class BroadcastMasterBus:
                     "Pisador: música %s (objetivo %d%%, aplicado %d%%, bomba=%s)",
                     "bajando" if speaking else "volviendo a su volumen",
                     round(target * 100), round(self.pisador_duck * 100), pump_active)
+            # Fundido previo a los toks y transición remota previa: se calculan
+            # ANTES de la bomba nativa (que hace continue); si no, con la bomba
+            # activa nunca se actualizaban y los toks entraban sin fundido.
+            toks_gain = self._toks_fade_gain(self.toks_fade_deadline, time.monotonic(), self.toks_fade_duration)
+            prev_transition = getattr(self, "remote_previous_transition", None)
+            previous_gain = self._toks_fade_gain(prev_transition[0], time.monotonic(), prev_transition[1]) if prev_transition else 1.0
             if pump_active:
                 try:
                     self._native_pump_sync(wet, dry, variants, remote_raw,
