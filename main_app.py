@@ -563,6 +563,7 @@ from player import (
     DeckSignalBridge,
     AudioPlayerDeck,
     DeckListWidget,
+    register_stream_duration,
 )
 
 
@@ -627,6 +628,78 @@ def without_fade_out(params):
     """(fade_in, fade_out, overlap) con el fundido de salida a 0."""
     fade_in, _fade_out, overlap = params
     return (fade_in, 0.0, overlap)
+
+
+def _parse_feed_duration(text):
+    """itunes:duration de un RSS: 'HH:MM:SS', 'MM:SS' o segundos en texto."""
+    if not text:
+        return None
+    text = text.strip()
+    try:
+        if ":" not in text:
+            value = float(text)
+        else:
+            parts = [float(p) for p in text.split(":")]
+            if len(parts) == 3:
+                value = parts[0] * 3600 + parts[1] * 60 + parts[2]
+            elif len(parts) == 2:
+                value = parts[0] * 60 + parts[1]
+            else:
+                return None
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def _mp3_bitrate_kbps(h):
+    if len(h) < 4:
+        return None
+    ver = (h[1] >> 3) & 3    # 3=MPEG1, 2=MPEG2, 0=MPEG2.5
+    layer = (h[1] >> 1) & 3  # 1=Layer III
+    idx = (h[2] >> 4) & 0xF
+    if layer != 1 or ver == 1 or idx in (0, 15):
+        return None
+    table = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320) if ver == 3 \
+        else (8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)
+    return table[idx - 1]
+
+
+def _probe_remote_mp3_duration(url):
+    """Estima la duración de un mp3 remoto leyendo solo la cabecera (64 KB):
+    tamaño total (Content-Range o Content-Length) y bitrate de la trama MPEG."""
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "Servicios Radio Broadcaster", "Range": "bytes=0-65535"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            head = response.read(65536)
+            total = 0
+            content_range = response.headers.get("Content-Range", "")
+            if "/" in content_range:
+                try:
+                    total = int(content_range.rsplit("/", 1)[1])
+                except ValueError:
+                    total = 0
+            if not total:
+                try:
+                    total = int(response.headers.get("Content-Length", "0"))
+                except ValueError:
+                    total = 0
+        if not total or not head:
+            return None
+        pos = 0
+        if head.startswith(b"ID3") and len(head) > 10:
+            size = 0
+            for b in head[6:10]:
+                size = (size << 7) | (b & 0x7F)
+            pos = 10 + size
+        end = min(len(head), pos + 8192)
+        while pos + 4 <= end:
+            if head[pos] == 0xFF and head[pos + 1] & 0xE0 == 0xE0:
+                bitrate = _mp3_bitrate_kbps(head[pos:pos + 4])
+                return (total * 8 / (bitrate * 1000)) if bitrate else None
+            pos += 1
+        return None
+    except Exception:
+        return None
 
 
 def play_instead_of_insert(ev):
@@ -4641,6 +4714,13 @@ class RadioScheduler(QDialog):
         txt_file.textChanged.connect(refresh_rot_position)
         txt_file.editingFinished.connect(load_rot_position)
         refresh_rot_position()
+        podcast_download = QCheckBox("Descargar el episodio en vez de escucharlo en streaming")
+        podcast_download.setChecked(bool(old.get("podcast_download", False)))
+        rot_form.addRow(podcast_download)
+        def refresh_podcast_download(*args):
+            podcast_download.setEnabled(combo_action.currentText() == "Reproducir podcast (RSS)")
+        combo_action.currentTextChanged.connect(refresh_podcast_download)
+        refresh_podcast_download()
         dtmf_enabled = QCheckBox("Activar detector de tonos DTMF o MF de desconexión")
         dtmf_code = QLineEdit("*")
         dtmf_code.setAccessibleName("Secuencia DTMF de desconexión")
@@ -4906,6 +4986,8 @@ class RadioScheduler(QDialog):
                 # La posicion es la real del archivo: solo cambia si Rubén cambió el número.
                 if rot_mode.currentText() == "En orden" and p in rot_real and rot_position.value() != rot_real[p]:
                     self.audio_engine.rot_manager.set_position(p, rot_position.value())
+            if act == "Reproducir podcast (RSS)":
+                event["podcast_download"] = podcast_download.isChecked()
             if act == "Iniciar retransmisión":
                 event["relay_latency_ms"] = latency.currentData()
                 event["silence_enabled"] = silence_enabled.isChecked()
@@ -9365,7 +9447,7 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger("programme").warning("Podcast: no se pudo calcular la precarga", exc_info=True)
             return
         for ev in due:
-            if ev.get("action") == "Reproducir podcast (RSS)" and ev.get("param") and not ev.get("disabled", False):
+            if ev.get("action") == "Reproducir podcast (RSS)" and ev.get("podcast_download") and ev.get("param") and not ev.get("disabled", False):
                 self._download_podcast_event(dict(ev), prefetch=True)
 
     def _prefetch_event_m3u(self):
@@ -10704,6 +10786,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     raise ValueError("RSS demasiado grande")
                 root = ET.fromstring(data)
                 url = ""
+                duration_text = ""
                 for item in root.findall(".//item"):
                     for enclosure in item.findall("enclosure"):
                         candidate = enclosure.get("url", "")
@@ -10712,9 +10795,26 @@ class RadioAutomationMainWindow(QMainWindow):
                             url = urllib.parse.urljoin(feed_url, candidate)
                             break
                     if url:
+                        dur_el = item.find("{http://www.itunes.com/dtds/podcast-1.0.dtd}duration")
+                        duration_text = dur_el.text.strip() if dur_el is not None and dur_el.text else ""
                         break
                 if not url.lower().startswith(("http://", "https://")):
                     raise ValueError("RSS sin episodio de audio disponible")
+                if not ev.get("podcast_download", False):
+                    # Streaming (por defecto): nada se guarda en disco; la duración
+                    # sale del propio feed o de una lectura parcial de la cabecera.
+                    seconds = _parse_feed_duration(duration_text)
+                    if not seconds:
+                        seconds = _probe_remote_mp3_duration(url)
+                    if seconds:
+                        player.register_stream_duration(url, seconds)
+                    subscribers = inflight.pop(feed_param, [])
+                    log.warning("Podcast en streaming: nombre=%s duracion=%ss", ev.get("name"), seconds or "?")
+                    if not prefetch:
+                        self.podcast_ready.emit((ev, "stream+" + url, ""))
+                    for sub in subscribers:
+                        self.podcast_ready.emit((sub, "stream+" + url, ""))
+                    return
                 folder = os.path.join(DATA_DIR, "podcasts")
                 os.makedirs(folder, exist_ok=True)
                 ext = os.path.splitext(urllib.parse.urlsplit(url).path)[1].lower()
@@ -11081,7 +11181,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     resolved_path, is_random, err_msg = None, False, "Lista vacía o inaccesible"
             else:
                 resolved_path, is_random, err_msg = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
-            if not err_msg and resolved_path and (os.path.exists(resolved_path) or virtual_spec(resolved_path) is not None):
+            if not err_msg and resolved_path and (resolved_path.startswith("stream+") or os.path.exists(resolved_path) or virtual_spec(resolved_path) is not None):
                 if self.audio_engine.player_sintonias.is_playing:
                     self.audio_engine.player_sintonias.stop()
                     self._set_deck_status(2, "Detenido")

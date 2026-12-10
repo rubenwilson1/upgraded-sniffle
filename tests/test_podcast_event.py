@@ -23,10 +23,11 @@ HTML = b"<html><head><title>403</title></head><body>denied</body></html>"
 
 
 class _Resp:
-    def __init__(self, data, url=""):
+    def __init__(self, data, url="", headers=None):
         self._data = data
         self._url = url
         self._pos = 0
+        self.headers = types.SimpleNamespace(get=(headers or {}).get)
 
     def __enter__(self):
         return self
@@ -54,17 +55,24 @@ class _SyncThread:
         self._target()
 
 
-def _make_cls(data_dir):
+def _make_cls(data_dir, registered):
     src = open("main_app.py", encoding="utf-8").read()
     tree = ast.parse(src)
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_download_podcast_event")
     fin = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_finish_podcast_download")
+    dur = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_parse_feed_duration")
+    probe = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_probe_remote_mp3_duration")
+    kbps = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_mp3_bitrate_kbps")
     ns = {
         "os": os, "sys": sys, "logging": logging,
         "threading": types.SimpleNamespace(Thread=_SyncThread),
         "tempfile": tempfile, "hashlib": hashlib, "urllib": urllib,
         "ET": ET, "DATA_DIR": data_dir, "VALID_AUDIO_EXTENSIONS": {".mp3", ".wav", ".ogg"},
+        "player": types.SimpleNamespace(register_stream_duration=lambda url, s: registered.__setitem__(url, s)),
     }
+    exec(ast.get_source_segment(src, kbps), ns)
+    exec(ast.get_source_segment(src, dur), ns)
+    exec(ast.get_source_segment(src, probe), ns)
     exec("class _C:\n    " + ast.get_source_segment(src, fn).replace("\n", "\n    ")
          + "\n    " + ast.get_source_segment(src, fin).replace("\n", "\n    "), ns)
     return ns["_C"]
@@ -75,7 +83,9 @@ class PodcastEventTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.emitted = []
         self.logs = []
-        cls = _make_cls(self.tmp.name)
+        self.registered = {}
+        self.opened = []
+        cls = _make_cls(self.tmp.name, self.registered)
         self.obj = cls.__new__(cls)
         self.obj.podcast_ready = types.SimpleNamespace(emit=self.emitted.append)
         handler = logging.Handler()
@@ -93,18 +103,21 @@ class PodcastEventTests(unittest.TestCase):
 
     def _open(self, req):
         url = req.full_url if hasattr(req, "full_url") else req
+        self.opened.append(url)
         if url not in self._url_map:
             raise OSError("url no mapeada: " + url)
-        return _Resp(self._url_map[url], url)
+        return _Resp(self._url_map[url], url, headers={"Content-Range": "bytes 0-65535/120586240"})
 
-    def _run(self, name="Hit Clubbin", feed_url="https://ejemplo.test/feed.xml"):
+    def _run(self, name="Hit Clubbin", feed_url="https://ejemplo.test/feed.xml", download=False):
         ev = {"name": name, "param": feed_url, "action": "Reproducir podcast (RSS)"}
+        if download:
+            ev["podcast_download"] = True
         self.obj._download_podcast_event(ev)
         return ev
 
     def test_descarga_ok_emite_ruta_y_registra_nombre(self):
         self._url_map = {"https://ejemplo.test/feed.xml": FEED, "https://ejemplo.test/ep1.mp3": MP3}
-        self._run()
+        self._run(download=True)
         self.assertEqual(len(self.emitted), 1)
         ev, path, error = self.emitted[0]
         self.assertEqual(error, "")
@@ -132,7 +145,7 @@ class PodcastEventTests(unittest.TestCase):
 
     def test_episodio_que_no_es_audio_se_rechaza(self):
         self._url_map = {"https://ejemplo.test/feed.xml": FEED, "https://ejemplo.test/ep1.mp3": HTML}
-        self._run()
+        self._run(download=True)
         ev, path, error = self.emitted[0]
         self.assertEqual(path, "")
         self.assertIn("no es audio", error.lower())
@@ -141,24 +154,24 @@ class PodcastEventTests(unittest.TestCase):
 
     def test_episodio_ya_descargado_no_repite_descarga(self):
         self._url_map = {"https://ejemplo.test/feed.xml": FEED, "https://ejemplo.test/ep1.mp3": MP3}
-        self._run()
+        self._run(download=True)
         del self._url_map["https://ejemplo.test/ep1.mp3"]
         self.emitted.clear()
-        self._run()
+        self._run(download=True)
         ev, path, error = self.emitted[0]
         self.assertEqual(error, "")
         self.assertTrue(os.path.isfile(path))
 
     def test_prefetch_llena_cache_sin_emitir(self):
         self._url_map = {"https://ejemplo.test/feed.xml": FEED, "https://ejemplo.test/ep1.mp3": MP3}
-        ev = {"name": "Hit Clubbin", "param": "https://ejemplo.test/feed.xml"}
+        ev = {"name": "Hit Clubbin", "param": "https://ejemplo.test/feed.xml", "podcast_download": True}
         self.obj._download_podcast_event(dict(ev), prefetch=True)
         # la precarga no emite nada, pero deja el episodio en caché
         self.assertEqual(self.emitted, [])
         self.assertIn("Podcast: precargando episodio", "\n".join(self.logs))
         # al vencer el evento entra al instante desde caché, sin red para el episodio
         del self._url_map["https://ejemplo.test/ep1.mp3"]
-        self._run()
+        self._run(download=True)
         self.assertEqual(len(self.emitted), 1)
         self.assertEqual(self.emitted[0][2], "")
 
@@ -173,9 +186,9 @@ class PodcastEventTests(unittest.TestCase):
                 lanzadas.append(self._target)
         self.obj._download_podcast_event.__globals__["threading"].Thread = SlowThread
         try:
-            ev = {"name": "Hit Clubbin", "param": "https://ejemplo.test/feed.xml"}
+            ev = {"name": "Hit Clubbin", "param": "https://ejemplo.test/feed.xml", "podcast_download": True}
             self.obj._download_podcast_event(dict(ev), prefetch=True)   # queda en curso
-            self._run()                                                 # el evento vence a mitad
+            self._run(download=True)                                    # el evento vence a mitad
             self.assertEqual(len(lanzadas), 1)                          # no hay segunda descarga
             self.assertEqual(self.emitted, [])
             lanzadas[0]()                                               # termina la descarga
@@ -190,7 +203,50 @@ class PodcastEventTests(unittest.TestCase):
         self.assertIn("def _prefetch_event_podcasts(self):", src)
         self.assertIn("timedelta(minutes=10)", src)
         self.assertIn('ev.get("action") == "Reproducir podcast (RSS)"', src)
+        self.assertIn('ev.get("podcast_download")', src)
         self.assertIn("self._prefetch_event_podcasts()", src)
+
+    def test_streaming_por_defecto_emite_url_sin_descargar(self):
+        feed = b"""<?xml version="1.0"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
+<item><title>ep1</title><itunes:duration>02:00:01</itunes:duration>
+<enclosure url="https://ejemplo.test/ep1.mp3" type="audio/mpeg" length="100"/></item>
+</channel></rss>"""
+        self._url_map = {"https://ejemplo.test/feed.xml": feed}
+        self._run()
+        self.assertEqual(len(self.emitted), 1)
+        ev, path, error = self.emitted[0]
+        self.assertEqual(error, "")
+        self.assertEqual(path, "stream+https://ejemplo.test/ep1.mp3")
+        # la duración del feed queda registrada para fundidos y solape
+        self.assertEqual(self.registered.get("https://ejemplo.test/ep1.mp3"), 7201.0)
+        # no se ha pedido el episodio: nada se descarga a disco
+        self.assertNotIn("https://ejemplo.test/ep1.mp3", self.opened)
+        self.assertIn("Podcast en streaming: nombre=Hit Clubbin", "\n".join(self.logs))
+
+    def test_streaming_sin_duracion_en_feed_estima_por_cabecera(self):
+        cabecera_mp3 = b"\xff\xfb\x90\x00" + b"\x00" * 200
+        self._url_map = {"https://ejemplo.test/feed.xml": FEED,
+                         "https://ejemplo.test/ep1.mp3": cabecera_mp3}
+        self._run()
+        ev, path, error = self.emitted[0]
+        self.assertEqual(path, "stream+https://ejemplo.test/ep1.mp3")
+        # 120586240 bytes a 128 kbps
+        self.assertAlmostEqual(self.registered["https://ejemplo.test/ep1.mp3"], 120586240 * 8 / 128000, places=1)
+
+    def test_parse_feed_duration(self):
+        src = open("main_app.py", encoding="utf-8").read()
+        tree = ast.parse(src)
+        fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_parse_feed_duration")
+        ns = {}
+        exec(ast.get_source_segment(src, fn), ns)
+        parse = ns["_parse_feed_duration"]
+        self.assertEqual(parse("02:00:01"), 7201.0)
+        self.assertEqual(parse("07:30"), 450.0)
+        self.assertEqual(parse("3600"), 3600.0)
+        self.assertIsNone(parse(""))
+        self.assertIsNone(parse("no es una duracion"))
+        self.assertIsNone(parse("0"))
 
 
 if __name__ == "__main__":

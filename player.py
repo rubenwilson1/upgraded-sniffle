@@ -62,6 +62,55 @@ class _VirtualTrackError(Exception):
     Se captura en silencio unas lineas mas abajo; nunca llega al registro."""
 
 
+STREAM_PREFIX = "stream+"
+_stream_duration_hints = {}
+
+
+def register_stream_duration(url: str, seconds: float):
+    """Duración estimada de una URL en streaming (la usan los fundidos y el solape)."""
+    if url and seconds and seconds > 0:
+        _stream_duration_hints[url] = float(seconds)
+        if len(_stream_duration_hints) > 64:
+            _stream_duration_hints.pop(next(iter(_stream_duration_hints)))
+
+
+class StreamingTrackReader:
+    """PCM estéreo float32 decodificado al vuelo con ffmpeg desde una URL, sin disco.
+    Lectura secuencial; los seeks no aplican (el deck los ignora con este lector)."""
+
+    def __init__(self, url: str, samplerate: int):
+        self._sr = int(samplerate)
+        exe = find_ffmpeg()
+        if not exe:
+            raise RuntimeError("FFmpeg no disponible")
+        self._proc = subprocess.Popen(
+            [exe, "-nostdin", "-v", "error", "-rw_timeout", "15000000",
+             "-i", resolve_remote_credentials(url), "-vn", "-ac", "2",
+             "-ar", str(self._sr), "-c:a", "pcm_f32le", "-f", "f32le", "-"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self._buf = bytearray()
+        self._eof = False
+
+    def read(self, frames: int):
+        want = int(frames) * 8
+        while len(self._buf) < want and not self._eof:
+            chunk = self._proc.stdout.read1(min(65536, want - len(self._buf)))
+            if not chunk:
+                self._eof = True
+                break
+            self._buf.extend(chunk)
+        n = min(len(self._buf) // 8, int(frames))
+        if n <= 0:
+            return np.zeros((0, 2), dtype=np.float32)
+        raw = bytes(self._buf[:n * 8])
+        del self._buf[:n * 8]
+        return np.frombuffer(raw, dtype=np.float32).reshape(-1, 2).copy()
+
+    def stop(self):
+        stop_ffmpeg(self._proc)
+
+
 def resample_stereo(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     """Re-muestreo lineal rápido y seguro para bloques estéreo float32."""
     if audio is None or len(audio) == 0 or src_sr == dst_sr or src_sr <= 0 or dst_sr <= 0:
@@ -710,7 +759,7 @@ class AudioPlayerDeck:
             self.fade_parameters = (float(fade_in), float(fade_out), float(overlap))
             self.fade_curve = fade_curve
             self.is_playing = True
-            self.current_track = file_path
+            self.current_track = file_path[len(STREAM_PREFIX):] if file_path.startswith(STREAM_PREFIX) else file_path
             self.position_seconds = 0.0
             self.duration_seconds = 0.0
             my_token = self._play_token
@@ -725,6 +774,7 @@ class AudioPlayerDeck:
             mmcss = None
             underflows = 0
             remote_temp = None
+            stream_reader = None
             try:
                 target_dev = device_id if (device_id is not None and device_id >= 0) else None
 
@@ -741,8 +791,9 @@ class AudioPlayerDeck:
                         native_sr = 44100
                         max_ch = 2
 
+                stream_url = file_path[len(STREAM_PREFIX):] if file_path.startswith(STREAM_PREFIX) else None
                 # Decode remote files to a temporary seekable WAV, not a RAM buffer.
-                if file_path.lower().startswith(("http://", "https://", "ftp://", "ftps://")):
+                if stream_url is None and file_path.lower().startswith(("http://", "https://", "ftp://", "ftps://")):
                     import tempfile
                     remote_temp = tempfile.TemporaryDirectory(prefix="srb-audio-")
                     local_path = os.path.join(remote_temp.name, "audio.wav")
@@ -774,7 +825,7 @@ class AudioPlayerDeck:
                             return
                         self.fade_parameters = (0.0, 0.0, 0.0)
                 try:
-                    if virtual is not None:
+                    if virtual is not None or stream_url is not None:
                         raise _VirtualTrackError()
                     candidate = sf.SoundFile(local_path)
                     if candidate.frames * candidate.channels * 4 > 32 * 1024 * 1024:
@@ -847,6 +898,13 @@ class AudioPlayerDeck:
                 if virtual is not None:
                     samplerate = native_sr
                     total_frames = virtual.total
+                elif stream_url is not None:
+                    stream_reader = StreamingTrackReader(stream_url, native_sr)
+                    samplerate = native_sr
+                    # Duración estimada (fundidos y solape); sin estimación, 6 h de
+                    # margen y la pista termina al cerrarse el stream (fundido degradado).
+                    hint = _stream_duration_hints.get(stream_url)
+                    total_frames = int((hint if hint else 6 * 3600) * native_sr)
                 elif file_stream is None:
                     data, samplerate = read_audio_file(local_path)
                     data = ensure_stereo_float32(data)
@@ -964,6 +1022,8 @@ class AudioPlayerDeck:
 
                     if virtual is not None:
                         raw = virtual.read(pos, block_size)
+                    elif stream_reader is not None:
+                        raw = stream_reader.read(min(block_size, total_frames - pos))
                     elif track_reader is not None:
                         raw = track_reader.read(pos, min(block_size, total_frames - pos))
                     elif stream_resampler is not None:
@@ -1034,6 +1094,8 @@ class AudioPlayerDeck:
             finally:
                 if file_stream is not None:
                     file_stream.close()
+                if stream_reader is not None:
+                    stream_reader.stop()
                 if remote_temp is not None:
                     remote_temp.cleanup()
                 if mmcss:
