@@ -48,11 +48,11 @@ static void test_udp_loopback() {
 #endif
 
 static void test_server_list() {
-    // Limpieza: separadores, espacios, inválidos, duplicados y máximo 8.
+    // Limpieza: separadores, espacios, inválidos y duplicados, sin máximo.
     auto hosts = clean_hosts(" uno.example ;mal host!;uno.example;dos.example;;");
     assert((hosts == std::vector<std::string>{"uno.example", "dos.example"}));
     assert(clean_hosts(";;;").empty());
-    assert(clean_hosts("a;b;c;d;e;f;g;h;i;j").size() == 8);
+    assert(clean_hosts("a;b;c;d;e;f;g;h;i;j").size() == 10);
 
     // Con el primero caído se usa el segundo y pasa a ser el activo.
     const std::vector<std::string> pool{"caído.example", "vivo.example", "tercero.example"};

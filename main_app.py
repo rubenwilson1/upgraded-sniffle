@@ -7163,7 +7163,7 @@ class AudioSettingsDialog(QDialog):
         saved_server = str(self._ntp_saved.get("server") or "").strip()
         if saved_server and saved_server not in servers:
             servers.insert(0, saved_server)
-        self._ntp_saved["servers"] = servers[:8]
+        self._ntp_saved["servers"] = servers
         self._ntp_saved["server"] = saved_server or (servers[0] if servers else "")
         self.ntp_enabled = QCheckBox("Sincronizar el reloj interno con NTP")
         self.ntp_enabled.setChecked(bool(self._ntp_saved["enabled"]))
@@ -7176,7 +7176,7 @@ class AudioSettingsDialog(QDialog):
         server_label = QLabel("Servidor NTP:")
         server_label.setBuddy(self.ntp_server)
         self.ntp_manage = QPushButton("Gestionar servidores...")
-        self.ntp_manage.setAccessibleDescription("Añade o quita servidores NTP. Si el preferido no responde, se prueba con el siguiente de la lista.")
+        self.ntp_manage.setAccessibleDescription("Añade, edita o quita servidores NTP. Con «Editar seleccionado» cambias el servidor marcado y con Escape cancelas la edición. Si el preferido no responde, se prueba con el siguiente de la lista.")
         self.ntp_manage.clicked.connect(self._manage_ntp_servers)
         server_row = QWidget()
         server_layout = QHBoxLayout(server_row)
@@ -7270,28 +7270,52 @@ class AudioSettingsDialog(QDialog):
         new_server.setAccessibleName("Servidor NTP nuevo")
         new_server.setMaxLength(253)
         layout.addWidget(new_server)
+        edit_row = [-1]
+        class CancelEditFilter(QObject):
+            def eventFilter(self, watched, event):
+                if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape and edit_row[0] >= 0:
+                    edit_row[0] = -1
+                    new_server.clear()
+                    return True
+                return False
+        cancel_edit = CancelEditFilter(dialog)
+        new_server.installEventFilter(cancel_edit)
         def add_server():
             host = new_server.text().strip()
             if not native_clock.server_valid(host):
                 QMessageBox.warning(dialog, "Servidor NTP", "Escribe un nombre de servidor NTP o una dirección IP, sin protocolo ni puerto.")
                 new_server.setFocus()
                 return
-            if listing.findItems(host, Qt.MatchExactly):
-                QMessageBox.warning(dialog, "Servidor NTP", "Ese servidor ya está en la lista.")
-                new_server.setFocus()
-                return
-            if listing.count() >= 8:
-                QMessageBox.warning(dialog, "Servidor NTP", "Máximo 8 servidores.")
-                return
-            listing.addItem(host)
+            editing = edit_row[0]
+            for i in range(listing.count()):
+                if i != editing and listing.item(i).text() == host:
+                    QMessageBox.warning(dialog, "Servidor NTP", "Ese servidor ya está en la lista.")
+                    new_server.setFocus()
+                    return
+            if 0 <= editing < listing.count():
+                listing.item(editing).setText(host)
+                edit_row[0] = -1
+            else:
+                listing.addItem(host)
             new_server.clear()
+            new_server.setFocus()
+        def edit_server():
+            current = listing.currentRow()
+            if current < 0:
+                return
+            edit_row[0] = current
+            new_server.setText(listing.item(current).text())
+            new_server.selectAll()
             new_server.setFocus()
         add_button = QPushButton("Añadir servidor")
         add_button.clicked.connect(add_server)
+        edit_button = QPushButton("Editar seleccionado")
+        edit_button.clicked.connect(edit_server)
         remove_button = QPushButton("Quitar seleccionado")
         remove_button.clicked.connect(lambda: listing.takeItem(listing.currentRow()) if listing.currentRow() >= 0 else None)
         row = QHBoxLayout()
         row.addWidget(add_button)
+        row.addWidget(edit_button)
         row.addWidget(remove_button)
         layout.addLayout(row)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)

@@ -138,12 +138,12 @@ std::string clean_host(std::string host) {
     return host;
 }
 
-// Lista de servidores separada por ';': limpia, sin duplicados, máximo 8.
+// Lista de servidores separada por ';': limpia y sin duplicados.
 std::vector<std::string> clean_hosts(const char* text) {
     std::vector<std::string> out;
     const std::string all = text ? text : "";
     std::size_t pos = 0;
-    while (pos <= all.size() && out.size() < 8) {
+    while (pos <= all.size()) {
         const auto end = all.find(';', pos);
         auto host = clean_host(all.substr(pos, end == std::string::npos ? end : end - pos));
         if (!host.empty() && std::find(out.begin(), out.end(), host) == out.end())
