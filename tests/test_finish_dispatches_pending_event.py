@@ -490,7 +490,7 @@ class TransitionCrossfadeEventTests(unittest.TestCase):
             exec(extract(name), dict(NS, os=__import__("os"), RANDOM_PREFIX="RANDOM:"), self.cls)
         self.fn = self.cls["_transition_ready"]
 
-    def make_obj(self, wait=((1, 10),), pending=True):
+    def make_obj(self, wait=((1, 10),), pending=True, due_soon=False, hourly_soon=False):
         deck1 = SimpleNamespace(deck_num=1, _play_token=10, is_playing=True)
         deck5 = SimpleNamespace(deck_num=5, _play_token=20, is_playing=False)
         calls = []
@@ -530,6 +530,8 @@ class TransitionCrossfadeEventTests(unittest.TestCase):
         cls = self.cls
         obj._pending_event_dispatch_blocker = lambda **k: cls["_pending_event_dispatch_blocker"](obj, **k)
         obj._hidden_event_active = lambda: cls["_hidden_event_active"](obj)
+        obj._event_due_soon = lambda seconds: due_soon
+        obj._hourly_due_soon = lambda seconds: hourly_soon
         return obj, calls
 
     def test_evento_en_cola_entra_en_el_solape(self):
@@ -544,6 +546,26 @@ class TransitionCrossfadeEventTests(unittest.TestCase):
         obj, calls = self.make_obj(pending=False)
         self.fn(obj, 1, 10)
         self.assertEqual(calls, [{"name": "_next_track_deck"}])
+
+    def test_evento_a_punto_de_vencer_la_lista_no_arranca(self):
+        # El caso del 10 dic 01:00: el fundido iba a arrancar la siguiente
+        # canción segundos antes de la :00 con el boletín a punto de vencer:
+        # la canción ni siquiera debe arrancar (Rubén).
+        obj, calls = self.make_obj(pending=False, due_soon=True)
+        self.fn(obj, 1, 10)
+        self.assertEqual(calls, [])
+
+    def test_la_hora_a_punto_de_entrar_la_lista_no_arranca(self):
+        obj, calls = self.make_obj(pending=False, hourly_soon=True)
+        self.fn(obj, 1, 10)
+        self.assertEqual(calls, [])
+
+    def test_evento_en_cola_no_entra_en_el_solape_si_la_hora_viene_ya(self):
+        # Primero los toks/locución completos; el evento sale después, pegado.
+        obj, calls = self.make_obj(hourly_soon=True)
+        self.fn(obj, 1, 10)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(obj._pending_scheduled_events), 1)
 
     def test_evento_que_espera_otra_pista_no_entra(self):
         obj, calls = self.make_obj(wait=((5, 20),))
@@ -587,3 +609,86 @@ class FadeOutDecksThenTests(unittest.TestCase):
         obj = SimpleNamespace(audio_engine=engine)
         cls["_fade_out_decks_then"](obj, 3.0, lambda: done.append(True))
         self.assertEqual(done, [True])
+
+
+class DueSoonTests(unittest.TestCase):
+    """Los vaticinios que impiden arrancar la pista siguiente."""
+
+    def _extract(self, name, due=None, rules=None, now=None):
+        g = dict(NS)
+        g["datetime"] = now or _FakeDatetimeModule
+        g["native_scheduler"] = SimpleNamespace(
+            due_events=lambda events, second, prev: list(due or []),
+            rules_match=lambda *a, **k: list(rules or []),
+        )
+        cls = {}
+        exec(extract(name), g, cls)
+        return cls[name]
+
+    def test_event_due_soon(self):
+        fn = self._extract("_event_due_soon", due=[{"name": "boletín"}])
+        obj = SimpleNamespace(audio_engine=SimpleNamespace(scheduled_events=[{}]))
+        self.assertTrue(fn(obj, 5.0))
+
+    def test_event_due_soon_superpuesto_no_cuenta(self):
+        fn = self._extract("_event_due_soon", due=[{"name": "cuña", "kind": "Superpuesto"}])
+        obj = SimpleNamespace(audio_engine=SimpleNamespace(scheduled_events=[{}]))
+        self.assertFalse(fn(obj, 5.0))
+
+    def test_event_due_soon_sin_eventos(self):
+        fn = self._extract("_event_due_soon", due=[])
+        obj = SimpleNamespace(audio_engine=SimpleNamespace(scheduled_events=[]))
+        self.assertFalse(fn(obj, 5.0))
+
+    def test_hourly_due_soon_locucion_en_el_cambio_de_minuto(self):
+        # Reloj fijo: 00:59:58; en 5 s entra la locución de la :00.
+        class _Fake58(_FakeDatetimeModule):
+            class datetime(_FakeDatetimeModule.datetime):
+                @classmethod
+                def now(cls):
+                    return cls._real.datetime(2026, 12, 10, 0, 59, 58)
+
+        fn = self._extract("_hourly_due_soon", now=_Fake58)
+        engine = SimpleNamespace(
+            toks_settings={"enabled": False},
+            time_announcement_enabled=True,
+            automatic_time_minutes={0},
+            automatic_time_exclusions=[],
+        )
+        self.assertTrue(fn(SimpleNamespace(audio_engine=engine), 5.0))
+        self.assertFalse(fn(SimpleNamespace(audio_engine=engine), 1.0))
+
+    def test_hourly_due_soon_toks_en_el_segundo_55(self):
+        # Reloj fijo: 00:59:58 -> en la ventana no está el :55 de ese minuto,
+        # pero sí si el reloj marca :53. Segunda ventana lo cruza.
+        class _Fake53(_FakeDatetimeModule):
+            class datetime(_FakeDatetimeModule.datetime):
+                @classmethod
+                def now(cls):
+                    return cls._real.datetime(2026, 12, 10, 0, 59, 53)
+
+        fn = self._extract("_hourly_due_soon", now=_Fake53)
+        engine = SimpleNamespace(
+            toks_settings={"enabled": True, "hour": True, "half": True, "exclusions": []},
+            time_announcement_enabled=False,
+            automatic_time_minutes=set(),
+            automatic_time_exclusions=[],
+        )
+        self.assertTrue(fn(SimpleNamespace(audio_engine=engine), 5.0))
+
+    def test_hourly_due_soon_toks_desactivados_por_regla(self):
+        class _Fake53(_FakeDatetimeModule):
+            class datetime(_FakeDatetimeModule.datetime):
+                @classmethod
+                def now(cls):
+                    return cls._real.datetime(2026, 12, 10, 0, 59, 53)
+
+        fn = self._extract("_hourly_due_soon", now=_Fake53,
+                           rules=[{"mode": "Desactivar toks horarios"}])
+        engine = SimpleNamespace(
+            toks_settings={"enabled": True, "hour": True, "half": True, "exclusions": []},
+            time_announcement_enabled=False,
+            automatic_time_minutes=set(),
+            automatic_time_exclusions=[],
+        )
+        self.assertFalse(fn(SimpleNamespace(audio_engine=engine), 5.0))

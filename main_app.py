@@ -8347,6 +8347,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if (play_token is not None and pending
                 and (pending[0].get("_wait_for_tracks") or []) == [(deck_num, play_token)]
                 and self._pending_event_dispatch_blocker(ignore_wait=True) is None
+                and not self._hourly_due_soon(float(e.fade_settings.get("overlap", 0)) + 2.0)
                 and e.fade_settings.get("enabled") and float(e.fade_settings.get("overlap", 0)) > 0):
             # La pista esperada llega a su fundido con el evento ya en cola: el
             # evento entra en el solape, como una canción, y la pista termina su
@@ -8413,7 +8414,14 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if getattr(self, "_programme_deck", 1) != 1:
             return
-        if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not getattr(self, "_current_track_fades", e.fade_settings)["enabled"] or self.list_tracks.count() < 2:
+        fades_now = getattr(self, "_current_track_fades", e.fade_settings)
+        if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not fades_now["enabled"] or self.list_tracks.count() < 2:
+            return
+        if self._event_due_soon(float(fades_now.get("overlap", 0)) + 2.0) or self._hourly_due_soon(float(fades_now.get("overlap", 0)) + 2.0):
+            # Un evento o la hora (toks/locución) están a punto de entrar: la
+            # pista siguiente NO arranca; la actual termina su fundido y entra
+            # primero el evento (Rubén, dic 2026: los eventos siempre antes que
+            # la lista; la canción ni siquiera debe arrancar).
             return
         row = (self._playing_row + 1) % self.list_tracks.count()
         queue = getattr(self, "_priority_queue", [])
@@ -10313,6 +10321,32 @@ class RadioAutomationMainWindow(QMainWindow):
                     if len(matching_events) > 1:
                         self._queue_pending_events(matching_events[1:])
                     self._execute_scheduled_event(first_ev)
+
+    def _event_due_soon(self, seconds):
+        """True si vence un evento no Superpuesto en los próximos `seconds`."""
+        now = datetime.datetime.now()
+        later = now + datetime.timedelta(seconds=seconds)
+        due = native_scheduler.due_events(self.audio_engine.scheduled_events, later, now)
+        return any(not ev.get("disabled", False) and ev.get("kind") != "Superpuesto" for ev in due)
+
+    def _hourly_due_soon(self, seconds):
+        """True si en los próximos `seconds` entran unos toks horarios o la
+        locución horaria automática."""
+        engine = self.audio_engine
+        now = datetime.datetime.now()
+        later = now + datetime.timedelta(seconds=seconds)
+        toks = engine.toks_settings
+        if toks.get("enabled", False):
+            for step in range(1, int(seconds) + 2):
+                stamp = now + datetime.timedelta(seconds=step)
+                if stamp.second == 55 and ((stamp.minute == 29 and toks.get("half", True)) or (stamp.minute == 59 and toks.get("hour", True))):
+                    matching_rules = native_scheduler.rules_match(toks.get("exclusions", []), stamp.hour, stamp.minute, stamp.weekday(), (29, 59))
+                    if not any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules):
+                        return True
+        if engine.time_announcement_enabled and later.minute != now.minute and later.minute in engine.automatic_time_minutes:
+            if not native_scheduler.rules_match(engine.automatic_time_exclusions, later.hour, later.minute, later.weekday(), range(60)):
+                return True
+        return False
 
     def _fade_out_decks_then(self, seconds, after, decks=None):
         """Baja el volumen de los decks que suenan durante `seconds` y ejecuta
