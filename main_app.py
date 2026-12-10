@@ -13187,10 +13187,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self.act_record_menu = QAction("Iniciar grabación (R)", self, triggered=self._toggle_recording)
         menu_tools.addAction(self.act_record_menu)
-        menu_tools.addAction(QAction("Presentador automático...", self, triggered=self._manage_presenters))
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
         menu_tools.addAction(QAction("Detener pisador", self, shortcut=QKeySequence("Escape"), shortcutContext=Qt.WindowShortcut, triggered=self._stop_pisador))
-        menu_tools.addAction(QAction("Guardar rotaciones...", self, triggered=self._save_rotation))
 
         act_dtmf = QAction("Generador de tonos DTMF y MF...", self, triggered=self._open_dtmf_generator)
         act_dtmf.setShortcut(QKeySequence("F4"))
@@ -13642,8 +13640,6 @@ Ctrl+S guarda.
 Ctrl+Mayús+S guarda como.
 Las acciones afectan al reproductor enfocado y Nuevo y Abrir solicitan guardar cambios pendientes.
 
-Herramientas > Guardar rotaciones permite guardar las pistas de audio de Principal en un archivo ROT, sin cambiar la lista M3U.
-Las entradas especiales y archivos no disponibles se omiten previa confirmación.
 
 3.
 Audio
