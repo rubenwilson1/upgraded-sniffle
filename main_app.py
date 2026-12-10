@@ -4655,7 +4655,16 @@ class RadioScheduler(QDialog):
         priority.addItems(["Baja", "Alta"])
         priority.setCurrentText("Alta" if str(old.get("priority", "Baja")).strip().lower() == "alta" else "Baja")
         priority.setAccessibleName("Prioridad del evento")
-        kind_form.addRow("Prioridad del evento (Alta entra siempre antes que Baja):", priority)
+        priority_label = QLabel("Prioridad del evento (Alta entra siempre antes que Baja):")
+        priority_label.setBuddy(priority)
+        kind_form.addRow(priority_label, priority)
+        def refresh_priority(*args):
+            # Un inmediato entra al momento: la prioridad no se aplica ni se muestra.
+            visible = not immediate.isChecked()
+            priority_label.setVisible(visible)
+            priority.setVisible(visible)
+        immediate.toggled.connect(refresh_priority)
+        refresh_priority()
         record_event = QCheckBox("Iniciar grabación al ejecutar el evento")
         record_event.setChecked(old.get("record_event", False))
         record_form.addRow(record_event)
