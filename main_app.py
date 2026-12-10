@@ -7128,11 +7128,11 @@ class AudioSettingsDialog(QDialog):
             MicReverbConfigDialog(ch_num, dsp_proc, self).exec()
 
     def _accept_checked(self):
-        if self.ntp_enabled.isChecked() and native_clock.AVAILABLE and not native_clock.server_valid(self.ntp_server.text().strip()):
-            QMessageBox.warning(self, "Servidor NTP", "Escribe un nombre de servidor NTP o una dirección IP, sin protocolo ni puerto.")
+        if self.ntp_enabled.isChecked() and native_clock.AVAILABLE and not self._ntp_fields()["servers"]:
+            QMessageBox.warning(self, "Servidor NTP", "Añade al menos un servidor NTP con «Gestionar servidores».")
             self._red_tabs.setCurrentWidget(self._ntp_page)
             self.tabs.setCurrentWidget(self._red_tabs)
-            self.ntp_server.setFocus()
+            self.ntp_manage.setFocus()
             return
         digit_fields = [self.warning_seconds, *self.event_warning_lead, *self.event_warning_interval, *self.ads_pre, *self.ads_interval,
                         *(row[1] for row in getattr(self, "ads_rows", []))]
@@ -7156,15 +7156,34 @@ class AudioSettingsDialog(QDialog):
         stored = self.engine.system_settings.get("ntp") if self.engine else None
         if isinstance(stored, dict):
             self._ntp_saved.update(stored)
+        servers = self._ntp_saved.get("servers")
+        if not isinstance(servers, list):
+            servers = []
+        servers = [str(host).strip() for host in servers if str(host).strip()]
+        saved_server = str(self._ntp_saved.get("server") or "").strip()
+        if saved_server and saved_server not in servers:
+            servers.insert(0, saved_server)
+        self._ntp_saved["servers"] = servers[:8]
+        self._ntp_saved["server"] = saved_server or (servers[0] if servers else "")
         self.ntp_enabled = QCheckBox("Sincronizar el reloj interno con NTP")
         self.ntp_enabled.setChecked(bool(self._ntp_saved["enabled"]))
         self.ntp_enabled.setEnabled(native_clock.AVAILABLE)
         form.addRow(self.ntp_enabled)
-        self.ntp_server = QLineEdit(str(self._ntp_saved["server"]))
-        self.ntp_server.setPlaceholderText("Por ejemplo, time.cloudflare.com")
-        self.ntp_server.setAccessibleName("Servidor NTP")
-        self.ntp_server.setMaxLength(253)
-        form.addRow("Servidor NTP:", self.ntp_server)
+        self.ntp_server = QComboBox()
+        self.ntp_server.setAccessibleName("Servidor NTP preferido")
+        self.ntp_server.addItems(self._ntp_saved["servers"])
+        self.ntp_server.setCurrentText(self._ntp_saved["server"])
+        server_label = QLabel("Servidor NTP:")
+        server_label.setBuddy(self.ntp_server)
+        self.ntp_manage = QPushButton("Gestionar servidores...")
+        self.ntp_manage.setAccessibleDescription("Añade o quita servidores NTP. Si el preferido no responde, se prueba con el siguiente de la lista.")
+        self.ntp_manage.clicked.connect(self._manage_ntp_servers)
+        server_row = QWidget()
+        server_layout = QHBoxLayout(server_row)
+        server_layout.setContentsMargins(0, 0, 0, 0)
+        server_layout.addWidget(self.ntp_server, 1)
+        server_layout.addWidget(self.ntp_manage)
+        form.addRow(server_label, server_row)
         self.ntp_interval = QSpinBox()
         self.ntp_interval.setRange(1, 1440)
         self.ntp_interval.setSuffix(" min")
@@ -7186,7 +7205,7 @@ class AudioSettingsDialog(QDialog):
         note.setWordWrap(True)
         form.addRow(note)
         self.ntp_enabled.toggled.connect(self._update_ntp_page)
-        self.ntp_server.textChanged.connect(self._update_ntp_page)
+        self.ntp_server.currentTextChanged.connect(self._update_ntp_page)
         self.ntp_interval.valueChanged.connect(self._update_ntp_page)
         self._chain_saved = dict(native_clock.CHAIN_DEFAULTS)
         if self.engine:
@@ -7230,8 +7249,64 @@ class AudioSettingsDialog(QDialog):
         return page
 
     def _ntp_fields(self):
-        return dict(enabled=self.ntp_enabled.isChecked(), server=self.ntp_server.text().strip(),
+        servers = [self.ntp_server.itemText(i).strip() for i in range(self.ntp_server.count())]
+        servers = [host for host in servers if host]
+        server = self.ntp_server.currentText().strip() or (servers[0] if servers else "")
+        return dict(enabled=self.ntp_enabled.isChecked(), server=server, servers=servers,
                     interval_minutes=self.ntp_interval.value())
+
+    def _manage_ntp_servers(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Gestionar servidores NTP")
+        layout = QVBoxLayout(dialog)
+        listing = QListWidget()
+        listing.setAccessibleName("Servidores NTP configurados")
+        for i in range(self.ntp_server.count()):
+            if self.ntp_server.itemText(i).strip():
+                listing.addItem(self.ntp_server.itemText(i))
+        layout.addWidget(listing)
+        new_server = QLineEdit()
+        new_server.setPlaceholderText("Por ejemplo, time.cloudflare.com")
+        new_server.setAccessibleName("Servidor NTP nuevo")
+        new_server.setMaxLength(253)
+        layout.addWidget(new_server)
+        def add_server():
+            host = new_server.text().strip()
+            if not native_clock.server_valid(host):
+                QMessageBox.warning(dialog, "Servidor NTP", "Escribe un nombre de servidor NTP o una dirección IP, sin protocolo ni puerto.")
+                new_server.setFocus()
+                return
+            if listing.findItems(host, Qt.MatchExactly):
+                QMessageBox.warning(dialog, "Servidor NTP", "Ese servidor ya está en la lista.")
+                new_server.setFocus()
+                return
+            if listing.count() >= 8:
+                QMessageBox.warning(dialog, "Servidor NTP", "Máximo 8 servidores.")
+                return
+            listing.addItem(host)
+            new_server.clear()
+            new_server.setFocus()
+        add_button = QPushButton("Añadir servidor")
+        add_button.clicked.connect(add_server)
+        remove_button = QPushButton("Quitar seleccionado")
+        remove_button.clicked.connect(lambda: listing.takeItem(listing.currentRow()) if listing.currentRow() >= 0 else None)
+        row = QHBoxLayout()
+        row.addWidget(add_button)
+        row.addWidget(remove_button)
+        layout.addLayout(row)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        new_server.returnPressed.connect(add_server)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        preferred = self.ntp_server.currentText()
+        self.ntp_server.clear()
+        self.ntp_server.addItems([listing.item(i).text() for i in range(listing.count())])
+        index = self.ntp_server.findText(preferred)
+        self.ntp_server.setCurrentIndex(index if index >= 0 else 0)
+        self._update_ntp_page()
 
     def _chain_fields(self):
         source = self.clock_source.currentData()
@@ -7246,13 +7321,19 @@ class AudioSettingsDialog(QDialog):
         enabled = fields["enabled"] and native_clock.AVAILABLE
         self.ntp_server.setEnabled(enabled)
         self.ntp_interval.setEnabled(enabled)
+        self.ntp_manage.setEnabled(native_clock.AVAILABLE)
         code, offset, _age = native_clock.status()
         saved = all(fields[k] == self._ntp_saved[k] for k in fields)
         self.ntp_sync.setEnabled(enabled and saved and code != 1)
         states = {-1: "Reloj NTP no disponible en esta compilación", 0: "Desactivado",
                   1: "Sincronizando", 2: "Sincronizado con NTP", 3: "Sin respuesta del servidor NTP",
                   4: "Sin respuesta reciente; se conserva el último desfase"}
-        text = states.get(code, "Estado desconocido") + f". Desfase: {offset:+.1f} ms."
+        base = states.get(code, "Estado desconocido")
+        if code == 2:
+            active = native_clock.active_server()
+            if active:
+                base = f"{base} ({active})"
+        text = base + f". Desfase: {offset:+.1f} ms."
         if native_clock.CHAIN_AVAILABLE:
             chain_send, chain_follow, _chain_src = native_clock.chain_config()
             chain_state, chain_delta = native_clock.chain_status()

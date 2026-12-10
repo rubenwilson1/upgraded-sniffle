@@ -24,7 +24,7 @@ except AttributeError:
     _valid = _configure = _status = _offset = _utc = None
 
 AVAILABLE = _configure is not None
-DEFAULTS = {"enabled": False, "server": "", "interval_minutes": 15}
+DEFAULTS = {"enabled": False, "server": "", "servers": [], "interval_minutes": 15}
 
 
 def server_valid(server):
@@ -34,14 +34,39 @@ def server_valid(server):
         return False
 
 
+def _servers_of(settings):
+    servers = settings.get("servers")
+    if not isinstance(servers, list):
+        servers = []
+    servers = [str(host).strip() for host in servers if str(host).strip()]
+    preferred = str(settings.get("server") or "").strip()
+    if preferred and preferred not in servers:
+        servers.insert(0, preferred)
+    return servers[:8], (preferred or (servers[0] if servers else ""))
+
+
 def configure(settings, *, sync_now=False):
     if not AVAILABLE:
         return not settings.get("enabled")
     try:
-        return bool(_configure(bool(settings["enabled"]), settings["server"].encode("idna"),
+        servers, preferred = _servers_of(settings)
+        encoded = [host.encode("idna") for host in servers]
+        if _configure_servers is not None:
+            return bool(_configure_servers(bool(settings["enabled"]), b";".join(encoded),
+                                           preferred.encode("idna") if preferred else b"",
+                                           int(settings["interval_minutes"]) * 60, sync_now))
+        return bool(_configure(bool(settings["enabled"]), preferred.encode("idna"),
                                int(settings["interval_minutes"]) * 60, sync_now))
     except (UnicodeError, AttributeError, KeyError, TypeError, ValueError, OverflowError):
         return False
+
+
+def active_server():
+    if _active_server is None:
+        return ""
+    buf = ctypes.create_string_buffer(256)
+    _active_server(buf, len(buf))
+    return buf.value.decode("ascii", "replace")
 
 
 def status():
@@ -98,6 +123,16 @@ try:
     _chain_cfg.restype = None
 except AttributeError:
     _chain_config = _chain_begin = _chain_end = _chain_packet = _chain_read = _chain_now = _chain_cfg = None
+
+try:
+    _configure_servers = _lib.srb_clock_ntp_configure_servers
+    _configure_servers.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int)
+    _configure_servers.restype = ctypes.c_int
+    _active_server = _lib.srb_clock_ntp_active_server
+    _active_server.argtypes = (ctypes.c_char_p, ctypes.c_int)
+    _active_server.restype = ctypes.c_int
+except AttributeError:
+    _configure_servers = _active_server = None
 
 CHAIN_AVAILABLE = _chain_config is not None
 CHAIN_DEFAULTS = {"send": False, "follow": False, "source": -1}

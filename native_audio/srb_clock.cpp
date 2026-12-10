@@ -138,6 +138,36 @@ std::string clean_host(std::string host) {
     return host;
 }
 
+// Lista de servidores separada por ';': limpia, sin duplicados, máximo 8.
+std::vector<std::string> clean_hosts(const char* text) {
+    std::vector<std::string> out;
+    const std::string all = text ? text : "";
+    std::size_t pos = 0;
+    while (pos <= all.size() && out.size() < 8) {
+        const auto end = all.find(';', pos);
+        auto host = clean_host(all.substr(pos, end == std::string::npos ? end : end - pos));
+        if (!host.empty() && std::find(out.begin(), out.end(), host) == out.end())
+            out.push_back(std::move(host));
+        if (end == std::string::npos) break;
+        pos = end + 1;
+    }
+    return out;
+}
+
+// Recorre los servidores desde `start` y devuelve el primero que da muestras.
+// sample_fn devuelve true si debe abortarse la ronda (reconfiguración o cierre).
+template <typename Sample, typename Stop>
+std::pair<std::vector<double>, std::size_t> first_responding(
+        const std::vector<std::string>& hosts, std::size_t start, Sample&& sample_fn, Stop&& stop) {
+    for (std::size_t k = 0; k < hosts.size(); ++k) {
+        if (stop()) return {{}, hosts.size()};
+        const std::size_t index = (start + k) % hosts.size();
+        auto values = sample_fn(hosts[index]);
+        if (!values.empty()) return {std::move(values), index};
+    }
+    return {{}, hosts.size()};
+}
+
 class ProgrammeClock {
     std::atomic<int64_t> offset_us_{0};
     std::mutex lock_;
@@ -147,7 +177,8 @@ class ProgrammeClock {
     uint64_t generation_ = 0;
     int status_ = kIdle;
     int seconds_ = 900;
-    std::string host_;
+    std::vector<std::string> hosts_;
+    std::size_t active_ = 0;
     Steady::time_point next_{}, last_good_{}, last_manual_{};
 
     std::vector<double> sample(const std::string& host, uint64_t generation) {
@@ -198,13 +229,27 @@ class ProgrammeClock {
             requested_ = false;
             status_ = kWaiting;
             const auto generation = generation_;
-            const auto host = host_;
+            const auto hosts = hosts_;
+            const auto start = active_;
             lk.unlock();
+            auto winner = hosts.size();
             std::vector<double> values;
-            try { values = sample(host, generation); } catch (...) { /* red no disponible */ }
+            try {
+                auto round = first_responding(hosts, start,
+                    [&](const std::string& host) {
+                        try { return sample(host, generation); } catch (...) { return std::vector<double>{}; }
+                    },
+                    [&] {
+                        std::lock_guard<std::mutex> guard(lock_);
+                        return exit_ || generation_ != generation;
+                    });
+                values = std::move(round.first);
+                winner = round.second;
+            } catch (...) { /* red no disponible */ }
             std::sort(values.begin(), values.end());
             lk.lock();
             if (exit_ || generation != generation_) continue;
+            if (!values.empty()) active_ = winner;
             const auto now = Steady::now();
             next_ = now + std::chrono::seconds(seconds_);
             if (!values.empty()) {
@@ -230,13 +275,16 @@ public:
         cv_.notify_all();
         if (worker_.joinable()) worker_.join();
     }
-    int configure(bool enabled, const char* host, int seconds, bool force) {
-        std::string clean = clean_host(host ? host : "");
-        if (enabled && clean.empty()) return 0;
+    int configure(bool enabled, std::vector<std::string> hosts, const std::string& preferred,
+                  int seconds, bool force) {
+        if (enabled && hosts.empty()) return 0;
+        std::size_t active = 0;
+        const auto found = std::find(hosts.begin(), hosts.end(), preferred);
+        if (found != hosts.end()) active = static_cast<std::size_t>(found - hosts.begin());
         const int interval = std::clamp(seconds, 60, 86400);
         std::lock_guard<std::mutex> lk(lock_);
         if (exit_) return 0;
-        if (enabled == enabled_ && clean == host_ && interval == seconds_) {
+        if (enabled == enabled_ && hosts == hosts_ && active == active_ && interval == seconds_) {
             const auto now = Steady::now();
             if (enabled && force && status_ != kWaiting && now - last_manual_ >= 15s) {
                 requested_ = true;
@@ -247,12 +295,13 @@ public:
             return 1;
         }
         if (enabled && !worker_.joinable()) worker_ = std::thread([this] { run(); });
-        if (!enabled || clean != host_ || !enabled_) {
+        if (!enabled || hosts != hosts_ || active != active_ || !enabled_) {
             has_sample_ = false;
             offset_us_.store(0, std::memory_order_relaxed);
         }
         enabled_ = enabled;
-        host_.swap(clean);
+        hosts_.swap(hosts);
+        active_ = active;
         seconds_ = interval;
         requested_ = enabled;
         status_ = enabled ? kWaiting : kIdle;
@@ -262,6 +311,10 @@ public:
         return 1;
     }
     int64_t offset_us() const { return offset_us_.load(std::memory_order_relaxed); }
+    std::string active_server() {
+        std::lock_guard<std::mutex> lk(lock_);
+        return hosts_.empty() ? std::string() : hosts_[active_];
+    }
     int status(int64_t* offset, int64_t* age) {
         std::lock_guard<std::mutex> lk(lock_);
         if (offset) *offset = offset_us();
@@ -280,7 +333,27 @@ extern "C" SRB_EXPORT int srb_clock_ntp_server_valid(const char* host) {
 
 extern "C" SRB_EXPORT int srb_clock_ntp_configure(int enabled, const char* host, int interval_seconds, int sync_now) {
     try {
-        return programme_clock().configure(enabled != 0, host, interval_seconds, sync_now != 0);
+        auto hosts = clean_hosts(host);
+        return programme_clock().configure(enabled != 0, std::move(hosts), hosts.empty() ? "" : hosts.front(),
+                                           interval_seconds, sync_now != 0);
+    } catch (...) { return 0; }
+}
+
+extern "C" SRB_EXPORT int srb_clock_ntp_configure_servers(int enabled, const char* hosts, const char* preferred, int interval_seconds, int sync_now) {
+    try {
+        return programme_clock().configure(enabled != 0, clean_hosts(hosts), clean_host(preferred ? preferred : ""),
+                                           interval_seconds, sync_now != 0);
+    } catch (...) { return 0; }
+}
+
+extern "C" SRB_EXPORT int srb_clock_ntp_active_server(char* out, int capacity) {
+    try {
+        if (!out || capacity <= 0) return 0;
+        const auto server = programme_clock().active_server();
+        const auto count = std::min<std::size_t>(server.size(), static_cast<std::size_t>(capacity - 1));
+        std::memcpy(out, server.data(), count);
+        out[count] = 0;
+        return static_cast<int>(count);
     } catch (...) { return 0; }
 }
 

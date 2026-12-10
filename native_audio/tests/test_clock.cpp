@@ -47,6 +47,44 @@ static void test_udp_loopback() {
 }
 #endif
 
+static void test_server_list() {
+    // Limpieza: separadores, espacios, inválidos, duplicados y máximo 8.
+    auto hosts = clean_hosts(" uno.example ;mal host!;uno.example;dos.example;;");
+    assert((hosts == std::vector<std::string>{"uno.example", "dos.example"}));
+    assert(clean_hosts(";;;").empty());
+    assert(clean_hosts("a;b;c;d;e;f;g;h;i;j").size() == 8);
+
+    // Con el primero caído se usa el segundo y pasa a ser el activo.
+    const std::vector<std::string> pool{"caído.example", "vivo.example", "tercero.example"};
+    int intentos = 0;
+    auto round = first_responding(pool, 0,
+        [&](const std::string& host) {
+            ++intentos;
+            return host == "vivo.example" ? std::vector<double>{.25} : std::vector<double>{};
+        },
+        [] { return false; });
+    assert(round.second == 1 && round.first.size() == 1 && intentos == 2);
+    // Rondas siguientes: empieza por el activo, sin martillear el caído.
+    intentos = 0;
+    round = first_responding(pool, round.second,
+        [&](const std::string&) { ++intentos; return std::vector<double>{.25}; },
+        [] { return false; });
+    assert(round.second == 1 && intentos == 1);
+    // Todos caídos: fallo sin elegir ninguno.
+    round = first_responding(pool, 0, [](const std::string&) { return std::vector<double>{}; }, [] { return false; });
+    assert(round.second == pool.size() && round.first.empty());
+    // Parada a mitad de ronda.
+    round = first_responding(pool, 0, [](const std::string&) { return std::vector<double>{}; }, [] { return true; });
+    assert(round.second == pool.size());
+
+    // Configuración por lista y servidor activo visible fuera.
+    assert(!srb_clock_ntp_configure_servers(1, ";;;", "", 900, 0));
+    assert(srb_clock_ntp_configure_servers(1, "127.0.0.2;127.0.0.3", "127.0.0.3", 900, 0));
+    char name[256];
+    assert(srb_clock_ntp_active_server(name, sizeof name) > 0 && std::string(name) == "127.0.0.3");
+    assert(srb_clock_ntp_configure_servers(0, "", "", 900, 0));
+}
+
 int main() {
     std::array<uint8_t, kPacketSize> req{}, reply{};
     double offset = 0;
@@ -74,4 +112,5 @@ int main() {
 #ifndef _WIN32
     test_udp_loopback();
 #endif
+    test_server_list();
 }
