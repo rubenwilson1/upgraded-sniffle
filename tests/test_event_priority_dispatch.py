@@ -32,8 +32,10 @@ def event(name, priority, *, overlay=False, podcast=False, second=0, wait=0, imm
 class PriorityDispatchTests(unittest.TestCase):
     def setUp(self):
         self.now = 100.
+        self.correction = 0
         self.wall = datetime.datetime(2026, 12, 10, 18)
         g = dict(datetime=NS(datetime=NS(now=lambda: self.wall), timedelta=datetime.timedelta),
+                 native_clock=NS(now=lambda: self.wall, offset_us=lambda: self.correction),
                  logging=logging, time=NS(monotonic=lambda: self.now, time=lambda: 1000 + self.now),
                  json=json, native_scheduler=native_scheduler, deque=deque, _REMOTE_RECEPTION_ACTIONS=(),
                  accessibility=NS(speak_player=_NO), play_instead_of_insert=lambda ev: ev,
@@ -140,6 +142,24 @@ class PriorityDispatchTests(unittest.TestCase):
         self.assertEqual(len(self.downloads), 1)
         self.tick(1)
         self.assertEqual(self.calls, [('normal', 'Baja')])
+
+    def test_correccion_adelante_no_reproduce_inmediatos_saltados(self):
+        self.engine.scheduled_events = [event('Saltado', 'Baja', second=2, immediate=True)]
+        self.tick()
+        self.correction = 3_000_000
+        self.tick(3)
+        self.assertEqual(self.calls, [])
+
+    def test_correccion_atras_no_repite_evento_ya_reproducido(self):
+        self.engine.scheduled_events = [event('Único', 'Baja', second=3), event('Nuevo', 'Baja', second=1)]
+        self.tick(3)
+        self.assertEqual(self.calls, [('normal', 'Único')])
+        self.correction = -2_000_000
+        self.wall -= datetime.timedelta(seconds=2)
+        self.tick()
+        self.tick(2)
+        self.tick(1)
+        self.assertEqual(self.calls, [('normal', 'Único'), ('normal', 'Nuevo')])
 
     def test_inmediato_baja_no_espera_al_podcast_alta(self):
         self.engine.scheduled_events = [event('Podcast', 'Alta', podcast=True),

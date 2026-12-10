@@ -425,6 +425,7 @@ class HourlyAnnouncementAlwaysPlaysTests(unittest.TestCase):
         g = dict(NS)
         g.update(
             datetime=_FakeDatetimeModule,
+            native_clock=SimpleNamespace(now=_FakeDatetimeModule.datetime.now, offset_us=lambda: 0),
             json=__import__("json"),
             native_scheduler=SimpleNamespace(
                 rules_match=lambda *a, **k: [],

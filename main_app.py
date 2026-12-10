@@ -44,6 +44,7 @@ except Exception:
     NativeCycleDriver = None
 import native_fx
 import native_scheduler
+import native_clock
 import native_json
 import presentador
 from timelist import parse_two_digit_list, cartesian_pairs
@@ -5846,6 +5847,8 @@ class AudioSettingsDialog(QDialog):
         dns_layout.addWidget(dns_note)
         dns_layout.addStretch(1)
         red_tabs.addTab(dns_page, "DNS dinámico")
+        self._ntp_page = self._build_ntp_page()
+        red_tabs.addTab(self._ntp_page, "Sincronización de hora")
         self._red_tabs = red_tabs
         self.tabs.addTab(red_tabs, "Red")
 
@@ -7116,6 +7119,12 @@ class AudioSettingsDialog(QDialog):
             MicReverbConfigDialog(ch_num, dsp_proc, self).exec()
 
     def _accept_checked(self):
+        if self.ntp_enabled.isChecked() and native_clock.AVAILABLE and not native_clock.server_valid(self.ntp_server.text().strip()):
+            QMessageBox.warning(self, "Servidor NTP", "Escribe un nombre de servidor NTP o una dirección IP, sin protocolo ni puerto.")
+            self._red_tabs.setCurrentWidget(self._ntp_page)
+            self.tabs.setCurrentWidget(self._red_tabs)
+            self.ntp_server.setFocus()
+            return
         digit_fields = [self.warning_seconds, *self.event_warning_lead, *self.event_warning_interval, *self.ads_pre, *self.ads_interval,
                         *(row[1] for row in getattr(self, "ads_rows", []))]
         bad = first_invalid_digits(digit_fields)
@@ -7131,7 +7140,86 @@ class AudioSettingsDialog(QDialog):
                 return
         self.accept()
 
+    def _build_ntp_page(self):
+        page = QWidget()
+        form = QFormLayout(page)
+        self._ntp_saved = dict(native_clock.DEFAULTS)
+        stored = self.engine.system_settings.get("ntp") if self.engine else None
+        if isinstance(stored, dict):
+            self._ntp_saved.update(stored)
+        self.ntp_enabled = QCheckBox("Sincronizar el reloj interno con NTP")
+        self.ntp_enabled.setChecked(bool(self._ntp_saved["enabled"]))
+        self.ntp_enabled.setEnabled(native_clock.AVAILABLE)
+        form.addRow(self.ntp_enabled)
+        self.ntp_server = QLineEdit(str(self._ntp_saved["server"]))
+        self.ntp_server.setPlaceholderText("Por ejemplo, time.cloudflare.com")
+        self.ntp_server.setAccessibleName("Servidor NTP")
+        self.ntp_server.setMaxLength(253)
+        form.addRow("Servidor NTP:", self.ntp_server)
+        self.ntp_interval = QSpinBox()
+        self.ntp_interval.setRange(1, 1440)
+        self.ntp_interval.setSuffix(" min")
+        self.ntp_interval.setAccessibleName("Intervalo de sincronización en minutos")
+        try:
+            self.ntp_interval.setValue(int(self._ntp_saved["interval_minutes"]))
+        except (TypeError, ValueError, OverflowError):
+            self.ntp_interval.setValue(native_clock.DEFAULTS["interval_minutes"])
+        form.addRow("Intervalo de sincronización:", self.ntp_interval)
+        self.ntp_sync = QPushButton("Sincronizar ahora")
+        self.ntp_sync.setAccessibleDescription("Consulta con los ajustes guardados. Para cambiarlos, acepta la ventana primero.")
+        self.ntp_sync.clicked.connect(self._ntp_sync_now)
+        form.addRow(self.ntp_sync)
+        self.ntp_status = QLineEdit()
+        self.ntp_status.setReadOnly(True)
+        self.ntp_status.setAccessibleName("Estado y desfase de la sincronización NTP")
+        form.addRow("Estado y desfase:", self.ntp_status)
+        note = QLabel("Acepta para aplicar los cambios. No se modifica la hora ni la zona horaria de Windows.")
+        note.setWordWrap(True)
+        form.addRow(note)
+        self.ntp_enabled.toggled.connect(self._update_ntp_page)
+        self.ntp_server.textChanged.connect(self._update_ntp_page)
+        self.ntp_interval.valueChanged.connect(self._update_ntp_page)
+        self._ntp_status_timer = QTimer(page)
+        self._ntp_status_timer.timeout.connect(self._update_ntp_page)
+        self._ntp_status_timer.start(1000)
+        self.finished.connect(self._ntp_status_timer.stop)
+        self._update_ntp_page()
+        return page
+
+    def _ntp_fields(self):
+        return dict(enabled=self.ntp_enabled.isChecked(), server=self.ntp_server.text().strip(),
+                    interval_minutes=self.ntp_interval.value())
+
+    def _update_ntp_page(self):
+        fields = self._ntp_fields()
+        enabled = fields["enabled"] and native_clock.AVAILABLE
+        self.ntp_server.setEnabled(enabled)
+        self.ntp_interval.setEnabled(enabled)
+        code, offset, _age = native_clock.status()
+        saved = all(fields[k] == self._ntp_saved[k] for k in fields)
+        self.ntp_sync.setEnabled(enabled and saved and code != 1)
+        states = {-1: "Reloj NTP no disponible en esta compilación", 0: "Desactivado",
+                  1: "Sincronizando", 2: "Sincronizado con NTP", 3: "Sin respuesta del servidor NTP",
+                  4: "Sin respuesta reciente; se conserva el último desfase"}
+        text = states.get(code, "Estado desconocido") + f". Desfase: {offset:+.1f} ms."
+        if not saved and native_clock.AVAILABLE:
+            text = "Cambios sin guardar. " + text
+        if text != self.ntp_status.text():
+            self.ntp_status.setText(text)
+            self.ntp_status.setCursorPosition(0)
+
+    def _ntp_sync_now(self):
+        if native_clock.configure(self._ntp_saved, sync_now=True):
+            self._update_ntp_page()
+            accessibility.speak_player(self.ntp_status.text(), interrupt=False)
+
     def save_settings(self, audio_engine: MultiDeckAudioEngine, playlist_items=None):
+        ntp_next = self._ntp_fields()
+        if native_clock.AVAILABLE and ntp_next != self._ntp_saved:
+            if native_clock.configure(ntp_next):
+                audio_engine.system_settings["ntp"] = ntp_next
+            else:
+                QMessageBox.warning(self, "Sincronización de hora", "El servidor NTP no es válido o el reloj no está disponible. Se conservan los ajustes anteriores.")
         audio_engine.tone_detector_settings["lines"] = self.line_tone_settings
         previous_vst = dict(audio_engine.vst_settings)
         previous_routes = tuple((audio_config.output_effects[n].get('vst', False), audio_config.output_device(n) != -2) for n in audio_engine.master_bus.vst_outputs)
@@ -7536,6 +7624,10 @@ class RadioAutomationMainWindow(QMainWindow):
         self._shortcuts = []
 
         saved_playlist = ConfigManager.load(self.audio_engine)
+        clock_settings = self.audio_engine.system_settings.get("ntp")
+        if isinstance(clock_settings, dict):
+            if not native_clock.configure({**native_clock.DEFAULTS, **clock_settings}):
+                logging.getLogger(__name__).warning("No se pudo aplicar la configuración del reloj NTP")
         QTimer.singleShot(0, self._start_configured_remote_server)
         self.audio_engine.configure_vst()
         self._startup_marks.append(("Configuración y solicitud VST", time.perf_counter() - _STARTUP_T0))
@@ -7982,7 +8074,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self.deck_principal_list.set_tracks([])
             return
 
-        now = datetime.datetime.now()
+        now = native_clock.now()
         if (self.audio_engine.player_principal.is_playing
                 and 0 <= self._playing_row < count
                 and self._playing_start_dt is not None):
@@ -8572,7 +8664,7 @@ class RadioAutomationMainWindow(QMainWindow):
         rules = self.audio_engine.presenter_settings.get("rules", [])
         if not rules:
             return
-        now = datetime.datetime.now()
+        now = native_clock.now()
         found = presentador.presenter_music_profile(rules, now.weekday(), now.hour * 60 + now.minute)
         key = found[1] if found else None
         if key == getattr(self, "_slot_music_key", None):
@@ -8612,7 +8704,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not rules:
             log.warning("Presentador: no hay locutores configurados (reglas vacías)")
             return False
-        now = datetime.datetime.now()
+        now = native_clock.now()
         weekday, minutes = now.weekday(), now.hour * 60 + now.minute
         state = self._presenter_state
         due = [r for r in presentador.active_rules(rules, weekday, minutes) if presentador.song_interactive_due(r, state)]
@@ -8665,7 +8757,7 @@ class RadioAutomationMainWindow(QMainWindow):
         section = rule.get(kind, {})
         state = self._presenter_state
         key = f"{rule.get('name', '')}:{kind}"
-        now = datetime.datetime.now()
+        now = native_clock.now()
         voice = presentador.pick_rule_voice(rule, kind, state, key, now.weekday(), now.hour * 60 + now.minute)
         if not voice:
             log.warning("Presentador %s: %s sin audio en su carpeta", rule.get("name", ""), kind)
@@ -8693,7 +8785,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if not rules:
                 return
             log = logging.getLogger("programme")
-            for rule, kind in presentador.clock_events(rules, datetime.datetime.now(), self._presenter_state):
+            for rule, kind in presentador.clock_events(rules, native_clock.now(), self._presenter_state):
                 label = {"shift_intro": "intro de turno", "pause_call": "aviso de pausa",
                          "pause_return": "vuelta de la pausa", "farewell": "despedida"}[kind]
                 section = {"shift_intro": "shift_intro", "pause_call": "pause_call",
@@ -8716,7 +8808,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not profiles:
             return
         log = logging.getLogger("programme")
-        for profile in presentador.auto_pisadores_due(profiles, datetime.datetime.now(), self._presenter_state, time.time()):
+        for profile in presentador.auto_pisadores_due(profiles, native_clock.now(), self._presenter_state, time.time()):
             e = self.audio_engine
             if self.relay_live or not e.player_principal.is_playing or self._pisador_deck.is_playing or e.player_intro.is_playing:
                 log.warning("Pisador automático %s: descartado, no hay música en el aire o ya suena otra locución", profile["name"])
@@ -8800,7 +8892,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if not rule.get("enabled", True) or not music:
                 continue
             if "schedules" in rule:
-                now_dt = datetime.datetime.now()
+                now_dt = native_clock.now()
                 if not presentador.schedule_active(rule, now_dt.weekday(), now_dt.hour * 60 + now_dt.minute):
                     continue  # sin franjas o fuera de ellas: no actúa
             roots = {os.path.normcase(os.path.abspath(music)), os.path.normcase(os.path.realpath(music))}
@@ -8813,7 +8905,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     except (ValueError, OSError):
                         continue
         if not matches:
-            now_dt = datetime.datetime.now()
+            now_dt = native_clock.now()
             reasons = []
             for rule in cfg.get("rules", [cfg]):
                 music = rule.get("music", "")
@@ -9117,7 +9209,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._stop_decks_with_fade([self.audio_engine.player_sintonias])
                 self._set_deck_status(2, "Detenido")
 
-        now = datetime.datetime.now()
+        now = native_clock.now()
         play_time_str = now.strftime("%H:%M:%S")
 
         if raw_entry.startswith("[SILENCIO: ") and raw_entry.endswith("]"):
@@ -9513,7 +9605,7 @@ class RadioAutomationMainWindow(QMainWindow):
     def _prefetch_event_podcasts(self):
         """Descarga en segundo plano el episodio de los eventos de podcast que
         vencen en los próximos minutos, para que al vencer entren al instante."""
-        now = datetime.datetime.now()
+        now = native_clock.now()
         horizon = now + datetime.timedelta(minutes=10)
         try:
             due = native_scheduler.due_events(self.audio_engine.scheduled_events, horizon, now)
@@ -9728,7 +9820,7 @@ class RadioAutomationMainWindow(QMainWindow):
         filename = format_track_display(resolved)
         dur_sec = self._get_cached_duration(resolved, sync=True)
         dur_str = format_duration(dur_sec)
-        play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
+        play_time_str = native_clock.now().strftime("%H:%M:%S")
 
         self._set_deck_status(2, filename, "En emisión", dur_sec, play_time_str, False)
         self._announce_playback_change(
@@ -9816,7 +9908,7 @@ class RadioAutomationMainWindow(QMainWindow):
             filename = format_track_display(track)
             dur_sec = self._get_cached_duration(track, sync=True)
             dur_str = format_duration(dur_sec)
-            play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
+            play_time_str = native_clock.now().strftime("%H:%M:%S")
             kind_label = "Pista aleatoria" if is_random else "Pista"
 
             self._set_deck_status(3, filename, "En emisión", dur_sec, play_time_str, is_random)
@@ -10069,7 +10161,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 filename = format_track_display(track)
                 dur_sec = self._get_cached_duration(track, sync=True)
                 dur_str = format_duration(dur_sec)
-                play_time_str = datetime.datetime.now().strftime("%H:%M:%S")
+                play_time_str = native_clock.now().strftime("%H:%M:%S")
 
                 self._set_deck_status(1, filename, "En emisión", dur_sec, play_time_str, True)
                 self._announce_playback_change(
@@ -10138,7 +10230,7 @@ class RadioAutomationMainWindow(QMainWindow):
         return ""
 
     def _play_hour_background(self):
-        now = datetime.datetime.now()
+        now = native_clock.now()
         path = self._find_time_announcement(now, self.audio_engine.manual_time_folder, self.audio_engine.time_announcement_folder)
         if not path:
             accessibility.speak_player("Locución horaria no encontrada", interrupt=True)
@@ -10146,7 +10238,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self.audio_engine.player_hora.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, **self._time_fade_args())
 
     def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False, hidden=False, scheduled_time=None):
-        now = scheduled_time if scheduled_time is not None else datetime.datetime.now()
+        now = scheduled_time if scheduled_time is not None else native_clock.now()
         filename = self._time_announcement_filename(now)
         play_time_str = now.strftime("%H:%M:%S")
         if not hidden:
@@ -10269,7 +10361,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._event_warning_last = None
             self._next_event_banner.hide()
             return
-        now = datetime.datetime.now()
+        now = native_clock.now()
         candidates = []
         for ev in e.scheduled_events:
             if ev.get("disabled", False):
@@ -10390,7 +10482,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._check_next_event_warning()
         self._check_end_warning()
         self._check_ad_warnings()
-        now = datetime.datetime.now()
+        now = native_clock.now()
         current_hm = now.strftime("%H:%M")
         current_hms = now.strftime("%H:%M:%S")
         second_key = now.replace(microsecond=0)
@@ -10422,15 +10514,35 @@ class RadioAutomationMainWindow(QMainWindow):
                     _toks_diag_key, toks.get("fade_stop"), bool(self._event_lock),
                     [rule.get("mode") for rule in native_scheduler.rules_match(toks.get("exclusions", []), now.hour, now.minute, now.weekday(), (29, 59))],
                     toks.get("previous_fade_duration"), bus.toks_fade_deadline)
-        if second_key == getattr(self, "_last_event_second", None):
-            return
+        correction = native_clock.offset_us()
         previous_second = getattr(self, "_last_event_second", None)
+        if second_key == previous_second:
+            return
+        previous_correction = getattr(self, "_last_clock_correction", correction)
+        self._last_clock_correction = correction
         self._last_event_second = second_key
+        if correction != previous_correction:
+            previous_second = None  # un ajuste NTP no es un cuelgue del equipo
+            self._ntp_repeat_guard = True
         due_seconds = [second_key]
         if previous_second is not None:
             elapsed = int((second_key - previous_second).total_seconds())
             if 1 < elapsed <= 60:
                 due_seconds = [previous_second + datetime.timedelta(seconds=n) for n in range(1, elapsed + 1)]
+        # En un retroceso del reloj solo se omiten segundos ya procesados; no
+        # se paraliza el planificador esperando a que el reloj se ponga al día.
+        recent = self.__dict__.setdefault("_clock_recent_seconds", {})
+        cutoff = time.monotonic() - 3600
+        while recent and next(iter(recent.values())) < cutoff:
+            del recent[next(iter(recent))]
+        if getattr(self, "_ntp_repeat_guard", False):
+            due_seconds = [stamp for stamp in due_seconds if stamp not in recent]
+            if second_key not in due_seconds:
+                return
+        stamp_time = time.monotonic()
+        for stamp in due_seconds:
+            recent.pop(stamp, None)
+            recent[stamp] = stamp_time
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
         if toks.get("enabled", False) and any(stamp.second == 55 and ((stamp.minute == 29 and toks.get("half", True)) or (stamp.minute == 59 and toks.get("hour", True))) for stamp in due_seconds):
@@ -10557,7 +10669,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _event_due_soon(self, seconds):
         """True si vence un evento no Superpuesto en los próximos `seconds`."""
-        now = datetime.datetime.now()
+        now = native_clock.now()
         later = now + datetime.timedelta(seconds=seconds)
         due = native_scheduler.due_events(self.audio_engine.scheduled_events, later, now)
         return any(not ev.get("disabled", False) and ev.get("kind") != "Superpuesto" for ev in due)
@@ -10566,7 +10678,7 @@ class RadioAutomationMainWindow(QMainWindow):
         """True si en los próximos `seconds` entran unos toks horarios o la
         locución horaria automática."""
         engine = self.audio_engine
-        now = datetime.datetime.now()
+        now = native_clock.now()
         later = now + datetime.timedelta(seconds=seconds)
         toks = engine.toks_settings
         if toks.get("enabled", False):
@@ -10795,7 +10907,7 @@ class RadioAutomationMainWindow(QMainWindow):
         action, param = ev.get("action", ""), ev.get("param", "")
         try:
             if action == "Insertar / Reproducir Locución Horaria":
-                now = datetime.datetime.now()
+                now = native_clock.now()
                 param = self._find_time_announcement(now, self.audio_engine.manual_time_folder, self.audio_engine.time_announcement_folder) or os.path.join(self.audio_engine.time_announcement_folder, self._time_announcement_filename(now))
             elif action == "Emitir secuencia DTMF":
                 gen = DTMFGenerator()
