@@ -3,6 +3,49 @@
 #endif
 #include "../srb_clock.cpp"
 #include <cassert>
+#ifndef _WIN32
+#include <arpa/inet.h>
+#endif
+
+
+#ifndef _WIN32
+static void test_udp_loopback() {
+    UdpSocket server;
+    server.fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    assert(server.fd >= 0 && server.timeouts());
+    sockaddr_in loop{};
+    loop.sin_family = AF_INET;
+    loop.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(bind(server.fd, reinterpret_cast<sockaddr*>(&loop), sizeof(loop)) == 0);
+    socklen_t size = sizeof(loop);
+    assert(getsockname(server.fd, reinterpret_cast<sockaddr*>(&loop), &size) == 0);
+    std::thread t([&] {
+        sockaddr_in from{};
+        socklen_t length = sizeof(from);
+        std::array<uint8_t, kPacketSize> req{}, reply{};
+        const auto source = reinterpret_cast<sockaddr*>(&from);
+        assert(recvfrom(server.fd, req.data(), req.size(), 0, source, &length) == kPacketSize);
+        const auto server_received = unix_now() + .75;
+        assert(req[0] == 0x23);
+        reply[0] = 0x24;
+        reply[1] = 2;
+        std::copy_n(req.begin() + 40, 8, reply.begin() + 24);
+        write_stamp(reply.data() + 32, server_received);
+        write_stamp(reply.data() + 40, unix_now() + .75);
+        assert(sendto(server.fd, reply.data(), reply.size(), 0, source, length) == kPacketSize);
+    });
+    addrinfo addr{};
+    addr.ai_family = AF_INET;
+    addr.ai_socktype = SOCK_DGRAM;
+    addr.ai_protocol = IPPROTO_UDP;
+    addr.ai_addr = reinterpret_cast<sockaddr*>(&loop);
+    addr.ai_addrlen = size;
+    double offset = 0;
+    assert(query_once(addr, offset) == Reply::sample);
+    assert(std::abs(offset - .75) < .1);
+    t.join();
+}
+#endif
 
 int main() {
     std::array<uint8_t, kPacketSize> req{}, reply{};
@@ -28,4 +71,7 @@ int main() {
     assert(srb_clock_ntp_configure(0, "", 900, 0));
     assert(!srb_clock_ntp_configure(1, "", 900, 0));
     assert(srb_clock_offset_us()==0);
+#ifndef _WIN32
+    test_udp_loopback();
+#endif
 }
