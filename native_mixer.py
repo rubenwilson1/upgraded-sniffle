@@ -383,6 +383,8 @@ class RemoteRetryLoop:
 
 def stop_ffmpeg(process, timeout=2, *, try_terminate=False):
     """Stop the owned child before callers close either of its pipes."""
+    if process.poll() is not None:
+        return  # ya terminó: poll() lo recoge y no hay nada que cerrar
     fn = getattr(_lib, "srb_ffmpeg_stop", None)
     if sys.platform == "win32" and fn is not None and hasattr(process, "_handle"):
         if not getattr(fn, "_srb_signature_ready", False):

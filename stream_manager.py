@@ -98,6 +98,7 @@ class PersistentURLStreamManager:
             if not first_attempt:
                 self.state_callback("backup")
             first_attempt = False
+            connect_fail = False
             proc = None
             native_blocks = None
             reader_thread = None
@@ -167,6 +168,7 @@ class PersistentURLStreamManager:
                     while not self.stop_event.is_set():
                         remaining = startup_deadline - time.monotonic()
                         if remaining <= 0 or (proc.poll() is not None and blocks.empty()):
+                            connect_fail = proc.poll() is not None
                             raise queue.Empty
                         try:
                             initial.append(blocks.get(timeout=min(.2, remaining)))
@@ -261,7 +263,12 @@ class PersistentURLStreamManager:
                             break
             except queue.Empty:
                 if not self.stop_event.is_set():
-                    logging.warning("Retransmisión sin datos durante 5 segundos; reconectando")
+                    if decoded:
+                        logging.warning("Retransmisión sin datos durante 5 segundos; reconectando")
+                    elif connect_fail:
+                        logging.warning("Retransmisión: la fuente cerró la conexión al arrancar; reconectando")
+                    else:
+                        logging.warning("Retransmisión: la fuente no envía datos al arrancar; reconectando")
                     if decoded and not waiting:
                         self.state_callback("silence")
                     if not decoded:
