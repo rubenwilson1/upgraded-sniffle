@@ -9707,16 +9707,37 @@ class RadioAutomationMainWindow(QMainWindow):
         if not hasattr(self,"_secondary_playing_rows"):
             self._secondary_playing_rows={}
         self._secondary_playing_rows[2] = next((i for i in range(self.deck_sintonias_list.count()) if self.deck_sintonias_list.item(i).data(Qt.UserRole) == queued_path), -1) if queued_path is not None else self.deck_sintonias_list.currentRow()
-        self.audio_engine.player_sintonias.play_track(
-            resolved,
-            -2,
-            audio_config.sintonias_volume,
-            engine=self.audio_engine,
-            use_dsp=audio_config.emision_use_dsp,
-            send_to_broadcast=True,
-            config=audio_config,
-            **self.audio_engine.playback_fade_options(resolved),
-        )
+        def _start_sintonias_track():
+            self.audio_engine.player_sintonias.play_track(
+                resolved,
+                -2,
+                audio_config.sintonias_volume,
+                engine=self.audio_engine,
+                use_dsp=audio_config.emision_use_dsp,
+                send_to_broadcast=True,
+                config=audio_config,
+                **self.audio_engine.playback_fade_options(resolved),
+            )
+        _sint = self.audio_engine.player_sintonias
+        _fades = self.audio_engine.fade_settings
+        _secs = float(_fades.get("out", 0)) if _fades.get("enabled") else 0.0
+        if _sint.is_playing and _secs > 0 and not auto_advance:
+            # Cambio de pista dentro de Sintonías (un solo deck): la actual baja
+            # con el fundido global de salida y entonces arranca la nueva, en
+            # vez de cortarse en seco (Rubén, dic 2026).
+            self._sintonias_switch_gen = getattr(self, "_sintonias_switch_gen", 0) + 1
+            _gen = self._sintonias_switch_gen
+            _tok = _sint._play_token
+            def _after_fade():
+                if _gen != self._sintonias_switch_gen:
+                    return
+                if _sint._play_token == _tok:
+                    _sint.stop()
+                    self.audio_engine.master_bus.clear_source(_sint.source_id)
+                _start_sintonias_track()
+            self._fade_out_decks_then(_secs, _after_fade, decks=[_sint])
+        else:
+            _start_sintonias_track()
         return True
 
     def _stop_sintonias(self):
