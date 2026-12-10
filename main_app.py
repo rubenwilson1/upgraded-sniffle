@@ -7179,6 +7179,40 @@ class AudioSettingsDialog(QDialog):
         self.ntp_enabled.toggled.connect(self._update_ntp_page)
         self.ntp_server.textChanged.connect(self._update_ntp_page)
         self.ntp_interval.valueChanged.connect(self._update_ntp_page)
+        self._chain_saved = dict(native_clock.CHAIN_DEFAULTS)
+        if self.engine:
+            stored_chain = self.engine.system_settings.get("clock_chain")
+            if isinstance(stored_chain, dict):
+                self._chain_saved.update(stored_chain)
+        self.clock_send = QCheckBox("Enviar mi hora a los equipos conectados")
+        self.clock_send.setChecked(bool(self._chain_saved["send"]))
+        self.clock_send.setEnabled(native_clock.CHAIN_AVAILABLE)
+        form.addRow(self.clock_send)
+        self.clock_follow = QCheckBox("Seguir la hora del principal")
+        self.clock_follow.setChecked(bool(self._chain_saved["follow"]))
+        self.clock_follow.setEnabled(native_clock.CHAIN_AVAILABLE)
+        form.addRow(self.clock_follow)
+        self.clock_source = QComboBox()
+        self.clock_source.setAccessibleName("Recepción remota que da la hora")
+        self.clock_source.addItem("Elegir recepción", -1)
+        candidates = self.engine.remote_controller.clock_candidates() if self.engine else {}
+        for index, name in candidates.items():
+            self.clock_source.addItem(f"{index + 1}. {name}", index)
+        saved_source = self._chain_saved["source"]
+        if type(saved_source) is int and saved_source in range(10) and saved_source not in candidates:
+            self.clock_source.addItem(f"{saved_source + 1}. Recepción no disponible", saved_source)
+        self.clock_source.setCurrentIndex(max(0, self.clock_source.findData(saved_source)))
+        source_label = QLabel("Recepción remota que da la hora:")
+        source_label.setBuddy(self.clock_source)
+        form.addRow(source_label, self.clock_source)
+        source_label.setVisible(len(candidates) > 1)
+        self.clock_source.setVisible(len(candidates) > 1)
+        self.clock_source.setEnabled(self.clock_follow.isChecked() and native_clock.CHAIN_AVAILABLE)
+        self.clock_follow.toggled.connect(self.clock_source.setEnabled)
+        self.clock_follow.toggled.connect(self._update_ntp_page)
+        self.clock_send.toggled.connect(self._update_ntp_page)
+        self.clock_source.currentIndexChanged.connect(self._update_ntp_page)
+        self._chain_saved = self._chain_fields() if self._chain_saved["source"] == -1 and self._chain_saved["follow"] else self._chain_saved
         self._ntp_status_timer = QTimer(page)
         self._ntp_status_timer.timeout.connect(self._update_ntp_page)
         self._ntp_status_timer.start(1000)
@@ -7189,6 +7223,14 @@ class AudioSettingsDialog(QDialog):
     def _ntp_fields(self):
         return dict(enabled=self.ntp_enabled.isChecked(), server=self.ntp_server.text().strip(),
                     interval_minutes=self.ntp_interval.value())
+
+    def _chain_fields(self):
+        source = self.clock_source.currentData()
+        if self.clock_follow.isChecked() and source == -1 and self.engine:
+            candidates = self.engine.remote_controller.clock_candidates()
+            if len(candidates) == 1:
+                source = next(iter(candidates))
+        return dict(send=self.clock_send.isChecked(), follow=self.clock_follow.isChecked(), source=source)
 
     def _update_ntp_page(self):
         fields = self._ntp_fields()
@@ -7202,7 +7244,14 @@ class AudioSettingsDialog(QDialog):
                   1: "Sincronizando", 2: "Sincronizado con NTP", 3: "Sin respuesta del servidor NTP",
                   4: "Sin respuesta reciente; se conserva el último desfase"}
         text = states.get(code, "Estado desconocido") + f". Desfase: {offset:+.1f} ms."
-        if not saved and native_clock.AVAILABLE:
+        chain_state, chain_delta = native_clock.chain_status()
+        if chain_state == 3:
+            text = f"Siguiendo al principal. Desfase UTC: {chain_delta:+.1f} ms."
+        elif chain_state in (1, 2):
+            fallback = "NTP propio" if code in (2, 4) else "reloj local"
+            reason = "Elige la recepción principal" if chain_state == 1 else "Sin hora del principal"
+            text = f"{reason}. Usando {fallback}."
+        if (not saved and native_clock.AVAILABLE) or self._chain_fields() != self._chain_saved:
             text = "Cambios sin guardar. " + text
         if text != self.ntp_status.text():
             self.ntp_status.setText(text)
@@ -7220,6 +7269,11 @@ class AudioSettingsDialog(QDialog):
                 audio_engine.system_settings["ntp"] = ntp_next
             else:
                 QMessageBox.warning(self, "Sincronización de hora", "El servidor NTP no es válido o el reloj no está disponible. Se conservan los ajustes anteriores.")
+        if native_clock.CHAIN_AVAILABLE:
+            chain_settings = self._chain_fields()
+            if chain_settings != self._chain_saved:
+                audio_engine.system_settings["clock_chain"] = chain_settings
+            audio_engine.remote_controller.configure_clock_chain(audio_engine.system_settings.get("clock_chain"))
         audio_engine.tone_detector_settings["lines"] = self.line_tone_settings
         previous_vst = dict(audio_engine.vst_settings)
         previous_routes = tuple((audio_config.output_effects[n].get('vst', False), audio_config.output_device(n) != -2) for n in audio_engine.master_bus.vst_outputs)
@@ -7628,6 +7682,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if isinstance(clock_settings, dict):
             if not native_clock.configure({**native_clock.DEFAULTS, **clock_settings}):
                 logging.getLogger(__name__).warning("No se pudo aplicar la configuración del reloj NTP")
+        self.audio_engine.remote_controller.configure_clock_chain(self.audio_engine.system_settings.get("clock_chain"))
         QTimer.singleShot(0, self._start_configured_remote_server)
         self.audio_engine.configure_vst()
         self._startup_marks.append(("Configuración y solicitud VST", time.perf_counter() - _STARTUP_T0))

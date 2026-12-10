@@ -1,5 +1,6 @@
 """Background controller for direct remote audio connections."""
 import logging
+import native_clock
 import queue
 import threading
 from collections import deque
@@ -105,6 +106,15 @@ class RemoteAudioController:
         self.receivers = {}
         self.bridge_senders = {}
         self.lock = threading.RLock()
+
+    def clock_candidates(self):
+        return {i: item.name for i, item in enumerate(self.bus.remote_audio.receivers)
+                if item.username and item.token and ((item.mode != "bridge" and item.address.strip()) or
+                   (item.mode in ("bridge", "automatic") and item.bridge_host and item.bridge_room
+                    and item.bridge_username and item.bridge_password))}
+
+    def configure_clock_chain(self, settings):
+        native_clock.configure_chain(settings if isinstance(settings, dict) else {}, self.clock_candidates())
 
     def ensure_server(self, host, port, context, token, bitrate=128000):
         """Start the configured listener once; new clients need no restart."""
@@ -249,13 +259,13 @@ class RemoteAudioController:
                 if on_state and not receiver.stop_event.is_set():
                     on_state(state)
             if bridge is not None and automatic and host:
-                direct = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, single_attempt=True, bitrate=bitrate, username=username)
-                fallback = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed, bitrate=bitrate, username=username)
+                direct = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, single_attempt=True, bitrate=bitrate, username=username, clock_index=index)
+                fallback = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed, bitrate=bitrate, username=username, clock_index=index)
                 receiver = AutomaticAudioReceiver(direct, fallback)
             elif bridge is not None:
-                receiver = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed, bitrate=bitrate, username=username)
+                receiver = BridgeAudioReceiver(bridge, token, fingerprint, receive, state_changed, bitrate=bitrate, username=username, clock_index=index)
             else:
-                receiver = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, bitrate=bitrate, username=username)
+                receiver = DirectAudioReceiver(host, port, token, receive, context, state_changed, fingerprint=fingerprint, bitrate=bitrate, username=username, clock_index=index)
             thread = threading.Thread(target=receiver.run, daemon=True)
             self.receivers[index] = (receiver, thread)
             self.bus.set_remote_receiver(index, True)

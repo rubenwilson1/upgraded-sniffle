@@ -5,6 +5,8 @@ import logging
 import socket
 import ssl
 import struct
+import time
+import native_clock
 import threading
 import queue
 from native_mixer import NativeRemotePacketHub, NativeRemotePacketReader, RemoteRetryLoop
@@ -27,10 +29,13 @@ def authenticate(sock, users, default):
     except (ValueError, KeyError, TypeError):
         write_packet(sock, b"ERR")
         raise ValueError("Autenticación rechazada") from None
-    return rate, name
+    return rate, name, data.get("srb_clock_v1") is True
 
-def request_token(password, bitrate, username):
-    return json.dumps({"user": username, "password": password, "bitrate": bitrate}).encode()
+def request_token(password, bitrate, username, clock_index=None):
+    data = {"user": username, "password": password, "bitrate": bitrate}
+    if clock_index is not None and native_clock.CHAIN_AVAILABLE:
+        data["srb_clock_v1"] = True
+    return json.dumps(data).encode()
 
 def read_exact(sock, size):
     data = bytearray()
@@ -50,6 +55,20 @@ def read_packet(sock):
 def _packet_reader(connection):
     native = NativeRemotePacketReader.open(connection)
     return native.read if native is not None else lambda: read_packet(connection)
+
+
+def _receive_audio(receiver, stream):
+    receive = _packet_reader(stream)
+    session = native_clock.chain_session(receiver.clock_index)
+    try:
+        while not receiver.stop_event.is_set():
+            packet = receive()
+            if receiver.stop_event.is_set():
+                break
+            if not native_clock.chain_accept(receiver.clock_index, session, packet):
+                receiver.on_packet(packet)
+    finally:
+        native_clock.chain_disconnect(receiver.clock_index, session)
 
 
 def write_packet(sock, packet):
@@ -95,8 +114,16 @@ class DirectAudioServer:
             if client is not None and self.packet_hub is not None:
                 client[1].close()
 
-    def _send_pending(self, connection, pending, stopped):
+    def _send_pending(self, connection, pending, stopped, clock_capable=False):
+        next_clock = 0.0
         while not stopped.is_set() and not self.stop_event.is_set():
+            if clock_capable:
+                now = time.monotonic()
+                if now >= next_clock:
+                    next_clock = now + 5.0
+                    message = native_clock.chain_packet()
+                    if message:
+                        write_packet(connection, message)
             if self.packet_hub is not None:
                 if not pending.send_next(connection, 1000):
                     break
@@ -117,10 +144,10 @@ class DirectAudioServer:
                 raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 raw.settimeout(5)
                 with self.context.wrap_socket(raw, server_side=True) as sock:
-                    rate, name = authenticate(sock, self.users, self.bitrate)
+                    rate, name, clock_capable = authenticate(sock, self.users, self.bitrate)
                     pending = self._register_client(sock, rate, name)
                     write_packet(sock, b"OK")
-                    self._send_pending(sock, pending, self.stop_event)
+                    self._send_pending(sock, pending, self.stop_event, clock_capable)
         except (OSError, EOFError, ValueError, KeyError, TypeError):
             if not self.stop_event.is_set():
                 LOG.exception("Conexión de audio remoto cerrada")
@@ -179,10 +206,11 @@ class DirectAudioServer:
                     sock.close()
 
 class DirectAudioReceiver:
-    def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None, fingerprint=None, single_attempt=False, bitrate=128000, username=""):
+    def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None, fingerprint=None, single_attempt=False, bitrate=128000, username="", clock_index=None):
         self.single_attempt = single_attempt
         self.host, self.port = host, int(port)
-        self.token, self.on_packet = request_token(token, bitrate, username), on_packet
+        self.token, self.on_packet = request_token(token, bitrate, username, clock_index), on_packet
+        self.clock_index = clock_index
         self.on_state = on_state or (lambda state: None)
         self.fingerprint = fingerprint.replace(":", "").strip().lower() if fingerprint else None
         if self.fingerprint:
@@ -221,9 +249,7 @@ class DirectAudioReceiver:
                         sock.settimeout(None)
                         result = RemoteRetryLoop.CONNECTED
                         self.on_state('conectada')
-                        receive = _packet_reader(sock)
-                        while not self.stop_event.is_set():
-                            self.on_packet(receive())
+                        _receive_audio(self, sock)
             except Exception as exc:
                 if not self.stop_event.is_set():
                     LOG.exception("Error de recepción remota; reintentando")
@@ -268,9 +294,10 @@ class DirectAudioReceiver:
 
 
 class BridgeAudioReceiver:
-    def __init__(self, bridge, token, fingerprint, on_packet, on_state=None, bitrate=128000, username=""):
+    def __init__(self, bridge, token, fingerprint, on_packet, on_state=None, bitrate=128000, username="", clock_index=None):
         self.bridge = dict(bridge)
-        self.token = request_token(token, bitrate, username)
+        self.clock_index = clock_index
+        self.token = request_token(token, bitrate, username, clock_index)
         self.fingerprint = fingerprint
         self.on_packet = on_packet
         self.on_state = on_state or (lambda state: None)
@@ -296,9 +323,7 @@ class BridgeAudioReceiver:
                 stream.settimeout(None)
                 result = RemoteRetryLoop.CONNECTED
                 self.on_state("conectada mediante puente")
-                receive = _packet_reader(stream)
-                while not self.stop_event.is_set():
-                    self.on_packet(receive())
+                _receive_audio(self, stream)
             except CertificateTrustRequired as exc:
                 if not self.stop_event.is_set():
                     self.on_state("certificado pendiente:" + exc.layer + ":" + exc.fingerprint)
@@ -348,11 +373,11 @@ class BridgeAudioSender:
                 if self.stop_event.is_set() or self.server.stop_event.is_set():
                     return RemoteRetryLoop.STOP
                 stream = InnerTLS(tunnel, self.server.context, server_side=True)
-                rate, name = authenticate(stream, self.server.users, self.server.bitrate)
+                rate, name, clock_capable = authenticate(stream, self.server.users, self.server.bitrate)
                 pending = self.server._register_client(stream, rate, name)
                 write_packet(stream, b"OK")
                 result = RemoteRetryLoop.CONNECTED
-                self.server._send_pending(stream, pending, self.stop_event)
+                self.server._send_pending(stream, pending, self.stop_event, clock_capable)
             except CertificateTrustRequired as exc:
                 if self.on_trust and not self.stop_event.is_set():
                     self.on_trust(exc.fingerprint)

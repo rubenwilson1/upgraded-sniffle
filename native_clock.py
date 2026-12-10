@@ -53,11 +53,88 @@ def status():
 
 
 def offset_us():
+    if CHAIN_AVAILABLE:
+        delta = ctypes.c_int64()
+        if _chain_now(None, None, ctypes.byref(delta)) == 3:
+            # Los milisegundos normales de jitter no son un cambio de fuente.
+            return (int(round(delta.value / 1_000_000)) * 1_000_000) + 1
     return _offset() if AVAILABLE else 0
 
 
 def now():
-    """Hora civil del automatizador, en la zona local; sin corrección por defecto."""
-    if not offset_us():
+    """Hora civil interna: del principal cuando se sigue, local si no."""
+    if CHAIN_AVAILABLE:
+        civil = ctypes.c_int64()
+        if _chain_now(ctypes.byref(civil), None, None) == 3:
+            return datetime.datetime.fromtimestamp(civil.value / 1_000_000, datetime.timezone.utc).replace(tzinfo=None)
+    if not AVAILABLE or not _offset():
         return datetime.datetime.now()
     return datetime.datetime.fromtimestamp(_utc() / 1_000_000)
+
+# El protocolo, la muestra y el cálculo pertenecen al reloj nativo. Este
+# adaptador pasa bytes entre el transporte TLS existente y el DLL.
+try:
+    _chain_config = _lib.srb_chain_clock_configure
+    _chain_config.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int)
+    _chain_config.restype = None
+    _chain_begin = _lib.srb_chain_clock_begin
+    _chain_begin.argtypes = (ctypes.c_int,)
+    _chain_begin.restype = ctypes.c_uint64
+    _chain_end = _lib.srb_chain_clock_disconnect
+    _chain_end.argtypes = (ctypes.c_int, ctypes.c_uint64)
+    _chain_end.restype = None
+    _chain_packet = _lib.srb_chain_clock_packet
+    _chain_packet.argtypes = (ctypes.c_void_p, ctypes.c_int)
+    _chain_packet.restype = ctypes.c_int
+    _chain_read = _lib.srb_chain_clock_accept
+    _chain_read.argtypes = (ctypes.c_int, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_int)
+    _chain_read.restype = ctypes.c_int
+    _chain_now = _lib.srb_chain_clock_now
+    _ptr64 = ctypes.POINTER(ctypes.c_int64)
+    _chain_now.argtypes = (_ptr64, _ptr64, _ptr64)
+    _chain_now.restype = ctypes.c_int
+except AttributeError:
+    _chain_config = _chain_begin = _chain_end = _chain_packet = _chain_read = _chain_now = None
+
+CHAIN_AVAILABLE = _chain_config is not None
+CHAIN_DEFAULTS = {"send": False, "follow": False, "source": -1}
+
+
+def configure_chain(settings, candidates):
+    if not CHAIN_AVAILABLE:
+        return
+    chosen = settings.get("source", -1)
+    if chosen == -1 and len(candidates) == 1:
+        chosen = next(iter(candidates))
+    elif type(chosen) is not int or chosen not in range(10):
+        chosen = -1
+    _chain_config(bool(settings.get("send")), bool(settings.get("follow")), int(chosen))
+
+
+def chain_session(index):
+    return _chain_begin(index) if CHAIN_AVAILABLE and index is not None else 0
+
+
+def chain_disconnect(index, session):
+    if session:
+        _chain_end(index, session)
+
+
+def chain_packet():
+    if not CHAIN_AVAILABLE:
+        return b""
+    buf = ctypes.create_string_buffer(24)
+    size = _chain_packet(buf, len(buf))
+    return buf.raw[:size]
+
+
+def chain_accept(index, session, packet):
+    return bool(session and _chain_read(index, session, packet, len(packet)))
+
+
+def chain_status():
+    if not CHAIN_AVAILABLE:
+        return 0, 0.0
+    delta = ctypes.c_int64()
+    code = _chain_now(None, ctypes.byref(delta), None)
+    return code, delta.value / 1000
