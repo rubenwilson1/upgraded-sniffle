@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16471530614'
-          run-id: '48677410588'
+          artifact-ids: '16473250085'
+          run-id: '48678976749'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.398-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.398-dev" --notes "Codificador: al activar un receptor en marcha durante un evento, ya se envia al codificador el nombre del evento en los metadatos, igual que al activarlo fuera de evento. Rendimiento: el tamano del bufer por defecto segun el perfil queda en 100 ms en bajo consumo, 50 ms en equilibrado y 25 ms en alto consumo; el valor personalizado de cada instalacion se conserva. Incluye todo lo de la 396-dev." --prerelease --latest=false
+          gh release create v1.70.399-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.399-dev" --notes "Interfaz: nuevo atajo global Ctrl+Mayus+H (configurable en Configuracion, pestana Sistema) que oculta Broadcaster de la barra de tareas y de la bandeja sin parar la emision, y al pulsarlo otra vez lo trae al frente con el foco en la lista principal. Funciona desde cualquier ventana. Como respaldo, abrir Broadcaster desde su icono muestra la ventana en marcha sin arrancar otra copia. El minimizado de siempre sigue igual. Incluye todo lo de la 398-dev." --prerelease --latest=false
