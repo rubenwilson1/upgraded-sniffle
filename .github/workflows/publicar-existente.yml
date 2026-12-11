@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16473250085'
-          run-id: '48678976749'
+          artifact-ids: '16474253357'
+          run-id: '48684113456'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.399-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.399-dev" --notes "Interfaz: nuevo atajo global Ctrl+Mayus+H (configurable en Configuracion, pestana Sistema) que oculta Broadcaster de la barra de tareas y de la bandeja sin parar la emision, y al pulsarlo otra vez lo trae al frente con el foco en la lista principal. Funciona desde cualquier ventana. Como respaldo, abrir Broadcaster desde su icono muestra la ventana en marcha sin arrancar otra copia. El minimizado de siempre sigue igual. Incluye todo lo de la 398-dev." --prerelease --latest=false
+          gh release create v1.70.400-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.400-dev" --notes "Auto intros y Presentador en las pistas de los eventos M3U: cada cancion de una lista M3U lanzada por un evento pasa por las mismas comprobaciones que la lista principal. El Presentador conserva la prioridad: si tiene locucion para la cancion habla el y la Auto intro no se superpone, y sus reglas que excluyen eventos de musica siguen mandando. Las Auto intros aplican sus franjas y su carpeta musical como siempre. Incluye todo lo de la 399-dev." --prerelease --latest=false
