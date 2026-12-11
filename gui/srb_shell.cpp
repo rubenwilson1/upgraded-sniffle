@@ -19607,14 +19607,42 @@ int main(int argc, char** argv) {
     for (int i = 0; i < argc; ++i) args << QString::fromLocal8Bit(argv[i]);
     const int selftest_idx = args.indexOf(QStringLiteral("--selftest"));
     const bool selftest = selftest_idx >= 0;
-    if (selftest) {
+    if (selftest || args.contains(QStringLiteral("--native-dependency-test"))) {
         // Antes de crear QApplication: sin pantalla en el CI.
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
 
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("ServiciosRadioBroadcaster"));
+#ifdef Q_OS_WIN
+    // PyAV's native DLLs have transitive DLLs beside them. Keep this explicit
+    // and rooted in the installed application, not inherited from PATH.
+    const QDir exe_dir(QCoreApplication::applicationDirPath());
+    const auto codec_dir = exe_dir.filePath(QStringLiteral("av.libs"));
+    if (QFileInfo(codec_dir).isDir()) {
+        const std::wstring native = QDir::toNativeSeparators(codec_dir).toStdWString();
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        AddDllDirectory(native.c_str());
+    }
+#endif
     QAccessible::installFactory(nvda_hidden_button_factory);
+
+    const bool native_dependency_test = args.contains(QStringLiteral("--native-dependency-test"));
+    if (native_dependency_test) {
+        // No scheduler, profile or device stream. Check discovery/initialization
+        // only; NVDA and audio playback are verified separately by the operator.
+        const QDir root(QCoreApplication::applicationDirPath());
+        char error[256] = {};
+        if (!QFileInfo(root.filePath(QStringLiteral("ffmpeg.exe"))).isFile() ||
+            !QSslSocket::supportsSsl() || !srb_audio_load(nullptr, error, sizeof(error))) return 3;
+        QLibrary nvda(root.filePath(QStringLiteral("nvdaControllerClient64.dll")));
+        if (!nvda.load() || !nvda.resolve("nvdaController_testIfRunning") ||
+            !nvda.resolve("nvdaController_speakText")) return 4;
+        RemoteServerRuntime server;
+        QString codec_error;
+        if (!server.load_codecs(&codec_error)) return 5;
+        return 0;
+    }
 
     QString config_path =
         QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("radio_config.json"));
@@ -19631,6 +19659,18 @@ int main(int argc, char** argv) {
         QDir().mkpath(pdir);
         config_path = QDir(pdir).filePath(
             QStringLiteral("radio_config.json"));
+    }
+    // Optional explicit data folder for a staged or copied profile. This
+    // does not migrate, overwrite, or silently retarget the default profile.
+    const int data_idx = args.indexOf(QStringLiteral("--data-dir"));
+    if (data_idx >= 0) {
+        if (profile_idx >= 0 || data_idx + 1 >= args.size()) return 2;
+        const QFileInfo dir(args.at(data_idx + 1));
+        if (!dir.isDir() || !dir.isAbsolute()) return 2;
+        const auto path = dir.canonicalFilePath();
+        if (path.isEmpty()) return 2;
+        qputenv("SRB_PROFILE_DIR", path.toUtf8());
+        config_path = QDir(path).filePath(QStringLiteral("radio_config.json"));
     }
     if (selftest && selftest_idx + 1 < args.size()) {
         config_path = args.at(selftest_idx + 1);
