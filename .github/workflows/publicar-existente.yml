@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16495888354'
-          run-id: '48733190531'
+          artifact-ids: '16497304413'
+          run-id: '48738289406'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.418-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.418-dev" --notes "Retransmision por URL: espera un tono de conexion y detecta tonos de desconexion DTMF o MF configurables por evento. El tono de desconexion puede lanzar los eventos pendientes por prioridad y recuperar la senal al terminar. Solo detecta tonos de la URL; aun no activa ni desactiva lineas de entrada por tono. Incluye todo lo de la 416-dev." --prerelease --latest=false
+          gh release create v1.70.420-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.420-dev" --notes "Eventos de podcast RSS nativos: reproducen el primer episodio de audio por streaming sin guardarlo. Si se marca Descargar, el episodio se guarda en cache con precarga para los eventos proximos. Incluye todo lo de la 418-dev." --prerelease --latest=false
