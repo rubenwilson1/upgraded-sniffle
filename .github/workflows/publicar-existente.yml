@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16477756874'
-          run-id: '48691348048'
+          artifact-ids: '16479118332'
+          run-id: '48696765845'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.402-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.402-dev" --notes "Cadena de hora en la interfaz nativa: el servidor integrado y las recepciones de la nueva interfaz ya sincronizan la hora entre equipos por la conexion remota existente, como la app actual. En Ajustes, Red, Sincronizacion de hora se activa el envio de la hora propia o el seguimiento del equipo principal, con su estado siempre disponible para el lector de pantalla. El reloj de la parrilla usa la hora del principal cuando esta disponible. Incluye todo lo de la 400-dev." --prerelease --latest=false
+          gh release create v1.70.403-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.403-dev" --notes "Gestor de DNS dinamico en la interfaz nativa, en Ajustes, Red, DNS dinamico: lista con casillas para activar cada proveedor, botones Anadir, Editar, Eliminar y Actualizar ahora, y estado en la propia lista para el lector de pantalla. Proveedores: No-IP, DynDNS y OVH con host, usuario y contrasena; cPanel por URL de actualizacion o por API con usuario y token; y URL personalizada para otros hostings. La frecuencia se escribe en minutos por proveedor, desde 1. Las contrasenas se guardan cifradas y nunca se muestran. Avisa por voz solo cuando cambia la IP o falla una actualizacion. Incluye todo lo de la 402-dev." --prerelease --latest=false
