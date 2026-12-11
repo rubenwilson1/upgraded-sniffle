@@ -9236,6 +9236,15 @@ class RadioAutomationMainWindow(QMainWindow):
                         if (deck_num, play_token) in ev["_wait_for_tracks"]:
                             logging.getLogger("programme").warning("Evento %s: final natural deck=%s token=%s", ev.get("name"), deck_num, play_token)
                         ev["_wait_for_tracks"] = [pair for pair in ev["_wait_for_tracks"] if pair != (deck_num, play_token)]
+        # Resolve the locution due after this exact tok generation before a queued
+        # event can claim the deck and invalidate the deferred locution's token.
+        tok = getattr(self, "_deferred_hourly_announcement", None)
+        if (tok and tok[0].deck_num == deck_num
+                and tok[1] == play_token
+                and self._finish_deferred_hourly_announcement()):
+            if self._pending_scheduled_events:
+                logging.getLogger("programme").warning("Fin de pista: deck=%s token=%s inicia la locución horaria diferida (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
+            return
         # Cualquier fin de pista da oportunidad a los eventos en cola (las mismas
         # condiciones del reintento del reloj): antes solo lo hacía el fin del deck
         # principal actual, y si una salida silenciosa lo saltaba, el reintento exige
@@ -9274,11 +9283,6 @@ class RadioAutomationMainWindow(QMainWindow):
             getattr(self, "_secondary_playing_rows", {}).pop(2, None)
             self._set_deck_status(2 if deck_num == 2 else 1, "Detenido")
             accessibility.speak_player("Parada automática ejecutada", interrupt=False)
-            return
-        tok = getattr(self, "_deferred_hourly_announcement", None)
-        if tok and tok[0].deck_num == deck_num and self._finish_deferred_hourly_announcement():
-            if self._pending_scheduled_events:
-                logging.getLogger("programme").warning("Fin de pista: deck=%s token=%s inicia la locución horaria diferida (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             return
         if deck_num in (1, 5):
             if deck_num != self.audio_engine.player_principal.deck_num:
