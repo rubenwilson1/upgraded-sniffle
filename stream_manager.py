@@ -20,6 +20,8 @@ class PersistentURLStreamManager:
         self.thread = None
         self._pacer = None
         self.process = None
+        self._decoder_lock = threading.Lock()
+        self._decoder_terminating = None
         self.stream_title = ""
         self.ready = threading.Event()
         self.detector = None
@@ -85,13 +87,33 @@ class PersistentURLStreamManager:
         if pacer is not None:
             pacer.stop()
         self.ready.set()
-        process = self.process
-        if process is not None:
-            try:
-                stop_ffmpeg(process, timeout=None)
-            except OSError:
-                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
-                pass
+        with self._decoder_lock:
+            process = self.process
+            if process is not None and self._decoder_terminating is not process:
+                try:
+                    stop_ffmpeg(process, timeout=None)
+                    self._decoder_terminating = process
+                except OSError:
+                    logging.getLogger(__name__).exception("No se pudo solicitar el cierre del decodificador")
+
+    def _close_decoder(self, process, *readers):
+        with self._decoder_lock:
+            if self._decoder_terminating is process:
+                # stop_stream has already asked Windows to terminate the child.
+                # A second TerminateProcess can get ACCESS_DENIED before it exits.
+                process.wait(timeout=2)
+            else:
+                stop_ffmpeg(process)
+            self.process = self._decoder_terminating = None
+        # The process has exited, so neither pipe can receive further data.
+        for reader in readers:
+            if reader is not None:
+                reader.join(timeout=2)
+                if reader.is_alive():
+                    raise RuntimeError("Lector del decodificador pendiente al cerrar")
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
 
     def shutdown(self):
         self.stop_stream()
@@ -123,13 +145,14 @@ class PersistentURLStreamManager:
             connect_fail = False
             proc = None
             native_blocks = None
-            reader_thread = None
+            reader_thread = metadata_thread = None
             started = time.monotonic()
             decoded = False
             try:
                 probe = ["-probesize", "8192", "-analyzeduration", "150000", "-fpsprobesize", "0"] if fast_probe else []
                 proc = subprocess.Popen([find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "info", "-rw_timeout", "5000000", *probe, *(["-auth_type", "basic"] if split_url_credentials(url)[1] is not None else []), "-i", encode_url_credentials(url), "-vn", "-f", "f32le", "-ac", "2", "-ar", "44100", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                self.process = proc
+                with self._decoder_lock:
+                    self.process = proc
                 if self.stop_event.is_set():
                     break
                 def read_metadata(p=proc):
@@ -140,7 +163,8 @@ class PersistentURLStreamManager:
                             self.stream_title = title.strip("\"\'; ")
                         elif self.process is p and "icy-title" in line.lower() and ":" in line:
                             self.stream_title = line.split(":", 1)[1].strip()
-                threading.Thread(target=read_metadata, daemon=True).start()
+                metadata_thread = threading.Thread(target=read_metadata, daemon=True)
+                metadata_thread.start()
                 if self.detector:
                     self.detector.reset()
                 if waiting and self.connection_detector:
@@ -319,13 +343,11 @@ class PersistentURLStreamManager:
                 self.bus.clear_source("relay")
                 if proc:
                     try:
-                        stop_ffmpeg(proc)
+                        self._close_decoder(proc, reader_thread, metadata_thread)
                     except Exception:
-                        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
-                        pass
-                if reader_thread is not None:
-                    reader_thread.join(timeout=.2)
-                self.process = None
+                        logging.getLogger(__name__).exception("No se pudo cerrar el decodificador de retransmisión")
+                        # Do not reconnect on top of an unverified decoder cleanup.
+                        self.stop_event.set()
             self.stop_event.wait(1)
         self._pacer = None
         self.state_callback("stopped")
