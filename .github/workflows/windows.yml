@@ -116,11 +116,21 @@ jobs:
           }
           $qtDir = (Get-ChildItem C:\Qt -Directory | Select-Object -First 1).FullName + "\msvc2022_64"
           if (!(Test-Path "$qtDir\bin\windeployqt.exe")) { throw "Qt incompleto en $qtDir" }
+      - name: Localizar OpenSSL 3 del runner
+        shell: pwsh
+        run: |
+          $roots = @($env:OPENSSL_ROOT_DIR, "$env:ProgramFiles\OpenSSL-Win64")
+          $active = Get-Command openssl.exe -ErrorAction SilentlyContinue
+          if ($active) { $roots += Split-Path (Split-Path $active.Source) }
+          $root = $roots | Where-Object { $_ -and (Test-Path "$_\include\openssl\ssl.h") -and (Test-Path "$_\bin\libssl-3-x64.dll") -and (Test-Path "$_\bin\libcrypto-3-x64.dll") } | Select-Object -First 1
+          if (!$root) { throw 'OpenSSL 3 x64 (cabeceras y DLL) no encontrado en el runner' }
+          "SRB_OPENSSL_ROOT=$root" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
       - name: Compilar mezclador nativo x64
         shell: pwsh
         run: |
           $qtDir = (Get-ChildItem C:\Qt -Directory | Select-Object -First 1).FullName + "\msvc2022_64"
-          cmake -S native_audio -B native-audio-build -A x64 -DCMAKE_PREFIX_PATH="$qtDir" -DSRB_TIME_TESTS=ON
+          cmake -S native_audio -B native-audio-build -A x64 -DCMAKE_PREFIX_PATH="$qtDir" -DSRB_TIME_TESTS=ON -DSRB_ORIGIN_MEMORY_TLS=ON -DOPENSSL_ROOT_DIR="$env:SRB_OPENSSL_ROOT"
           if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
           cmake --build native-audio-build --config Release
           if ($LASTEXITCODE -ne 0) { throw 'Compilación audio' }
@@ -128,6 +138,9 @@ jobs:
           ctest --test-dir native-audio-build -C Release -R '^srb_(podcast|deck_fade|deck_stream_buffer|direct_server)_test$' --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas RSS' }
           Copy-Item native-audio-build/Release/srb_audio.dll .
+          foreach ($name in 'libssl-3-x64.dll','libcrypto-3-x64.dll') {
+            Copy-Item "$env:SRB_OPENSSL_ROOT\bin\$name" .
+          }
           python -m unittest discover -s native_audio -p "test_*.py" -v
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas audio nativo' }
       - name: Compilar
@@ -240,6 +253,12 @@ jobs:
           if (!(Test-Path $exe)) { throw "srb_shell.exe no se compiló (Qt6 no encontrado)" }
           Copy-Item $exe "$dist/"
           Copy-Item srb_audio.dll "$dist/"
+          foreach ($name in 'libssl-3-x64.dll','libcrypto-3-x64.dll') {
+            Copy-Item "$env:SRB_OPENSSL_ROOT\bin\$name" $dist
+          }
+          New-Item -ItemType Directory -Force "$dist/third_party/openssl"
+          Copy-Item third_party/openssl/LICENSE.txt "$dist/third_party/openssl/"
+          & "$env:SRB_OPENSSL_ROOT\bin\openssl.exe" version | Set-Content "$dist/third_party/openssl/VERSION.txt"
           if (!(Test-Path "$dist\srb_audio.dll")) { throw "srb_audio.dll no copiada junto a srb_shell.exe" }
           $qtDir = (Get-ChildItem C:\Qt -Directory | Select-Object -First 1).FullName + "\msvc2022_64"
           & "$qtDir\bin\windeployqt.exe" --release --no-translations "$dist\srb_shell.exe"
