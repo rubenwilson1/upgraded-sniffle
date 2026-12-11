@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16479118332'
-          run-id: '48696765845'
+          artifact-ids: '16481649659'
+          run-id: '48703219782'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.403-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.403-dev" --notes "Gestor de DNS dinamico en la interfaz nativa, en Ajustes, Red, DNS dinamico: lista con casillas para activar cada proveedor, botones Anadir, Editar, Eliminar y Actualizar ahora, y estado en la propia lista para el lector de pantalla. Proveedores: No-IP, DynDNS y OVH con host, usuario y contrasena; cPanel por URL de actualizacion o por API con usuario y token; y URL personalizada para otros hostings. La frecuencia se escribe en minutos por proveedor, desde 1. Las contrasenas se guardan cifradas y nunca se muestran. Avisa por voz solo cuando cambia la IP o falla una actualizacion. Incluye todo lo de la 402-dev." --prerelease --latest=false
+          gh release create v1.70.405-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.405-dev" --notes "Locuciones horarias y tonos (toks) suenan en la interfaz nativa: las locuciones automaticas en sus minutos configurados, la marca [LOCUCION HORARIA] en las listas, la accion de evento Insertar / Reproducir Locucion Horaria y la tecla H en segundo plano, con la busqueda tolerante de siempre (carpetas manual y principal, mayusculas, formato 12 o 24 horas). Los toks de media hora y en punto suenan en el segundo 55 con su volumen y sus exclusiones, encima del programa o cortandolo segun la regla. Incluye todo lo de la 403-dev." --prerelease --latest=false
