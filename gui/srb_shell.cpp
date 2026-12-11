@@ -550,8 +550,8 @@ QVector<SrbPresenterSlot> presenter_slots_of(const QJsonArray& schedules) {
 
 bool presenter_schedule_active_json(const QJsonArray& schedules, int weekday,
                                     int minutes) {
-    const QVector<SrbPresenterSlot> slots = presenter_slots_of(schedules);
-    return srb_presenter_schedule_active(slots.constData(), slots.size(),
+    const QVector<SrbPresenterSlot> franjas = presenter_slots_of(schedules);
+    return srb_presenter_schedule_active(franjas.constData(), franjas.size(),
                                          weekday, minutes) != 0;
 }
 
@@ -4351,9 +4351,9 @@ private:
 // (FolderSlotsDialog de presentador_ui.py).
 class SrbFolderSlotsDialog : public QDialog {
 public:
-    SrbFolderSlotsDialog(QWidget* parent, const QJsonArray& slots,
+    SrbFolderSlotsDialog(QWidget* parent, const QJsonArray& franjas,
                          const QString& title)
-        : QDialog(parent), slots_(slots) {
+        : QDialog(parent), slots_(franjas) {
         setWindowTitle(title);
         resize(560, 360);
         auto* layout = new QVBoxLayout(this);
@@ -4470,11 +4470,12 @@ public:
                 refresh();
             }
         });
-        auto* del = new QPushButton(tr("Eliminar carpeta"), this);
-        del->setAccessibleName(tr("Eliminar las carpetas marcadas: %1").arg(title));
-        connect(del, &QPushButton::clicked, this, [this] { del(); });
+        auto* del_btn = new QPushButton(tr("Eliminar carpeta"), this);
+        del_btn->setAccessibleName(
+            tr("Eliminar las carpetas marcadas: %1").arg(title));
+        connect(del_btn, &QPushButton::clicked, this, [this] { del(); });
         row->addWidget(add);
-        row->addWidget(del);
+        row->addWidget(del_btn);
         layout->addLayout(row);
         refresh();
     }
@@ -4698,7 +4699,7 @@ private:
         QSpinBox* every = nullptr;
         QSpinBox* minute = nullptr;
         QSlider* level = nullptr;
-        QJsonArray slots;
+        QJsonArray franjas;
     };
 
     QJsonObject section(const QString& key) const {
@@ -4890,16 +4891,16 @@ private:
         page->level = presenter_level_slider(
             widget, form, level_accessible(kind),
             s.value(QStringLiteral("level")).toInt(30));
-        page->slots = s.value(QStringLiteral("slots")).toArray();
+        page->franjas = s.value(QStringLiteral("slots")).toArray();
         auto* slots_button =
             new QPushButton(tr("Carpetas por franja horaria..."), widget);
         slots_button->setAccessibleName(
             tr("Gestionar carpetas por franja horaria de %1").arg(title));
         connect(slots_button, &QPushButton::clicked, this, [this, page, title] {
-            SrbFolderSlotsDialog dlg(this, page->slots,
+            SrbFolderSlotsDialog dlg(this, page->franjas,
                                      tr("Carpetas por franja horaria: %1")
                                          .arg(title));
-            if (dlg.exec() == QDialog::Accepted) page->slots = dlg.value();
+            if (dlg.exec() == QDialog::Accepted) page->franjas = dlg.value();
         });
         form->addRow(slots_button);
         if (!note_text.isEmpty()) {
@@ -4925,7 +4926,7 @@ private:
             out[QStringLiteral("random")] = page.random->isChecked();
         }
         out[QStringLiteral("level")] = page.level->value();
-        out[QStringLiteral("slots")] = page.slots;
+        out[QStringLiteral("slots")] = page.franjas;
         return out;
     }
 
@@ -7292,11 +7293,11 @@ public:
     // presentador.py).
     bool presenter_slot_folders(const QJsonObject& section, int weekday,
                                 int minutes, QStringList* out) const {
-        const QJsonArray slots =
+        const QJsonArray franjas =
             section.value(QStringLiteral("slots")).toArray();
-        if (slots.isEmpty()) return false;
+        if (franjas.isEmpty()) return false;
         out->clear();
-        for (const QJsonValue& v : slots) {
+        for (const QJsonValue& v : franjas) {
             const QJsonObject s = v.toObject();
             QJsonObject probe;
             probe[QStringLiteral("days")] = s.value(QStringLiteral("days"));
@@ -7974,7 +7975,7 @@ public:
         srb_presenter_clock_begin(presenter_clock_, day.constData());
         for (const QJsonValue& v : rules) {
             const QJsonObject r = v.toObject();
-            const QVector<SrbPresenterSlot> slots = presenter_slots_of(
+            const QVector<SrbPresenterSlot> franjas = presenter_slots_of(
                 r.value(QStringLiteral("schedules")).toArray());
             const int pause_minute =
                 r.value(QStringLiteral("pause_call"))
@@ -7986,7 +7987,7 @@ public:
             const int events = srb_presenter_clock_tick(
                 presenter_clock_, rname.constData(),
                 r.value(QStringLiteral("enabled")).toBool(true) ? 1 : 0,
-                slots.constData(), slots.size(), weekday, day.constData(),
+                franjas.constData(), franjas.size(), weekday, day.constData(),
                 now.time().hour(), now.time().minute(), pause_minute);
             static const struct {
                 int bit;
@@ -8104,11 +8105,11 @@ public:
     // presentador.py).
     bool presenter_slot_folders(const QJsonObject& section, int weekday,
                                 int minutes, QStringList* out) const {
-        const QJsonArray slots =
+        const QJsonArray franjas =
             section.value(QStringLiteral("slots")).toArray();
-        if (slots.isEmpty()) return false;
+        if (franjas.isEmpty()) return false;
         out->clear();
-        for (const QJsonValue& v : slots) {
+        for (const QJsonValue& v : franjas) {
             const QJsonObject s = v.toObject();
             QJsonObject probe;
             probe[QStringLiteral("days")] = s.value(QStringLiteral("days"));
@@ -8786,7 +8787,7 @@ public:
         srb_presenter_clock_begin(presenter_clock_, day.constData());
         for (const QJsonValue& v : rules) {
             const QJsonObject r = v.toObject();
-            const QVector<SrbPresenterSlot> slots = presenter_slots_of(
+            const QVector<SrbPresenterSlot> franjas = presenter_slots_of(
                 r.value(QStringLiteral("schedules")).toArray());
             const int pause_minute =
                 r.value(QStringLiteral("pause_call"))
@@ -8798,7 +8799,7 @@ public:
             const int events = srb_presenter_clock_tick(
                 presenter_clock_, rname.constData(),
                 r.value(QStringLiteral("enabled")).toBool(true) ? 1 : 0,
-                slots.constData(), slots.size(), weekday, day.constData(),
+                franjas.constData(), franjas.size(), weekday, day.constData(),
                 now.time().hour(), now.time().minute(), pause_minute);
             static const struct {
                 int bit;
