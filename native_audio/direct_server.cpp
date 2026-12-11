@@ -46,9 +46,17 @@
 #define SRB_EXPORT __attribute__((visibility("default")))
 #endif
 
+// Cadena de hora (chain_clock.cpp, misma biblioteca): el servidor
+// intercala su mensaje de hora entre los paquetes de audio de cada
+// cliente que la pide ("srb_clock_v1": true en el saludo), como
+// _send_pending de remote_transport.py.
+extern "C" int srb_chain_clock_packet(uint8_t* out, int cap);
+
 namespace {
 
 constexpr std::size_t kMaxPacket = 4000;
+// Intervalo entre mensajes de hora, como remote_transport.py (5 s).
+constexpr unsigned long long kClockIntervalMs = 5000;
 constexpr std::size_t kMaxPending = 8;  // como queue.Queue(maxsize=8)
 
 // 1 permitir, 0 rechazar. bitrate llega tal cual lo pidió el cliente.
@@ -109,6 +117,26 @@ bool ds_json_int(const std::string& doc, const char* key, int* out) {
     } catch (...) {
         return false;
     }
+}
+
+// Booleano JSON tolerante: solo true/false literales; ausencia no es error.
+bool ds_json_bool(const std::string& doc, const char* key, bool* out) {
+    const std::string needle = std::string("\"") + key + "\"";
+    std::size_t p = doc.find(needle);
+    if (p == std::string::npos) return false;
+    p = doc.find(':', p + needle.size());
+    if (p == std::string::npos) return false;
+    ++p;
+    while (p < doc.size() && (doc[p] == ' ' || doc[p] == '\t')) ++p;
+    if (doc.compare(p, 4, "true") == 0) {
+        *out = true;
+        return true;
+    }
+    if (doc.compare(p, 5, "false") == 0) {
+        *out = false;
+        return true;
+    }
+    return false;
 }
 
 }  // namespace
@@ -373,6 +401,7 @@ struct DirectServer {
         TlsSocket tls;
         int rate = 0;
         std::string name;
+        bool clock_capable = false;
         std::thread thread;
         std::mutex mutex;
         std::condition_variable cv;
@@ -421,8 +450,13 @@ void ds_client_run(DirectServer* srv, DirectServer::Client* client) {
                 if (pass) {
                     client->rate = rate;
                     client->name = user;
+                    bool wants_clock = false;
+                    client->clock_capable =
+                        ds_json_bool(doc, "srb_clock_v1", &wants_clock) &&
+                        wants_clock;
                     if (tls.write_packet("OK", 2)) {
                         // Bucle de envío hasta cierre o fin del servidor.
+                        unsigned long long last_clock = 0;
                         for (;;) {
                             std::vector<unsigned char> packet;
                             {
@@ -437,6 +471,26 @@ void ds_client_run(DirectServer* srv, DirectServer::Client* client) {
                             }
                             if (!tls.write_packet(packet.data(), packet.size()))
                                 break;
+                            // Tras cada paquete de audio, la hora propia cada
+                            // 5 s si el cliente la pidió (remote_transport.py).
+                            if (client->clock_capable) {
+                                const unsigned long long now_ms =
+                                    GetTickCount64();
+                                if (now_ms - last_clock >= kClockIntervalMs) {
+                                    uint8_t clock_buf[24];
+                                    const int clock_len =
+                                        srb_chain_clock_packet(
+                                            clock_buf, sizeof(clock_buf));
+                                    if (clock_len > 0) {
+                                        last_clock = now_ms;
+                                        if (!tls.write_packet(
+                                                clock_buf,
+                                                static_cast<std::size_t>(
+                                                    clock_len)))
+                                            break;
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {

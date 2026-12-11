@@ -19,6 +19,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QDialog>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
@@ -149,6 +150,14 @@ int32_t srb_session_events_due(void*, const void*, int32_t, int32_t*, int32_t);
 int srb_clock_ntp_configure(int, const char*, int, int);
 int64_t srb_clock_offset_us();
 int64_t srb_clock_utc_us();
+// Cadena de hora por la conexión remota (chain_clock.cpp), como
+// native_clock.py en la app.
+void srb_chain_clock_configure(int, int, int);
+uint64_t srb_chain_clock_begin(int);
+void srb_chain_clock_disconnect(int, uint64_t);
+int srb_chain_clock_accept(int, uint64_t, const uint8_t*, int);
+void srb_chain_clock_config(int*, int*, int*);
+int srb_chain_clock_now(int64_t*, int64_t*, int64_t*);
 // Reproductor de deck (deck_player.cpp) y tonos virtuales (mixer.cpp).
 void* srb_deck_create();
 void srb_deck_destroy(void*);
@@ -3443,6 +3452,8 @@ struct RemoteReceiverRuntime {
     QString name, host, username, password, fingerprint_hex;
     int port = 8765;
     int bitrate = 128000;
+    // Índice de esta recepción como fuente de la cadena de hora (-1: no).
+    int clock_index = -1;
     double volume = 1.0;
     ReceiverCodecs* codecs = nullptr;
     // Aviso de estado hacia la ventana (se encola al hilo GUI).
@@ -3543,6 +3554,11 @@ struct RemoteReceiverRuntime {
             creds[QStringLiteral("user")] = username;
             creds[QStringLiteral("password")] = password;
             creds[QStringLiteral("bitrate")] = bitrate;
+            // Cadena de hora: si esta recepción es la fuente elegida, pedimos
+            // los mensajes de hora del principal (request_token de
+            // remote_transport.py).
+            if (clock_index >= 0)
+                creds[QStringLiteral("srb_clock_v1")] = true;
             const QByteArray json =
                 QJsonDocument(creds).toJson(QJsonDocument::Compact);
             if (!tls.write_packet(json.constData(),
@@ -3584,6 +3600,10 @@ struct RemoteReceiverRuntime {
             return false;
         }
         set_state(QStringLiteral("conectada"));
+        // Sesión de la cadena de hora sobre esta conexión, como
+        // _receive_audio de remote_transport.py.
+        const uint64_t clock_session =
+            clock_index >= 0 ? srb_chain_clock_begin(clock_index) : 0;
         std::vector<float> pcm(5760 * 2);
         std::vector<float> conv(8192 * 2);
         while (!stop.load()) {
@@ -3593,6 +3613,12 @@ struct RemoteReceiverRuntime {
                     *error = QStringLiteral("conexión perdida");
                 break;
             }
+            if (clock_session &&
+                srb_chain_clock_accept(
+                    clock_index, clock_session,
+                    reinterpret_cast<const uint8_t*>(packet.data()),
+                    static_cast<int>(packet.size())))
+                continue;  // mensaje de hora: nunca llega al decodificador
             const int frames =
                 codecs->dec_decode(dec,
                                    reinterpret_cast<const unsigned char*>(
@@ -3608,6 +3634,8 @@ struct RemoteReceiverRuntime {
                                              frames);
             if (out > 0) push_pcm(conv.data(), static_cast<std::size_t>(out));
         }
+        if (clock_session)
+            srb_chain_clock_disconnect(clock_index, clock_session);
         codecs->dec_destroy(dec);
         srb_remote_resampler_destroy(rs);
         tls.close();
@@ -3855,6 +3883,7 @@ public:
                 if (ntp.value(QStringLiteral("enabled")).toBool()) {
                     srb_clock_ntp_configure(1, host.constData(), interval * 60, 0);
                 }
+                apply_clock_chain_config();
             }
             sync_events_from_config();
             update_pause_button();  // scheduler_paused_ ya viene de la config
@@ -8292,6 +8321,67 @@ private:
             dns_lay->addStretch(1);
             red_tabs->addTab(dns_page, tr("DNS dinámico"));
         }
+        // Sincronización de hora: cadena por la conexión remota, como la
+        // página del mismo nombre de la app (el servidor NTP se gestiona en
+        // la app actual). Sin llaves de ámbito: los controles se leen al
+        // aceptar el diálogo.
+        auto* clk_page = new QWidget;
+        auto* clk_lay = new QVBoxLayout(clk_page);
+        const QJsonObject chain0 =
+            config_object().value(QStringLiteral("system")).toObject()
+                .value(QStringLiteral("clock_chain")).toObject();
+        auto* clk_send = new QCheckBox(
+            tr("Enviar mi hora a los equipos conectados"), clk_page);
+        clk_send->setChecked(
+            chain0.value(QStringLiteral("send")).toBool(false));
+        auto* clk_follow = new QCheckBox(
+            tr("Seguir la hora del equipo principal"), clk_page);
+        clk_follow->setChecked(
+            chain0.value(QStringLiteral("follow")).toBool(false));
+        auto* clk_source = new QComboBox(clk_page);
+        clk_source->setAccessibleName(tr("Equipo principal"));
+        {
+            const int chain_source0 =
+                chain0.value(QStringLiteral("source")).toInt(-1);
+            for (const int ci : clock_chain_candidates()) {
+                QString cname = remote_receiver_data(ci)
+                                    .value(QStringLiteral("name")).toString();
+                if (cname.isEmpty())
+                    cname = tr("Recepción %1").arg(ci + 1);
+                clk_source->addItem(cname, ci);
+                if (ci == chain_source0)
+                    clk_source->setCurrentIndex(clk_source->count() - 1);
+            }
+        }
+        // Solo lectura pero enfocable, para que el lector de pantalla lo
+        // lea como el campo de estado de la app.
+        auto* clk_status = new QLineEdit(clk_page);
+        clk_status->setReadOnly(true);
+        clk_status->setAccessibleName(tr("Estado de la sincronización de hora"));
+        auto* clk_note = new QLabel(
+            tr("El cambio de fuente se aplica al reconectar la recepción. "
+               "El servidor NTP se gestiona en la app actual."),
+            clk_page);
+        clk_note->setWordWrap(true);
+        auto* clk_form = new QFormLayout;
+        clk_lay->addWidget(clk_send);
+        clk_lay->addWidget(clk_follow);
+        clk_form->addRow(tr("Equipo principal:"), clk_source);
+        clk_lay->addLayout(clk_form);
+        clk_lay->addWidget(clk_note);
+        clk_lay->addWidget(clk_status);
+        clk_lay->addStretch(1);
+        clk_status->setText(clock_chain_status_text());
+        clk_status->setCursorPosition(0);
+        auto* clk_timer = new QTimer(clk_page);
+        clk_timer->setInterval(2000);
+        QObject::connect(clk_timer, &QTimer::timeout, clk_page,
+                         [this, clk_status] {
+                             clk_status->setText(clock_chain_status_text());
+                             clk_status->setCursorPosition(0);
+                         });
+        clk_timer->start();
+        red_tabs->addTab(clk_page, tr("Sincronización de hora"));
         tabs->addTab(red_tabs, tr("Red"));
 
         // Grabador Local, como la app actual.
@@ -9164,6 +9254,14 @@ private:
         system[QStringLiteral("seek_seconds")] = sys_seek->currentData().toInt();
         system[QStringLiteral("development_updates")] = sys_dev->isChecked();
         system.remove(QStringLiteral("update_interval"));
+        QJsonObject clock_chain;
+        clock_chain[QStringLiteral("send")] = clk_send->isChecked();
+        clock_chain[QStringLiteral("follow")] = clk_follow->isChecked();
+        clock_chain[QStringLiteral("source")] =
+            clk_source->currentData().isValid()
+                ? clk_source->currentData().toInt()
+                : -1;
+        system[QStringLiteral("clock_chain")] = clock_chain;
         {
             QJsonObject logcats;
             for (const auto& p : log_checks) {
@@ -9190,6 +9288,10 @@ private:
         QString err;
         if (!save_sections(sections, &err)) {
             QMessageBox::warning(this, tr("Configuración"), err);
+        } else {
+            // La cadena se aplica en caliente; la recepción elegida pide la
+            // hora del principal al reconectar (como en la app).
+            apply_clock_chain_config();
         }
     }
 
@@ -10124,6 +10226,68 @@ public:
             announce(tr("Servidor de audio remoto en marcha en el puerto %1").arg(port));
     }
 
+    // Recepciones que pueden ser fuente de la cadena de hora (como
+    // clock_candidates de remote_controller.py: usuario, token y dirección).
+    QList<int> clock_chain_candidates() const {
+        QList<int> out;
+        for (int i = 0; i < 10; ++i) {
+            const QJsonObject d = remote_receiver_data(i);
+            if (!d.value(QStringLiteral("username")).toString().isEmpty() &&
+                !d.value(QStringLiteral("token")).toString().isEmpty() &&
+                !d.value(QStringLiteral("address")).toString().trimmed().isEmpty())
+                out.append(i);
+        }
+        return out;
+    }
+
+    // Aplica system.clock_chain, como configure_chain de native_clock.py
+    // (candidato único automático si no hay fuente elegida).
+    void apply_clock_chain_config() {
+        const QJsonObject settings =
+            config_object().value(QStringLiteral("system")).toObject()
+                .value(QStringLiteral("clock_chain")).toObject();
+        int source = settings.value(QStringLiteral("source")).toInt(-1);
+        if (source == -1) {
+            const QList<int> candidates = clock_chain_candidates();
+            if (candidates.size() == 1) source = candidates.first();
+        } else if (source < 0 || source > 9) {
+            source = -1;
+        }
+        srb_chain_clock_configure(
+            settings.value(QStringLiteral("send")).toBool() ? 1 : 0,
+            settings.value(QStringLiteral("follow")).toBool() ? 1 : 0,
+            source);
+    }
+
+    // Texto de estado de la cadena, como _update_ntp_page de la app.
+    QString clock_chain_status_text() {
+        int csend = 0, cfollow = 0, csource = -1;
+        srb_chain_clock_config(&csend, &cfollow, &csource);
+        int64_t delta_us = 0;
+        const int code = srb_chain_clock_now(nullptr, &delta_us, nullptr);
+        const QString fallback = srb_clock_offset_us()
+                                     ? tr("NTP propio")
+                                     : tr("reloj local");
+        QStringList parts;
+        if (csend)
+            parts << tr("Enviando mi hora a los equipos conectados");
+        if (cfollow) {
+            if (code == 3) {
+                const double delta_ms = delta_us / 1000.0;
+                parts << tr("Siguiendo al principal (desfase UTC %1 ms)")
+                             .arg((delta_ms >= 0 ? QStringLiteral("+")
+                                                 : QString()) +
+                                  QString::number(delta_ms, 'f', 1));
+            } else if (code == 1) {
+                parts << tr("Sin recepción elegida; usando %1").arg(fallback);
+            } else {
+                parts << tr("Sin hora del principal; usando %1").arg(fallback);
+            }
+        }
+        if (parts.isEmpty()) return tr("Cadena de hora desactivada.");
+        return parts.join(QStringLiteral(". ")) + QStringLiteral(".");
+    }
+
     // Ajustes de la recepción i (remote_audio.receivers[i]); vacío si no
     // existe esa ranura.
     QJsonObject remote_receiver_data(int index) const {
@@ -10174,6 +10338,14 @@ public:
         rt->fingerprint_hex = fp;
         rt->bitrate = migrate_opus_bitrate_cpp(
             d.value(QStringLiteral("bitrate")).toInt(128000), 128000);
+        // Cadena de hora: esta recepción pide la hora del principal solo si
+        // es la fuente elegida (como clock_index en remote_controller.py).
+        {
+            int chain_send = 0, chain_follow = 0, chain_source = -1;
+            srb_chain_clock_config(&chain_send, &chain_follow, &chain_source);
+            rt->clock_index =
+                chain_follow && chain_source == index ? index : -1;
+        }
         rt->volume = d.value(QStringLiteral("volume")).toDouble(1.0);
         const int buf = d.value(QStringLiteral("buffer_ms")).toInt(400);
         rt->fifo_cap_frames = static_cast<std::size_t>(
@@ -11245,6 +11417,15 @@ public:
     }
 
     static QDateTime programme_now() {
+        // Primero la cadena de hora (hora civil del principal), como
+        // native_clock.now() de la app; si no, el NTP propio o el reloj
+        // local.
+        int64_t civil_us = 0;
+        if (srb_chain_clock_now(&civil_us, nullptr, nullptr) == 3) {
+            const QDateTime utc = QDateTime::fromMSecsSinceEpoch(
+                civil_us / 1000, QTimeZone::utc());
+            return QDateTime(utc.date(), utc.time());
+        }
         if (!srb_clock_offset_us()) return QDateTime::currentDateTime();
         return QDateTime::fromMSecsSinceEpoch(srb_clock_utc_us() / 1000);
     }
