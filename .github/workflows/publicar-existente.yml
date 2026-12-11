@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16497304413'
-          run-id: '48738289406'
+          artifact-ids: '16507743257'
+          run-id: '48754113689'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.420-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.420-dev" --notes "Eventos de podcast RSS nativos: reproducen el primer episodio de audio por streaming sin guardarlo. Si se marca Descargar, el episodio se guarda en cache con precarga para los eventos proximos. Incluye todo lo de la 418-dev." --prerelease --latest=false
+          gh release create v1.70.427-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.427-dev" --notes "Puentes de emision remota: configura los tuneles de salida que usan el servidor de audio y conserva la validacion TLS del puente y del origen. Recepcion nativa por puente o en modo automatico aun pendiente. Incluye todo lo de la 420-dev." --prerelease --latest=false
