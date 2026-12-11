@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16494566266'
-          run-id: '48728389470'
+          artifact-ids: '16495888354'
+          run-id: '48733190531'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.416-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.416-dev" --notes "Retransmision por URL nativa: las acciones Iniciar y Detener retransmision arrancan y paran la senal con su latencia (300/600/2000 ms) y su detector de silencio por evento; si la senal cae o enmudece suena la Lista Principal de respaldo y vuelve sola al recuperarse, los eventos la pausan con fundido mientras suenan, y entra en la mezcla de emision (encoders, grabacion y servidor remoto). Incluye todo lo de la 414-dev." --prerelease --latest=false
+          gh release create v1.70.418-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.418-dev" --notes "Retransmision por URL: espera un tono de conexion y detecta tonos de desconexion DTMF o MF configurables por evento. El tono de desconexion puede lanzar los eventos pendientes por prioridad y recuperar la senal al terminar. Solo detecta tonos de la URL; aun no activa ni desactiva lineas de entrada por tono. Incluye todo lo de la 416-dev." --prerelease --latest=false
