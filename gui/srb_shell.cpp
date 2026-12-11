@@ -12042,7 +12042,7 @@ public:
             const QDir dir(dir_path);
             for (const QString& name : names) {
                 const QString candidate = dir.filePath(name);
-                if (QFileInfo::isFile(candidate)) return candidate;
+                if (QFileInfo(candidate).isFile()) return candidate;
             }
             const QStringList entries = dir.entryList(QDir::Files);
             QStringList lowered;
