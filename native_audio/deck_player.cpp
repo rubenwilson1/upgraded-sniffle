@@ -1,11 +1,15 @@
-// Reproductor de deck simple para el shell Qt (F6a): un buffer PCM estéreo a
-// 44100 Hz en RAM, salida bloqueante por PortAudio (audio_io.cpp) en un hilo,
-// con volumen, parada y posición. Primer paso de reproducción de la interfaz
-// nueva: sin fundidos, sin bus de emisión ni mezcla entre decks (eso llega en
-// pasos posteriores de F6). La app actual abre el stream a la tasa nativa del
-// dispositivo; aquí se abre a 44100 con autoconversión WASAPI.
+// Reproductor de deck para el shell Qt: un buffer PCM estéreo a 44100 Hz en
+// RAM, salida bloqueante por PortAudio (audio_io.cpp) en un hilo, con volumen,
+// parada y posición. Lleva los fundidos de la app actual: envolvente por
+// pista (entrada/salida con la misma forma que srb_player_fade de mixer.cpp),
+// parada con fundido (fade_on_stop) y fundido solapado interno: la pista
+// siguiente suena mezclada durante el solape y el deck continúa con ella sin
+// cortar (la generación avisa del cambio de pista). La app actual abre el
+// stream a la tasa nativa del dispositivo; aquí se abre a 44100 con
+// autoconversión WASAPI.
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -56,6 +60,27 @@ struct Deck {
     // Ganancia viva por destino (0 = silencia esa salida): la usa la shell
     // para "silenciar al abrir el micrófono" sin reconstruir los streams.
     std::atomic<double> out_gain[4] = {1.0, 1.0, 1.0, 1.0};
+    // Fundido por pista, en segundos (curva 0..4 como srb_player_fade).
+    // Protegidos por mutex.
+    double fade_in_s = 0.0;
+    double fade_out_s = 0.0;
+    int fade_curve = 0;
+    // Parada con fundido: de fade_stop_start durante fade_stop_frames la
+    // ganancia cae a 0 y la pista termina como parada (estado 0).
+    bool fade_stop_active = false;
+    std::int64_t fade_stop_start = 0;
+    std::int64_t fade_stop_frames = 0;
+    int fade_stop_curve = 0;
+    // Pista siguiente armada para el fundido solapado interno: suena mezclada
+    // desde total-next_overlap y al terminar la actual el deck sigue con ella.
+    std::vector<float> next_pcm;
+    std::int64_t next_overlap = 0;  // frames de solape
+    double next_fade_in_s = 0.0;
+    double next_fade_out_s = 0.0;
+    int next_curve = 0;
+    bool next_armed = false;
+    // Crece cada vez que el deck pasa a la pista siguiente sin cortar.
+    std::atomic<std::uint64_t> generation{0};
     std::thread worker;
     void* outs[4] = {nullptr, nullptr, nullptr, nullptr};
     double vols[4] = {0, 0, 0, 0};
@@ -76,6 +101,34 @@ Deck* deck(void* h) { return static_cast<Deck*>(h); }
 // mismo audio con el volumen de cada uno y la atenuación (ducking) viva.
 constexpr int kMaxSinks = 4;
 
+// Forma de la curva de fundido, igual que srb_player_fade de mixer.cpp:
+// 0 lineal, 1 potencia constante, 2 logarítmica, 3 caída rápida, 4 curva S.
+double fade_shape(double g, int curve) {
+    if (g < 0.0) g = 0.0;
+    if (g > 1.0) g = 1.0;
+    switch (curve) {
+        case 1: g = std::sin(g * 1.5707963267948966); break;
+        case 2: g = std::log10(1.0 + 9.0 * g); break;
+        case 3: g = g * g; break;
+        case 4: g = g * g * (3.0 - 2.0 * g); break;
+    }
+    return g;
+}
+
+// Envolvente del frame i de una pista de total frames con fundido de
+// entrada/salida en segundos, como srb_player_fade de mixer.cpp.
+double envelope(std::int64_t i, std::int64_t total, double in_s, double out_s,
+                int curve) {
+    double g = 1.0;
+    const double in_f = in_s * kRate;
+    const double out_f = out_s * kRate;
+    if (in_f > 0.0) g = std::min(g, static_cast<double>(i) / in_f);
+    if (out_f > 0.0) {
+        g = std::min(g, static_cast<double>(total - 1 - i) / out_f);
+    }
+    return fade_shape(g, curve);
+}
+
 void run(Deck* d, void* const* outs, const double* vols, int nsinks, bool null_sink) {
     std::vector<float> src(kBlock * 2, 0.0f);
     std::vector<float> block(kBlock * 2, 0.0f);
@@ -86,9 +139,27 @@ void run(Deck* d, void* const* outs, const double* vols, int nsinks, bool null_s
     }
     std::int64_t pos = 0;
     double duck = d->duck_target.load();
+    bool faded_stop = false;
     while (!d->stop_requested.load()) {
-        const std::int64_t left = total - pos;
-        if (left <= 0) break;
+        std::int64_t left = total - pos;
+        if (left <= 0) {
+            // Fin natural: con una pista siguiente armada el deck pasa a ella
+            // sin cortar (su cabeza ya sonó mezclada durante el solape).
+            std::lock_guard<std::mutex> lock(d->mutex);
+            if (!d->next_armed) break;
+            total = static_cast<std::int64_t>(d->next_pcm.size() / 2);
+            pos = std::min(d->next_overlap, total);
+            d->pcm.swap(d->next_pcm);
+            d->next_pcm.clear();
+            d->fade_in_s = d->next_fade_in_s;
+            d->fade_out_s = d->next_fade_out_s;
+            d->fade_curve = d->next_curve;
+            d->next_armed = false;
+            d->next_overlap = 0;
+            d->generation.fetch_add(1);
+            d->position.store(pos);
+            continue;
+        }
         const unsigned long n = static_cast<unsigned long>(
             std::min<std::int64_t>(left, static_cast<std::int64_t>(kBlock)));
         // Rampa lineal hacia el objetivo: 1.0 de excursión en down_ms (baja)
@@ -96,36 +167,79 @@ void run(Deck* d, void* const* outs, const double* vols, int nsinks, bool null_s
         const double target = d->duck_target.load();
         const double ms = target < duck ? d->duck_down_ms.load() : d->duck_up_ms.load();
         const double step = ms <= 0.0 ? 1.0 : 1000.0 / (ms * kRate);
+        unsigned long actual = n;
+        bool stop_now = false;
         {
             std::lock_guard<std::mutex> lock(d->mutex);
+            const std::int64_t next_total =
+                static_cast<std::int64_t>(d->next_pcm.size() / 2);
+            const std::int64_t xf_from = total - d->next_overlap;
             for (unsigned long f = 0; f < n; ++f) {
                 if (duck < target) duck = std::min(target, duck + step);
                 else if (duck > target) duck = std::max(target, duck - step);
-                src[f * 2] = static_cast<float>(d->pcm[(pos + f) * 2] * duck);
-                src[f * 2 + 1] = static_cast<float>(d->pcm[(pos + f) * 2 + 1] * duck);
+                const std::int64_t i = pos + static_cast<std::int64_t>(f);
+                double g = envelope(i, total, d->fade_in_s, d->fade_out_s,
+                                    d->fade_curve);
+                if (d->fade_stop_active) {
+                    const double k = d->fade_stop_frames > 0
+                        ? static_cast<double>(i - d->fade_stop_start) /
+                              static_cast<double>(d->fade_stop_frames)
+                        : 1.0;
+                    g *= fade_shape(1.0 - k, d->fade_stop_curve);
+                    if (k >= 1.0) stop_now = true;
+                }
+                double l = static_cast<double>(d->pcm[i * 2]) * g;
+                double r = static_cast<double>(d->pcm[i * 2 + 1]) * g;
+                if (d->next_armed && i >= xf_from) {
+                    const std::int64_t j = i - xf_from;
+                    if (j >= 0 && j < next_total) {
+                        const double g2 = envelope(j, next_total,
+                                                   d->next_fade_in_s,
+                                                   d->next_fade_out_s,
+                                                   d->next_curve);
+                        l += static_cast<double>(d->next_pcm[j * 2]) * g2;
+                        r += static_cast<double>(d->next_pcm[j * 2 + 1]) * g2;
+                    }
+                }
+                src[f * 2] = static_cast<float>(l * duck);
+                src[f * 2 + 1] = static_cast<float>(r * duck);
+                if (stop_now) {
+                    actual = f + 1;
+                    break;
+                }
             }
         }
         if (!null_sink) {
             for (int k = 0; k < nsinks; ++k) {
                 if (!outs[k]) continue;
                 const double og = d->out_gain[k].load();
-                for (unsigned long i = 0; i < n * 2; ++i) {
+                for (unsigned long i = 0; i < actual * 2; ++i) {
                     const double v = static_cast<double>(src[i]) * vols[k] * og;
                     block[i] = static_cast<float>(v < -1.0 ? -1.0 : (v > 1.0 ? 1.0 : v));
                 }
-                if (n < kBlock) std::fill(block.begin() + n * 2, block.end(), 0.0f);
+                if (actual < kBlock) std::fill(block.begin() + actual * 2, block.end(), 0.0f);
                 // paOutputUnderflowed lo contaba la app actual; aquí se ignora.
                 (void)srb_audio_output_write(outs[k], block.data(), kBlock);
             }
         }
         d->duck_live.store(duck);
-        pos += n;
+        pos += actual;
         d->position.store(pos);
+        if (stop_now) {
+            faded_stop = true;
+            break;
+        }
     }
     for (int k = 0; k < nsinks; ++k) {
         if (outs[k]) srb_audio_output_close(outs[k], d->stop_requested.load() ? 1 : 0);
     }
-    if (d->stop_requested.load()) {
+    if (d->stop_requested.load() || faded_stop) {
+        if (faded_stop) {
+            std::lock_guard<std::mutex> lock(d->mutex);
+            d->fade_stop_active = false;
+            d->next_armed = false;
+            d->next_pcm.clear();
+        }
         d->state.store(0);
     } else {
         d->state.store(2);
@@ -148,6 +262,15 @@ extern "C" SRB_EXPORT std::int64_t srb_deck_load(void* h, const float* pcm,
         std::lock_guard<std::mutex> lock(d->mutex);
         d->pcm.assign(pcm, pcm + static_cast<std::size_t>(frames) * 2);
         d->error.clear();
+        // La pista nueva arranca sin fundidos ni pista siguiente: la shell
+        // fija la envolvente de cada pista con srb_deck_set_fade tras cargar.
+        d->fade_in_s = 0.0;
+        d->fade_out_s = 0.0;
+        d->fade_curve = 0;
+        d->fade_stop_active = false;
+        d->next_pcm.clear();
+        d->next_armed = false;
+        d->next_overlap = 0;
     }
     d->position.store(0);
     d->state.store(0);
@@ -287,6 +410,13 @@ extern "C" SRB_EXPORT void srb_deck_stop(void* h) {
     Deck* d = deck(h);
     if (!d) return;
     d->join();
+    {
+        std::lock_guard<std::mutex> lock(d->mutex);
+        d->fade_stop_active = false;
+        d->next_armed = false;
+        d->next_pcm.clear();
+        d->next_overlap = 0;
+    }
     d->state.store(0);
 }
 
@@ -319,12 +449,166 @@ extern "C" SRB_EXPORT std::int64_t srb_deck_mix_read(void* h, float* dst,
     const std::int64_t total = static_cast<std::int64_t>(d->pcm.size() / 2);
     if (pos >= total) return 0;
     const std::int64_t n = std::min(frames, total - pos);
-    const float* src = d->pcm.data() + pos * 2;
-    const float gain = static_cast<float>(duck * d->vols[0]);
-    if (add) {
-        for (std::int64_t i = 0; i < n * 2; ++i) dst[i] += src[i] * gain;
-    } else {
-        for (std::int64_t i = 0; i < n * 2; ++i) dst[i] = src[i] * gain;
+    // Misma envolvente y solape que la salida a dispositivos: la emisión
+    // (encoders, grabación, servidor) oye los fundidos como el aire.
+    const std::int64_t next_total = static_cast<std::int64_t>(d->next_pcm.size() / 2);
+    const std::int64_t xf_from = total - d->next_overlap;
+    const double gain = duck * d->vols[0];
+    for (std::int64_t i = 0; i < n; ++i) {
+        const std::int64_t gi = pos + i;
+        double g = envelope(gi, total, d->fade_in_s, d->fade_out_s, d->fade_curve);
+        if (d->fade_stop_active) {
+            const double k = d->fade_stop_frames > 0
+                ? static_cast<double>(gi - d->fade_stop_start) /
+                      static_cast<double>(d->fade_stop_frames)
+                : 1.0;
+            g *= fade_shape(1.0 - k, d->fade_stop_curve);
+        }
+        double l = static_cast<double>(d->pcm[gi * 2]) * g;
+        double r = static_cast<double>(d->pcm[gi * 2 + 1]) * g;
+        if (d->next_armed && gi >= xf_from) {
+            const std::int64_t j = gi - xf_from;
+            if (j >= 0 && j < next_total) {
+                const double g2 = envelope(j, next_total, d->next_fade_in_s,
+                                           d->next_fade_out_s, d->next_curve);
+                l += static_cast<double>(d->next_pcm[j * 2]) * g2;
+                r += static_cast<double>(d->next_pcm[j * 2 + 1]) * g2;
+            }
+        }
+        const float fl = static_cast<float>(l * gain);
+        const float fr = static_cast<float>(r * gain);
+        if (add) {
+            dst[i * 2] += fl;
+            dst[i * 2 + 1] += fr;
+        } else {
+            dst[i * 2] = fl;
+            dst[i * 2 + 1] = fr;
+        }
     }
     return n;
+}
+
+// Fundido de la pista en curso, en segundos (curva 0..4, como
+// srb_player_fade). Llamar tras srb_deck_load y antes de reproducir; la
+// envolvente se aplica por frame en la salida y en la mezcla de emisión.
+extern "C" SRB_EXPORT void srb_deck_set_fade(void* h, double in_s,
+                                             double out_s, int curve) {
+    Deck* d = deck(h);
+    if (!d) return;
+    std::lock_guard<std::mutex> lock(d->mutex);
+    d->fade_in_s = in_s > 0.0 ? in_s : 0.0;
+    d->fade_out_s = out_s > 0.0 ? out_s : 0.0;
+    d->fade_curve = (curve >= 0 && curve <= 4) ? curve : 0;
+}
+
+// Arma la pista siguiente para el fundido solapado interno: suena mezclada
+// durante los últimos overlap_s segundos de la actual (con su propio fundido
+// de entrada) y al terminar la actual el deck continúa con ella sin cortar;
+// srb_deck_generation avisa del cambio. Devuelve 1 si quedó armada, 0 si el
+// deck no está sonando (el llamante encadena la pista por la vía normal).
+extern "C" SRB_EXPORT int srb_deck_queue_next(void* h, const float* pcm,
+                                              std::int64_t frames,
+                                              double overlap_s,
+                                              double fade_in_s,
+                                              double fade_out_s, int curve) {
+    Deck* d = deck(h);
+    if (!d || !pcm || frames <= 0) return -1;
+    if (d->state.load() != 1) return 0;
+    std::lock_guard<std::mutex> lock(d->mutex);
+    if (d->state.load() != 1) return 0;
+    try {
+        d->next_pcm.assign(pcm, pcm + static_cast<std::size_t>(frames) * 2);
+    } catch (...) {
+        d->next_pcm.clear();
+        return -1;
+    }
+    const std::int64_t total = static_cast<std::int64_t>(d->pcm.size() / 2);
+    std::int64_t overlap = static_cast<std::int64_t>(overlap_s * kRate);
+    if (overlap < 0) overlap = 0;
+    const std::int64_t cap = std::min(total, frames);
+    if (overlap > cap) overlap = cap;
+    d->next_overlap = overlap;
+    d->next_fade_in_s = fade_in_s > 0.0 ? fade_in_s : 0.0;
+    d->next_fade_out_s = fade_out_s > 0.0 ? fade_out_s : 0.0;
+    d->next_curve = (curve >= 0 && curve <= 4) ? curve : 0;
+    d->next_armed = true;
+    return 1;
+}
+
+// 1 si hay una pista siguiente armada para el fundido solapado.
+extern "C" SRB_EXPORT int srb_deck_next_armed(void* h) {
+    Deck* d = deck(h);
+    if (!d) return 0;
+    std::lock_guard<std::mutex> lock(d->mutex);
+    return d->next_armed ? 1 : 0;
+}
+
+// Crece cada vez que el deck pasa a la pista siguiente sin cortar.
+extern "C" SRB_EXPORT std::uint64_t srb_deck_generation(void* h) {
+    Deck* d = deck(h);
+    return d ? d->generation.load() : 0;
+}
+
+// Parada con fundido (fade_on_stop de la app actual, y la regla de Rubén de
+// que un evento nunca corta la música en seco): baja la ganancia a 0 en
+// `seconds` con la curva dada y la pista termina como parada (estado 0, sin
+// avance automático). Cancela un solape armado. Devuelve 0 si el deck no
+// suena o quedaba menos de un frame (el llamante para en seco).
+extern "C" SRB_EXPORT int srb_deck_fade_stop(void* h, double seconds,
+                                             int curve) {
+    Deck* d = deck(h);
+    if (!d || d->state.load() != 1) return 0;
+    std::lock_guard<std::mutex> lock(d->mutex);
+    if (d->state.load() != 1) return 0;
+    const std::int64_t total = static_cast<std::int64_t>(d->pcm.size() / 2);
+    const std::int64_t pos = d->position.load();
+    std::int64_t frames = static_cast<std::int64_t>(seconds * kRate);
+    const std::int64_t left = total - pos;
+    if (left < 1) return 0;
+    if (frames < 1) frames = 1;
+    if (frames > left) frames = left;
+    d->fade_stop_start = pos;
+    d->fade_stop_frames = frames;
+    d->fade_stop_curve = (curve >= 0 && curve <= 4) ? curve : 0;
+    d->fade_stop_active = true;
+    d->next_armed = false;
+    d->next_pcm.clear();
+    return 1;
+}
+
+// Recorte de silencios al estilo de la app actual (player.py): ventanas de
+// 10 ms con pico >= 10^(db/20), conservando 30 ms de margen antes de la
+// primera ventana audible y ventana + 30 ms tras la última. Devuelve la
+// longitud recortada y deja el intervalo en [out_start, out_end) en frames;
+// si todo es silencio no recorta (devuelve la pista entera, como la app).
+extern "C" SRB_EXPORT std::int64_t srb_trim_silence(const float* pcm,
+                                                    std::int64_t frames,
+                                                    double threshold_db,
+                                                    std::int64_t* out_start,
+                                                    std::int64_t* out_end) {
+    if (!pcm || frames <= 0 || !out_start || !out_end) return -1;
+    const std::int64_t window = 441;   // 10 ms a 44100 Hz
+    const std::int64_t margin = 1323;  // 30 ms a 44100 Hz
+    const double threshold = std::pow(10.0, threshold_db / 20.0);
+    auto audible = [&](std::int64_t start) {
+        float peak = 0.0f;
+        const std::int64_t end = std::min(frames, start + window);
+        for (std::int64_t i = start * 2; i < end * 2; ++i) {
+            const float a = std::fabs(pcm[i]);
+            if (a > peak) peak = a;
+        }
+        return static_cast<double>(peak) >= threshold;
+    };
+    std::int64_t first = 0;
+    while (first < frames && !audible(first)) first += window;
+    if (first >= frames) {
+        *out_start = 0;
+        *out_end = frames;
+        return frames;
+    }
+    std::int64_t last = ((frames - 1) / window) * window;
+    while (last > first && !audible(last)) last -= window;
+    *out_start = std::max<std::int64_t>(0, first - margin);
+    *out_end = std::min(frames, last + window + margin);
+    return *out_end - *out_start;
 }

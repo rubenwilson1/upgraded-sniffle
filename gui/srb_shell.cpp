@@ -213,6 +213,14 @@ int srb_deck_playn(void*, const int*, const double*, int, char*, size_t);
 void srb_deck_set_duck(void*, double, double, double);
 void srb_deck_set_output_gain(void*, int, double);
 void srb_deck_stop(void*);
+// Fundidos del deck (deck_player.cpp): envolvente por pista, fundido
+// solapado interno, parada con fundido y recorte de silencios.
+void srb_deck_set_fade(void*, double, double, int);
+int srb_deck_queue_next(void*, const float*, int64_t, double, double, double, int);
+int srb_deck_next_armed(void*);
+uint64_t srb_deck_generation(void*);
+int srb_deck_fade_stop(void*, double, int);
+int64_t srb_trim_silence(const float*, int64_t, double, int64_t*, int64_t*);
 // Entradas en directo (presentador): colas nativas de captura y streams
 // por callback (mixer.cpp / audio_io.cpp), como la app actual.
 void* srb_capture_create(size_t, size_t);
@@ -1308,6 +1316,54 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
         ev.value(QStringLiteral("record_event")).toBool(false));
     form->addRow(record_event);
 
+    // Bloqueo de eventos (solo eventos normales), como el editor de la app
+    // actual: bloquea los demás eventos hasta que este termina o vence el
+    // plazo dado (vacío/cero = sin límite).
+    auto* block = new QCheckBox(
+        QObject::tr("Bloquear otros eventos normales"), &dialog);
+    block->setChecked(ev.value(QStringLiteral("block")).toBool(false));
+    block->setAccessibleName(
+        QObject::tr("Bloquear otros eventos normales mientras dure este"));
+    form->addRow(block);
+    qint64 block_secs =
+        ev.value(QStringLiteral("block_duration_seconds")).toInteger(0);
+    if (block_secs <= 0) {
+        block_secs = qint64(ev.value(QStringLiteral("block_minutes"))
+                                .toInt(0)) * 60;
+    }
+    auto* block_days = new QSpinBox(&dialog);
+    block_days->setRange(0, 36500);
+    block_days->setValue(int(block_secs / 86400));
+    block_days->setAccessibleName(QObject::tr("Días de bloqueo"));
+    form->addRow(QObject::tr("Bloqueo, días:"), block_days);
+    auto* block_hours = new QSpinBox(&dialog);
+    block_hours->setRange(0, 23);
+    block_hours->setValue(int((block_secs % 86400) / 3600));
+    block_hours->setAccessibleName(QObject::tr("Horas de bloqueo"));
+    form->addRow(QObject::tr("Bloqueo, horas:"), block_hours);
+    auto* block_min = new QSpinBox(&dialog);
+    block_min->setRange(0, 59);
+    block_min->setValue(int((block_secs % 3600) / 60));
+    block_min->setAccessibleName(QObject::tr("Minutos de bloqueo"));
+    form->addRow(QObject::tr("Bloqueo, minutos:"), block_min);
+    auto* block_sec = new QSpinBox(&dialog);
+    block_sec->setRange(0, 59);
+    block_sec->setValue(int(block_secs % 60));
+    block_sec->setAccessibleName(QObject::tr("Segundos de bloqueo"));
+    form->addRow(QObject::tr("Bloqueo, segundos:"), block_sec);
+    {
+        QWidget* block_fields[] = {block, block_days, block_hours,
+                                   block_min, block_sec};
+        auto sync_block = [kind, block_fields] {
+            const bool normal =
+                kind->currentText() == QStringLiteral("Normal");
+            for (QWidget* w : block_fields) w->setEnabled(normal);
+        };
+        QObject::connect(kind, &QComboBox::currentTextChanged, &dialog,
+                         sync_block);
+        sync_block();
+    }
+
     // Horarios: lista editable. El editor de hora y días trabaja sobre el
     // horario seleccionado en la lista; los botones añaden o quitan. Al
     // cambiar la selección se vuelca primero el horario que se deja.
@@ -1556,6 +1612,14 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     result[QStringLiteral("disabled")] = !enabled->isChecked();
     result[QStringLiteral("immediate")] = immediate->isChecked();
     result[QStringLiteral("record_event")] = record_event->isChecked();
+    result[QStringLiteral("block")] = block->isChecked();
+    const qint64 total_block_secs =
+        qint64(block_days->value()) * 86400 +
+        qint64(block_hours->value()) * 3600 +
+        qint64(block_min->value()) * 60 + block_sec->value();
+    result[QStringLiteral("block_duration_seconds")] =
+        int(total_block_secs);
+    result[QStringLiteral("block_minutes")] = int(total_block_secs / 60);
     result[QStringLiteral("wait_minutes")] = wait_min->value();
     result[QStringLiteral("wait_seconds")] = wait_sec->value();
 
@@ -3683,6 +3747,16 @@ struct RemoteReceiverRuntime {
     std::mutex outs_mutex;
     std::vector<void*> outs;
 
+    // Destinos de monitorización no físicos (encoder:<id>, recording): la
+    // ventana lo fija y lo llama push_pcm con el PCM recién llegado.
+    std::mutex hook_mutex;
+    std::function<void(const float*, std::size_t)> sink_hook;
+
+    void set_sink_hook(std::function<void(const float*, std::size_t)> hook) {
+        std::lock_guard<std::mutex> lock(hook_mutex);
+        sink_hook = std::move(hook);
+    }
+
     std::mutex session_mutex;
 #ifdef Q_OS_WIN
     SOCKET session_socket = INVALID_SOCKET;
@@ -3862,13 +3936,23 @@ struct RemoteReceiverRuntime {
     }
 
     void push_pcm(const float* data, std::size_t frames) {
-        std::lock_guard<std::mutex> lock(fifo_mutex);
-        while (fifo_frames + frames > fifo_cap_frames && !fifo.empty()) {
-            fifo_frames -= fifo.front().size() / 2;
-            fifo.pop_front();
+        {
+            std::lock_guard<std::mutex> lock(fifo_mutex);
+            while (fifo_frames + frames > fifo_cap_frames && !fifo.empty()) {
+                fifo_frames -= fifo.front().size() / 2;
+                fifo.pop_front();
+            }
+            fifo.emplace_back(data, data + frames * 2);
+            fifo_frames += frames;
         }
-        fifo.emplace_back(data, data + frames * 2);
-        fifo_frames += frames;
+        // Destinos de monitorización encoder:<id> / recording, como el
+        // monitor remoto de la app actual (monitor_candidates).
+        std::function<void(const float*, std::size_t)> hook;
+        {
+            std::lock_guard<std::mutex> lock(hook_mutex);
+            hook = sink_hook;
+        }
+        if (hook) hook(data, frames);
     }
 
     // Hilo de reproducción: bloques de 1024 frames (o silencio) por cada
@@ -6666,6 +6750,27 @@ public:
             return;
         }
         const QString raw = slot.list->item(row)->data(Qt::UserRole).toString();
+        // Cambio manual de pista sobre una que suena: la anterior baja con
+        // el fundido global de salida en vez de cortar en seco (Rubén, dic
+        // 2026), como _stop_decks_with_fade de la app actual.
+        if (deck <= 1 && slot.player &&
+            srb_deck_state(slot.player) == 1) {
+            const QJsonObject f = fades_settings();
+            const double fade_s =
+                f.value(QStringLiteral("enabled")).toBool(false)
+                    ? f.value(QStringLiteral("out")).toDouble(3.0) : 0.0;
+            if (fade_s > 0.0 &&
+                srb_deck_fade_stop(slot.player, fade_s,
+                                   fade_curve_index(
+                                       f.value(QStringLiteral("curve"))
+                                           .toString())) == 1) {
+                slot.after_fade = [this, deck, row, hops] {
+                    play_row(deck, row, hops);
+                };
+                if (deck_poll_) deck_poll_->start(500);
+                return;
+            }
+        }
         stop_deck(deck, false);
         slot.playing_row = row;
         slot.list->setCurrentRow(row);
@@ -6689,7 +6794,8 @@ public:
             announce(tr("Locución horaria: %1 horas %2 minutos")
                          .arg(now.time().hour(), 2, 10, QLatin1Char('0'))
                          .arg(now.time().minute(), 2, 10, QLatin1Char('0')));
-            decode_and_play(0, path, QFileInfo(path).fileName(), false);
+            const FadeOpts tf = time_fade_opts();
+            decode_and_play(0, path, QFileInfo(path).fileName(), false, &tf);
             return;
         }
         // Silencios: ceros, sin anuncio, como la app actual.
@@ -6760,8 +6866,188 @@ public:
         return true;
     }
 
+    // ── Fundidos de música (config "fades" + "folder_fades") ─────────
+    // Misma semántica que fades_for / folder_rule / should_trim_silence /
+    // playback_fade_options de la app actual.
+
+    struct FadeOpts {
+        double in_s = 0.0;
+        double out_s = 0.0;
+        double overlap_s = 0.0;
+        int curve = 0;  // 0 lineal, 1 potencia, 2 logarítmica, 3 rápida, 4 S
+        bool trim = false;
+        double silence_db = -50.0;
+    };
+
+    QJsonObject fades_settings() const {
+        return config_object().value(QStringLiteral("fades")).toObject();
+    }
+
+    static int fade_curve_index(const QString& name) {
+        if (name == QLatin1String("power")) return 1;
+        if (name == QLatin1String("log")) return 2;
+        if (name == QLatin1String("fast")) return 3;
+        if (name == QLatin1String("smooth")) return 4;
+        return 0;  // linear
+    }
+
+    // Ruta de carpeta normalizada, como os.path.normcase(os.path.realpath()).
+    static QString norm_folder(const QString& p) {
+        QString c = QFileInfo(p).canonicalFilePath();
+        if (c.isEmpty()) c = QDir::cleanPath(QDir(p).absolutePath());
+#ifdef Q_OS_WIN
+        c = c.toLower();
+#endif
+        return c;
+    }
+
+    // Regla de carpeta aplicable a una pista: coincide por ruta normalizada,
+    // gana la carpeta más larga y las reglas recursivas cubren subcarpetas,
+    // como folder_rule de la app actual.
+    QJsonObject folder_fade_rule(const QString& path) const {
+        QString folder_path;
+        if (path.startsWith(QStringLiteral("[ALEATORIA]"))) {
+            folder_path = path.mid(QStringLiteral("[ALEATORIA]").size())
+                              .split(QLatin1Char('?')).first().trimmed();
+        } else if (QFileInfo(path).isDir()) {
+            folder_path = path;
+        } else {
+            folder_path = QFileInfo(path).absolutePath();
+        }
+        const QString folder = norm_folder(folder_path);
+        QJsonObject best;
+        int best_len = -1;
+        const QJsonArray rules = config_object()
+            .value(QStringLiteral("folder_fades")).toArray();
+        for (const QJsonValue& v : rules) {
+            const QJsonObject rule = v.toObject();
+            const QString root = norm_folder(
+                rule.value(QStringLiteral("folder")).toString());
+            if (root.isEmpty()) continue;
+            bool match = folder == root;
+            if (!match && rule.value(QStringLiteral("recursive")).toBool(true)) {
+                const QString prefix = root.endsWith(QLatin1Char('/'))
+                    ? root : root + QLatin1Char('/');
+                match = folder.startsWith(prefix);
+            }
+            if (match && root.size() > best_len) {
+                best_len = root.size();
+                best = rule;
+            }
+        }
+        return best;
+    }
+
+    // Fundidos que aplican a una pista: ajustes globales fusionados con la
+    // regla de su carpeta, como fades_for de la app actual. Los elementos
+    // especiales (tonos y silencios) nunca llevan fundido.
+    QJsonObject fades_for(const QString& path) const {
+        const QString base = QFileInfo(path).fileName();
+        if (path.startsWith(QStringLiteral("[SRB-TONE:")) ||
+            path.startsWith(QStringLiteral("[SILENCIO: ")) ||
+            base.startsWith(QStringLiteral("SILENCIO_ZERO_")) ||
+            ((base.startsWith(QStringLiteral("DTMF_ZERO_")) ||
+              base.startsWith(QStringLiteral("MF_ZERO_"))) &&
+             QFileInfo(path).dir().dirName() ==
+                 QLatin1String("tonos_dtmf"))) {
+            QJsonObject none;
+            none[QStringLiteral("enabled")] = false;
+            none[QStringLiteral("in")] = 0.0;
+            none[QStringLiteral("out")] = 0.0;
+            none[QStringLiteral("overlap")] = 0.0;
+            return none;
+        }
+        // Valores por defecto, como fade_settings de la app actual.
+        QJsonObject f;
+        f[QStringLiteral("curve")] = QStringLiteral("fast");
+        f[QStringLiteral("enabled")] = false;
+        f[QStringLiteral("in")] = 2.0;
+        f[QStringLiteral("out")] = 3.0;
+        f[QStringLiteral("overlap")] = 3.0;
+        f[QStringLiteral("trim_silence")] = true;
+        f[QStringLiteral("silence_db")] = -50;
+        const QJsonObject saved = fades_settings();
+        for (auto it = saved.constBegin(); it != saved.constEnd(); ++it) {
+            f.insert(it.key(), it.value());
+        }
+        const QJsonObject rule = folder_fade_rule(path);
+        for (auto it = rule.constBegin(); it != rule.constEnd(); ++it) {
+            f.insert(it.key(), it.value());
+        }
+        return f;
+    }
+
+    // Recorte de silencios: opción global activa y la carpeta no lo excluye,
+    // como should_trim_silence de la app actual.
+    bool should_trim_silence(const QString& path) const {
+        if (!fades_settings().value(QStringLiteral("trim_silence"))
+                 .toBool(true)) {
+            return false;
+        }
+        return !fades_for(path)
+            .value(QStringLiteral("exclude_silence")).toBool(false);
+    }
+
+    // Fundidos de reproducción de una pista, como playback_fade_options de
+    // la app actual: entrada/salida y solape solo si están activados.
+    FadeOpts playback_fade_opts(const QString& path) const {
+        FadeOpts o;
+        if (path.isEmpty()) return o;
+        const QJsonObject f = fades_for(path);
+        o.curve = fade_curve_index(
+            f.value(QStringLiteral("curve")).toString());
+        if (f.value(QStringLiteral("enabled")).toBool(false)) {
+            o.in_s = f.value(QStringLiteral("in")).toDouble(2.0);
+            o.out_s = f.value(QStringLiteral("out")).toDouble(3.0);
+            o.overlap_s = f.value(QStringLiteral("overlap")).toDouble(3.0);
+        }
+        o.trim = should_trim_silence(path);
+        o.silence_db = fades_settings()
+            .value(QStringLiteral("silence_db")).toDouble(-50);
+        return o;
+    }
+
+    // Fundidos de las locuciones horarias (time_announcement.fades), con los
+    // mismos por defecto que time_fades de la app actual.
+    FadeOpts time_fade_opts() const {
+        FadeOpts o;
+        const QJsonObject f = time_announcement_config()
+            .value(QStringLiteral("fades")).toObject();
+        o.curve = fade_curve_index(
+            f.value(QStringLiteral("curve")).toString(QStringLiteral("linear")));
+        if (f.value(QStringLiteral("enabled")).toBool(true)) {
+            o.in_s = f.value(QStringLiteral("in")).toDouble(0.0);
+            o.out_s = f.value(QStringLiteral("out")).toDouble(0.0);
+        }
+        return o;
+    }
+
+    // Fundidos de los toks (time_announcement.toks.fades, siempre lineales,
+    // como la app actual).
+    FadeOpts toks_fade_opts() const {
+        FadeOpts o;
+        const QJsonObject f = time_announcement_config()
+            .value(QStringLiteral("toks")).toObject()
+            .value(QStringLiteral("fades")).toObject();
+        o.in_s = f.value(QStringLiteral("in")).toDouble(0.0);
+        o.out_s = f.value(QStringLiteral("out")).toDouble(0.0);
+        return o;
+    }
+
+    // Recorte de silencios del PCM decodificado, como player.py.
+    static void trim_pcm(std::vector<float>* pcm, double silence_db) {
+        if (!pcm || pcm->empty()) return;
+        std::int64_t s = 0, e = 0;
+        const std::int64_t len = srb_trim_silence(
+            pcm->data(), std::int64_t(pcm->size() / 2), silence_db, &s, &e);
+        if (len > 0 && (s > 0 || e < std::int64_t(pcm->size() / 2))) {
+            pcm->erase(pcm->begin() + e * 2, pcm->end());
+            pcm->erase(pcm->begin(), pcm->begin() + s * 2);
+        }
+    }
+
     void decode_and_play(int deck, const QString& path, const QString& name,
-                         bool is_random) {
+                         bool is_random, const FadeOpts* fades = nullptr) {
         DeckSlot& slot = slots_[deck];
         const QString exe = find_ffmpeg();
         if (exe.isEmpty()) {
@@ -6772,6 +7058,12 @@ public:
         slot.pending_name = name;
         slot.pending_random = is_random;
         slot.pending_path = path;
+        if (fades) {
+            slot.pending_fades = *fades;
+            slot.pending_fades_set = true;
+        } else {
+            slot.pending_fades_set = false;
+        }
         auto* proc = new QProcess(this);
         slot.decode = proc;
         QStringList args;
@@ -6822,24 +7114,37 @@ public:
         }
         std::vector<float> pcm(size_t(out.size() / 4));
         std::memcpy(pcm.data(), out.constData(), size_t(out.size()));
+        const FadeOpts* fades =
+            slot.pending_fades_set ? &slot.pending_fades : nullptr;
         start_playback(deck, pcm, slot.pending_name, slot.pending_random,
-                       true, -1, slot.pending_path);
+                       true, -1, slot.pending_path, fades);
+        slot.pending_fades_set = false;
     }
 
     // volume_pct >= 0 fuerza el volumen (toks); < 0 usa el del deck.
+    // fades == nullptr: los de la pista según la configuración de fundidos.
     void start_playback(int deck, std::vector<float>& pcm,
                         const QString& name, bool is_random,
                         bool announce_it, int volume_pct = -1,
-                        const QString& path = QString()) {
+                        const QString& path = QString(),
+                        const FadeOpts* fades = nullptr) {
         DeckSlot& slot = slots_[deck];
         if (!slot.player) return;
         slot.playing_path = path;
+        FadeOpts computed;
+        if (!fades) {
+            computed = playback_fade_opts(path);
+            fades = &computed;
+        }
+        if (fades->trim) trim_pcm(&pcm, fades->silence_db);
         if (srb_deck_load(slot.player, pcm.data(),
                           int64_t(pcm.size() / 2)) < 0) {
             announce_invalid(deck);
             slot.playing_row = -1;
             return;
         }
+        srb_deck_set_fade(slot.player, fades->in_s, fades->out_s,
+                          fades->curve);
         // Cambio de programa Principal <-> Sintonías, como la app actual:
         // al empezar a sonar uno se detiene el otro (sin anuncio de
         // detención). El Auxiliar es independiente.
@@ -6904,6 +7209,18 @@ public:
 
     void poll_decks() {
         bool any_playing = false;
+        // Arranques diferidos al completarse una parada con fundido (cambio
+        // manual de pista, entrada de evento), como _fade_out_decks_then.
+        for (int deck = 0; deck < 3; ++deck) {
+            DeckSlot& slot = slots_[deck];
+            if (slot.after_fade && slot.player &&
+                srb_deck_state(slot.player) == 0) {
+                auto after = std::move(slot.after_fade);
+                slot.after_fade = nullptr;
+                after();
+            }
+            if (slot.after_fade) any_playing = true;
+        }
         for (int deck = 0; deck < 3; ++deck) {
             DeckSlot& slot = slots_[deck];
             if (!slot.player) continue;
@@ -6956,7 +7273,309 @@ public:
                 srb_deck_stop(extra);
             }
         }
+        update_toks_prefade_gain();
+        watch_crossfade_generation();
+        maybe_crossfade_principal();
         if (!any_playing && deck_poll_) deck_poll_->stop();
+    }
+
+    // ── Fundido solapado de la cadena de Principal ────────────────────
+    // Con el solape configurado y las guardas de la app actual (sin bloqueo
+    // de eventos, sin evento u horario a punto, sin eventos en espera y
+    // lista con al menos 2 pistas), la siguiente pista se decodifica con
+    // antelación y el deck la mezcla él mismo al llegar al solape.
+
+    void cancel_xfade() {
+        ++xfade_ticket_;
+        if (xfade_decode_) {
+            xfade_decode_->kill();
+            xfade_decode_->deleteLater();
+            xfade_decode_ = nullptr;
+        }
+        if (xfade_timeout_) xfade_timeout_->stop();
+        xfade_row_ = -1;
+        xfade_pending_row_ = -1;
+        xfade_path_.clear();
+        xfade_failed_path_.clear();
+    }
+
+    // Siguiente fila de música real de Principal tras row (salta silencios,
+    // tonos y la locución horaria, que no llevan fundido); -1 si no hay.
+    int next_music_row(int row) const {
+        const DeckSlot& slot = slots_[0];
+        const int count = slot.list ? slot.list->count() : 0;
+        for (int i = 1; i <= count; ++i) {
+            const int r = (row + i) % count;
+            const QString raw =
+                slot.list->item(r)->data(Qt::UserRole).toString();
+            if (raw == QStringLiteral("[LOCUCIÓN HORARIA]")) continue;
+            if (raw.startsWith(QStringLiteral("[SILENCIO: "))) continue;
+            if (raw.startsWith(QStringLiteral("[SRB-TONE:"))) continue;
+            return r;
+        }
+        return -1;
+    }
+
+    // ¿Evento, toks o locución a punto de saltar en los próximos `secs`?
+    // Guarda del solape, como _event_due_soon/_hourly_due_soon de la app.
+    bool event_or_hourly_due_soon(int secs) {
+        const QDateTime now = programme_now();
+        const QDateTime limit = now.addSecs(secs);
+        for (const QJsonObject& ev : events_) {
+            if (ev.value(QStringLiteral("disabled")).toBool(false)) continue;
+            if (ev.value(QStringLiteral("kind")).toString() ==
+                QStringLiteral("Superpuesto")) {
+                continue;
+            }
+            QJsonArray scheds = ev.value(QStringLiteral("schedules")).toArray();
+            if (scheds.isEmpty()) {
+                // Reglas sintetizadas, como event_programmed_this_minute.
+                const QJsonValue times = ev.value(QStringLiteral("times"));
+                if (times.isArray() && !times.toArray().isEmpty()) {
+                    for (const QJsonValue& t : times.toArray()) {
+                        QJsonObject rule;
+                        rule[QStringLiteral("time")] = t;
+                        rule[QStringLiteral("days")] =
+                            ev.value(QStringLiteral("days"));
+                        scheds.append(rule);
+                    }
+                } else {
+                    QJsonObject rule;
+                    rule[QStringLiteral("time")] =
+                        ev.value(QStringLiteral("time"));
+                    rule[QStringLiteral("days")] =
+                        ev.value(QStringLiteral("days"));
+                    scheds.append(rule);
+                }
+            }
+            for (const QJsonValue& rv : scheds) {
+                const QJsonObject rule = rv.toObject();
+                const QStringList parts = rule.value(QStringLiteral("time"))
+                    .toString().split(QLatin1Char(':'));
+                if (parts.size() < 2) continue;
+                bool ok_h = false, ok_m = false, ok_s = false;
+                const int hour = parts.at(0).toInt(&ok_h);
+                const int minute = parts.at(1).toInt(&ok_m);
+                const int second =
+                    parts.size() > 2 ? parts.at(2).toInt(&ok_s) : 0;
+                if (!ok_h || !ok_m) continue;
+                if (parts.size() > 2 && !ok_s) continue;
+                QSet<int> days;
+                for (const QJsonValue& d :
+                     rule.value(QStringLiteral("days")).toArray()) {
+                    days << d.toInt(-1);
+                }
+                for (int add = 0; add <= 1; ++add) {
+                    const QDate day = now.date().addDays(add);
+                    if (!days.contains(day.dayOfWeek() - 1)) continue;
+                    const QDateTime t(day, QTime(hour, minute, second));
+                    if (t > now && t <= limit) return true;
+                }
+            }
+        }
+        const QJsonObject ta = time_announcement_config();
+        const QJsonObject toks =
+            ta.value(QStringLiteral("toks")).toObject();
+        if (toks.value(QStringLiteral("enabled")).toBool(false)) {
+            const bool half = toks.value(QStringLiteral("half")).toBool(true);
+            const bool whole = toks.value(QStringLiteral("hour")).toBool(true);
+            for (int s = 1; s <= secs; ++s) {
+                const QDateTime t = now.addSecs(s);
+                if (t.time().second() != 55) continue;
+                if (!((t.time().minute() == 29 && half) ||
+                      (t.time().minute() == 59 && whole))) {
+                    continue;
+                }
+                return true;
+            }
+        }
+        if (ta.value(QStringLiteral("enabled")).toBool(true)) {
+            QList<int> minutes;
+            if (ta.contains(QStringLiteral("minutes"))) {
+                for (const QJsonValue& v :
+                     ta.value(QStringLiteral("minutes")).toArray()) {
+                    minutes << v.toInt();
+                }
+            } else {
+                minutes << 0;
+            }
+            for (int s = 1; s <= secs; ++s) {
+                const QDateTime t = now.addSecs(s);
+                if (t.time().second() == 0 &&
+                    minutes.contains(t.time().minute())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void maybe_crossfade_principal() {
+        DeckSlot& slot = slots_[0];
+        if (!slot.player || srb_deck_state(slot.player) != 1) return;
+        if (slot.playing_row < 0 || slot.playing_path.isEmpty()) return;
+        if (programme_deck_ != 0) return;
+        if (event_playing_ || !event_m3u_remaining_.isEmpty()) return;
+        if (event_lock_active_ || toks_prefade_armed_) return;
+        if (!pending_events_.isEmpty()) return;
+        if (xfade_decode_ || xfade_pending_row_ >= 0) return;
+        if (xfade_failed_path_ == slot.playing_path) return;  // ya falló
+        if (srb_deck_next_armed(slot.player)) return;
+        const FadeOpts o = playback_fade_opts(slot.playing_path);
+        if (o.overlap_s <= 0.0) return;
+        const double remaining = double(srb_deck_frames(slot.player) -
+                                        srb_deck_position(slot.player)) /
+                                 44100.0;
+        if (remaining > o.overlap_s + 3.0) return;  // margen para decodificar
+        if (remaining <= 0.2) return;               // demasiado tarde
+        if (!slot.list || slot.list->count() < 2) return;
+        if (event_or_hourly_due_soon(int(o.overlap_s) + 2)) return;
+        const int row = next_music_row(slot.playing_row);
+        if (row < 0) return;
+        // Resuelve la fila como play_row: [ALEATORIA] suena una pista
+        // aleatoria de la carpeta.
+        const QString raw =
+            slot.list->item(row)->data(Qt::UserRole).toString();
+        QString path = raw;
+        bool is_random = false;
+        if (raw.startsWith(QStringLiteral("[ALEATORIA]"))) {
+            const QString folder =
+                raw.mid(QStringLiteral("[ALEATORIA]").size());
+            path = pick_random_audio(folder);
+            is_random = true;
+        }
+        if (path.isEmpty() ||
+            (!path.contains(QStringLiteral("://")) &&
+             !QFileInfo::exists(path))) {
+            return;
+        }
+        start_xfade_decode(row, path, QFileInfo(path).fileName(), is_random);
+    }
+
+    void start_xfade_decode(int row, const QString& path, const QString& name,
+                            bool is_random) {
+        const QString exe = find_ffmpeg();
+        if (exe.isEmpty()) return;
+        cancel_xfade();
+        xfade_row_ = row;
+        xfade_path_ = path;
+        xfade_name_ = name;
+        xfade_random_ = is_random;
+        xfade_fades_ = playback_fade_opts(path);
+        const quint64 ticket = xfade_ticket_;
+        auto* proc = new QProcess(this);
+        xfade_decode_ = proc;
+        QStringList args;
+        args << QStringLiteral("-nostdin") << QStringLiteral("-v")
+             << QStringLiteral("error");
+        if (path.contains(QStringLiteral("://"))) {
+            args << QStringLiteral("-rw_timeout")
+                 << QStringLiteral("15000000");
+        }
+        args << QStringLiteral("-i") << path << QStringLiteral("-vn")
+             << QStringLiteral("-ac") << QStringLiteral("2")
+             << QStringLiteral("-ar") << QStringLiteral("44100")
+             << QStringLiteral("-f") << QStringLiteral("f32le")
+             << QStringLiteral("pipe:1");
+        connect(proc,
+                QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this, proc, ticket](int code, QProcess::ExitStatus) {
+                    on_xfade_decoded(proc, ticket, code);
+                });
+        if (!xfade_timeout_) {
+            xfade_timeout_ = new QTimer(this);
+            xfade_timeout_->setSingleShot(true);
+            connect(xfade_timeout_, &QTimer::timeout, this, [this] {
+                if (xfade_decode_) xfade_decode_->kill();
+            });
+        }
+        xfade_timeout_->start(120000);  // como la app actual: 120 s
+        proc->start(exe, args);
+    }
+
+    void on_xfade_decoded(QProcess* proc, quint64 ticket, int code) {
+        if (proc != xfade_decode_) {
+            proc->deleteLater();
+            return;
+        }
+        xfade_decode_ = nullptr;
+        if (xfade_timeout_) xfade_timeout_->stop();
+        const QByteArray out = proc->readAllStandardOutput();
+        proc->deleteLater();
+        const qint64 kMaxBytes = 400ll * 1024 * 1024;
+        if (ticket != xfade_ticket_ || code != 0 || out.size() < 8 ||
+            out.size() > kMaxBytes || (out.size() % 8)) {
+            // Inválido: la cadena normal sigue; no reintentar en esta pista.
+            if (ticket == xfade_ticket_) {
+                xfade_failed_path_ = slots_[0].playing_path;
+            }
+            return;
+        }
+        DeckSlot& slot = slots_[0];
+        if (!slot.player || srb_deck_state(slot.player) != 1) return;
+        std::vector<float> pcm(size_t(out.size() / 4));
+        std::memcpy(pcm.data(), out.constData(), size_t(out.size()));
+        if (xfade_fades_.trim) trim_pcm(&pcm, xfade_fades_.silence_db);
+        const int rc = srb_deck_queue_next(
+            slot.player, pcm.data(), std::int64_t(pcm.size() / 2),
+            xfade_fades_.overlap_s, xfade_fades_.in_s, xfade_fades_.out_s,
+            xfade_fades_.curve);
+        if (rc == 1) {
+            xfade_pending_row_ = xfade_row_;
+            xfade_gen_seen_ = srb_deck_generation(slot.player);
+        }
+        // Si la pista terminó antes, la cadena normal (estado 2) avanza.
+    }
+
+    // Tras un solape interno del deck la pista nueva ya suena: refresca
+    // fila, título y hooks, como el avance de la cadena de la app actual.
+    void watch_crossfade_generation() {
+        if (xfade_pending_row_ < 0 || !slots_[0].player) return;
+        if (srb_deck_generation(slots_[0].player) == xfade_gen_seen_) return;
+        DeckSlot& slot = slots_[0];
+        const int row = xfade_pending_row_;
+        xfade_pending_row_ = -1;
+        slot.playing_row = row;
+        slot.playing_path = xfade_path_;
+        if (slot.list) slot.list->setCurrentRow(row);
+        const double secs =
+            double(srb_deck_frames(slot.player)) / 44100.0;
+        const QString kind = xfade_random_ ? tr("Pista aleatoria")
+                                           : tr("Pista");
+        announce(tr("%1, duración %2, hora %3, %4, En emisión en %5")
+                     .arg(xfade_name_)
+                     .arg(format_duration(secs))
+                     .arg(QTime::currentTime().toString(
+                         QStringLiteral("HH:mm:ss")))
+                     .arg(kind)
+                     .arg(deck_name(0)));
+        if (!xfade_name_.isEmpty()) {
+            set_emission_title(QFileInfo(xfade_name_).completeBaseName());
+        }
+        if (QFileInfo(xfade_path_).isFile()) on_music_started(xfade_path_);
+        save_playlist_session();
+    }
+
+    // Ganancia del pre-fundido de toks: baja linealmente hasta el segundo
+    // 55, como la rampa del bus de la app actual.
+    void update_toks_prefade_gain() {
+        if (!toks_prefade_armed_) return;
+        const double remain = std::chrono::duration<double>(
+            toks_prefade_deadline_ - std::chrono::steady_clock::now()).count();
+        double g = toks_prefade_duration_ > 0.0
+            ? remain / toks_prefade_duration_ : 0.0;
+        g = qBound(0.0, g, 1.0);
+        if (std::abs(g - toks_prefade_gain_) > 0.005) {
+            toks_prefade_gain_ = g;
+            apply_ducks(false);
+        }
+    }
+
+    void disarm_toks_prefade(bool restore) {
+        if (!toks_prefade_armed_) return;
+        toks_prefade_armed_ = false;
+        toks_prefade_gain_ = 1.0;
+        if (restore) apply_ducks(false);
     }
 
     // Al terminar una pista, como _on_deck_finished de la app actual.
@@ -8011,6 +8630,7 @@ public:
     }
 
     void stop_deck(int deck, bool announce_it) {
+        if (deck == 0) cancel_xfade();
         slots_[deck].playing_path.clear();
         // Detener Principal a mano durante un evento también detiene la
         // grabación que el evento inició, como _check_event_recording de
@@ -8032,6 +8652,31 @@ public:
             slot.decode = nullptr;
         }
         if (slot.decode_timeout) slot.decode_timeout->stop();
+        slot.after_fade = nullptr;
+        // Fundido al parar a mano (fade_on_stop de la app actual): la pista
+        // baja con el fundido de salida en vez de cortar en seco.
+        double fade_s = 0.0;
+        int fade_curve = 0;
+        if (announce_it && slot.player &&
+            srb_deck_state(slot.player) == 1) {
+            const QJsonObject f = fades_settings();
+            if (f.value(QStringLiteral("enabled")).toBool(false) &&
+                f.value(QStringLiteral("fade_on_stop")).toBool(false)) {
+                fade_s = f.value(QStringLiteral("out")).toDouble(3.0);
+                fade_curve = fade_curve_index(
+                    f.value(QStringLiteral("curve")).toString());
+            }
+        }
+        if (fade_s > 0.0 &&
+            srb_deck_fade_stop(slot.player, fade_s, fade_curve) == 1) {
+            slot.after_fade = [this, deck] {
+                slots_[deck].playing_row = -1;
+                slots_[deck].playing_path.clear();
+                announce(tr("Detenido - %1").arg(deck_name(deck)));
+            };
+            if (deck_poll_) deck_poll_->start(500);
+            return;
+        }
         slot.playing_row = -1;
         if (slot.player) srb_deck_stop(slot.player);
         if (announce_it) {
@@ -8697,6 +9342,11 @@ public:
                                 pisador_music_, voice, voice_pct);
             if (deck != 2 && pres) {
                 target *= qBound(0.0, presenter_music_, 100.0) / 100.0;
+            }
+            // Pre-fundido de toks: la música baja poco a poco hasta el
+            // segundo 55, como toks_fade_deadline de la app actual.
+            if (deck != 2 && toks_prefade_armed_) {
+                target *= toks_prefade_gain_;
             }
             srb_deck_set_duck(slots_[deck].player, target, down, up);
         }
@@ -11647,12 +12297,181 @@ private:
         fd_db->setAccessibleName(tr("Umbral de silencio en dBFS"));
         fd_db->setSuffix(tr(" dBFS"));
         fd_form->addRow(tr("Umbral de silencio"), fd_db);
+        auto* fd_stop = new QCheckBox(tr("Fundido al parar la pista a mano"));
+        fd_stop->setChecked(fd0.value(QStringLiteral("fade_on_stop")).toBool(false));
+        fd_stop->setAccessibleName(
+            tr("Fundido al parar la pista a mano: al detener la reproducción "
+               "manualmente, la pista baja con el fundido de salida en vez "
+               "de cortar en seco"));
+        fd_form->addRow(fd_stop);
+        // Fundidos personalizados por carpetas, como el diálogo de la app
+        // actual: nombre, carpeta, recursividad, activación, exclusión del
+        // recorte de silencios, tiempos y tipo.
+        QJsonArray fd_rules_working =
+            cfg1.value(QStringLiteral("folder_fades")).toArray();
         auto* fd_folders = new QPushButton(tr("Fundidos personalizados por carpetas..."));
         fd_folders->setAccessibleName(tr("Fundidos personalizados por carpetas..."));
-        QObject::connect(fd_folders, &QPushButton::clicked, &dialog, [&] {
-            QMessageBox::information(&dialog, tr("Fundidos"),
-                tr("Los fundidos por carpetas aún no están disponibles en la "
-                   "nueva interfaz. Se conservan los que ya hay."));
+        QObject::connect(fd_folders, &QPushButton::clicked, &dialog,
+                         [&dialog, &fd_rules_working] {
+            QDialog mgr(&dialog);
+            mgr.setWindowTitle(tr("Fundidos personalizados por carpetas"));
+            auto* ml = new QVBoxLayout(&mgr);
+            auto* rules_list = new QListWidget(&mgr);
+            rules_list->setAccessibleName(tr("Reglas de fundido por carpeta"));
+            auto rule_label = [](const QJsonObject& r) {
+                return QStringLiteral("%1 — %2 (%3)")
+                    .arg(r.value(QStringLiteral("name")).toString(),
+                         r.value(QStringLiteral("folder")).toString(),
+                         r.value(QStringLiteral("type"))
+                             .toString(QStringLiteral("Música")));
+            };
+            auto refresh = [&] {
+                rules_list->clear();
+                for (const QJsonValue& v : fd_rules_working) {
+                    rules_list->addItem(rule_label(v.toObject()));
+                }
+            };
+            refresh();
+            auto edit_rule = [&](QJsonObject rule, int row) {
+                QDialog ed(&mgr);
+                ed.setWindowTitle(row < 0 ? tr("Añadir carpeta")
+                                          : tr("Editar carpeta"));
+                auto* ef = new QFormLayout(&ed);
+                auto* name = new QLineEdit(
+                    rule.value(QStringLiteral("name")).toString(), &ed);
+                name->setAccessibleName(tr("Nombre de la regla"));
+                ef->addRow(tr("Nombre:"), name);
+                auto* folder = new QLineEdit(
+                    rule.value(QStringLiteral("folder")).toString(), &ed);
+                folder->setAccessibleName(tr("Carpeta"));
+                auto* browse = new QPushButton(tr("Examinar..."), &ed);
+                auto* frow = new QWidget(&ed);
+                auto* fh = new QHBoxLayout(frow);
+                fh->setContentsMargins(0, 0, 0, 0);
+                fh->addWidget(folder);
+                fh->addWidget(browse);
+                ef->addRow(tr("Carpeta:"), frow);
+                QObject::connect(browse, &QPushButton::clicked, &ed, [&] {
+                    const QString dir = QFileDialog::getExistingDirectory(
+                        &ed, tr("Carpeta de la regla"), folder->text());
+                    if (!dir.isEmpty()) folder->setText(dir);
+                });
+                auto* recursive = new QCheckBox(
+                    tr("Incluir subcarpetas"), &ed);
+                recursive->setChecked(
+                    rule.value(QStringLiteral("recursive")).toBool(true));
+                ef->addRow(recursive);
+                auto* enabled = new QCheckBox(
+                    tr("Fundidos activados en esta carpeta"), &ed);
+                enabled->setChecked(
+                    rule.value(QStringLiteral("enabled")).toBool(true));
+                ef->addRow(enabled);
+                auto* exclude = new QCheckBox(
+                    tr("No recortar silencios en esta carpeta"), &ed);
+                exclude->setChecked(
+                    rule.value(QStringLiteral("exclude_silence")).toBool(false));
+                ef->addRow(exclude);
+                auto make_spin = [&](const QString& key, const QString& label,
+                                     double def) {
+                    auto* d = new QDoubleSpinBox(&ed);
+                    d->setRange(0, 30);
+                    d->setDecimals(2);
+                    d->setSingleStep(0.1);
+                    d->setValue(rule.value(key).toDouble(def));
+                    d->setAccessibleName(label);
+                    ef->addRow(label, d);
+                    return d;
+                };
+                auto* in_s = make_spin(QStringLiteral("in"),
+                    tr("Fundido de entrada (segundos)"), 2.0);
+                auto* out_s = make_spin(QStringLiteral("out"),
+                    tr("Fundido de salida (segundos)"), 3.0);
+                auto* overlap = make_spin(QStringLiteral("overlap"),
+                    tr("Solapamiento (segundos)"), 3.0);
+                auto* type = new QComboBox(&ed);
+                type->addItems({tr("Música"), tr("Indicativo"), tr("Promo"),
+                                tr("Publicidad"), tr("Otros contenidos")});
+                type->setCurrentText(
+                    rule.value(QStringLiteral("type"))
+                        .toString(QStringLiteral("Música")));
+                type->setAccessibleName(tr("Tipo de contenido"));
+                ef->addRow(tr("Tipo:"), type);
+                auto* bb = new QDialogButtonBox(
+                    QDialogButtonBox::Save | QDialogButtonBox::Cancel, &ed);
+                bb->button(QDialogButtonBox::Save)->setText(tr("Guardar"));
+                bb->button(QDialogButtonBox::Cancel)->setText(tr("Cancelar"));
+                QObject::connect(bb, &QDialogButtonBox::rejected,
+                                 &ed, &QDialog::reject);
+                QObject::connect(bb, &QDialogButtonBox::accepted, &ed, [&] {
+                    if (folder->text().trimmed().isEmpty()) {
+                        QMessageBox::warning(&ed, tr("Falta la carpeta"),
+                            tr("Elige la carpeta de la regla."));
+                        return;
+                    }
+                    // No dos reglas para la misma carpeta, como la app.
+                    const QString norm = norm_folder(folder->text());
+                    for (int i = 0; i < fd_rules_working.size(); ++i) {
+                        if (i == row) continue;
+                        if (norm_folder(fd_rules_working.at(i).toObject()
+                                .value(QStringLiteral("folder")).toString()) ==
+                            norm) {
+                            QMessageBox::warning(&ed, tr("Carpeta repetida"),
+                                tr("Ya hay una regla para esa carpeta."));
+                            return;
+                        }
+                    }
+                    QJsonObject out = rule;
+                    out[QStringLiteral("name")] = name->text().trimmed();
+                    out[QStringLiteral("folder")] = folder->text().trimmed();
+                    out[QStringLiteral("recursive")] = recursive->isChecked();
+                    out[QStringLiteral("enabled")] = enabled->isChecked();
+                    out[QStringLiteral("exclude_silence")] = exclude->isChecked();
+                    out[QStringLiteral("in")] = in_s->value();
+                    out[QStringLiteral("out")] = out_s->value();
+                    out[QStringLiteral("overlap")] = overlap->value();
+                    out[QStringLiteral("type")] = type->currentText();
+                    if (row < 0) {
+                        fd_rules_working.append(out);
+                    } else {
+                        fd_rules_working[row] = out;
+                    }
+                    ed.accept();
+                });
+                ef->addRow(bb);
+                ed.exec();
+            };
+            auto* add_btn = new QPushButton(tr("Añadir..."), &mgr);
+            auto* edit_btn = new QPushButton(tr("Editar..."), &mgr);
+            auto* remove_btn = new QPushButton(tr("Quitar"), &mgr);
+            auto* brow = new QHBoxLayout;
+            brow->addWidget(add_btn);
+            brow->addWidget(edit_btn);
+            brow->addWidget(remove_btn);
+            ml->addWidget(rules_list);
+            ml->addLayout(brow);
+            QObject::connect(add_btn, &QPushButton::clicked, &mgr, [&] {
+                edit_rule(QJsonObject(), -1);
+                refresh();
+            });
+            QObject::connect(edit_btn, &QPushButton::clicked, &mgr, [&] {
+                const int row = rules_list->currentRow();
+                if (row < 0 || row >= fd_rules_working.size()) return;
+                edit_rule(fd_rules_working.at(row).toObject(), row);
+                refresh();
+            });
+            QObject::connect(remove_btn, &QPushButton::clicked, &mgr, [&] {
+                const int row = rules_list->currentRow();
+                if (row < 0 || row >= fd_rules_working.size()) return;
+                fd_rules_working.removeAt(row);
+                refresh();
+            });
+            auto* mbb = new QDialogButtonBox(QDialogButtonBox::Close, &mgr);
+            mbb->button(QDialogButtonBox::Close)->setText(tr("Cerrar"));
+            QObject::connect(mbb, &QDialogButtonBox::rejected,
+                             &mgr, &QDialog::reject);
+            ml->addWidget(mbb);
+            mgr.resize(560, 420);
+            mgr.exec();
         });
         fd_form->addRow(fd_folders);
         tabs->addTab(fd_tab, tr("Fundidos"));
@@ -12049,6 +12868,7 @@ private:
         fades[QStringLiteral("curve")] = fd_curve->currentData().toString();
         fades[QStringLiteral("trim_silence")] = fd_trim->isChecked();
         fades[QStringLiteral("silence_db")] = fd_db->value();
+        fades[QStringLiteral("fade_on_stop")] = fd_stop->isChecked();
         QJsonObject autointros = ai0;
         autointros[QStringLiteral("enabled")] = ai_enabled->isChecked();
         autointros[QStringLiteral("rules")] = ai_rules_working;
@@ -12118,6 +12938,7 @@ private:
         sections[QStringLiteral("event_warning")] = event_warning;
         sections[QStringLiteral("ad_warnings")] = ad_warnings;
         sections[QStringLiteral("fades")] = fades;
+        sections[QStringLiteral("folder_fades")] = fd_rules_working;
         sections[QStringLiteral("autointros")] = autointros;
         sections[QStringLiteral("presenters")] = presenters;
         sections[QStringLiteral("system")] = system;
@@ -13567,11 +14388,14 @@ public:
     }
 
     // Salidas de monitorización de la recepción i: solo si su monitor está
-    // activado; destinos "encoder:<id>" y "recording" aún no soportados.
+    // activado (Shift+N), como el monitor remoto de la app actual. Los
+    // destinos "encoder:<id>" y "recording" los sirve receiver_monitor_sink.
     void apply_receiver_outputs(int index) {
         auto& rt = receivers_rt_[index];
         if (!rt) return;
         QVector<int> devices;
+        QVector<QString> encoder_ids;
+        bool to_recording = false;
         if (remote_monitor_slots_.contains(index)) {
             const QJsonObject d = remote_receiver_data(index);
             const QJsonObject audio =
@@ -13589,6 +14413,15 @@ public:
                     master_output(audio, &dev, &gain);
                 } else if (dest == QStringLiteral("master2")) {
                     master2_output(audio, &dev, &gain);
+                } else if (dest == QStringLiteral("recording")) {
+                    to_recording = true;
+                    continue;
+                } else if (dest.startsWith(QStringLiteral("encoder:"))) {
+                    const QString id = dest.mid(QStringLiteral("encoder:").size());
+                    if (!id.isEmpty() && !encoder_ids.contains(id)) {
+                        encoder_ids.append(id);
+                    }
+                    continue;
                 } else {
                     continue;
                 }
@@ -13597,6 +14430,48 @@ public:
             }
         }
         rt->set_outputs(devices);
+        if (encoder_ids.isEmpty() && !to_recording) {
+            rt->set_sink_hook(nullptr);
+        } else {
+            rt->set_sink_hook(
+                [this, index, encoder_ids, to_recording](const float* data,
+                                                         std::size_t frames) {
+                    receiver_monitor_sink(index, encoder_ids, to_recording,
+                                          data, frames);
+                });
+        }
+    }
+
+    // Monitorización remota hacia la grabación local y los encoders al aire,
+    // con el volumen de la recepción, como el monitor remoto de la app
+    // actual (monitor_candidates). Se ejecuta en el hilo de red.
+    void receiver_monitor_sink(int index, const QVector<QString>& encoder_ids,
+                               bool to_recording, const float* data,
+                               std::size_t frames) {
+        auto& rt = receivers_rt_[index];
+        if (!rt || !data || !frames) return;
+        const float volume = static_cast<float>(rt->volume);
+        std::vector<float> scaled(data, data + frames * 2);
+        if (volume != 1.0f) {
+            for (float& s : scaled) s *= volume;
+        }
+        if (to_recording && recording_.load() && rec_queue_) {
+            srb_recording_queue_push(rec_queue_, scaled.data(), frames,
+                                     (std::size_t)44100 * 5);
+        }
+        if (encoder_ids.isEmpty()) return;
+        std::vector<unsigned char> pcm(frames * 4);
+        std::lock_guard<std::mutex> lock(encoders_mutex_);
+        for (const auto& enc : encoders_rt_) {
+            if (!enc || !enc->connected.load() || !enc->queue) continue;
+            if (!encoder_ids.contains(
+                    enc->config.value(QStringLiteral("id")).toString())) {
+                continue;
+            }
+            srb_pcm16le(pcm.data(), scaled.data(), scaled.size());
+            srb_encoder_queue_push(enc->queue,
+                reinterpret_cast<const char*>(pcm.data()), pcm.size());
+        }
     }
 
     // Shift+1..0: activa o desactiva el monitor de la recepción, como
@@ -14537,6 +15412,54 @@ public:
     // el archivo (o la primera entrada de la lista .m3u, encadenando el
     // resto), conservando el cursor de la lista para retomarla al terminar,
     // como _execute_event_action de la app actual. Falso si no pudo sonar
+    // Bloqueo de eventos (casilla "Bloquear otros eventos normales"), como
+    // _protect_event de la app actual: el plazo cuenta desde la hora
+    // programada; sin duración, dura hasta que el evento termina.
+    void protect_event(const QJsonObject& ev) {
+        if (!ev.value(QStringLiteral("block")).toBool(false)) return;
+        qint64 duration =
+            ev.value(QStringLiteral("block_duration_seconds")).toInteger(0);
+        if (duration <= 0) {
+            duration = qint64(ev.value(QStringLiteral("block_minutes"))
+                                  .toInt(0)) * 60;
+        }
+        qint64 elapsed = 0;
+        const qint64 queued =
+            ev.value(QStringLiteral("_queued_wall")).toInteger(0);
+        if (queued > 0) {
+            elapsed = QDateTime::currentSecsSinceEpoch() - queued;
+        }
+        event_lock_active_ = true;
+        blocked_events_.clear();
+        if (duration > 0) {
+            event_lock_deadline_ = QDateTime::currentDateTime().addSecs(
+                std::max<qint64>(0, duration - elapsed));
+        } else {
+            event_lock_deadline_ = QDateTime();
+        }
+        announce(tr("Bloqueo de eventos activado"));
+    }
+
+    // Fin del bloqueo: cuando el evento termina o el plazo vence, como
+    // _check_event_lock de la app actual; los eventos bloqueados se
+    // descartan.
+    void check_event_lock() {
+        if (!event_lock_active_) return;
+        const bool owner_alive = event_playing_ && slots_[0].player &&
+            srb_deck_state(slots_[0].player) == 1;
+        const bool expired = event_lock_deadline_.isValid() &&
+            QDateTime::currentDateTime() >= event_lock_deadline_;
+        if (owner_alive && !expired) return;
+        event_lock_active_ = false;
+        event_lock_deadline_ = QDateTime();
+        announce(tr("Bloqueo de eventos finalizado"));
+        for (const QJsonObject& ev : blocked_events_) {
+            announce(tr("Evento %1 descartado por bloqueo")
+                         .arg(ev.value(QStringLiteral("name")).toString()));
+        }
+        blocked_events_.clear();
+    }
+
     // (acción aún no disponible o archivo inaccesible).
     bool execute_audio_event(const QJsonObject& ev) {
         const QString name = ev.value(QStringLiteral("name")).toString();
@@ -14612,13 +15535,57 @@ public:
                 update_recording_ui();
             }
         }
-        stop_deck(1, false);
-        stop_deck(0, false);
-        slots_[0].playing_row = resume_row;
-        decode_and_play(0, path, QFileInfo(path).fileName(), is_random);
-        // El título del evento manda sobre el del archivo, como la app actual.
-        set_emission_title(name.isEmpty() ? tr("Evento") : name);
-        event_playing_ = true;
+        // La entrada de un evento nunca corta la música en seco (Rubén, dic
+        // 2026): si suena música con el fundido de salida activo, baja con
+        // la curva configurada y el evento empieza al completarse, como
+        // _stop_decks_with_fade / _fade_out_decks_then de la app actual.
+        double fade_s = 0.0;
+        int fade_curve = 0;
+        {
+            const QJsonObject f = fades_settings();
+            if (f.value(QStringLiteral("enabled")).toBool(false)) {
+                fade_s = f.value(QStringLiteral("out")).toDouble(3.0);
+                fade_curve = fade_curve_index(
+                    f.value(QStringLiteral("curve")).toString());
+            }
+        }
+        int carrier = -1;
+        if (fade_s > 0.0) {
+            for (int d = 0; d < 2; ++d) {
+                if (slots_[d].player &&
+                    srb_deck_state(slots_[d].player) == 1 &&
+                    srb_deck_fade_stop(slots_[d].player, fade_s,
+                                       fade_curve) == 1) {
+                    if (carrier < 0) carrier = d;
+                }
+            }
+        }
+        cancel_xfade();
+        auto start_event = [this, ev, path, name, is_random, resume_row,
+                            is_time_ann]() {
+            stop_deck(1, false);
+            stop_deck(0, false);
+            slots_[0].playing_row = resume_row;
+            if (is_time_ann) {
+                const FadeOpts tf = time_fade_opts();
+                decode_and_play(0, path, QFileInfo(path).fileName(),
+                                is_random, &tf);
+            } else {
+                decode_and_play(0, path, QFileInfo(path).fileName(),
+                                is_random);
+            }
+            // El título del evento manda sobre el del archivo, como la app
+            // actual.
+            set_emission_title(name.isEmpty() ? tr("Evento") : name);
+            event_playing_ = true;
+            protect_event(ev);
+        };
+        if (carrier >= 0) {
+            slots_[carrier].after_fade = start_event;
+            if (deck_poll_) deck_poll_->start(500);
+        } else {
+            start_event();
+        }
         return true;
     }
 
@@ -14853,6 +15820,10 @@ public:
             }
         }
         if (disabled) return;
+        // Los toks normales no suenan durante un bloqueo de eventos, como
+        // la app actual (los superpuestos sí).
+        if (!overlay && event_lock_active_) return;
+        disarm_toks_prefade(false);
         const int volume = toks.value(QStringLiteral("volume")).toInt(100);
         if (overlay) {
             // Superposición: suenan encima del programa por su propio deck,
@@ -14863,6 +15834,8 @@ public:
                               int64_t(pcm.size() / 2)) < 0) {
                 return;
             }
+            const FadeOpts tf = toks_fade_opts();
+            srb_deck_set_fade(toks_player_, tf.in_s, tf.out_s, tf.curve);
             char err[256] = {0};
             if (play_all_outputs(
                     toks_player_,
@@ -14883,7 +15856,9 @@ public:
         event_m3u_remaining_.clear();
         event_playing_ = false;
         std::vector<float> pcm = toks_pcm(volume);
-        start_playback(0, pcm, tr("Tonos horarios"), false, false, volume);
+        const FadeOpts tf = toks_fade_opts();
+        start_playback(0, pcm, tr("Tonos horarios"), false, false, volume,
+                       QString(), &tf);
         toks_on_principal_ = true;
     }
 
@@ -14894,6 +15869,9 @@ public:
     void maybe_auto_time_announcement(const QDateTime& now) {
         const QJsonObject ta = time_announcement_config();
         if (!ta.value(QStringLiteral("enabled")).toBool(true)) return;
+        // La locución horaria no suena durante un bloqueo de eventos, como
+        // la app actual.
+        if (event_lock_active_) return;
         QList<int> minutes;
         if (ta.contains(QStringLiteral("minutes"))) {
             for (const QJsonValue& v :
@@ -14934,7 +15912,8 @@ public:
         stop_deck(1, false);
         stop_deck(0, false);
         slots_[0].playing_row = resume_row;
-        decode_and_play(0, path, QFileInfo(path).fileName(), false);
+        const FadeOpts tf = time_fade_opts();
+        decode_and_play(0, path, QFileInfo(path).fileName(), false, &tf);
     }
 
     // H: locución horaria en segundo plano, sin cortar el programa, como
@@ -15004,6 +15983,10 @@ public:
                          .arg(tr("audio inválido")));
             return;
         }
+        {
+            const FadeOpts tf = time_fade_opts();
+            srb_deck_set_fade(hora_player_, tf.in_s, tf.out_s, tf.curve);
+        }
         const QJsonObject audio =
             config_object().value(QStringLiteral("audio")).toObject();
         const double volume =
@@ -15028,6 +16011,60 @@ public:
         last_clock_correction_ = correction;
         last_event_second_ = sec;
         ntp_repeat_guard_ = ntp_repeat_guard_ || adjusted;
+
+        // Pre-fundido de toks (fade_stop): se arma por adelantado y la
+        // música baja hasta el segundo 55, como toks_fade_deadline de la
+        // app actual.
+        {
+            const QJsonObject toks = time_announcement_config()
+                .value(QStringLiteral("toks")).toObject();
+            const bool toks_due =
+                toks.value(QStringLiteral("enabled")).toBool(false) &&
+                ((now.time().minute() == 29 &&
+                  toks.value(QStringLiteral("half")).toBool(true)) ||
+                 (now.time().minute() == 59 &&
+                  toks.value(QStringLiteral("hour")).toBool(true)));
+            const int sec_now = now.time().second();
+            bool blocked = event_lock_active_;
+            if (toks_due && !blocked) {
+                const QJsonArray exclusions =
+                    toks.value(QStringLiteral("exclusions")).toArray();
+                for (const int idx :
+                     rules_match(exclusions, now.time().hour(),
+                                 now.time().minute(),
+                                 now.date().dayOfWeek() - 1, {29, 59})) {
+                    const QString mode = exclusions.at(idx).toObject()
+                        .value(QStringLiteral("mode"))
+                        .toString(QStringLiteral("Desactivar toks horarios"));
+                    if (mode == QStringLiteral("Desactivar toks horarios") ||
+                        mode == QStringLiteral("Reproducir en superposición")) {
+                        blocked = true;
+                    }
+                }
+            }
+            if (toks_due &&
+                toks.value(QStringLiteral("fade_stop")).toBool(false) &&
+                sec_now < 55 && !blocked) {
+                if (!toks_prefade_armed_) {
+                    toks_prefade_armed_ = true;
+                    toks_prefade_duration_ = qBound(
+                        0.0,
+                        toks.value(QStringLiteral("previous_fade_duration"))
+                            .toDouble(5.0),
+                        55.0);
+                    const double remain = 55.0 - sec_now -
+                        now.time().msec() / 1000.0;
+                    toks_prefade_deadline_ = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(std::int64_t(remain * 1000));
+                    toks_prefade_gain_ = 1.0;
+                    if (deck_poll_) deck_poll_->start(500);
+                }
+            } else if (!toks_due ||
+                       !toks.value(QStringLiteral("fade_stop")).toBool(false) ||
+                       sec_now >= 56 || blocked) {
+                disarm_toks_prefade(true);
+            }
+        }
 
         // Sellos: el segundo actual y, tras un cuelgue, los segundos
         // perdidos (hasta 60, como la app actual).
@@ -15067,7 +16104,37 @@ public:
             maybe_auto_time_announcement(now);
         }
 
+        check_event_lock();
+
         if (scheduler_paused_) return;
+
+        if (event_lock_active_) {
+            // Con el bloqueo activo, los eventos que vencen (salvo los
+            // superpuestos) quedan bloqueados y se descartan al finalizar,
+            // como _check_event_lock de la app actual.
+            QSet<QByteArray> blocked_keys;
+            for (const QJsonObject& ev : blocked_events_) {
+                blocked_keys.insert(event_key(ev));
+            }
+            for (const int idx : due_indices(stamps)) {
+                const QJsonObject ev = events_.at(idx);
+                const QByteArray key = event_key(ev);
+                if (blocked_keys.contains(key)) continue;
+                blocked_keys.insert(key);
+                if (ev.value(QStringLiteral("kind")).toString() ==
+                    QStringLiteral("Superpuesto")) {
+                    announce(tr("Evento %1: los eventos superpuestos aún no "
+                                "están disponibles en la nueva interfaz")
+                                 .arg(ev.value(QStringLiteral("name"))
+                                          .toString()));
+                    continue;
+                }
+                blocked_events_.append(ev);
+                announce(tr("Evento bloqueado: %1")
+                             .arg(ev.value(QStringLiteral("name")).toString()));
+            }
+            return;
+        }
 
         // Un evento en espera sale cuando el programa queda libre (uno por
         // latido, como la app actual).
@@ -15855,6 +16922,10 @@ public:
         QString pending_path;    // archivo en decodificación (para el hook de canción)
         QString playing_path;    // archivo sonando ahora, o vacío
         bool pending_random = false;
+        FadeOpts pending_fades;      // fundidos forzados de la decodificación en curso
+        bool pending_fades_set = false;
+        // Acción diferida al completarse una parada con fundido del deck.
+        std::function<void()> after_fade;
     };
     DeckSlot slots_[3];  // 0 Principal, 1 Sintonías, 2 Auxiliar
     QTimer* deck_poll_ = nullptr;
@@ -15874,6 +16945,30 @@ public:
     std::deque<std::pair<qint64, std::chrono::steady_clock::time_point>> recent_clock_seconds_;
     QList<QJsonObject> pending_events_;
     QStringList event_m3u_remaining_;
+    // Bloqueo de eventos: mientras dura, los eventos que vencen quedan
+    // bloqueados y se descartan al finalizar, como _event_lock de la app.
+    bool event_lock_active_ = false;
+    QDateTime event_lock_deadline_;   // inválido = hasta que termine el evento
+    QList<QJsonObject> blocked_events_;
+    // Pre-fundido de toks (fade_stop): la música baja poco a poco hasta el
+    // segundo 55, como toks_fade_deadline de la app actual.
+    bool toks_prefade_armed_ = false;
+    std::chrono::steady_clock::time_point toks_prefade_deadline_;
+    double toks_prefade_duration_ = 0.0;
+    double toks_prefade_gain_ = 1.0;
+    // Fundido solapado interno de Principal: la pista siguiente se
+    // decodifica con antelación y el deck la mezcla al llegar al solape.
+    QProcess* xfade_decode_ = nullptr;
+    QTimer* xfade_timeout_ = nullptr;
+    quint64 xfade_ticket_ = 0;
+    int xfade_row_ = -1;
+    int xfade_pending_row_ = -1;
+    QString xfade_path_;
+    QString xfade_name_;
+    QString xfade_failed_path_;  // pista cuyo solape falló (no reintentar)
+    bool xfade_random_ = false;
+    FadeOpts xfade_fades_;
+    std::uint64_t xfade_gen_seen_ = 0;
     // Atenuación: tecla M (manual) y música restante bajo un pisador.
     bool manual_ducking_ = false;
     double pisador_music_ = 30.0;
