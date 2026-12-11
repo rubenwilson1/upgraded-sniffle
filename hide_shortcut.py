@@ -11,10 +11,11 @@ import sys
 from ctypes import wintypes
 
 try:
-    from PySide6.QtCore import QAbstractNativeEventFilter, QObject, Signal
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtGui import QWindow
     _QT = True
 except ImportError:  # sin Qt (pruebas de las funciones puras)
-    QAbstractNativeEventFilter = QObject = None
+    QWindow = QObject = None
     Signal = None
     _QT = False
 
@@ -123,16 +124,15 @@ if _QT:
 
 if _QT:
 
-    class _WinHotkeyFilter(QObject, QAbstractNativeEventFilter):
+    class _WinHotkeyWindow(QWindow):
         triggered = Signal()
 
-        def __init__(self, parent, hotkey_id):
-            super().__init__(parent)
+        def __init__(self, hotkey_id):
+            super().__init__()
             self.hotkey_id = hotkey_id
 
-        def nativeEventFilter(self, event_type, message):
-            if sys.platform != "win32" or bytes(event_type) not in (
-                    b"windows_dispatcher_MSG", b"windows_generic_MSG"):
+        def nativeEvent(self, event_type, message):
+            if sys.platform != "win32" or bytes(event_type) != b"windows_generic_MSG":
                 return False, 0
             try:
                 ptr = int(message)
@@ -161,17 +161,20 @@ class GlobalHotkey(_GlobalHotkeyBase):
     def __init__(self, parent=None, hotkey_id=1041):
         if _QT:
             super().__init__(parent)
-            self._filter = _WinHotkeyFilter(self, hotkey_id)
-            self._filter.triggered.connect(self.triggered)
-        else:
-            self._filter = None
+        self._window = None
         self._hotkey_id = hotkey_id
         self._hwnd = 0
         self._registered = False
 
-    @property
-    def event_filter(self):
-        return self._filter
+    def receiver_handle(self):
+        """Use a hidden, persistent HWND independent of the main window."""
+        if not _QT or sys.platform != "win32":
+            return 0
+        if self._window is None:
+            self._window = _WinHotkeyWindow(self._hotkey_id)
+            self._window.triggered.connect(self.triggered)
+            self._window.create()
+        return int(self._window.winId())
 
     def configure(self, hwnd, shortcut_text):
         """Registra shortcut_text ('Ctrl+Shift+H') para hwnd. Devuelve True si
@@ -191,3 +194,6 @@ class GlobalHotkey(_GlobalHotkeyBase):
         if self._registered:
             unregister_hotkey(self._hwnd, self._hotkey_id)
             self._registered = False
+        if self._window is not None:
+            self._window.destroy()
+            self._window = None

@@ -14258,7 +14258,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         self._global_hotkey.triggered.connect(self._toggle_hidden_mode)
         if sys.platform == "win32":
             app = QApplication.instance()
-            app.installNativeEventFilter(self._global_hotkey.event_filter)
             app.aboutToQuit.connect(self._global_hotkey.shutdown)
         self._refresh_hide_shortcut()
 
@@ -14267,8 +14266,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if hotkey is None:
             return
         shortcut = FIXED_HIDE_SHORTCUT
-        # Register on the Qt GUI thread, not a HWND that can be recreated.
-        if not hotkey.configure(0, shortcut) and sys.platform == "win32":
+        if sys.platform == "win32" and not hotkey.configure(hotkey.receiver_handle(), shortcut):
             logging.getLogger(__name__).warning("Atajo global de ocultar no disponible: %s", shortcut)
             accessibility.speak_player(
                 "El atajo global para ocultar o mostrar el programa no está disponible", interrupt=False)
