@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16492510895'
-          run-id: '48723557709'
+          artifact-ids: '16494566266'
+          run-id: '48728389470'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.414-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.414-dev" --notes "Cola de prioridad nativa de Principal y Sintonias: Espacio marca pistas, Q las encola y Mayus+Q las saca; al terminar la pista que suena entra primero lo encolado, y el solape de fundido tambien respeta la cola. Ctrl+A marca todas. Incluye todo lo de la 413-dev." --prerelease --latest=false
+          gh release create v1.70.416-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.416-dev" --notes "Retransmision por URL nativa: las acciones Iniciar y Detener retransmision arrancan y paran la senal con su latencia (300/600/2000 ms) y su detector de silencio por evento; si la senal cae o enmudece suena la Lista Principal de respaldo y vuelve sola al recuperarse, los eventos la pausan con fundido mientras suenan, y entra en la mezcla de emision (encoders, grabacion y servidor remoto). Incluye todo lo de la 414-dev." --prerelease --latest=false
