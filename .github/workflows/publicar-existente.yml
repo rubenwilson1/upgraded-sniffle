@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16526750308'
-          run-id: '48790021104'
+          artifact-ids: '16558132259'
+          run-id: '48847781249'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,5 +26,5 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          printf '%s  %s\n' a61a4bedcaf8107314f889523c315dee4ca3db1a34f86a6c789ac7387f8ed5f2 "$file" | sha256sum -c
-          gh release create v1.70.436-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.436-dev" --notes "Corrige el fallo que impedia reproducir podcasts RSS en streaming al registrar su duracion. No cambia horarios o prioridades. Incluye todo lo de la 435-dev." --prerelease --latest=false
+          printf '%s  %s\n' 757a95b5167e28ee149b11e3030947ced86c44835cd6b737d0f2b95097382cf2 "$file" | sha256sum -c
+          gh release create v1.70.440-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.440-dev" --notes "Mueve los dias de las exclusiones de locuciones horarias a Gestionar horarios. Conserva las reglas, los dias y las horas ya configuradas. No cambia los toks ni el planificador de eventos." --prerelease --latest=false
