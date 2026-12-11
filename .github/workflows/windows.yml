@@ -120,10 +120,13 @@ jobs:
         shell: pwsh
         run: |
           $qtDir = (Get-ChildItem C:\Qt -Directory | Select-Object -First 1).FullName + "\msvc2022_64"
-          cmake -S native_audio -B native-audio-build -A x64 -DCMAKE_PREFIX_PATH="$qtDir"
+          cmake -S native_audio -B native-audio-build -A x64 -DCMAKE_PREFIX_PATH="$qtDir" -DSRB_TIME_TESTS=ON
           if ($LASTEXITCODE -ne 0) { throw 'CMake audio' }
           cmake --build native-audio-build --config Release
           if ($LASTEXITCODE -ne 0) { throw 'Compilación audio' }
+          $env:PATH = "$qtDir\bin;$env:PATH"
+          ctest --test-dir native-audio-build -C Release -R '^srb_(podcast|deck_fade|deck_stream_buffer)_test$' --output-on-failure --no-tests=error
+          if ($LASTEXITCODE -ne 0) { throw 'Pruebas RSS' }
           Copy-Item native-audio-build/Release/srb_audio.dll .
           python -m unittest discover -s native_audio -p "test_*.py" -v
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas audio nativo' }
