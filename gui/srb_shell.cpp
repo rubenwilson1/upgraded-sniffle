@@ -13,6 +13,7 @@
 // verificar el esqueleto sin pantalla ni Windows interactivo.
 #include "srb_bridge_sender.h"
 #include "srb_hide_shortcut.h"
+#include "srb_hourly_exclusions.h"
 #include "srb_podcast_fetch.h"
 #include "srb_podcast_input.h"
 
@@ -4397,6 +4398,223 @@ void presenter_set_check_states(QListWidget* listing,
 
 // Una franja horaria: días, inicio (admite varias horas por coma) y fin,
 // como _ScheduleDialog de presentador_ui.py.
+// Editors use the same JSON as Python and leave the audio/timing rules alone.
+QString hourly_exclusion_time(int value) {
+    return QTime(value / 60, value % 60).toString(QStringLiteral("HH:mm"));
+}
+
+bool edit_hourly_exclusion_times(QWidget* parent, QList<int>& times,
+                                 const QSet<int>& allowed) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle(QObject::tr("Gestionar horarios de la regla"));
+    dialog.setAccessibleName(dialog.windowTitle());
+    auto working = times;
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* list = new MarkableList(&dialog);
+    list->setAccessibleName(QObject::tr("Horarios de la regla"));
+    list->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    layout->addWidget(list);
+    auto refresh = [&] {
+        const int row = list->currentRow();
+        list->clear();
+        for (int time : working) list->add_marked(hourly_exclusion_time(time));
+        if (!working.isEmpty()) list->setCurrentRow(qBound(0, row, int(working.size()) - 1));
+    };
+    auto edit = [&](int index) {
+        if (allowed.isEmpty()) {
+            QMessageBox::warning(&dialog, QObject::tr("Horarios"),
+                QObject::tr("No hay minutos habilitados para esta regla."));
+            return;
+        }
+        QDialog editor(&dialog);
+        editor.setWindowTitle(index < 0 ? QObject::tr("Añadir horario") : QObject::tr("Editar horario"));
+        editor.setAccessibleName(editor.windowTitle());
+        auto* form = new QFormLayout(&editor);
+        auto* hours = new QLineEdit(&editor);
+        auto* minutes = new QLineEdit(&editor);
+        hours->setAccessibleName(QObject::tr("Hora, de 00 a 23. Separe varias por coma."));
+        minutes->setAccessibleName(QObject::tr("Minuto, de 00 a 59. Separe varios por coma."));
+        if (index >= 0) {
+            const auto current = hourly_exclusion_time(working[index]);
+            hours->setText(current.left(2));
+            minutes->setText(current.right(2));
+        }
+        form->addRow(QObject::tr("Hora (dos dígitos):"), hours);
+        form->addRow(QObject::tr("Minuto (dos dígitos):"), minutes);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &editor);
+        form->addRow(buttons);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &editor, &QDialog::reject);
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &editor, [&] {
+            const auto hs = parse_two_digit_list(hours->text(), 0, 23);
+            const auto ms = parse_two_digit_list(minutes->text(), 0, 59, allowed);
+            if (hs.isEmpty() || ms.isEmpty()) {
+                auto valid = allowed.values();
+                std::sort(valid.begin(), valid.end());
+                QStringList labels;
+                for (int m : valid) labels << QStringLiteral("%1").arg(m, 2, 10, QLatin1Char('0'));
+                QMessageBox::warning(&editor, QObject::tr("Horarios"),
+                    QObject::tr("Escriba horas y minutos con dos dígitos, separados por coma. Minutos habilitados: %1.")
+                        .arg(labels.join(QStringLiteral(", "))));
+                (hs.isEmpty() ? hours : minutes)->setFocus();
+                return;
+            }
+            auto candidate = working;
+            if (index >= 0) candidate.removeAt(index);
+            const auto before = candidate.size();
+            for (int h : hs) for (int m : ms)
+                if (!candidate.contains(h * 60 + m)) candidate.append(h * 60 + m);
+            if (candidate.size() == before) {
+                QMessageBox::warning(&editor, QObject::tr("Horarios"), QObject::tr("Estos horarios ya existen."));
+                return;
+            }
+            std::sort(candidate.begin(), candidate.end());
+            working = candidate;
+            editor.accept();
+        });
+        if (editor.exec() == QDialog::Accepted) refresh();
+    };
+    auto remove = [&] {
+        const auto rows = list->rows_to_act_on();
+        for (auto it = rows.crbegin(); it != rows.crend(); ++it) working.removeAt(*it);
+        refresh();
+    };
+    list->on_delete = remove;
+    auto* actions = new QHBoxLayout;
+    auto button = [&](const QString& label, std::function<void()> fn) {
+        auto* action = new QPushButton(label, &dialog);
+        action->setAutoDefault(false);
+        QObject::connect(action, &QPushButton::clicked, &dialog, std::move(fn));
+        actions->addWidget(action);
+    };
+    button(QObject::tr("Añadir horario..."), [&] { edit(-1); });
+    button(QObject::tr("Editar horario..."), [&] { if (list->currentRow() >= 0) edit(list->currentRow()); });
+    button(QObject::tr("Eliminar horario"), remove);
+    layout->addLayout(actions);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    refresh();
+    if (dialog.exec() != QDialog::Accepted) return false;
+    times = working;
+    return true;
+}
+
+bool edit_hourly_exclusions(QWidget* parent, QJsonArray& rules, bool toks,
+                            const QSet<int>& allowed) {
+    QDialog dialog(parent);
+    dialog.setWindowTitle(toks ? QObject::tr("Exclusiones de toks horarios")
+                               : QObject::tr("Exclusiones de locuciones automáticas"));
+    dialog.setAccessibleName(dialog.windowTitle());
+    auto working = rules;
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* list = new MarkableList(&dialog);
+    list->setAccessibleName(QObject::tr("Reglas de exclusión"));
+    list->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    layout->addWidget(list);
+    auto refresh = [&] {
+        const int row = list->currentRow();
+        list->clear();
+        for (const auto& v : working) {
+            const auto rule = v.toObject();
+            QStringList days, times;
+            for (const auto& day : rule.value(QStringLiteral("days")).toArray())
+                days << presenter_day_name(day.toInt(-1));
+            const auto schedule = srb::exclusion_minutes_of_day(rule, toks);
+            for (int t : schedule.mid(0, 8)) times << hourly_exclusion_time(t);
+            if (schedule.size() > 8) times << QObject::tr("y %1 más").arg(schedule.size() - 8);
+            list->add_marked(QObject::tr("%1, %2. Días: %3. Horarios: %4.")
+                .arg(rule.value(QStringLiteral("name")).toString(QObject::tr("Exclusión")),
+                     rule.value(QStringLiteral("enabled")).toBool(true) ? QObject::tr("activada") : QObject::tr("desactivada"),
+                     days.join(QStringLiteral(", ")), times.join(QStringLiteral(", "))));
+        }
+        if (!working.isEmpty()) list->setCurrentRow(qBound(0, row, int(working.size()) - 1));
+    };
+    auto edit = [&](int index) {
+        auto rule = index < 0 ? QJsonObject() : working.at(index).toObject();
+        auto times = srb::exclusion_minutes_of_day(rule, toks);
+        bool times_changed = false;
+        QDialog editor(&dialog);
+        editor.setWindowTitle(index < 0 ? QObject::tr("Añadir exclusión") : QObject::tr("Editar exclusión"));
+        editor.setAccessibleName(editor.windowTitle());
+        auto* form = new QFormLayout(&editor);
+        auto* name = new QLineEdit(rule.value(QStringLiteral("name")).toString(), &editor);
+        name->setAccessibleName(QObject::tr("Nombre de la exclusión"));
+        form->addRow(QObject::tr("Nombre:"), name);
+        auto* enabled = new QCheckBox(QObject::tr("Activar regla"), &editor);
+        enabled->setChecked(rule.value(QStringLiteral("enabled")).toBool(true));
+        form->addRow(enabled);
+        const auto days = rule.value(QStringLiteral("days")).toArray();
+        QList<QCheckBox*> day_boxes;
+        for (int day = 0; day < 7; ++day) {
+            auto* b = new QCheckBox(presenter_day_name(day), &editor);
+            b->setChecked(json_array_contains(days, QJsonValue(day)));
+            form->addRow(b);
+            day_boxes.append(b);
+        }
+        auto* schedule = new QPushButton(QObject::tr("Gestionar horarios..."), &editor);
+        schedule->setAutoDefault(false);
+        QObject::connect(schedule, &QPushButton::clicked, &editor, [&] {
+            const auto before = times;
+            if (edit_hourly_exclusion_times(&editor, times, allowed) && times != before)
+                times_changed = true;
+        });
+        form->addRow(schedule);
+        auto* mode = new QComboBox(&editor);
+        const auto superpose = QStringLiteral("Reproducir en superposición");
+        const auto disable = QStringLiteral("Desactivar toks horarios");
+        mode->addItem(QObject::tr("Reproducir en superposición"), superpose);
+        mode->addItem(QObject::tr("Desactivar toks horarios"), disable);
+        mode->setCurrentIndex(rule.value(QStringLiteral("mode")).toString() == superpose ? 0 : 1);
+        mode->setAccessibleName(QObject::tr("Acción de la exclusión de toks"));
+        if (toks) form->addRow(QObject::tr("Acción:"), mode); else mode->hide();
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &editor);
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &editor, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &editor, &QDialog::reject);
+        form->addRow(buttons);
+        if (editor.exec() != QDialog::Accepted) return;
+        const auto label = name->text().trimmed();
+        rule[QStringLiteral("name")] = label.isEmpty() ? QObject::tr("Exclusión") : label;
+        rule[QStringLiteral("enabled")] = enabled->isChecked();
+        QJsonArray picked;
+        for (int day = 0; day < day_boxes.size(); ++day) if (day_boxes[day]->isChecked()) picked.append(day);
+        rule[QStringLiteral("days")] = picked;
+        if (index < 0 || times_changed) {
+            rule[QStringLiteral("schedules")] = srb::exclusion_schedules(times);
+            rule.remove(QStringLiteral("hours"));
+            rule.remove(QStringLiteral("minutes"));
+        }
+        if (toks) rule[QStringLiteral("mode")] = mode->currentData().toString();
+        if (index >= 0) working.replace(index, rule); else working.append(rule);
+        refresh();
+    };
+    auto remove = [&] {
+        const auto rows = list->rows_to_act_on();
+        for (auto it = rows.crbegin(); it != rows.crend(); ++it) working.removeAt(*it);
+        refresh();
+    };
+    list->on_delete = remove;
+    auto* actions = new QHBoxLayout;
+    auto button = [&](const QString& label, std::function<void()> fn) {
+        auto* action = new QPushButton(label, &dialog);
+        action->setAutoDefault(false);
+        QObject::connect(action, &QPushButton::clicked, &dialog, std::move(fn));
+        actions->addWidget(action);
+    };
+    button(QObject::tr("Añadir regla..."), [&] { edit(-1); });
+    button(QObject::tr("Editar regla..."), [&] { if (list->currentRow() >= 0) edit(list->currentRow()); });
+    button(QObject::tr("Eliminar regla"), remove);
+    layout->addLayout(actions);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    refresh();
+    if (dialog.exec() != QDialog::Accepted) return false;
+    rules = working;
+    return true;
+}
+
 class SrbScheduleDialog : public QDialog {
 public:
     SrbScheduleDialog(QWidget* parent, const QJsonObject& item)
@@ -13014,14 +13232,14 @@ private:
             }
         });
         ta_form->addRow(minutes_btn);
+        auto hourly_exclusions = ta0.value(QStringLiteral("exclusions")).toArray();
         auto* excl_btn = new QPushButton(
             tr("Gestionar exclusiones de locuciones automáticas"), ta_tab);
         excl_btn->setAccessibleName(
             tr("Gestionar exclusiones de locuciones automáticas"));
         QObject::connect(excl_btn, &QPushButton::clicked, &dialog, [&] {
-            QMessageBox::information(&dialog, tr("Exclusiones"),
-                tr("La gestión de exclusiones aún no está disponible en la "
-                   "nueva interfaz. Se conservan las que ya hay."));
+            edit_hourly_exclusions(&dialog, hourly_exclusions, false,
+                QSet<int>(auto_minutes.begin(), auto_minutes.end()));
         });
         ta_form->addRow(excl_btn);
         auto make_dspin = [&](QWidget* parent, double max, int dec,
@@ -13074,14 +13292,13 @@ private:
             tr("Duración del fundido previo a los toks en segundos"));
         toks_prev->setSingleStep(0.1);
         ta_form->addRow(tr("Duración del fundido previo (segundos):"), toks_prev);
+        auto toks_exclusions = toks0.value(QStringLiteral("exclusions")).toArray();
         auto* toks_excl_btn = new QPushButton(
             tr("Gestionar exclusiones de toks horarios"), ta_tab);
         toks_excl_btn->setAccessibleName(
             tr("Gestionar exclusiones de toks horarios"));
         QObject::connect(toks_excl_btn, &QPushButton::clicked, &dialog, [&] {
-            QMessageBox::information(&dialog, tr("Exclusiones"),
-                tr("La gestión de exclusiones aún no está disponible en la "
-                   "nueva interfaz. Se conservan las que ya hay."));
+            edit_hourly_exclusions(&dialog, toks_exclusions, true, QSet<int>{29, 59});
         });
         ta_form->addRow(toks_excl_btn);
         // Con "Activar tonos horarios" desmarcada, el resto de ajustes de toks
@@ -13822,6 +14039,8 @@ private:
         QJsonArray minutes_json;
         for (int m : auto_minutes) minutes_json.append(m);
         ta[QStringLiteral("minutes")] = minutes_json;
+        if (hourly_exclusions != ta0.value(QStringLiteral("exclusions")).toArray())
+            ta[QStringLiteral("exclusions")] = hourly_exclusions;
         ta[QStringLiteral("enabled")] = ta_enabled->isChecked();
         QJsonObject tfades = tfades0;
         tfades[QStringLiteral("curve")] = QStringLiteral("linear");
@@ -13831,6 +14050,8 @@ private:
         tfades[QStringLiteral("overlap")] = ta_advance->value();
         ta[QStringLiteral("fades")] = tfades;
         QJsonObject toks = toks0;
+        if (toks_exclusions != toks0.value(QStringLiteral("exclusions")).toArray())
+            toks[QStringLiteral("exclusions")] = toks_exclusions;
         // half y hour: ocultos; se conservan los valores guardados (vienen de toks0).
         toks.remove(QStringLiteral("file"));
         toks[QStringLiteral("generated")] = 1;
@@ -19852,6 +20073,11 @@ int main(int argc, char** argv) {
     window.set_profile_name(profile_name);
 
     if (selftest) {
+        const QJsonObject old_exclusion{{QStringLiteral("hours"), QJsonArray{8}},
+            {QStringLiteral("days"), QJsonArray{0, 3}}};
+        const auto toks_schedule = srb::exclusion_minutes_of_day(old_exclusion, true);
+        if (toks_schedule != QList<int>{509, 539} ||
+            srb::exclusion_schedules(toks_schedule) != QJsonArray{QJsonArray{8, 29}, QJsonArray{8, 59}}) return 2;
         const auto shortcut = srb::parse_hide_shortcut(QStringLiteral("Ctrl+Shift+H"));
         if (!shortcut || shortcut->modifiers != 6 || shortcut->key != 'H' ||
             srb::parse_hide_shortcut(QStringLiteral("Ctrl+H+J"))) return 2;
