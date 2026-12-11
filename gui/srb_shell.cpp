@@ -13768,6 +13768,16 @@ private:
         // muestra el estado guardado.
         sys_autostart->setEnabled(false);
         sys_form->addRow(sys_autostart);
+        auto* sys_hidden = new QCheckBox(tr("Iniciar el programa oculto"));
+        sys_hidden->setChecked(sy0.value(QStringLiteral("start_hidden")).toBool(false));
+        sys_hidden->setAccessibleDescription(
+            tr("Usa Control, Mayúsculas y H o abre el mismo acceso directo para mostrarlo."));
+#ifdef Q_OS_WIN
+        sys_hidden->setEnabled(true);
+#else
+        sys_hidden->setEnabled(false);
+#endif
+        sys_form->addRow(sys_hidden);
         auto* sys_autoplay = new QCheckBox(
             tr("Iniciar automáticamente la lista principal al abrir el programa"));
         sys_autoplay->setChecked(sy0.value(QStringLiteral("playlist_autoplay")).toBool(false));
@@ -14093,6 +14103,7 @@ private:
         system.remove(QStringLiteral("start_minimized"));
         system.remove(QStringLiteral("tray"));
         system.remove(QStringLiteral("tray_on_close"));
+        if (sys_hidden->isEnabled()) system[QStringLiteral("start_hidden")] = sys_hidden->isChecked();
         system[QStringLiteral("playlist_autoplay")] = sys_autoplay->isChecked();
         system[QStringLiteral("seek_seconds")] = sys_seek->currentData().toInt();
         system[QStringLiteral("development_updates")] = sys_dev->isChecked();
@@ -14176,6 +14187,18 @@ private:
 public:
     void set_profile_name(const QString& name) { profile_name_ = name; }
 
+    void show_at_startup() {
+#ifdef Q_OS_WIN
+        if (hide_recovery_ready_ && hide_hotkey_window_ && config_object()
+                .value(QStringLiteral("system")).toObject()
+                .value(QStringLiteral("start_hidden")).toBool(false)) {
+            QApplication::setQuitOnLastWindowClosed(false);
+            return;
+        }
+#endif
+        show();
+    }
+
     void start_hide_shortcut(const QString& server_name) {
 #ifdef Q_OS_WIN
         auto* server = new QLocalServer(this);
@@ -14219,6 +14242,7 @@ private:
 
     void restore_from_hidden_mode() {
         showNormal();
+        QApplication::setQuitOnLastWindowClosed(true);
         raise();
         activateWindow();
         QTimer::singleShot(100, this, [this] {
@@ -20102,7 +20126,7 @@ int main(int argc, char** argv) {
         return ok ? 0 : 2;
     }
 
-    window.show();
     window.start_hide_shortcut(show_server_name);
+    window.show_at_startup();
     return QApplication::exec();
 }

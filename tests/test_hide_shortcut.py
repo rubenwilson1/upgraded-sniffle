@@ -90,14 +90,16 @@ class ToggleLogicTests(unittest.TestCase):
     def test_mostrar_reusa_la_restauracion_con_foco(self):
         calls = []
         g = {"accessibility": SimpleNamespace(speak_player=lambda *a, **k: None),
-             "QTimer": SimpleNamespace(singleShot=lambda ms, callback: callback())}
+             "QTimer": SimpleNamespace(singleShot=lambda ms, callback: callback()),
+             "QApplication": SimpleNamespace(instance=lambda: SimpleNamespace(
+                 setQuitOnLastWindowClosed=lambda enabled: calls.append(("quit", enabled))))}
         exec(extract("_show_from_hide"), g)
         obj = SimpleNamespace(showNormal=lambda: calls.append("show"),
                               raise_=lambda: calls.append("raise"),
                               activateWindow=lambda: calls.append("activate"),
                               _focus_principal_list=lambda: calls.append("focus"))
         g["_show_from_hide"](obj)
-        self.assertEqual(calls, ["show", "raise", "activate", "focus"])
+        self.assertEqual(calls, ["show", ("quit", True), "raise", "activate", "focus"])
 
 
 class WiringTests(unittest.TestCase):
@@ -142,6 +144,23 @@ class WiringTests(unittest.TestCase):
             self.assertNotIn(name, SRC)
         self.assertIn("setWindowFlag(Qt.WindowMinimizeButtonHint, False)", SRC)
         self.assertIn("Iniciar automáticamente con Windows", SRC)
+
+    def test_inicio_oculto_solo_si_las_dos_formas_de_volver_estan_listas(self):
+        for preference, hotkey, recovery in ((True, True, True), (True, False, True),
+                (True, True, False), (False, True, True)):
+            calls = []
+            app = SimpleNamespace(setQuitOnLastWindowClosed=lambda v: calls.append(("quit", v)))
+            g = {"QApplication": SimpleNamespace(instance=lambda: app),
+                 "Qt": SimpleNamespace(OtherFocusReason=0)}
+            exec(extract("_show_at_startup"), g)
+            obj = SimpleNamespace(audio_engine=SimpleNamespace(system_settings={
+                "start_hidden": preference, "start_minimized": True}),
+                _hide_shortcut_ready=hotkey, _show_server=object() if recovery else None,
+                show=lambda: calls.append("show"), activateWindow=lambda: calls.append("activate"),
+                deck_principal_list=SimpleNamespace(setFocus=lambda reason: calls.append("focus")))
+            g["_show_at_startup"](obj)
+            expected = [("quit", False)] if preference and hotkey and recovery else ["show", "activate", "focus"]
+            self.assertEqual(calls, expected)
 
     def test_cierre_guarda_y_conserva_salida_real(self):
         body = self._method("closeEvent")

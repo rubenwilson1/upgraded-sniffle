@@ -3373,7 +3373,7 @@ class MultiDeckAudioEngine:
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
         self.event_categories = []
-        self.system_settings = {"playlist_autoplay": False, "seek_seconds": 5, "autostart": False, "development_updates": False}
+        self.system_settings = {"start_hidden": False, "playlist_autoplay": False, "seek_seconds": 5, "autostart": False, "development_updates": False}
         self.time_fades = {"curve": "linear", "enabled": True, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_format = 24
@@ -6272,6 +6272,12 @@ class AudioSettingsDialog(QDialog):
         self.system_autostart.setChecked(self.engine.system_settings["autostart"])
         self.system_autostart.setEnabled(sys.platform == "win32")
         system_form.addRow(self.system_autostart)
+        self.system_start_hidden = QCheckBox("Iniciar el programa oculto")
+        self.system_start_hidden.setAccessibleDescription(
+            "Usa Control, Mayúsculas y H o abre el mismo acceso directo para mostrarlo.")
+        self.system_start_hidden.setChecked(self.engine.system_settings.get("start_hidden", False))
+        self.system_start_hidden.setEnabled(sys.platform == "win32")
+        system_form.addRow(self.system_start_hidden)
         self.system_playlist_autoplay = QCheckBox("Iniciar automáticamente la lista principal al abrir el programa")
         self.system_playlist_autoplay.setChecked(self.engine.system_settings.get("playlist_autoplay", False))
         self.system_playlist_autoplay.setAccessibleName("Iniciar automáticamente la lista principal al abrir el programa")
@@ -7510,6 +7516,8 @@ class AudioSettingsDialog(QDialog):
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.currentData() if isinstance(widget, QComboBox) else widget.value()
         audio_engine.intro_settings["rules"] = [dict(rule) for rule in self.intro_rules]
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
+        if self.system_start_hidden.isEnabled():
+            audio_engine.system_settings["start_hidden"] = self.system_start_hidden.isChecked()
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
         audio_engine.system_settings["seek_seconds"] = int(self.system_seek_seconds.currentData())
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
@@ -14222,17 +14230,31 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if sys.platform == "win32":
             app = QApplication.instance()
             app.aboutToQuit.connect(self._global_hotkey.shutdown)
-        self._refresh_hide_shortcut()
+        self._hide_shortcut_ready = self._refresh_hide_shortcut()
 
     def _refresh_hide_shortcut(self):
         hotkey = getattr(self, "_global_hotkey", None)
         if hotkey is None:
             return
         shortcut = FIXED_HIDE_SHORTCUT
-        if sys.platform == "win32" and not hotkey.configure(hotkey.receiver_handle(), shortcut):
+        if sys.platform != "win32":
+            return False
+        handle = hotkey.receiver_handle()
+        if not handle or not hotkey.configure(handle, shortcut):
             logging.getLogger(__name__).warning("Atajo global de ocultar no disponible: %s", shortcut)
             accessibility.speak_player(
                 "El atajo global para ocultar o mostrar el programa no está disponible", interrupt=False)
+            return False
+        return True
+
+    def _show_at_startup(self):
+        if (self.audio_engine.system_settings.get("start_hidden", False)
+                and self._hide_shortcut_ready and self._show_server is not None):
+            QApplication.instance().setQuitOnLastWindowClosed(False)
+            return
+        self.show()
+        self.activateWindow()
+        self.deck_principal_list.setFocus(Qt.OtherFocusReason)
 
     def _toggle_hidden_mode(self):
         # Ocultar no cierra la sesión ni interrumpe la emisión.
@@ -14244,6 +14266,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _show_from_hide(self):
         self.showNormal()
+        QApplication.instance().setQuitOnLastWindowClosed(True)
         self.raise_()
         self.activateWindow()
         QTimer.singleShot(100, self._focus_principal_list)
@@ -14428,9 +14451,7 @@ if __name__ == "__main__":
         accessibility.announce_warning(_sc_mensaje, "voice", interrupt=True)
         QMessageBox.information(None, "Autocomprobación del motor", _sc_informe)
     window = RadioAutomationMainWindow()
-    window.show()
-    window.activateWindow()
-    window.deck_principal_list.setFocus(Qt.OtherFocusReason)
+    window._show_at_startup()
     QTimer.singleShot(0, window._autoplay_startup_playlist)
     if getattr(window.audio_engine.master_bus, "_native_missing", False):
         accessibility.announce_warning(
