@@ -7822,6 +7822,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._startup_marks.append(("Configuración y solicitud VST", time.perf_counter() - _STARTUP_T0))
 
         self.relay_live = False
+        self._relay_connecting = False
+        self._relay_waiting_for_local = None
         self.relay = PersistentURLStreamManager(self.audio_engine.master_bus, self.relay_state.emit)
         self.relay_state.connect(self._relay_changed)
         self.relay.tone_callback = self.dtmf_detected.emit
@@ -9171,6 +9173,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 return "esperando el fin de otra pista"
         if self._dtmf_active:
             return "dtmf en curso"
+        if getattr(self, "_relay_connecting", False) and first.get("action") != "Detener retransmisión":
+            return "retransmisión conectando"
         if self.relay_live:
             return "retransmisión en curso"
         if any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
@@ -10652,6 +10656,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     break
         self._check_pending_expiry()
         dispatched = self._check_event_lock()
+        if getattr(self, "_relay_waiting_for_local", None) is not None:
+            self._resume_relay_after_priority_event()
         if not self._clock_due_events() and not dispatched:
             self._dispatch_pending_clock_event()
 
@@ -10976,7 +10982,7 @@ class RadioAutomationMainWindow(QMainWindow):
                                               if d.is_playing]
             if not ev.get("_waiting_announced"):
                 ev["_waiting_announced"] = True
-                logging.getLogger("programme").warning("Evento en espera: nombre=%s inmediato=%s accion=%s pistas=%s", ev.get("name"), ev.get("immediate"), ev.get("action"), ev.get("_wait_for_tracks"))
+                logging.getLogger("programme").warning("Evento en espera: nombre=%s inmediato=%s accion=%s prioridad=%s pistas=%s", ev.get("name"), ev.get("immediate"), ev.get("action"), "Alta" if native_scheduler.event_priority(ev) else "Baja", ev.get("_wait_for_tracks"))
                 accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} en espera", interrupt=False)
             if front:
                 self._pending_scheduled_events.appendleft(ev)
@@ -11401,6 +11407,11 @@ class RadioAutomationMainWindow(QMainWindow):
             # Un resultado pendiente vuelve al mismo lugar, sin repetir descarga.
             self._queue_pending_events([ev], front=True)
             return
+        if (delayed and getattr(self, "_relay_connecting", False)
+                and ev.get("kind") != "Superpuesto"
+                and ev.get("action") != "Detener retransmisión"):
+            self._queue_pending_events([ev], front=True)
+            return
         if delayed and not native_scheduler.event_priority(ev) and self._high_priority_pending():
             self._queue_pending_events([ev])
             return
@@ -11451,7 +11462,11 @@ class RadioAutomationMainWindow(QMainWindow):
             if overlay:
                 self._play_overlay_event(ev)
             else:
+                previous_local = self._hidden_event_playback if self._hidden_event_active() else None
                 self._execute_event_action(ev)
+                if self._hidden_event_active() and self._hidden_event_playback != previous_local:
+                    self._local_event_priority = (self._hidden_event_playback,
+                                                  native_scheduler.event_priority(ev))
         finally:
             if ev.get("record_event") and getattr(self, "_event_recording_owned", False):
                 owners = self._event_recording_owners
@@ -11577,7 +11592,11 @@ class RadioAutomationMainWindow(QMainWindow):
             deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                             on_started=lambda deck=deck, path=path: self.intro_music_started.emit(deck, path, deck._play_token),
                             **self._event_track_fades(path))
+            prior = getattr(self, "_local_event_priority", None)
+            same_event = prior and prior[0] == self._hidden_event_playback
             self._mark_hidden_event()
+            if same_event:
+                self._local_event_priority = (self._hidden_event_playback, prior[1])
             if "principal" in getattr(self, "_event_recording_owners", {}):
                 self._event_recording_owners["principal"] = self._hidden_event_playback
             if self._event_lock and self._event_lock[0] is previous:
@@ -11691,8 +11710,15 @@ class RadioAutomationMainWindow(QMainWindow):
                     self.relay.external_disconnect = bool(ev.get("dtmf_enabled") and ev.get("disconnect_source","url") != "url")
                     self.relay.external_connection_ready.clear()
                     self._arm_remote_event_tones(-1, ev, relay_event=True)
-                    if not keep_relay and not self.relay.start_stream(param, -2):
-                        raise ValueError("No se pudo iniciar la retransmisión")
+                    if not keep_relay:
+                        self._relay_waiting_for_local = None
+                        self._relay_connecting = True
+                        try:
+                            if not self.relay.start_stream(param, -2):
+                                raise ValueError("No se pudo iniciar la retransmisión")
+                        except Exception:
+                            self._relay_connecting = False
+                            raise
                     self._relay_url = param
                     self._relay_metadata_event = dict(ev)
                     self._send_event_metadata(ev)
@@ -12572,12 +12598,40 @@ class RadioAutomationMainWindow(QMainWindow):
         if self.relay_title_label.text() != label:
             self.relay_title_label.setText(label)
 
+    def _higher_priority_local_active(self):
+        stamped = getattr(self, "_local_event_priority", None)
+        return bool(stamped and stamped[0] == getattr(self, "_hidden_event_playback", None)
+                    and (self._hidden_event_active() or bool(getattr(self, "_event_m3u_remaining", None)))
+                    and stamped[1] > native_scheduler.event_priority(
+                        getattr(self, "_relay_metadata_event", {})))
+
+    def _resume_relay_after_priority_event(self):
+        waiting = self._relay_waiting_for_local
+        if (waiting is not self.relay.thread or self.relay.stop_event.is_set()
+                or not self.relay_live):
+            self._relay_waiting_for_local = None
+            self.relay.priority_hold.clear()
+            return
+        if self._higher_priority_local_active():
+            return
+        self._relay_waiting_for_local = None
+        self._relay_changed("live")
+
     def _relay_changed(self, state):
         logging.getLogger("programme").warning("Retransmision: estado=%s anterior=%s desconexion=%s pendientes=%s", state, self.relay_live, self._dtmf_active, len(self._pending_scheduled_events))
         if state == "live" and not self.relay.stop_event.is_set():
+            self._relay_connecting = False
             self.relay_live = True
             if self._dtmf_active:
+                self.relay.priority_hold.clear()
                 self.relay.ready.set()
+                return
+            if self._higher_priority_local_active():
+                self._relay_transition_generation = getattr(self, "_relay_transition_generation", 0) + 1
+                self._relay_waiting_for_local = self.relay.thread
+                self.relay.priority_hold.set()
+                self.audio_engine.master_bus.clear_source("relay")
+                self.relay.ready.set()  # acknowledge the worker without adding its audio
                 return
             self._silence_timer.stop()
             e = self.audio_engine
@@ -12618,9 +12672,14 @@ class RadioAutomationMainWindow(QMainWindow):
                         deck.volume_pct = volume
                 self._set_deck_status(1, getattr(self, "_relay_metadata_event", {}).get("name", "Retransmisión"), "En emisión")
                 accessibility.speak_player("Retransmisión recuperada", interrupt=True)
+                self.relay.priority_hold.clear()
                 self.relay.ready.set()
             finish_connection()
         elif state in ("backup", "silence", "stopped"):
+            self._relay_connecting = False
+            if getattr(self, "_relay_waiting_for_local", None) is not None:
+                self._relay_waiting_for_local = None
+                self.relay.priority_hold.clear()
             self._relay_transition_generation = getattr(self, "_relay_transition_generation", 0) + 1
             if state == "stopped":
                 self._clear_event_tones(-1)

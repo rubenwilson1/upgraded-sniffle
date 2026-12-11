@@ -26,6 +26,7 @@ class PersistentURLStreamManager:
         self.tone_callback = None
         self.connection_callback = None
         self.local_break = threading.Event()
+        self.priority_hold = threading.Event()
         self.connection_detector = None
         self.connection_timeout = 300
         self.external_connection = False
@@ -51,11 +52,15 @@ class PersistentURLStreamManager:
         self._pause_requested.clear()
         self._pause_frames = self._pause_total = 0
         self.local_break.clear()
+        self.priority_hold.clear()
         if self.detector:
             self.detector.reset()
         self.thread = threading.Thread(target=self._run, args=(url, device), daemon=True)
         self.thread.start()
         return True
+
+    def _audio_held(self):
+        return self.local_break.is_set() or self.priority_hold.is_set()
 
     def pause_stream(self, fade_seconds=0):
         """Pausa la retransmisión (local_break) bajando antes con un fundido de
@@ -261,18 +266,18 @@ class PersistentURLStreamManager:
                             remaining = self._pause_frames
                             relay_fade_inplace(audio, remaining, self._pause_total)
                             self._pause_frames = max(0, remaining - len(audio))
-                        if not self.local_break.is_set():
+                        if not self._audio_held():
                             if device == -2 and hasattr(self.bus, "source_buffer_frames"):
-                                while self.bus.source_buffer_frames("relay") >= bus_limit_frames and not self.stop_event.is_set() and not self.local_break.is_set():
+                                while self.bus.source_buffer_frames("relay") >= bus_limit_frames and not self.stop_event.is_set() and not self._audio_held():
                                     self.stop_event.wait(.01)
-                            if not self.stop_event.is_set() and not self.local_break.is_set():
+                            if not self.stop_event.is_set() and not self._audio_held():
                                 self.bus.submit_audio("relay", audio, 44100)
-                        if output is not None and not self.local_break.is_set():
+                        if output is not None and not self._audio_held():
                             if native_output is not None:
                                 native_output.write(audio)
                             else:
                                 output.write(audio)
-                        elif device != -2 or self.local_break.is_set() or not hasattr(self.bus, "source_buffer_frames"):
+                        elif device != -2 or self._audio_held() or not hasattr(self.bus, "source_buffer_frames"):
                             pacer.wait(len(audio), 1)
                         else:
                             pacer.reset()

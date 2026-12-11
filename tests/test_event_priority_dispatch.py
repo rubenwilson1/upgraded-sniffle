@@ -5,6 +5,7 @@ import datetime
 from functools import partial
 import json
 import logging
+from threading import Event
 from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
@@ -16,7 +17,8 @@ _METHODS = {
     '_pending_event_dispatch_blocker', '_check_event_lock', '_check_pending_expiry',
     '_event_wait_expired', '_automatic_time_is_playing', '_sort_pending_events_by_priority',
     '_queue_pending_events', '_high_priority_pending', '_finish_podcast_download',
-    '_execute_scheduled_event', '_hidden_event_active',
+    '_execute_scheduled_event', '_hidden_event_active', '_relay_changed',
+    '_higher_priority_local_active', '_resume_relay_after_priority_event',
 }
 _TREE = ast.parse((Path(__file__).resolve().parents[1] / 'main_app.py').read_text(encoding='utf-8'))
 _NO = lambda *a, **k: False
@@ -43,7 +45,9 @@ class PriorityDispatchTests(unittest.TestCase):
         for node in ast.walk(_TREE):
             if isinstance(node, ast.FunctionDef) and node.name in _METHODS:
                 exec(compile(ast.Module(body=[node], type_ignores=[]), '<main_app.py>', 'exec'), g)
-        self.deck = NS(deck_num=1, _play_token=10, is_playing=False)
+        self.deck = NS(deck_num=1, _play_token=10, is_playing=False,
+                       source_id="principal", current_track=None, volume_pct=100)
+        self.deck.stop = lambda: setattr(self.deck, "is_playing", False)
         self.calls, self.downloads = [], []
         self.engine = NS(scheduler_paused=False, player_principal=self.deck, principal_decks=[self.deck],
                          player_sintonias=NS(deck_num=2, _play_token=20, is_playing=False), toks_settings={},
@@ -66,6 +70,13 @@ class PriorityDispatchTests(unittest.TestCase):
                      '_start_event_recording', '_resume_programme_if_idle'):
             setattr(obj, name, _NO)
         obj._programme_track_busy = lambda: self.deck.is_playing
+        obj.relay = NS(thread=object(), stop_event=Event(), ready=Event(), local_break=Event(), priority_hold=Event())
+        obj._silence_timer.stop = _NO
+        obj._set_deck_status = _NO
+        obj.audio_engine.player_sintonias = NS(deck_num=2, _play_token=20, is_playing=False)
+        obj.audio_engine.player_intro = NS(is_playing=False)
+        obj.audio_engine.fades_for = lambda name: {"enabled": False}
+        obj.audio_engine.master_bus.clear_source = _NO
 
     def tick(self, seconds=0):
         self.wall += datetime.timedelta(seconds=seconds)
@@ -78,6 +89,75 @@ class PriorityDispatchTests(unittest.TestCase):
         self.assertEqual(self.calls, [('normal', 'Alta')])
         self.tick()
         self.assertEqual(self.calls, [('normal', 'Alta'), ('normal', 'Baja')])
+
+    def test_relay_baja_espera_el_final_de_audio_alta(self):
+        relay = dict(event('Relay', 'Baja'), action='Iniciar retransmisión')
+        self.engine.scheduled_events = [relay, event('Audio', 'Alta')]
+        def dispatch(ev):
+            self.calls.append(ev['name'])
+            if ev['name'] == 'Audio':
+                self.deck.is_playing = True
+                self.app._hidden_event_playback = (self.deck, self.deck._play_token)
+        self.app._execute_event_action = dispatch
+        self.tick()
+        self.tick(1)
+        self.assertEqual(self.calls, ['Audio'])
+        self.deck.is_playing = False
+        self.tick(1)
+        self.assertEqual(self.calls, ['Audio', 'Relay'])
+
+    def test_relay_alta_conectando_retiene_audio_baja(self):
+        relay = dict(event('Relay', 'Alta'), action='Iniciar retransmisión')
+        self.engine.scheduled_events = [event('Audio', 'Baja'), relay]
+        def dispatch(ev):
+            self.calls.append(ev['name'])
+            if ev['name'] == 'Relay':
+                self.app._relay_connecting = True
+        self.app._execute_event_action = dispatch
+        self.tick()
+        self.tick(1)
+        self.assertEqual(self.calls, ['Relay'])
+        self.assertEqual(self.app._pending_scheduled_events[0]['name'], 'Audio')
+
+    def test_relay_baja_se_prepara_pero_no_tapa_evento_alta(self):
+        self.deck.is_playing = True
+        self.app._hidden_event_playback = (self.deck, self.deck._play_token)
+        self.app._local_event_priority = (self.app._hidden_event_playback, 1)
+        self.app._relay_metadata_event = dict(priority='Baja')
+        self.app._relay_connecting = True
+        self.app._relay_changed('live')
+        self.assertTrue(self.deck.is_playing)
+        self.assertTrue(self.app.relay.priority_hold.is_set())
+        self.assertTrue(self.app.relay.ready.is_set())
+        self.assertIs(self.app._relay_waiting_for_local, self.app.relay.thread)
+        self.deck.is_playing = False
+        self.app._resume_relay_after_priority_event()
+        self.assertFalse(self.app.relay.priority_hold.is_set())
+        self.assertIsNone(self.app._relay_waiting_for_local)
+
+    def test_relay_retenido_no_resucita_si_se_detiene(self):
+        self.deck.is_playing = True
+        self.app._hidden_event_playback = (self.deck, self.deck._play_token)
+        self.app._local_event_priority = (self.app._hidden_event_playback, 1)
+        self.app._relay_metadata_event = dict(priority='Baja')
+        self.app._clear_event_tones = _NO
+        self.app._relay_changed('live')
+        self.app.relay.stop_event.set()
+        self.app._relay_changed('stopped')
+        self.assertFalse(self.app.relay_live)
+        self.assertFalse(self.app.relay.priority_hold.is_set())
+        self.assertIsNone(self.app._relay_waiting_for_local)
+        self.assertTrue(self.deck.is_playing)
+
+    def test_relay_alta_no_espera_evento_baja(self):
+        self.deck.is_playing = True
+        self.app._hidden_event_playback = (self.deck, self.deck._play_token)
+        self.app._local_event_priority = (self.app._hidden_event_playback, 0)
+        self.app._relay_metadata_event = dict(priority='Alta')
+        self.app._relay_changed('live')
+        self.assertFalse(self.deck.is_playing)
+        self.assertTrue(self.app.relay.ready.is_set())
+        self.assertFalse(self.app.relay.priority_hold.is_set())
 
     def test_superpuesto_baja_espera_alta_pero_no_corta_al_arrancar(self):
         self.deck.is_playing = True
