@@ -12312,7 +12312,7 @@ private:
         auto* fd_folders = new QPushButton(tr("Fundidos personalizados por carpetas..."));
         fd_folders->setAccessibleName(tr("Fundidos personalizados por carpetas..."));
         QObject::connect(fd_folders, &QPushButton::clicked, &dialog,
-                         [&dialog, &fd_rules_working] {
+                         [this, &dialog, &fd_rules_working] {
             QDialog mgr(&dialog);
             mgr.setWindowTitle(QObject::tr("Fundidos personalizados por carpetas"));
             auto* ml = new QVBoxLayout(&mgr);
