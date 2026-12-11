@@ -15,6 +15,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -185,17 +186,21 @@ bool pem_block(const char* path, const char* label, std::vector<BYTE>* der) {
 // listo para SCHANNEL_CRED (remote_identity.py genera EC P-256 en PKCS8).
 PCCERT_CONTEXT load_cert_context(const char* cert_path, const char* key_path) {
     std::vector<BYTE> cert_der, key_der;
-    if (!pem_block(cert_path, "CERTIFICATE", &cert_der)) return nullptr;
-    if (!pem_block(key_path, "PRIVATE KEY", &key_der)) return nullptr;
+    if (!pem_block(cert_path, "CERTIFICATE", &cert_der) ||
+        !pem_block(key_path, "PRIVATE KEY", &key_der)) return nullptr;
     PCCERT_CONTEXT ctx = CertCreateCertificateContext(
         X509_ASN_ENCODING, cert_der.data(), static_cast<DWORD>(cert_der.size()));
     if (!ctx) return nullptr;
     NCRYPT_PROV_HANDLE prov = 0;
     NCRYPT_KEY_HANDLE key = 0;
-    if (NCryptOpenStorageProvider(&prov, MS_KEY_STORAGE_PROVIDER, 0) != 0 ||
-        NCryptImportKey(prov, 0, NCRYPT_PKCS8_PRIVATE_KEY_BLOB, nullptr, &key,
-                        key_der.data(), static_cast<DWORD>(key_der.size()),
-                        0) != 0) {
+    SECURITY_STATUS result = NCryptOpenStorageProvider(&prov, MS_KEY_STORAGE_PROVIDER, 0);
+    if (result == SEC_E_OK) {
+        result = NCryptImportKey(prov, 0, NCRYPT_PKCS8_PRIVATE_KEY_BLOB, nullptr, &key,
+                                key_der.data(), static_cast<DWORD>(key_der.size()), 0);
+    }
+    SecureZeroMemory(key_der.data(), key_der.size());
+    if (result != SEC_E_OK) {
+        std::fprintf(stderr, "Remote TLS: CNG key import 0x%08lx\n", static_cast<unsigned long>(result));
         if (prov) NCryptFreeObject(prov);
         CertFreeCertificateContext(ctx);
         return nullptr;
@@ -203,6 +208,7 @@ PCCERT_CONTEXT load_cert_context(const char* cert_path, const char* key_path) {
     CERT_KEY_CONTEXT kc = {};
     kc.cbSize = sizeof(kc);
     kc.hNCryptKey = key;
+    kc.dwKeySpec = CERT_NCRYPT_KEY_SPEC;
     if (!CertSetCertificateContextProperty(ctx, CERT_KEY_CONTEXT_PROP_ID, 0,
                                            &kc)) {
         NCryptFreeObject(key);
@@ -580,9 +586,12 @@ extern "C" SRB_EXPORT int srb_ds_listen(void* h, const char* host, int port,
     sc.paCred = &srv->cert;
     sc.grbitEnabledProtocols = SP_PROT_TLS1_2_SERVER | SP_PROT_TLS1_3_SERVER;
     sc.dwFlags = SCH_NO_AUTO_CRED_UPDATE | SCH_CRED_NO_SYSTEM_MAPPER;
-    if (AcquireCredentialsHandleA(nullptr, UNISP_NAME_A, SECPKG_CRED_INBOUND,
-                                  nullptr, &sc, nullptr, nullptr, &srv->cred,
-                                  nullptr) != 0) {
+    const SECURITY_STATUS credentials = AcquireCredentialsHandleA(
+        nullptr, UNISP_NAME_A, SECPKG_CRED_INBOUND, nullptr, &sc,
+        nullptr, nullptr, &srv->cred, nullptr);
+    if (credentials != SEC_E_OK) {
+        std::fprintf(stderr, "Remote TLS: SChannel credentials 0x%08lx\n",
+                     static_cast<unsigned long>(credentials));
         CertFreeCertificateContext(srv->cert);
         srv->cert = nullptr;
         return 0;
