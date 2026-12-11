@@ -164,6 +164,19 @@ int srb_ddns_build_request(const char*, const char*, const char*,
                            const char*, const char*, const char*,
                            const char*, char*, int, char*, int, char*, int);
 int srb_ddns_result(const char*, int, const char*, char*, int);
+// Locuciones horarias (hourly.cpp): nombres candidatos hXXmYY.<ext>.
+int srb_hourly_names(int, int, int, char*, int, int);
+// Tonos horarios (mixer.cpp): 5 pitidos cortos y uno largo, como
+// VirtualAudio de la app actual.
+void srb_time_pips(float*, size_t, size_t, double, size_t, size_t, size_t,
+                   double, double, size_t);
+// Reglas de exclusión (scheduler.cpp), como native_scheduler.rules_match.
+int32_t srb_rules_match(const uint8_t*, const uint8_t*, const uint8_t*,
+                        const int32_t*, const int32_t*, const int32_t*,
+                        const int32_t*, const int32_t*, const int32_t*,
+                        int32_t, const int32_t*, const int32_t*,
+                        const int32_t*, int32_t, int32_t, int32_t, int32_t*,
+                        int32_t);
 // Reproductor de deck (deck_player.cpp) y tonos virtuales (mixer.cpp).
 void* srb_deck_create();
 void srb_deck_destroy(void*);
@@ -1023,6 +1036,7 @@ QString event_detail(const QJsonObject& ev) {
 QStringList event_actions() {
     return {QStringLiteral("Reproducir Archivo de Audio..."),
             QStringLiteral("Reproducir podcast (RSS)"),
+            QStringLiteral("Insertar / Reproducir Locución Horaria"),
             QStringLiteral("Emitir secuencia DTMF"),
             QStringLiteral("Iniciar retransmisión"),
             QStringLiteral("Activar recepción remota"),
@@ -3791,8 +3805,14 @@ public:
         connect(next_sc, &QShortcut::activated, this, [this] {
             if (!typing_focus()) next_track();
         });
+        auto* hour_sc = new QShortcut(QKeySequence(QStringLiteral("H")), this);
+        connect(hour_sc, &QShortcut::activated, this, [this] {
+            if (!typing_focus()) play_hour_background();
+        });
         pisador_player_ = srb_deck_create();
         preview_player_ = srb_deck_create();
+        toks_player_ = srb_deck_create();
+        hora_player_ = srb_deck_create();
         // Encoders al aire (F6c/F6d): estado en vivo y reconexión, que
         // además hace la autoconexión inicial en silencio, como la app.
         encoders_reload_runtime();
@@ -3916,6 +3936,14 @@ public:
         if (pisador_player_) {
             srb_deck_stop(pisador_player_);
             srb_deck_destroy(pisador_player_);
+        }
+        if (toks_player_) {
+            srb_deck_stop(toks_player_);
+            srb_deck_destroy(toks_player_);
+        }
+        if (hora_player_) {
+            srb_deck_stop(hora_player_);
+            srb_deck_destroy(hora_player_);
         }
         if (preview_player_) {
             srb_deck_stop(preview_player_);
@@ -4420,7 +4448,8 @@ public:
                 tick += std::chrono::microseconds(1000000LL * (long long)kFrames / 44100);
                 std::fill(mix.begin(), mix.end(), 0.0f);
                 for (void* player : {slots_[0].player, slots_[1].player,
-                                     slots_[2].player, pisador_player_}) {
+                                     slots_[2].player, pisador_player_,
+                                     toks_player_, hora_player_}) {
                     if (player) {
                         srb_deck_mix_read(player, mix.data(), (int64_t)kFrames, 1);
                     }
@@ -4872,14 +4901,26 @@ public:
         slot.playing_row = row;
         slot.list->setCurrentRow(row);
 
-        // La locución horaria aún no tiene audio en el shell: se salta a la
-        // siguiente entrada (tope: una vuelta completa a la lista).
+        // Locución horaria: suena el archivo del minuto, como la app
+        // actual; si no se encuentra, se anuncia y se salta a la siguiente
+        // entrada (tope: una vuelta completa a la lista).
         if (deck == 0 && raw == QStringLiteral("[LOCUCIÓN HORARIA]")) {
-            if (hops + 1 >= slot.list->count()) {
-                slot.playing_row = -1;
+            const QDateTime now = programme_now();
+            const QString path = find_time_announcement(now);
+            if (path.isEmpty()) {
+                announce(tr("%1 no encontrado para locución horaria")
+                             .arg(time_announcement_filename(now)));
+                if (hops + 1 >= slot.list->count()) {
+                    slot.playing_row = -1;
+                    return;
+                }
+                advance_from(deck, row, hops + 1);
                 return;
             }
-            advance_from(deck, row, hops + 1);
+            announce(tr("Locución horaria: %1 horas %2 minutos")
+                         .arg(now.time().hour(), 2, 10, QLatin1Char('0'))
+                         .arg(now.time().minute(), 2, 10, QLatin1Char('0')));
+            decode_and_play(0, path, QFileInfo(path).fileName(), false);
             return;
         }
         // Silencios: ceros, sin anuncio, como la app actual.
@@ -5015,9 +5056,10 @@ public:
                        true);
     }
 
+    // volume_pct >= 0 fuerza el volumen (toks); < 0 usa el del deck.
     void start_playback(int deck, std::vector<float>& pcm,
                         const QString& name, bool is_random,
-                        bool announce_it) {
+                        bool announce_it, int volume_pct = -1) {
         DeckSlot& slot = slots_[deck];
         if (!slot.player) return;
         if (srb_deck_load(slot.player, pcm.data(),
@@ -5052,7 +5094,9 @@ public:
         const QString track_key = deck == 0 ? QStringLiteral("principal_volume")
             : deck == 1 ? QStringLiteral("sintonias_volume")
                         : QStringLiteral("auxiliar_volume");
-        const double volume = audio.value(track_key).toInt(100) / 100.0;
+        const double volume =
+            (volume_pct >= 0 ? qBound(0, volume_pct, 100)
+                             : audio.value(track_key).toInt(100)) / 100.0;
         char err[256] = {0};
         apply_ducks(false);
         if (play_all_outputs(slot.player, audio, volume, err, sizeof(err)) != 0) {
@@ -5104,6 +5148,9 @@ public:
                 if (srb_deck_state(slot.player) == 1) any_playing = true;
             }
         }
+        if (slots_[0].player && srb_deck_state(slots_[0].player) != 1) {
+            toks_on_principal_ = false;
+        }
         if (pisador_player_) {
             const int state = srb_deck_state(pisador_player_);
             if (state == 1) {
@@ -5115,6 +5162,19 @@ public:
                              .arg(pisador_playing_label_)
                              .arg(QString::fromUtf8(err)));
                 srb_deck_stop(pisador_player_);
+            }
+        }
+        for (void* extra : {toks_player_, hora_player_}) {
+            if (!extra) continue;
+            const int state = srb_deck_state(extra);
+            if (state == 1) {
+                any_playing = true;
+            } else if (state == 3) {
+                char err[256] = {0};
+                srb_deck_error(extra, err, sizeof(err));
+                announce(tr("Error reproduciendo la locución o los tonos "
+                            "horarios: %1").arg(QString::fromUtf8(err)));
+                srb_deck_stop(extra);
             }
         }
         if (!any_playing && deck_poll_) deck_poll_->stop();
@@ -11843,7 +11903,10 @@ public:
         const QString action = ev.value(QStringLiteral("action")).toString();
         // Las acciones antiguas de insertar cuentan como reproducir, como
         // play_instead_of_insert de la app actual.
+        const bool is_time_ann =
+            action == QStringLiteral("Insertar / Reproducir Locución Horaria");
         const bool playable =
+            is_time_ann ||
             action.contains(QStringLiteral("Reproducir Archivo")) ||
             action == QStringLiteral("Reproducir rotación (.rot)") ||
             action == QStringLiteral("Insertar pista aleatoria") ||
@@ -11854,11 +11917,20 @@ public:
             return false;
         }
         const QString param = ev.value(QStringLiteral("param")).toString();
-        if (param.isEmpty()) return false;
+        if (!is_time_ann && param.isEmpty()) return false;
         event_m3u_remaining_.clear();
         QString path;
         bool is_random = false;
-        if (param.endsWith(QStringLiteral(".m3u"), Qt::CaseInsensitive)) {
+        if (is_time_ann) {
+            // Se resuelve en el momento de sonar, como la app actual.
+            const QDateTime now = programme_now();
+            path = find_time_announcement(now);
+            if (path.isEmpty()) {
+                announce(tr("%1 no encontrado para locución horaria")
+                             .arg(time_announcement_filename(now)));
+                return false;
+            }
+        } else if (param.endsWith(QStringLiteral(".m3u"), Qt::CaseInsensitive)) {
             QSet<QString> active;
             QStringList entries;
             QString error;
@@ -11924,6 +11996,388 @@ public:
         return QDateTime::fromMSecsSinceEpoch(srb_clock_utc_us() / 1000);
     }
 
+    // ── Locuciones horarias y toks ───────────────────────────────────
+
+    QJsonObject time_announcement_config() const {
+        return config_object()
+            .value(QStringLiteral("time_announcement")).toObject();
+    }
+
+    // Nombre del archivo del minuto en el formato configurado, como
+    // _time_announcement_filename de la app actual.
+    QString time_announcement_filename(const QDateTime& now) const {
+        const QJsonObject ta = time_announcement_config();
+        int hour = now.time().hour();
+        if (ta.value(QStringLiteral("format")).toInt(24) == 12) hour %= 12;
+        return QStringLiteral("h%1m%2.mp3")
+            .arg(hour, 2, 10, QLatin1Char('0'))
+            .arg(now.time().minute(), 2, 10, QLatin1Char('0'));
+    }
+
+    // Búsqueda tolerante de la locución del minuto, como
+    // _find_time_announcement de la app actual: primero la carpeta manual,
+    // luego la principal; mayúsculas, espacios, extensiones habituales y
+    // nombres en formato 12 o 24 horas.
+    QString find_time_announcement(const QDateTime& now) const {
+        const QJsonObject ta = time_announcement_config();
+        const int format24 =
+            ta.value(QStringLiteral("format")).toInt(24) == 12 ? 0 : 1;
+        char buf[24 * 16] = {0};
+        const int count = srb_hourly_names(now.time().hour(),
+                                           now.time().minute(), format24,
+                                           buf, 16, 24);
+        if (count <= 0) return QString();
+        QStringList names;
+        for (int i = 0; i < count; ++i) {
+            names << QString::fromUtf8(buf + i * 16);
+        }
+        const QString folder = ta.value(QStringLiteral("folder")).toString();
+        const QString manual =
+            ta.value(QStringLiteral("manual_folder")).toString(folder);
+        QStringList folders;
+        for (const QString& f : {manual, folder}) {
+            if (!f.isEmpty() && !folders.contains(f)) folders << f;
+        }
+        for (const QString& dir_path : folders) {
+            const QDir dir(dir_path);
+            for (const QString& name : names) {
+                const QString candidate = dir.filePath(name);
+                if (QFileInfo::isFile(candidate)) return candidate;
+            }
+            const QStringList entries = dir.entryList(QDir::Files);
+            QStringList lowered;
+            for (const QString& e : entries) lowered << e.toLower();
+            for (const QString& name : names) {
+                const QString want = name.toLower();
+                int idx = lowered.indexOf(want);
+                if (idx < 0) {
+                    idx = lowered.indexOf(QString(want).remove(QLatin1Char(' ')));
+                }
+                if (idx < 0) {
+                    for (int i = 0; i < lowered.size(); ++i) {
+                        if (QString(lowered[i]).remove(QLatin1Char(' ')) == want) {
+                            idx = i;
+                            break;
+                        }
+                    }
+                }
+                if (idx >= 0) return dir.filePath(entries.at(idx));
+            }
+        }
+        return QString();
+    }
+
+    // Índices de las reglas de exclusión que coinciden con hour:minute en
+    // weekday, como native_scheduler.rules_match de la app actual (mismo
+    // FFI nativo; repliegue defensivo igual que _rules_match_py).
+    QList<int> rules_match(const QJsonArray& rules, int hour, int minute,
+                           int weekday, const QVector<int>& def_mins) const {
+        const int n = rules.size();
+        QList<int> matched;
+        if (n <= 0 || weekday < 0 || weekday > 6) return matched;
+        std::vector<uint8_t> enabled(n, 0), days(n, 0), has_sched(n, 0);
+        std::vector<int32_t> sched_off(n, 0), sched_cnt(n, 0), hours_off(n, 0),
+            hours_cnt(n, 0), mins_off(n, 0), mins_cnt(n, 0);
+        std::vector<int32_t> sched, hours, mins;
+        for (int i = 0; i < n; ++i) {
+            const QJsonObject rule = rules.at(i).toObject();
+            if (rule.value(QStringLiteral("enabled")).toBool(true)) {
+                enabled[i] = 1;
+            }
+            uint8_t mask = 0;
+            for (const QJsonValue& v :
+                 rule.value(QStringLiteral("days")).toArray()) {
+                if (!v.isDouble()) continue;
+                const int d = v.toInt(-1);
+                if (d >= 0 && d <= 6) mask |= uint8_t(1u << d);
+            }
+            days[i] = mask;
+            if (rule.contains(QStringLiteral("schedules"))) {
+                has_sched[i] = 1;
+                sched_off[i] = int32_t(sched.size() / 2);
+                int cnt = 0;
+                for (const QJsonValue& v :
+                     rule.value(QStringLiteral("schedules")).toArray()) {
+                    const QJsonArray pair = v.toArray();
+                    if (pair.size() < 2 || !pair.at(0).isDouble() ||
+                        !pair.at(1).isDouble()) {
+                        continue;
+                    }
+                    sched.push_back(pair.at(0).toInt());
+                    sched.push_back(pair.at(1).toInt());
+                    ++cnt;
+                }
+                sched_cnt[i] = cnt;
+            } else {
+                hours_off[i] = int32_t(hours.size());
+                for (const QJsonValue& v :
+                     rule.value(QStringLiteral("hours")).toArray()) {
+                    if (v.isDouble()) hours.push_back(v.toInt());
+                }
+                hours_cnt[i] = int32_t(hours.size()) - hours_off[i];
+                mins_off[i] = int32_t(mins.size());
+                if (rule.contains(QStringLiteral("minutes"))) {
+                    for (const QJsonValue& v :
+                         rule.value(QStringLiteral("minutes")).toArray()) {
+                        if (v.isDouble()) mins.push_back(v.toInt());
+                    }
+                } else {
+                    for (const int d : def_mins) mins.push_back(d);
+                }
+                mins_cnt[i] = int32_t(mins.size()) - mins_off[i];
+            }
+        }
+        std::vector<int32_t> out(n, 0);
+        int32_t dummy[1] = {0};  // el FFI no admite punteros nulos
+        const int32_t rc = srb_rules_match(
+            enabled.data(), days.data(), has_sched.data(), sched_off.data(),
+            sched_cnt.data(), hours_off.data(), hours_cnt.data(),
+            mins_off.data(), mins_cnt.data(), n,
+            sched.empty() ? dummy : sched.data(),
+            hours.empty() ? dummy : hours.data(),
+            mins.empty() ? dummy : mins.data(),
+            hour, minute, weekday, out.data(), n);
+        if (rc >= 0) {
+            for (int32_t i = 0; i < rc; ++i) matched << out[i];
+            return matched;
+        }
+        // Repliegue defensivo, igual que _rules_match_py.
+        for (int i = 0; i < n; ++i) {
+            if (!enabled[i] || !(days[i] & uint8_t(1u << weekday))) continue;
+            bool hit = false;
+            if (has_sched[i]) {
+                for (int32_t k = 0; k < sched_cnt[i]; ++k) {
+                    if (sched[sched_off[i] * 2 + k * 2] == hour &&
+                        sched[sched_off[i] * 2 + k * 2 + 1] == minute) {
+                        hit = true;
+                        break;
+                    }
+                }
+            } else {
+                bool hour_hit = false;
+                for (int32_t k = 0; k < hours_cnt[i]; ++k) {
+                    if (hours[hours_off[i] + k] == hour) hour_hit = true;
+                }
+                bool min_hit = false;
+                for (int32_t k = 0; k < mins_cnt[i]; ++k) {
+                    if (mins[mins_off[i] + k] == minute) min_hit = true;
+                }
+                hit = hour_hit && min_hit;
+            }
+            if (hit) matched << i;
+        }
+        return matched;
+    }
+
+    // PCM de los toks: 5 pitidos cortos (100 ms, uno por segundo) y uno
+    // largo, como VirtualAudio de la app actual.
+    static std::vector<float> toks_pcm(int volume_pct) {
+        const double rate = 44100.0;
+        const size_t short_frames = size_t(0.100 * rate);
+        const size_t long_frames = short_frames * 5;
+        const size_t period = size_t(rate);
+        const size_t total = 5 * period + long_frames;
+        std::vector<float> pcm(total * 2, 0.0f);
+        const size_t ramp = std::max<size_t>(
+            1, std::min<size_t>(short_frames / 2, size_t(rate * 0.005)));
+        srb_time_pips(pcm.data(), total, 0, 1000.0, short_frames, long_frames,
+                      period, rate, double(qBound(0, volume_pct, 100)), ramp);
+        return pcm;
+    }
+
+    // Dispara los toks del sello si toca, como el bucle de toks de la app
+    // actual: segundo 55 de los minutos 29 y 59 según media hora/hora, con
+    // exclusiones. La nueva interfaz aún no tiene fundidos ni bloqueo de
+    // eventos: suenan con su volumen configurado y sin fundido previo.
+    void fire_toks(const SrbEventStamp& st) {
+        if (st.second != 55) return;
+        const QJsonObject toks =
+            time_announcement_config().value(QStringLiteral("toks")).toObject();
+        if (!toks.value(QStringLiteral("enabled")).toBool(false)) return;
+        const bool half = toks.value(QStringLiteral("half")).toBool(true);
+        const bool whole = toks.value(QStringLiteral("hour")).toBool(true);
+        if (!((st.minute == 29 && half) || (st.minute == 59 && whole))) return;
+        const QJsonArray exclusions =
+            toks.value(QStringLiteral("exclusions")).toArray();
+        bool disabled = false, overlay = false;
+        for (const int idx :
+             rules_match(exclusions, st.hour, st.minute, st.weekday, {29, 59})) {
+            const QString mode = exclusions.at(idx).toObject()
+                .value(QStringLiteral("mode"))
+                .toString(QStringLiteral("Desactivar toks horarios"));
+            if (mode == QStringLiteral("Desactivar toks horarios")) {
+                disabled = true;
+            }
+            if (mode == QStringLiteral("Reproducir en superposición")) {
+                overlay = true;
+            }
+        }
+        if (disabled) return;
+        const int volume = toks.value(QStringLiteral("volume")).toInt(100);
+        if (overlay) {
+            // Superposición: suenan encima del programa por su propio deck,
+            // como player_toks de la app actual.
+            if (!toks_player_) return;
+            std::vector<float> pcm = toks_pcm(volume);
+            if (srb_deck_load(toks_player_, pcm.data(),
+                              int64_t(pcm.size() / 2)) < 0) {
+                return;
+            }
+            char err[256] = {0};
+            if (play_all_outputs(
+                    toks_player_,
+                    config_object().value(QStringLiteral("audio")).toObject(),
+                    qBound(0, volume, 100) / 100.0, err, sizeof(err)) != 0) {
+                announce(tr("Error reproduciendo los tonos horarios: %1")
+                             .arg(QString::fromUtf8(err)));
+                return;
+            }
+            if (deck_poll_) deck_poll_->start(500);
+            return;
+        }
+        // Normales: cortan el programa y suenan en Principal; la lista no se
+        // reanuda sola después, como stop_principal de la app actual.
+        stop_deck(1, false);
+        stop_deck(0, false);
+        slots_[0].playing_row = -1;
+        event_m3u_remaining_.clear();
+        event_playing_ = false;
+        std::vector<float> pcm = toks_pcm(volume);
+        start_playback(0, pcm, tr("Tonos horarios"), false, false, volume);
+        toks_on_principal_ = true;
+    }
+
+    // Locución horaria automática en los minutos configurados, como
+    // _start_automatic_hourly_announcement de la app actual: sin anuncio
+    // hablado, corta el programa y la lista retoma su cursor al terminar.
+    // Si están sonando los toks en Principal, espera a que acaben.
+    void maybe_auto_time_announcement(const QDateTime& now) {
+        const QJsonObject ta = time_announcement_config();
+        if (!ta.value(QStringLiteral("enabled")).toBool(true)) return;
+        QList<int> minutes;
+        if (ta.contains(QStringLiteral("minutes"))) {
+            for (const QJsonValue& v :
+                 ta.value(QStringLiteral("minutes")).toArray()) {
+                minutes << v.toInt();
+            }
+        } else {
+            minutes << 0;
+        }
+        if (!minutes.contains(now.time().minute())) return;
+        QVector<int> all_minutes;
+        all_minutes.reserve(60);
+        for (int m = 0; m < 60; ++m) all_minutes << m;
+        if (!rules_match(ta.value(QStringLiteral("exclusions")).toArray(),
+                         now.time().hour(), now.time().minute(),
+                         now.date().dayOfWeek() - 1, all_minutes).isEmpty()) {
+            return;
+        }
+        if (toks_on_principal_ && slots_[0].player &&
+            srb_deck_state(slots_[0].player) == 1) {
+            deferred_time_ = now;
+            return;
+        }
+        start_auto_time_announcement(now);
+    }
+
+    void start_auto_time_announcement(const QDateTime& now) {
+        const QString path = find_time_announcement(now);
+        if (path.isEmpty()) {
+            announce(tr("%1 no encontrado para locución horaria")
+                         .arg(time_announcement_filename(now)));
+            return;
+        }
+        int resume_row = -1;
+        if (slots_[0].player && srb_deck_state(slots_[0].player) == 1) {
+            resume_row = slots_[0].playing_row;
+        }
+        stop_deck(1, false);
+        stop_deck(0, false);
+        slots_[0].playing_row = resume_row;
+        decode_and_play(0, path, QFileInfo(path).fileName(), false);
+    }
+
+    // H: locución horaria en segundo plano, sin cortar el programa, como
+    // _play_hour_background de la app actual.
+    void play_hour_background() {
+        const QString path = find_time_announcement(programme_now());
+        if (path.isEmpty()) {
+            announce(tr("Locución horaria no encontrada"));
+            return;
+        }
+        decode_hour_background(path, QFileInfo(path).fileName());
+    }
+
+    void decode_hour_background(const QString& path, const QString& name) {
+        const QString exe = find_ffmpeg();
+        if (exe.isEmpty() || !hora_player_) {
+            announce(tr("Locución horaria no encontrada"));
+            return;
+        }
+        hora_pending_label_ = name;
+        auto* proc = new QProcess(this);
+        hora_decode_ = proc;
+        QStringList args;
+        args << QStringLiteral("-nostdin") << QStringLiteral("-v")
+             << QStringLiteral("error") << QStringLiteral("-i") << path
+             << QStringLiteral("-vn") << QStringLiteral("-ac")
+             << QStringLiteral("2") << QStringLiteral("-ar")
+             << QStringLiteral("44100") << QStringLiteral("-f")
+             << QStringLiteral("f32le") << QStringLiteral("pipe:1");
+        connect(proc,
+                QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this, proc](int code, QProcess::ExitStatus) {
+                    on_hour_decoded(proc, code);
+                });
+        if (!hora_timeout_) {
+            hora_timeout_ = new QTimer(this);
+            hora_timeout_->setSingleShot(true);
+            connect(hora_timeout_, &QTimer::timeout, this, [this] {
+                if (hora_decode_) hora_decode_->kill();
+            });
+        }
+        hora_timeout_->start(120000);  // como la app actual: 120 s
+        proc->start(exe, args);
+    }
+
+    void on_hour_decoded(QProcess* proc, int code) {
+        if (proc != hora_decode_) {
+            proc->deleteLater();
+            return;
+        }
+        hora_decode_ = nullptr;
+        if (hora_timeout_) hora_timeout_->stop();
+        const QByteArray out = proc->readAllStandardOutput();
+        proc->deleteLater();
+        const qint64 kMaxBytes = 400ll * 1024 * 1024;
+        if (code != 0 || out.size() < 8 || out.size() > kMaxBytes ||
+            (out.size() % 8) || !hora_player_) {
+            announce(tr("Error reproduciendo la locución horaria: %1")
+                         .arg(tr("audio inválido")));
+            return;
+        }
+        std::vector<float> pcm(size_t(out.size() / 4));
+        std::memcpy(pcm.data(), out.constData(), size_t(out.size()));
+        if (srb_deck_load(hora_player_, pcm.data(),
+                          int64_t(pcm.size() / 2)) < 0) {
+            announce(tr("Error reproduciendo la locución horaria: %1")
+                         .arg(tr("audio inválido")));
+            return;
+        }
+        const QJsonObject audio =
+            config_object().value(QStringLiteral("audio")).toObject();
+        const double volume =
+            audio.value(QStringLiteral("principal_volume")).toInt(100) / 100.0;
+        char err[256] = {0};
+        if (play_all_outputs(hora_player_, audio, volume, err, sizeof(err)) !=
+            0) {
+            announce(tr("Error reproduciendo la locución horaria: %1")
+                         .arg(QString::fromUtf8(err)));
+            return;
+        }
+        if (deck_poll_) deck_poll_->start(500);
+    }
+
     void clock_tick() {
         const QDateTime now = programme_now();
         const qint64 sec = now.toSecsSinceEpoch();
@@ -11934,24 +12388,6 @@ public:
         last_clock_correction_ = correction;
         last_event_second_ = sec;
         ntp_repeat_guard_ = ntp_repeat_guard_ || adjusted;
-        if (scheduler_paused_) return;
-
-        // Un evento en espera sale cuando el programa queda libre (uno por
-        // latido, como la app actual).
-        while (!pending_events_.isEmpty()) {
-            const QJsonObject ev = pending_events_.first();
-            if (event_wait_expired(ev)) {
-                pending_events_.removeFirst();
-                announce(tr("Evento %1: tiempo de espera agotado. Evento "
-                            "descartado.")
-                             .arg(ev.value(QStringLiteral("name")).toString()));
-                continue;
-            }
-            if (programme_busy()) break;
-            pending_events_.removeFirst();
-            execute_audio_event(ev);
-            break;
-        }
 
         // Sellos: el segundo actual y, tras un cuelgue, los segundos
         // perdidos (hasta 60, como la app actual).
@@ -11972,6 +12408,44 @@ public:
             recent_clock_seconds_.emplace_back(s, point);
             stamps.push_back(stamp_from_epoch(s));
         }
+        // Toks y locución horaria automática: como la app actual, suenan
+        // aunque el planificador esté en pausa. Primero la locución
+        // diferida mientras sonaban los toks.
+        if (deferred_time_.isValid()) {
+            const bool toks_busy = toks_on_principal_ && slots_[0].player &&
+                srb_deck_state(slots_[0].player) == 1;
+            if (!toks_busy) {
+                const QDateTime when = deferred_time_;
+                deferred_time_ = QDateTime();
+                start_auto_time_announcement(when);
+            }
+        }
+        for (const SrbEventStamp& st : stamps) fire_toks(st);
+        const QString minute_key = now.toString(QStringLiteral("HH:mm"));
+        if (minute_key != last_clock_minute_) {
+            last_clock_minute_ = minute_key;
+            maybe_auto_time_announcement(now);
+        }
+
+        if (scheduler_paused_) return;
+
+        // Un evento en espera sale cuando el programa queda libre (uno por
+        // latido, como la app actual).
+        while (!pending_events_.isEmpty()) {
+            const QJsonObject ev = pending_events_.first();
+            if (event_wait_expired(ev)) {
+                pending_events_.removeFirst();
+                announce(tr("Evento %1: tiempo de espera agotado. Evento "
+                            "descartado.")
+                             .arg(ev.value(QStringLiteral("name")).toString()));
+                continue;
+            }
+            if (programme_busy()) break;
+            pending_events_.removeFirst();
+            execute_audio_event(ev);
+            break;
+        }
+
         const QVector<int> due = due_indices(stamps);
         if (due.isEmpty()) return;
 
@@ -12791,6 +13265,14 @@ public:
     bool auxiliar_m3u_ = false;
     // Cartuchera: un pisador a la vez.
     void* pisador_player_ = nullptr;
+    void* toks_player_ = nullptr;       // toks en superposición (player_toks)
+    void* hora_player_ = nullptr;       // locución en segundo plano (tecla H)
+    QProcess* hora_decode_ = nullptr;
+    QTimer* hora_timeout_ = nullptr;
+    QString hora_pending_label_;
+    bool toks_on_principal_ = false;    // toks normales sonando en Principal
+    QDateTime deferred_time_;           // locución automática diferida por toks
+    QString last_clock_minute_;
     // Encoders al aire (F6c).
     QVector<std::shared_ptr<EncoderRuntime>> encoders_rt_;
     QHash<unsigned, void*> integrated_servers_;
