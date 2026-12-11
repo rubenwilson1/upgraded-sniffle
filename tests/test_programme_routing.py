@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from test_podcast_event import PodcastEventTests
+
 tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8-sig"))
 def method(name):
     node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)

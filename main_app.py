@@ -11298,7 +11298,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     if not seconds:
                         seconds = _probe_remote_mp3_duration(url)
                     if seconds:
-                        player.register_stream_duration(url, seconds)
+                        register_stream_duration(url, seconds)
                     subscribers = inflight.pop(feed_param, [])
                     log.warning("Podcast en streaming: nombre=%s duracion=%ss", ev.get("name"), seconds or "?")
                     if not prefetch:

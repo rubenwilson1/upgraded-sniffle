@@ -1,4 +1,6 @@
 import ast
+from collections import deque
+from pathlib import Path
 import hashlib
 import logging
 import os
@@ -56,7 +58,7 @@ class _SyncThread:
 
 
 def _make_cls(data_dir, registered):
-    src = open("main_app.py", encoding="utf-8").read()
+    src = (Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_download_podcast_event")
     fin = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_finish_podcast_download")
@@ -68,8 +70,14 @@ def _make_cls(data_dir, registered):
         "threading": types.SimpleNamespace(Thread=_SyncThread),
         "tempfile": tempfile, "hashlib": hashlib, "urllib": urllib,
         "ET": ET, "DATA_DIR": data_dir, "VALID_AUDIO_EXTENSIONS": {".mp3", ".wav", ".ogg"},
-        "player": types.SimpleNamespace(register_stream_duration=lambda url, s: registered.__setitem__(url, s)),
     }
+    # Mirror the actual top-level import bindings. Earlier fixtures invented
+    # a `player` module global that does not exist in the shipped executable.
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "player":
+            for imported in node.names:
+                if imported.name == "register_stream_duration":
+                    ns[imported.asname or imported.name] = registered.__setitem__
     exec(ast.get_source_segment(src, kbps), ns)
     exec(ast.get_source_segment(src, dur), ns)
     exec(ast.get_source_segment(src, probe), ns)
@@ -199,7 +207,7 @@ class PodcastEventTests(unittest.TestCase):
         self.assertIn("se suma", "\n".join(self.logs))
 
     def test_prefetch_event_podcasts_solo_podcasts_proximos(self):
-        src = open("main_app.py", encoding="utf-8").read()
+        src = (Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8")
         self.assertIn("def _prefetch_event_podcasts(self):", src)
         self.assertIn("timedelta(minutes=10)", src)
         self.assertIn('ev.get("action") == "Reproducir podcast (RSS)"', src)
@@ -234,8 +242,32 @@ class PodcastEventTests(unittest.TestCase):
         # 120586240 bytes a 128 kbps
         self.assertAlmostEqual(self.registered["https://ejemplo.test/ep1.mp3"], 120586240 * 8 / 128000, places=1)
 
+    def test_feed_con_duracion_deja_el_podcast_en_cola_listo_para_sonar(self):
+        feed = FEED.replace(b'<rss version="2.0">',
+            b'<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">')
+        feed = feed.replace(b'<title>ep1</title>', b'<title>ep1</title><itunes:duration>3600</itunes:duration>')
+        url = "https://ejemplo.test/feed.xml"
+        self._url_map = {url: feed}
+        event = dict(name="Programa de prueba", param=url,
+                     action="Reproducir podcast (RSS)", _podcast_wait=object())
+        bulletin = {"name": "boletín siguiente"}
+        self.obj._pending_scheduled_events = deque((event, bulletin))
+        self.obj._event_wait_expired = lambda ev: False
+        self.obj._download_podcast_event(event)
+        self.assertEqual(len(self.emitted), 1)
+        self.assertEqual(self.emitted[0][2], "")
+        self.obj._finish_podcast_download(self.emitted[0])
+        ready = self.obj._pending_scheduled_events[0]
+        self.assertEqual(ready["action"], "Reproducir Archivo de Audio...")
+        self.assertEqual(ready["param"], "stream+https://ejemplo.test/ep1.mp3")
+        self.assertNotIn("_podcast_wait", ready)
+        self.assertIs(self.obj._pending_scheduled_events[1], bulletin)
+        self.assertEqual(self.registered, {"https://ejemplo.test/ep1.mp3": 3600.0})
+        self.assertEqual(self.opened, [url])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "podcasts")))
+
     def test_parse_feed_duration(self):
-        src = open("main_app.py", encoding="utf-8").read()
+        src = (Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8")
         tree = ast.parse(src)
         fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_parse_feed_duration")
         ns = {}
