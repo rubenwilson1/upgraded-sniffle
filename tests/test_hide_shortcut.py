@@ -60,6 +60,27 @@ class RegisterGuardTests(unittest.TestCase):
         self.assertFalse(hotkey.configure(1234, "Ctrl+Shift+H"))
 
 
+@unittest.skipUnless(hide_shortcut._QT, "requiere PySide6")
+class HotkeyEventTests(unittest.TestCase):
+    def test_decodes_dispatcher_and_filters_id(self):
+        import ctypes
+        from unittest.mock import patch
+        from PySide6.QtCore import QByteArray
+        hotkey = hide_shortcut.GlobalHotkey()
+        called = []
+        hotkey.triggered.connect(lambda: called.append(1))
+        msg = hide_shortcut._MSG()
+        msg.message = hide_shortcut.WM_HOTKEY
+        event_filter = hotkey.event_filter
+        with patch.object(hide_shortcut.sys, "platform", "win32"):
+            msg.wParam = 2
+            self.assertEqual(event_filter.nativeEventFilter(QByteArray(b"windows_dispatcher_MSG"), ctypes.addressof(msg)), (False, 0))
+            msg.wParam = 1041
+            self.assertEqual(event_filter.nativeEventFilter(QByteArray(b"xcb_generic_event_t"), 0), (False, 0))
+            self.assertEqual(event_filter.nativeEventFilter(QByteArray(b"windows_dispatcher_MSG"), ctypes.addressof(msg)), (True, 0))
+        self.assertEqual(called, [1])
+
+
 class ToggleLogicTests(unittest.TestCase):
     """El mismo atajo oculta cuando Broadcaster está al frente y lo muestra
     con foco en cualquier otro caso."""
@@ -112,20 +133,22 @@ class WiringTests(unittest.TestCase):
         self.assertIsNotNone(match, name)
         return match.group(1)
 
-    def test_atajo_por_defecto_ctrl_shift_h(self):
-        self.assertIn('"hide_shortcut": "Ctrl+Shift+H"', SRC)
+    def test_atajo_fijo_ignora_perfiles_antiguos(self):
+        self.assertEqual(hide_shortcut.FIXED_HIDE_SHORTCUT, "Ctrl+Shift+H")
+        self.assertNotIn("system_hide_shortcut", SRC)
+        self.assertIn('system_settings.pop("hide_shortcut", None)', SRC)
+        calls = []
+        obj = SimpleNamespace(_global_hotkey=SimpleNamespace(
+            configure=lambda hwnd, shortcut: calls.append((hwnd, shortcut)) or True),
+            audio_engine=SimpleNamespace(system_settings={"hide_shortcut": ""}))
+        g = {"FIXED_HIDE_SHORTCUT": hide_shortcut.FIXED_HIDE_SHORTCUT}
+        exec(extract("_refresh_hide_shortcut"), g)
+        g["_refresh_hide_shortcut"](obj)
+        self.assertEqual(calls, [(0, "Ctrl+Shift+H")])
 
-    def test_se_guarda_desde_ajustes(self):
-        body = self._method("save_settings")
-        self.assertIn('system_settings["hide_shortcut"]', body)
-
-    def test_campo_en_la_pestana_sistema(self):
-        self.assertIn("QKeySequenceEdit", SRC)
-        self.assertIn("system_hide_shortcut", SRC)
-
-    def test_registro_al_arrancar_y_tras_guardar(self):
+    def test_registro_al_arrancar(self):
         self.assertIn("self._setup_hide_shortcut()", SRC)
-        self.assertIn("self._refresh_hide_shortcut()", SRC)
+        self.assertIn("app.aboutToQuit.connect(self._global_hotkey.shutdown)", SRC)
 
     def test_recuperacion_al_abrir_el_icono(self):
         main_idx = SRC.index('if __name__ == "__main__":')

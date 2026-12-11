@@ -38,7 +38,6 @@
 #include <QHash>
 #include <QInputDialog>
 #include <QKeySequence>
-#include <QKeySequenceEdit>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLineEdit>
@@ -13789,17 +13788,6 @@ private:
         sys_min->setAccessibleName(tr("Iniciar el programa minimizado"));
         sys_min->setChecked(sy0.value(QStringLiteral("start_minimized")).toBool(false));
         sys_form->addRow(sys_min);
-        const auto shortcut_default = QStringLiteral("Ctrl+Shift+H");
-        auto* sys_hide = new QKeySequenceEdit(QKeySequence::fromString(
-            sy0.value(QStringLiteral("hide_shortcut")).toString(shortcut_default),
-            QKeySequence::PortableText));
-        sys_hide->setAccessibleName(tr("Atajo global para ocultar o mostrar el programa"));
-#ifdef Q_OS_WIN
-        sys_hide->setEnabled(hide_recovery_ready_);
-#else
-        sys_hide->setEnabled(false);
-#endif
-        sys_form->addRow(tr("Ocultar o mostrar el programa (atajo global):"), sys_hide);
         auto* sys_autoplay = new QCheckBox(
             tr("Iniciar automáticamente la lista principal al abrir el programa"));
         sys_autoplay->setChecked(sy0.value(QStringLiteral("playlist_autoplay")).toBool(false));
@@ -14122,17 +14110,7 @@ private:
         presenters[QStringLiteral("pisadores")] = pres_pisadores_working;
         QJsonObject system = sy0;
         system[QStringLiteral("start_minimized")] = sys_min->isChecked();
-        if (sys_hide->isEnabled()) {
-            const auto sequence = sys_hide->keySequence();
-            const QString shortcut = sequence.isEmpty() ? shortcut_default
-                : sequence.toString(QKeySequence::PortableText);
-            if (sequence.count() > 1 || !srb::parse_hide_shortcut(shortcut)) {
-                QMessageBox::warning(this, tr("Atajo global"),
-                    tr("Use una sola tecla con Ctrl, Alt, Mayús o Windows."));
-                return;
-            }
-            system[QStringLiteral("hide_shortcut")] = shortcut;
-        }
+        system.remove(QStringLiteral("hide_shortcut"));  // atajo fijo
         system[QStringLiteral("tray")] = sys_tray->isChecked();
         system[QStringLiteral("tray_on_close")] = sys_close->currentIndex() == 1;
         system[QStringLiteral("playlist_autoplay")] = sys_autoplay->isChecked();
@@ -14203,9 +14181,6 @@ private:
         if (!save_sections(sections, &err)) {
             QMessageBox::warning(this, tr("Configuración"), err);
         } else {
-#ifdef Q_OS_WIN
-            refresh_hide_shortcut();
-#endif
             // La cadena se aplica en caliente; la recepción elegida pide la
             // hora del principal al reconectar (como en la app).
             apply_clock_chain_config();
@@ -14249,9 +14224,7 @@ private:
 #ifdef Q_OS_WIN
     void refresh_hide_shortcut() {
         if (!hide_recovery_ready_) return;
-        const QString text = config_object().value(QStringLiteral("system")).toObject()
-            .value(QStringLiteral("hide_shortcut")).toString(QStringLiteral("Ctrl+Shift+H"));
-        const auto key = srb::parse_hide_shortcut(text);
+        const auto key = srb::parse_hide_shortcut(QStringLiteral("Ctrl+Shift+H"));
         if (hide_hotkey_window_) {
             UnregisterHotKey(hide_hotkey_window_, kHideHotkeyId);
             hide_hotkey_window_ = nullptr;

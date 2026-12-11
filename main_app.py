@@ -46,7 +46,7 @@ except Exception:
 import native_fx
 import native_scheduler
 import native_clock
-from hide_shortcut import GlobalHotkey, show_server_name
+from hide_shortcut import FIXED_HIDE_SHORTCUT, GlobalHotkey, show_server_name
 import native_json
 import presentador
 from timelist import parse_two_digit_list, cartesian_pairs
@@ -3374,7 +3374,7 @@ class MultiDeckAudioEngine:
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
         self.event_categories = []
-        self.system_settings = {"start_minimized": False, "tray": False, "tray_on_close": False, "playlist_autoplay": False, "seek_seconds": 5, "autostart": False, "development_updates": False, "hide_shortcut": "Ctrl+Shift+H"}
+        self.system_settings = {"start_minimized": False, "tray": False, "tray_on_close": False, "playlist_autoplay": False, "seek_seconds": 5, "autostart": False, "development_updates": False}
         self.time_fades = {"curve": "linear", "enabled": True, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_format = 24
@@ -3923,6 +3923,7 @@ class ConfigManager:
         audio_engine.tone_generator_settings.update(data.get("tone_generator", {}))
         audio_engine.event_categories = sorted(set(data.get("event_categories", [])) - {"Todas las categorías", "Todos"})
         audio_engine.system_settings.update(data.get("system", {}))
+        audio_engine.system_settings.pop("hide_shortcut", None)  # atajo fijo
         try:
             import logcats
             logcats.set_enabled(audio_engine.system_settings.get("log_categories"))
@@ -6274,10 +6275,6 @@ class AudioSettingsDialog(QDialog):
         self.system_autostart.setChecked(self.engine.system_settings["autostart"])
         self.system_autostart.setEnabled(sys.platform == "win32")
         system_form.addRow(self.system_tray)
-        self.system_hide_shortcut = QKeySequenceEdit(QKeySequence(self.engine.system_settings.get("hide_shortcut", "Ctrl+Shift+H")))
-        self.system_hide_shortcut.setAccessibleName("Atajo global para ocultar o mostrar el programa")
-        self.system_hide_shortcut.setEnabled(sys.platform == "win32")
-        system_form.addRow("Ocultar o mostrar el programa (atajo global):", self.system_hide_shortcut)
         self.system_close_action = QComboBox()
         self.system_close_action.addItems(["Cerrar el programa", "Minimizar a la bandeja del sistema"])
         self.system_close_action.setAccessibleName("Acción al cerrar la ventana o pulsar Alt+F4")
@@ -7530,7 +7527,6 @@ class AudioSettingsDialog(QDialog):
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
         audio_engine.system_settings["start_minimized"] = self.system_start_minimized.isChecked()
         audio_engine.system_settings["tray"] = self.system_tray.isChecked()
-        audio_engine.system_settings["hide_shortcut"] = self.system_hide_shortcut.keySequence().toString() or "Ctrl+Shift+H"
         audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
         audio_engine.system_settings["seek_seconds"] = int(self.system_seek_seconds.currentData())
@@ -14210,7 +14206,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             previous_tones = json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True)
             previous_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, INPUT_COUNT + 1))
             dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
-            self._refresh_hide_shortcut()
             current_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, INPUT_COUNT + 1))
             if previous_tones != json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True) or previous_line_devices != current_line_devices:
                 self._start_tone_detector()
@@ -14255,22 +14250,25 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         QTimer.singleShot(250, self._focus_principal_list)
 
     def _setup_hide_shortcut(self):
-        """Atajo global (Ctrl+Mayús+H por defecto) para ocultar o mostrar el
+        """Atajo global fijo (Ctrl+Mayús+H) para ocultar o mostrar el
         programa desde cualquier ventana; convive con el minimizado de siempre
         (Rubén, dic 2026)."""
         self._hidden_mode = False
         self._global_hotkey = GlobalHotkey(self)
         self._global_hotkey.triggered.connect(self._toggle_hidden_mode)
         if sys.platform == "win32":
-            QApplication.instance().installNativeEventFilter(self._global_hotkey.event_filter)
+            app = QApplication.instance()
+            app.installNativeEventFilter(self._global_hotkey.event_filter)
+            app.aboutToQuit.connect(self._global_hotkey.shutdown)
         self._refresh_hide_shortcut()
 
     def _refresh_hide_shortcut(self):
         hotkey = getattr(self, "_global_hotkey", None)
         if hotkey is None:
             return
-        shortcut = self.audio_engine.system_settings.get("hide_shortcut", "Ctrl+Shift+H")
-        if not hotkey.configure(int(self.winId()), shortcut) and sys.platform == "win32":
+        shortcut = FIXED_HIDE_SHORTCUT
+        # Register on the Qt GUI thread, not a HWND that can be recreated.
+        if not hotkey.configure(0, shortcut) and sys.platform == "win32":
             logging.getLogger(__name__).warning("Atajo global de ocultar no disponible: %s", shortcut)
             accessibility.speak_player(
                 "El atajo global para ocultar o mostrar el programa no está disponible", interrupt=False)

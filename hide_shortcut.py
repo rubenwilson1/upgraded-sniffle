@@ -6,6 +6,7 @@ activa. Todo es inofensivo fuera de Windows: parsea pero no registra nada.
 """
 import ctypes
 import hashlib
+import logging
 import sys
 from ctypes import wintypes
 
@@ -19,6 +20,7 @@ except ImportError:  # sin Qt (pruebas de las funciones puras)
 
 WM_HOTKEY = 0x0312
 MOD_NOREPEAT = 0x4000
+FIXED_HIDE_SHORTCUT = "Ctrl+Shift+H"
 _MODS = {
     "ctrl": 0x0002,
     "control": 0x0002,
@@ -82,15 +84,22 @@ def register_hotkey(hwnd, mods, vk, hotkey_id=1):
     atajo ya lo tiene otra aplicación."""
     if sys.platform != "win32":
         return False
-    return bool(ctypes.windll.user32.RegisterHotKey(
-        wintypes.HWND(int(hwnd)), int(hotkey_id),
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    ctypes.set_last_error(0)
+    ok = bool(user32.RegisterHotKey(
+        wintypes.HWND(int(hwnd) or None), int(hotkey_id),
         wintypes.UINT(int(mods) | MOD_NOREPEAT), wintypes.UINT(int(vk))))
+    if not ok:
+        logging.getLogger(__name__).warning(
+            "No se pudo registrar el atajo de ocultar (Windows %d).",
+            ctypes.get_last_error())
+    return ok
 
 
 def unregister_hotkey(hwnd, hotkey_id=1):
     if sys.platform != "win32":
         return
-    ctypes.windll.user32.UnregisterHotKey(wintypes.HWND(int(hwnd)), int(hotkey_id))
+    ctypes.windll.user32.UnregisterHotKey(wintypes.HWND(int(hwnd) or None), int(hotkey_id))
 
 
 def show_server_name(data_dir):
@@ -100,7 +109,7 @@ def show_server_name(data_dir):
         str(data_dir).encode("utf-8", "surrogateescape")).hexdigest()[:12]
 
 
-if sys.platform == "win32":
+if _QT:
 
     class _POINT(ctypes.Structure):
         _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
@@ -117,14 +126,23 @@ if _QT:
     class _WinHotkeyFilter(QObject, QAbstractNativeEventFilter):
         triggered = Signal()
 
+        def __init__(self, parent, hotkey_id):
+            super().__init__(parent)
+            self.hotkey_id = hotkey_id
+
         def nativeEventFilter(self, event_type, message):
-            if sys.platform == "win32":
-                try:
-                    msg = ctypes.cast(int(message), ctypes.POINTER(_MSG)).contents
-                    if msg.message == WM_HOTKEY:
+            if sys.platform != "win32" or bytes(event_type) not in (
+                    b"windows_dispatcher_MSG", b"windows_generic_MSG"):
+                return False, 0
+            try:
+                ptr = int(message)
+                if ptr:
+                    msg = ctypes.cast(ptr, ctypes.POINTER(_MSG)).contents
+                    if msg.message == WM_HOTKEY and msg.wParam == self.hotkey_id:
                         self.triggered.emit()
-                except (ValueError, TypeError, OSError):
-                    pass
+                        return True, 0
+            except (ValueError, TypeError, OSError):
+                logging.getLogger(__name__).warning("No se pudo leer el mensaje del atajo global.", exc_info=True)
             return False, 0
 
 
@@ -140,10 +158,10 @@ class GlobalHotkey(_GlobalHotkeyBase):
     if _QT:
         triggered = Signal()
 
-    def __init__(self, parent=None, hotkey_id=1):
+    def __init__(self, parent=None, hotkey_id=1041):
         if _QT:
             super().__init__(parent)
-            self._filter = _WinHotkeyFilter(self)
+            self._filter = _WinHotkeyFilter(self, hotkey_id)
             self._filter.triggered.connect(self.triggered)
         else:
             self._filter = None
