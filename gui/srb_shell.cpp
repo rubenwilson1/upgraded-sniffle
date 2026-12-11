@@ -166,6 +166,29 @@ int srb_ddns_build_request(const char*, const char*, const char*,
 int srb_ddns_result(const char*, int, const char*, char*, int);
 // Locuciones horarias (hourly.cpp): nombres candidatos hXXmYY.<ext>.
 int srb_hourly_names(int, int, int, char*, int, int);
+// Presentador automático y horarios de AutoIntros (presenter.cpp): espejo
+// de presentador.py. Sin E/S; la ventana recorre reglas y carpetas.
+struct SrbPresenterSlot {
+    uint32_t days_mask;
+    int32_t start_min;
+    int32_t end_min;
+};
+int srb_presenter_parse_hhmm(const char*);
+int srb_presenter_schedule_active(const SrbPresenterSlot*, int32_t, int32_t,
+                                  int32_t);
+int srb_presenter_schedule_remaining(const SrbPresenterSlot*, int32_t,
+                                     int32_t, int32_t);
+void* srb_presenter_clock_new(void);
+void srb_presenter_clock_free(void*);
+void srb_presenter_clock_begin(void*, const char*);
+int srb_presenter_clock_tick(void*, const char*, int, const SrbPresenterSlot*,
+                             int32_t, int32_t, const char*, int32_t, int32_t,
+                             int32_t);
+// Eventos por reloj de srb_presenter_clock_tick (máscara de bits).
+constexpr int SRB_PRESENTER_SHIFT_INTRO = 1;
+constexpr int SRB_PRESENTER_PAUSE_CALL = 2;
+constexpr int SRB_PRESENTER_PAUSE_RETURN = 4;
+constexpr int SRB_PRESENTER_FAREWELL = 8;
 // Tonos horarios (mixer.cpp): 5 pitidos cortos y uno largo, como
 // VirtualAudio de la app actual.
 void srb_time_pips(float*, size_t, size_t, double, size_t, size_t, size_t,
@@ -466,6 +489,174 @@ void commit_schedule_editor(QJsonArray& scheds, int row, QListWidget* list,
     scheds.replace(row, sched);
     QListWidgetItem* item = list->item(row);
     if (item) item->setText(schedule_label(sched));
+}
+
+// ── Presentador automático y AutoIntros: utilidades ────────────────────
+// Espejo de presentador.py / presentador_ui.py de la app actual. La lógica
+// de horarios y eventos por reloj vive en native_audio/presenter.cpp.
+
+// Extensiones de audio conocidas, como AUDIO_EXTENSIONS de presentador.py.
+bool is_audio_name(const QString& name) {
+    static const char* kExts[] = {".mp3", ".wav", ".ogg", ".flac",
+                                  ".aac", ".m4a", ".wma", ".opus",
+                                  ".alac", ".aiff", ".aif"};
+    const QString lower = name.toLower();
+    for (const char* ext : kExts) {
+        if (lower.endsWith(QLatin1String(ext))) return true;
+    }
+    return false;
+}
+
+// Archivos de audio de una carpeta, ordenados por nombre (list_audio).
+QStringList list_audio_files(const QString& folder) {
+    QStringList out;
+    if (folder.isEmpty()) return out;
+    const QDir dir(folder);
+    if (!dir.exists()) return out;
+    const QStringList names =
+        dir.entryList(QDir::Files | QDir::Readable, QDir::Name);
+    for (const QString& name : names) {
+        if (is_audio_name(name)) out.append(dir.filePath(name));
+    }
+    return out;
+}
+
+// "HH:MM" a minutos, o -1 (parse_hhmm de presentador.py, vía nativo).
+int presenter_hhmm(const QString& text) {
+    return srb_presenter_parse_hhmm(text.toUtf8().constData());
+}
+
+// Franjas de una regla (array de {"days":[0..6], "start", "end"}) al
+// formato nativo.
+QVector<SrbPresenterSlot> presenter_slots_of(const QJsonArray& schedules) {
+    QVector<SrbPresenterSlot> out;
+    for (const QJsonValue& v : schedules) {
+        const QJsonObject item = v.toObject();
+        SrbPresenterSlot s;
+        s.days_mask = 0;
+        for (const QJsonValue& d :
+             item.value(QStringLiteral("days")).toArray()) {
+            const int day = d.toInt(-1);
+            if (day >= 0 && day <= 6) s.days_mask |= 1u << day;
+        }
+        s.start_min =
+            presenter_hhmm(item.value(QStringLiteral("start")).toString());
+        s.end_min =
+            presenter_hhmm(item.value(QStringLiteral("end")).toString());
+        out.append(s);
+    }
+    return out;
+}
+
+bool presenter_schedule_active_json(const QJsonArray& schedules, int weekday,
+                                    int minutes) {
+    const QVector<SrbPresenterSlot> slots = presenter_slots_of(schedules);
+    return srb_presenter_schedule_active(slots.constData(), slots.size(),
+                                         weekday, minutes) != 0;
+}
+
+// La franja de la regla activa a esta hora, o un objeto vacío
+// (active_schedule_item de presentador.py).
+QJsonObject presenter_active_item(const QJsonObject& rule, int weekday,
+                                  int minutes) {
+    for (const QJsonValue& v :
+         rule.value(QStringLiteral("schedules")).toArray()) {
+        const QJsonObject item = v.toObject();
+        if (presenter_schedule_active_json(QJsonArray{item}, weekday, minutes)) {
+            return item;
+        }
+    }
+    return {};
+}
+
+// Nombre del día en mayúscula inicial, como DAY_NAMES de presentador_ui.py.
+QString presenter_day_name(int d) {
+    static const char* kNames[] = {"Lunes", "Martes", "Miércoles",
+                                   "Jueves", "Viernes", "Sábado",
+                                   "Domingo"};
+    return (d >= 0 && d < 7) ? QString::fromUtf8(kNames[d]) : QString();
+}
+
+// "todos los días, de 08:00 a 12:00" (schedule_label de presentador_ui.py).
+QString presenter_schedule_label(const QJsonObject& item) {
+    const QJsonArray days = item.value(QStringLiteral("days")).toArray();
+    QString text;
+    if (days.size() == 7) {
+        text = QObject::tr("todos los días");
+    } else {
+        QStringList names;
+        for (const QJsonValue& v : days) names << presenter_day_name(v.toInt(-1));
+        text = names.join(QStringLiteral(", "));
+    }
+    return QObject::tr("%1, de %2 a %3")
+        .arg(text, item.value(QStringLiteral("start")).toString(),
+             item.value(QStringLiteral("end")).toString());
+}
+
+// "...: N carpetas" (slot_label de presentador_ui.py).
+QString presenter_slot_label(const QJsonObject& item) {
+    const int n = item.value(QStringLiteral("folders")).toArray().size();
+    return QObject::tr("%1: %2 %3")
+        .arg(presenter_schedule_label(item))
+        .arg(n)
+        .arg(n == 1 ? QObject::tr("carpeta") : QObject::tr("carpetas"));
+}
+
+// True si el array contiene el valor (QJsonArray no trae contains).
+bool json_array_contains(const QJsonArray& array, const QJsonValue& value) {
+    for (const QJsonValue& v : array) {
+        if (v == value) return true;
+    }
+    return false;
+}
+
+// Horas de inicio de un campo que admite varias separadas por coma, en
+// minutos; lista vacía si algo no es válido (_starts de presentador_ui.py).
+QList<int> presenter_starts(const QString& text) {
+    QList<int> values;
+    const QStringList parts = QString(text)
+        .replace(QLatin1Char(';'), QLatin1Char(',')).split(QLatin1Char(','));
+    for (const QString& raw : parts) {
+        if (raw.trimmed().isEmpty()) continue;  // coma al final o doble
+        const int v = presenter_hhmm(raw);
+        if (v < 0) return {};
+        if (!values.contains(v)) values.append(v);
+    }
+    return values;
+}
+
+// Mezcla la voz sobre un fondo musical: fondo al 25 %, fundido de entrada
+// de 0,3 s y de salida de 1 s, y cola de 1,5 s tras la voz. Espejo de
+// render_with_background de presentador.py; ambos PCM llegan a 44100 Hz
+// estéreo, que es lo que entrega el ffmpeg de la ventana.
+std::vector<float> mix_voice_background(const std::vector<float>& voice,
+                                        const std::vector<float>& bg) {
+    const size_t voice_frames = voice.size() / 2;
+    const size_t tail = size_t(1.5 * 44100);
+    const size_t total = voice_frames + tail;
+    std::vector<float> out(total * 2, 0.0f);
+    const size_t bg_frames = std::min(bg.size() / 2, total);
+    for (size_t i = 0; i < bg_frames * 2; ++i) out[i] += bg[i] * 0.25f;
+    const size_t fade_in = std::min(bg_frames, size_t(0.3 * 44100));
+    const size_t fade_out = std::min(bg_frames, size_t(1.0 * 44100));
+    if (fade_in > 1) {
+        for (size_t f = 0; f < fade_in; ++f) {
+            const float g = float(f) / float(fade_in - 1);
+            out[f * 2] *= g;
+            out[f * 2 + 1] *= g;
+        }
+    }
+    if (fade_out > 1) {
+        for (size_t f = 0; f < fade_out; ++f) {
+            const float g = 1.0f - float(f) / float(fade_out - 1);
+            const size_t at = bg_frames - fade_out + f;
+            out[at * 2] *= g;
+            out[at * 2 + 1] *= g;
+        }
+    }
+    for (size_t i = 0; i < voice.size(); ++i) out[i] += voice[i];
+    for (float& s : out) s = std::clamp(s, -1.0f, 1.0f);
+    return out;
 }
 
 // Carga el horario row en el editor de hora y días.
@@ -3745,6 +3936,1566 @@ struct RemoteReceiverRuntime {
     }
 };
 
+// ── Presentador automático y AutoIntros: gestión ───────────────────────
+// Diálogos espejo de presentador_ui.py y del gestor de AutoIntros de la
+// app actual (main_app.py), sobre las mismas claves de configuración:
+// presenters.rules, presenters.pisadores y autointros.rules.
+
+// Fila "carpeta + botón Buscar carpeta...", como _folder_row de
+// presentador_ui.py. Devuelve el campo de texto.
+QLineEdit* presenter_folder_row(QWidget* parent, QFormLayout* form,
+                                const QString& label,
+                                const QString& accessible,
+                                const QString& value) {
+    auto* row = new QWidget(parent);
+    auto* layout = new QHBoxLayout(row);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto* edit = new QLineEdit(value, row);
+    edit->setAccessibleName(accessible);
+    auto* button = new QPushButton(QObject::tr("Buscar carpeta..."), row);
+    button->setAccessibleName(QObject::tr("Buscar carpeta: %1").arg(accessible));
+    QObject::connect(button, &QPushButton::clicked, parent,
+                     [parent, accessible, edit] {
+        const QString folder =
+            QFileDialog::getExistingDirectory(parent, accessible, edit->text());
+        if (!folder.isEmpty()) edit->setText(folder);
+    });
+    layout->addWidget(edit);
+    layout->addWidget(button);
+    form->addRow(label, row);
+    return edit;
+}
+
+// Deslizador de nivel 0-100 %, como _level_slider de presentador_ui.py.
+QSlider* presenter_level_slider(QWidget* parent, QFormLayout* form,
+                                const QString& accessible, int value) {
+    auto* slider = new QSlider(Qt::Horizontal, parent);
+    slider->setRange(0, 100);
+    slider->setValue(value);
+    slider->setAccessibleName(accessible + QObject::tr(", porcentaje"));
+    slider->setPageStep(10);
+    form->addRow(accessible + QStringLiteral(":"), slider);
+    return slider;
+}
+
+// Marca las casillas de una lista sin emitir señales (set_check_states).
+void presenter_set_check_states(QListWidget* listing,
+                                const QVector<bool>& states) {
+    listing->blockSignals(true);
+    for (int i = 0; i < states.size() && i < listing->count(); ++i) {
+        QListWidgetItem* item = listing->item(i);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(states[i] ? Qt::Checked : Qt::Unchecked);
+    }
+    listing->blockSignals(false);
+}
+
+// Una franja horaria: días, inicio (admite varias horas por coma) y fin,
+// como _ScheduleDialog de presentador_ui.py.
+class SrbScheduleDialog : public QDialog {
+public:
+    SrbScheduleDialog(QWidget* parent, const QJsonObject& item)
+        : QDialog(parent) {
+        setWindowTitle(tr("Franja horaria del locutor"));
+        auto* form = new QFormLayout(this);
+        for (bool state : {true, false}) {
+            auto* button = new QPushButton(
+                state ? tr("Marcar todos los días")
+                      : tr("Desmarcar todos los días"),
+                this);
+            connect(button, &QPushButton::clicked, this, [this, state] {
+                for (auto* box : days_) box->setChecked(state);
+            });
+            form->addRow(button);
+        }
+        const QJsonArray days = item.value(QStringLiteral("days")).toArray();
+        for (int i = 0; i < 7; ++i) {
+            auto* box = new QCheckBox(presenter_day_name(i), this);
+            box->setChecked(json_array_contains(days, QJsonValue(i)));
+            form->addRow(box);
+            days_.append(box);
+        }
+        start_ = new QLineEdit(item.value(QStringLiteral("start")).toString(),
+                               this);
+        start_->setAccessibleName(
+            tr("Hora de inicio, formato horas dos puntos minutos. Puede "
+               "escribir varias separadas por coma, por ejemplo 08:00,14:00; "
+               "todas tendrán la misma duración que la primera"));
+        end_ = new QLineEdit(item.value(QStringLiteral("end")).toString(),
+                             this);
+        end_->setAccessibleName(
+            tr("Hora de fin, formato horas dos puntos minutos"));
+        form->addRow(tr("Inicio (HH:MM):"), start_);
+        form->addRow(tr("Fin (HH:MM):"), end_);
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
+            this);
+        connect(buttons, &QDialogButtonBox::accepted, this, [this] {
+            bool any_day = false;
+            for (auto* box : days_) any_day = any_day || box->isChecked();
+            if (!any_day) {
+                QMessageBox::warning(this, tr("Franja horaria"),
+                                     tr("Marca al menos un día."));
+                return;
+            }
+            const QList<int> starts = presenter_starts(start_->text());
+            const int end = presenter_hhmm(end_->text());
+            if (starts.isEmpty() || end < 0) {
+                QMessageBox::warning(
+                    this, tr("Franja horaria"),
+                    tr("Escribe las horas como HH:MM, por ejemplo 08:30. En "
+                       "el inicio puedes escribir varias separadas por coma, "
+                       "por ejemplo 08:00,14:00."));
+                return;
+            }
+            if (starts.first() == end) {
+                QMessageBox::warning(
+                    this, tr("Franja horaria"),
+                    tr("El inicio y el fin no pueden ser iguales."));
+                return;
+            }
+            accept();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        form->addRow(buttons);
+    }
+
+    // Una franja por cada inicio; todas con la duración de la primera.
+    QJsonArray values() const {
+        QJsonArray out;
+        const QList<int> starts = presenter_starts(start_->text());
+        const int e = presenter_hhmm(end_->text());
+        if (starts.isEmpty() || e < 0) return out;
+        const int duration = (e - starts.first() + 1440) % 1440;
+        QJsonArray days;
+        for (int i = 0; i < 7; ++i) {
+            if (days_[i]->isChecked()) days.append(i);
+        }
+        for (const int s : starts) {
+            const int end = (s + duration) % 1440;
+            QJsonObject item;
+            item[QStringLiteral("days")] = days;
+            item[QStringLiteral("start")] =
+                QStringLiteral("%1:%2")
+                    .arg(s / 60, 2, 10, QLatin1Char('0'))
+                    .arg(s % 60, 2, 10, QLatin1Char('0'));
+            item[QStringLiteral("end")] =
+                QStringLiteral("%1:%2")
+                    .arg(end / 60, 2, 10, QLatin1Char('0'))
+                    .arg(end % 60, 2, 10, QLatin1Char('0'));
+            out.append(item);
+        }
+        return out;
+    }
+
+    QJsonObject value() const {
+        const QJsonArray all = values();
+        return all.isEmpty() ? QJsonObject() : all.first().toObject();
+    }
+
+private:
+    QVector<QCheckBox*> days_;
+    QLineEdit* start_ = nullptr;
+    QLineEdit* end_ = nullptr;
+};
+
+// Gestor de franjas horarias con lista marcable: Espacio marca, Suprimir
+// elimina las marcadas (ScheduleManagerWidget de presentador_ui.py).
+class SrbScheduleManager : public QWidget {
+public:
+    SrbScheduleManager(QWidget* parent, const QJsonArray& schedules,
+                       const QString& accessible = tr("Franjas horarias"))
+        : QWidget(parent), schedules_(schedules) {
+        auto* layout = new QVBoxLayout(this);
+        list_ = new MarkableList(this);
+        list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        list_->on_delete = [this] { del(); };
+        list_->setAccessibleName(accessible);
+        layout->addWidget(list_);
+        auto* row = new QHBoxLayout;
+        auto add_button = [this, row](const QString& text,
+                                      const QString& name,
+                                      std::function<void()> fn) {
+            auto* b = new QPushButton(text, this);
+            b->setAccessibleName(name);
+            connect(b, &QPushButton::clicked, this,
+                    [fn](bool) { fn(); });
+            row->addWidget(b);
+        };
+        add_button(tr("Añadir franja..."), tr("Añadir franja horaria"),
+                   [this] { add(); });
+        add_button(tr("Editar..."), tr("Editar franja horaria"),
+                   [this] { edit(); });
+        add_button(tr("Eliminar"), tr("Eliminar franja horaria"),
+                   [this] { del(); });
+        layout->addLayout(row);
+        refresh();
+    }
+
+    QJsonArray value() const { return schedules_; }
+
+    void refresh() {
+        const int row = list_->currentRow();
+        list_->clear();
+        for (const QJsonValue& v : schedules_) {
+            list_->add_marked(presenter_schedule_label(v.toObject()));
+        }
+        if (!schedules_.isEmpty()) {
+            list_->setCurrentRow(
+                qBound(0, row, int(schedules_.size()) - 1));
+        }
+    }
+
+protected:
+    QJsonArray schedules_;
+    MarkableList* list_ = nullptr;
+
+    virtual void add() {
+        QJsonObject item;
+        item[QStringLiteral("days")] = QJsonArray{0, 1, 2, 3, 4};
+        SrbScheduleDialog dlg(this, item);
+        if (dlg.exec() == QDialog::Accepted) {
+            for (const QJsonValue& v : dlg.values()) {
+                if (!json_array_contains(schedules_, v)) schedules_.append(v);
+            }
+            refresh();
+        }
+    }
+
+    virtual void edit() {
+        const int row = list_->currentRow();
+        if (row < 0 || row >= schedules_.size()) return;
+        SrbScheduleDialog dlg(this, schedules_.at(row).toObject());
+        if (dlg.exec() == QDialog::Accepted) {
+            schedules_.replace(row, dlg.value());
+            refresh();
+        }
+    }
+
+    void del() {
+        const QList<int> rows = list_->rows_to_act_on();
+        for (int i = rows.size() - 1; i >= 0; --i) {
+            if (rows[i] >= 0 && rows[i] < schedules_.size()) {
+                schedules_.removeAt(rows[i]);
+            }
+        }
+        if (!rows.isEmpty()) refresh();
+    }
+};
+
+// Una franja con sus carpetas: días, inicio (admite varias horas por
+// coma), fin y la lista de carpetas (_FolderSlotDialog de
+// presentador_ui.py).
+class SrbFolderSlotDialog : public QDialog {
+public:
+    SrbFolderSlotDialog(QWidget* parent, const QJsonObject& item)
+        : QDialog(parent) {
+        setWindowTitle(tr("Franja horaria con carpetas"));
+        for (const QJsonValue& v :
+             item.value(QStringLiteral("folders")).toArray()) {
+            folders_.append(v.toString());
+        }
+        auto* form = new QFormLayout(this);
+        for (bool state : {true, false}) {
+            auto* button = new QPushButton(
+                state ? tr("Marcar todos los días")
+                      : tr("Desmarcar todos los días"),
+                this);
+            connect(button, &QPushButton::clicked, this, [this, state] {
+                for (auto* box : days_) box->setChecked(state);
+            });
+            form->addRow(button);
+        }
+        const QJsonArray days = item.value(QStringLiteral("days")).toArray();
+        for (int i = 0; i < 7; ++i) {
+            auto* box = new QCheckBox(presenter_day_name(i), this);
+            box->setChecked(json_array_contains(days, QJsonValue(i)));
+            form->addRow(box);
+            days_.append(box);
+        }
+        start_ = new QLineEdit(item.value(QStringLiteral("start")).toString(),
+                               this);
+        start_->setAccessibleName(
+            tr("Hora de inicio, formato horas dos puntos minutos. Puede "
+               "escribir varias separadas por coma, por ejemplo 06:00,12:00; "
+               "todas tendrán la misma duración y las mismas carpetas"));
+        end_ = new QLineEdit(item.value(QStringLiteral("end")).toString(),
+                             this);
+        end_->setAccessibleName(
+            tr("Hora de fin, formato horas dos puntos minutos"));
+        form->addRow(tr("Inicio (HH:MM):"), start_);
+        form->addRow(tr("Fin (HH:MM):"), end_);
+        folder_list_ = new MarkableList(this);
+        folder_list_->setAccessibleName(tr("Carpetas de la franja"));
+        folder_list_->on_delete = [this] { del_folder(); };
+        form->addRow(folder_list_);
+        auto* row = new QHBoxLayout;
+        auto* add = new QPushButton(tr("Añadir carpeta..."), this);
+        add->setAccessibleName(tr("Añadir carpeta a la franja"));
+        connect(add, &QPushButton::clicked, this, [this] {
+            const QString folder = QFileDialog::getExistingDirectory(
+                this, tr("Carpeta de la franja"),
+                folders_.isEmpty() ? QString() : folders_.last());
+            if (!folder.isEmpty() && !folders_.contains(folder)) {
+                folders_.append(folder);
+                refresh_folders();
+            }
+        });
+        auto* del = new QPushButton(tr("Eliminar carpeta"), this);
+        del->setAccessibleName(tr("Eliminar las carpetas marcadas"));
+        connect(del, &QPushButton::clicked, this,
+                [this] { del_folder(); });
+        row->addWidget(add);
+        row->addWidget(del);
+        form->addRow(row);
+        refresh_folders();
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
+            this);
+        connect(buttons, &QDialogButtonBox::accepted, this, [this] {
+            bool any_day = false;
+            for (auto* box : days_) any_day = any_day || box->isChecked();
+            if (!any_day) {
+                QMessageBox::warning(this, tr("Franja horaria"),
+                                     tr("Marca al menos un día."));
+                return;
+            }
+            const QList<int> starts = presenter_starts(start_->text());
+            const int end = presenter_hhmm(end_->text());
+            if (starts.isEmpty() || end < 0) {
+                QMessageBox::warning(
+                    this, tr("Franja horaria"),
+                    tr("Escribe las horas como HH:MM, por ejemplo 08:30. En "
+                       "el inicio puedes escribir varias separadas por coma, "
+                       "por ejemplo 06:00,12:00."));
+                return;
+            }
+            if (starts.first() == end) {
+                QMessageBox::warning(
+                    this, tr("Franja horaria"),
+                    tr("El inicio y el fin no pueden ser iguales."));
+                return;
+            }
+            if (folders_.isEmpty()) {
+                QMessageBox::warning(this, tr("Franja horaria"),
+                                     tr("Añade al menos una carpeta."));
+                return;
+            }
+            accept();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        form->addRow(buttons);
+    }
+
+    // Una franja por cada inicio; misma duración y mismas carpetas.
+    QJsonArray values() const {
+        QJsonArray out;
+        const QList<int> starts = presenter_starts(start_->text());
+        const int e = presenter_hhmm(end_->text());
+        if (starts.isEmpty() || e < 0) return out;
+        const int duration = (e - starts.first() + 1440) % 1440;
+        QJsonArray days;
+        for (int i = 0; i < 7; ++i) {
+            if (days_[i]->isChecked()) days.append(i);
+        }
+        QJsonArray folders;
+        for (const QString& f : folders_) folders.append(f);
+        for (const int s : starts) {
+            const int end = (s + duration) % 1440;
+            QJsonObject item;
+            item[QStringLiteral("days")] = days;
+            item[QStringLiteral("start")] =
+                QStringLiteral("%1:%2")
+                    .arg(s / 60, 2, 10, QLatin1Char('0'))
+                    .arg(s % 60, 2, 10, QLatin1Char('0'));
+            item[QStringLiteral("end")] =
+                QStringLiteral("%1:%2")
+                    .arg(end / 60, 2, 10, QLatin1Char('0'))
+                    .arg(end % 60, 2, 10, QLatin1Char('0'));
+            item[QStringLiteral("folders")] = folders;
+            out.append(item);
+        }
+        return out;
+    }
+
+    QJsonObject value() const {
+        const QJsonArray all = values();
+        return all.isEmpty() ? QJsonObject() : all.first().toObject();
+    }
+
+private:
+    void refresh_folders() {
+        folder_list_->clear();
+        for (const QString& f : folders_) folder_list_->add_marked(f);
+        if (!folders_.isEmpty()) folder_list_->setCurrentRow(0);
+    }
+
+    void del_folder() {
+        const QList<int> rows = folder_list_->rows_to_act_on();
+        for (int i = rows.size() - 1; i >= 0; --i) {
+            if (rows[i] >= 0 && rows[i] < folders_.size()) {
+                folders_.removeAt(rows[i]);
+            }
+        }
+        if (!rows.isEmpty()) refresh_folders();
+    }
+
+    QVector<QCheckBox*> days_;
+    QLineEdit* start_ = nullptr;
+    QLineEdit* end_ = nullptr;
+    MarkableList* folder_list_ = nullptr;
+    QStringList folders_;
+};
+
+// Gestor de franjas con carpetas de un apartado de mensajes
+// (FolderSlotsDialog de presentador_ui.py).
+class SrbFolderSlotsDialog : public QDialog {
+public:
+    SrbFolderSlotsDialog(QWidget* parent, const QJsonArray& slots,
+                         const QString& title)
+        : QDialog(parent), slots_(slots) {
+        setWindowTitle(title);
+        resize(560, 360);
+        auto* layout = new QVBoxLayout(this);
+        auto* note = new QLabel(
+            tr("Cuando el locutor actúa se usa la primera franja activa a "
+               "esa hora y se elige un audio de sus carpetas. Si la franja "
+               "no tiene audio, suena la carpeta principal del apartado."),
+            this);
+        note->setWordWrap(true);
+        layout->addWidget(note);
+        list_ = new MarkableList(this);
+        list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        list_->on_delete = [this] { del(); };
+        list_->setAccessibleName(tr("Franjas horarias con carpetas"));
+        layout->addWidget(list_);
+        auto* row = new QHBoxLayout;
+        auto add_button = [this, row](const QString& text,
+                                      const QString& name,
+                                      std::function<void()> fn) {
+            auto* b = new QPushButton(text, this);
+            b->setAccessibleName(name);
+            connect(b, &QPushButton::clicked, this, [fn](bool) { fn(); });
+            row->addWidget(b);
+        };
+        add_button(tr("Añadir franja..."),
+                   tr("Añadir franja horaria con carpetas"), [this] { add(); });
+        add_button(tr("Editar..."), tr("Editar franja horaria con carpetas"),
+                   [this] { edit(); });
+        add_button(tr("Eliminar"), tr("Eliminar franja horaria con carpetas"),
+                   [this] { del(); });
+        layout->addLayout(row);
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
+            this);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+        refresh();
+    }
+
+    QJsonArray value() const { return slots_; }
+
+private:
+    void refresh() {
+        const int row = list_->currentRow();
+        list_->clear();
+        for (const QJsonValue& v : slots_) {
+            list_->add_marked(presenter_slot_label(v.toObject()));
+        }
+        if (!slots_.isEmpty()) {
+            list_->setCurrentRow(qBound(0, row, int(slots_.size()) - 1));
+        }
+    }
+
+    void add() {
+        QJsonObject item;
+        item[QStringLiteral("days")] = QJsonArray{0, 1, 2, 3, 4, 5, 6};
+        item[QStringLiteral("start")] = QStringLiteral("06:00");
+        item[QStringLiteral("end")] = QStringLiteral("12:00");
+        item[QStringLiteral("folders")] = QJsonArray{};
+        SrbFolderSlotDialog dlg(this, item);
+        if (dlg.exec() == QDialog::Accepted) {
+            for (const QJsonValue& v : dlg.values()) {
+                if (!json_array_contains(slots_, v)) slots_.append(v);
+            }
+            refresh();
+        }
+    }
+
+    void edit() {
+        const int row = list_->currentRow();
+        if (row < 0 || row >= slots_.size()) return;
+        SrbFolderSlotDialog dlg(this, slots_.at(row).toObject());
+        if (dlg.exec() == QDialog::Accepted) {
+            slots_.replace(row, dlg.value());
+            refresh();
+        }
+    }
+
+    void del() {
+        const QList<int> rows = list_->rows_to_act_on();
+        for (int i = rows.size() - 1; i >= 0; --i) {
+            if (rows[i] >= 0 && rows[i] < slots_.size()) {
+                slots_.removeAt(rows[i]);
+            }
+        }
+        if (!rows.isEmpty()) refresh();
+    }
+
+    QJsonArray slots_;
+    MarkableList* list_ = nullptr;
+};
+
+// Una pestaña con una lista marcable de carpetas y sus botones
+// (_FolderListPage de presentador_ui.py).
+class SrbFolderListPage : public QWidget {
+public:
+    SrbFolderListPage(QWidget* parent, const QString& title,
+                      const QStringList& folders)
+        : QWidget(parent), folders_(folders), title_(title) {
+        auto* layout = new QVBoxLayout(this);
+        list_ = new MarkableList(this);
+        list_->setAccessibleName(title);
+        list_->on_delete = [this] { del(); };
+        layout->addWidget(list_);
+        auto* row = new QHBoxLayout;
+        auto* add = new QPushButton(tr("Añadir carpeta..."), this);
+        add->setAccessibleName(tr("Añadir carpeta: %1").arg(title));
+        connect(add, &QPushButton::clicked, this, [this] {
+            const QString folder = QFileDialog::getExistingDirectory(
+                this, title_, folders_.isEmpty() ? QString() : folders_.last());
+            if (!folder.isEmpty() && !folders_.contains(folder)) {
+                folders_.append(folder);
+                refresh();
+            }
+        });
+        auto* del = new QPushButton(tr("Eliminar carpeta"), this);
+        del->setAccessibleName(tr("Eliminar las carpetas marcadas: %1").arg(title));
+        connect(del, &QPushButton::clicked, this, [this] { del(); });
+        row->addWidget(add);
+        row->addWidget(del);
+        layout->addLayout(row);
+        refresh();
+    }
+
+    QStringList folders() const { return folders_; }
+
+private:
+    void refresh() {
+        list_->clear();
+        for (const QString& f : folders_) list_->add_marked(f);
+        if (!folders_.isEmpty()) list_->setCurrentRow(0);
+    }
+
+    void del() {
+        const QList<int> rows = list_->rows_to_act_on();
+        for (int i = rows.size() - 1; i >= 0; --i) {
+            if (rows[i] >= 0 && rows[i] < folders_.size()) {
+                folders_.removeAt(rows[i]);
+            }
+        }
+        if (!rows.isEmpty()) refresh();
+    }
+
+    QStringList folders_;
+    QString title_;
+    MarkableList* list_ = nullptr;
+};
+
+// Perfil enlazado a una franja del locutor: carpetas propias por apartado
+// de mensajes y, si se quiere, carpetas de música para ese tramo
+// (_SlotProfileDialog de presentador_ui.py).
+class SrbSlotProfileDialog : public QDialog {
+public:
+    SrbSlotProfileDialog(QWidget* parent, const QJsonObject& item)
+        : QDialog(parent) {
+        setWindowTitle(tr("Perfil de la franja %1")
+                           .arg(presenter_schedule_label(item)));
+        resize(560, 420);
+        const QJsonObject profile =
+            item.value(QStringLiteral("profile")).toObject();
+        auto* layout = new QVBoxLayout(this);
+        auto* note = new QLabel(
+            tr("Lo que dejes vacío funciona como hasta ahora. Las carpetas "
+               "de un apartado tienen prioridad sobre sus franjas propias; "
+               "si tampoco tienen audio, suena la carpeta principal. Si la "
+               "franja tiene carpetas de música, la Lista Principal cambia a "
+               "esa música al empezar el siguiente tema."),
+            this);
+        note->setWordWrap(true);
+        layout->addWidget(note);
+        tabs_ = new QTabWidget(this);
+        tabs_->setAccessibleName(tr("Apartados del perfil de la franja"));
+        layout->addWidget(tabs_);
+        const QJsonObject sections =
+            profile.value(QStringLiteral("sections")).toObject();
+        for (const auto& spec :
+             {std::pair<const char*, const char*>{
+                  "interactive", "Mensajes interactivos"},
+              {"shift_intro", "Intro de turno"},
+              {"pause_call", "Ida a pausa"},
+              {"pause_return", "Vuelta de pausa"},
+              {"farewell", "Despedida"}}) {
+            QStringList folders;
+            for (const QJsonValue& v :
+                 sections.value(QLatin1String(spec.first))
+                     .toObject()
+                     .value(QStringLiteral("folders"))
+                     .toArray()) {
+                folders.append(v.toString());
+            }
+            auto* page = new SrbFolderListPage(
+                tabs_, tr("Carpetas de %1 de esta franja")
+                           .arg(QString::fromUtf8(spec.second).toLower()),
+                folders);
+            tabs_->addTab(page, QString::fromUtf8(spec.second));
+            pages_.append({QLatin1String(spec.first), page});
+        }
+        auto* music_page = new QWidget(tabs_);
+        auto* music_layout = new QVBoxLayout(music_page);
+        QStringList music;
+        for (const QJsonValue& v :
+             profile.value(QStringLiteral("music_folders")).toArray()) {
+            music.append(v.toString());
+        }
+        music_ = new SrbFolderListPage(
+            music_page, tr("Carpetas de música de esta franja"), music);
+        music_layout->addWidget(music_);
+        shuffle_ = new QCheckBox(
+            tr("Reproducir la música de la franja al azar"), music_page);
+        shuffle_->setChecked(
+            profile.value(QStringLiteral("music_shuffle")).toBool(true));
+        music_layout->addWidget(shuffle_);
+        tabs_->addTab(music_page, tr("Música"));
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
+            this);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+    }
+
+    QJsonObject value() const {
+        QJsonObject sections;
+        for (const auto& p : pages_) {
+            const QStringList folders = p.page->folders();
+            if (!folders.isEmpty()) {
+                QJsonArray array;
+                for (const QString& f : folders) array.append(f);
+                QJsonObject entry;
+                entry[QStringLiteral("folders")] = array;
+                sections[p.kind] = entry;
+            }
+        }
+        QJsonArray music;
+        for (const QString& f : music_->folders()) music.append(f);
+        QJsonObject profile;
+        profile[QStringLiteral("sections")] = sections;
+        profile[QStringLiteral("music_folders")] = music;
+        profile[QStringLiteral("music_shuffle")] = shuffle_->isChecked();
+        return profile;
+    }
+
+private:
+    struct SectionPage {
+        QString kind;
+        SrbFolderListPage* page;
+    };
+    QTabWidget* tabs_ = nullptr;
+    QVector<SectionPage> pages_;
+    SrbFolderListPage* music_ = nullptr;
+    QCheckBox* shuffle_ = nullptr;
+};
+
+// Configuración de un locutor (PresenterRuleDialog de presentador_ui.py).
+class SrbPresenterRuleDialog : public QDialog {
+public:
+    SrbPresenterRuleDialog(QWidget* parent, const QJsonObject& raw)
+        : QDialog(parent), rule_(raw) {
+        setWindowTitle(tr("Configurar locutor"));
+        resize(560, 520);
+        auto* layout = new QVBoxLayout(this);
+        auto* top = new QFormLayout;
+        name_ = new QLineEdit(rule_.value(QStringLiteral("name")).toString(),
+                              this);
+        name_->setAccessibleName(tr("Nombre del locutor"));
+        top->addRow(tr("Nombre del locutor:"), name_);
+        enabled_ = new QCheckBox(tr("Locutor activo"), this);
+        enabled_->setChecked(
+            rule_.value(QStringLiteral("enabled")).toBool(true));
+        top->addRow(enabled_);
+        layout->addLayout(top);
+        tabs_ = new QTabWidget(this);
+        tabs_->setAccessibleName(tr("Apartados del locutor"));
+        layout->addWidget(tabs_);
+        build_songs();
+        build_schedules();
+        build_message_page(&int_, tr("Mensajes interactivos"),
+                           QStringLiteral("interactive"), true, true, false,
+                           QString());
+        build_message_page(&shift_, tr("Intro de turno"),
+                           QStringLiteral("shift_intro"), true, false, false,
+                           QString());
+        build_message_page(&call_, tr("Vamos a la pausa comercial"),
+                           QStringLiteral("pause_call"), false, false, true,
+                           QString());
+        build_message_page(
+            &ret_, tr("Vuelta de la pausa"), QStringLiteral("pause_return"),
+            false, false, false,
+            tr("Suena al inicio de cada media hora (:00 y :30) dentro del "
+               "horario, salvo si es inicio de turno."));
+        build_message_page(
+            &bye_, tr("Despedida"), QStringLiteral("farewell"), false, false,
+            false,
+            tr("Suena en la última pausa antes de desactivar al locutor."));
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
+            this);
+        connect(buttons, &QDialogButtonBox::accepted, this, [this] {
+            if (name_->text().trimmed().isEmpty()) {
+                QMessageBox::warning(
+                    this, tr("Locutor"),
+                    tr("Escribe un nombre identificativo para el locutor."));
+                return;
+            }
+            accept();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+    }
+
+    QJsonObject value() const {
+        QJsonObject r = rule_;
+        r[QStringLiteral("name")] = name_->text().trimmed();
+        r[QStringLiteral("enabled")] = enabled_->isChecked();
+        r[QStringLiteral("schedules")] = schedules_;
+        QJsonObject songs;
+        songs[QStringLiteral("folder")] = songs_folder_->text().trimmed();
+        songs[QStringLiteral("own_folder")] = songs_own_->text().trimmed();
+        songs[QStringLiteral("level")] = songs_level_->value();
+        songs[QStringLiteral("exclude_music_events")] =
+            songs_exclude_->isChecked();
+        songs[QStringLiteral("every")] = songs_every_->value();
+        songs[QStringLiteral("down_ms")] = songs_down_->value();
+        songs[QStringLiteral("up_ms")] = songs_up_->value();
+        r[QStringLiteral("songs")] = songs;
+        r[QStringLiteral("interactive")] = message_value(int_, true, true, false);
+        r[QStringLiteral("shift_intro")] = message_value(shift_, true, false, false);
+        r[QStringLiteral("pause_call")] = message_value(call_, false, false, true);
+        r[QStringLiteral("pause_return")] = message_value(ret_, false, false, false);
+        r[QStringLiteral("farewell")] = message_value(bye_, false, false, false);
+        return r;
+    }
+
+private:
+    // Un apartado de mensajes: carpeta, fondos, nivel y franjas con
+    // carpetas; opcionalmente "al azar", "cada N canciones" o el minuto.
+    struct MessagePage {
+        QLineEdit* folder = nullptr;
+        QLineEdit* backgrounds = nullptr;
+        QCheckBox* random = nullptr;
+        QSpinBox* every = nullptr;
+        QSpinBox* minute = nullptr;
+        QSlider* level = nullptr;
+        QJsonArray slots;
+    };
+
+    QJsonObject section(const QString& key) const {
+        return rule_.value(key).toObject();
+    }
+
+    void build_songs() {
+        auto* page = new QWidget;
+        auto* form = new QFormLayout(page);
+        tabs_->addTab(page, tr("Presentación de canciones"));
+        const QJsonObject s = section(QStringLiteral("songs"));
+        songs_folder_ = presenter_folder_row(
+            page, form, tr("Carpeta de locuciones del locutor:"),
+            tr("Carpeta de locuciones del locutor"),
+            s.value(QStringLiteral("folder")).toString());
+        songs_own_ = presenter_folder_row(
+            page, form, tr("Carpeta de música:"), tr("Carpeta de música"),
+            s.value(QStringLiteral("own_folder")).toString());
+        songs_level_ = presenter_level_slider(
+            page, form, tr("Nivel de la música mientras habla el locutor"),
+            s.value(QStringLiteral("level")).toInt(30));
+        songs_down_ = new QSpinBox(page);
+        songs_down_->setRange(0, 10000);
+        songs_down_->setSuffix(tr(" ms"));
+        songs_down_->setValue(s.value(QStringLiteral("down_ms")).toInt(1000));
+        songs_down_->setAccessibleName(
+            tr("Duración de la bajada de la música al empezar la locución, "
+               "en milisegundos"));
+        form->addRow(tr("Duración de la bajada de la música:"), songs_down_);
+        songs_up_ = new QSpinBox(page);
+        songs_up_->setRange(0, 10000);
+        songs_up_->setSuffix(tr(" ms"));
+        songs_up_->setValue(s.value(QStringLiteral("up_ms")).toInt(2000));
+        songs_up_->setAccessibleName(
+            tr("Duración de la subida de la música al terminar la locución, "
+               "en milisegundos"));
+        form->addRow(tr("Duración de la subida de la música:"), songs_up_);
+        songs_every_ = new QSpinBox(page);
+        songs_every_->setRange(1, 100);
+        songs_every_->setValue(s.value(QStringLiteral("every")).toInt(1));
+        songs_every_->setAccessibleName(
+            tr("Cada cuántas canciones presenta el locutor. 1 es todas, 2 "
+               "una de cada dos"));
+        form->addRow(tr("Cada cuántas canciones presenta (1 = todas):"),
+                     songs_every_);
+        songs_exclude_ = new QCheckBox(
+            tr("No actuar cuando suena un evento con música, aunque "
+               "coincida el nombre"),
+            page);
+        songs_exclude_->setChecked(
+            s.value(QStringLiteral("exclude_music_events")).toBool(true));
+        form->addRow(songs_exclude_);
+        auto* note = new QLabel(
+            tr("La locución debe llamarse igual que la canción. Si falta, "
+               "suena la canción sola."),
+            page);
+        note->setWordWrap(true);
+        form->addRow(note);
+    }
+
+    void build_schedules() {
+        auto* page = new QWidget;
+        auto* layout = new QVBoxLayout(page);
+        tabs_->addTab(page, tr("Horarios"));
+        schedules_ = rule_.value(QStringLiteral("schedules")).toArray();
+        schedule_list_ = new MarkableList(page);
+        schedule_list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        schedule_list_->on_delete = [this] { del_schedule(); };
+        schedule_list_->setAccessibleName(tr("Franjas horarias del locutor"));
+        layout->addWidget(schedule_list_);
+        auto* row = new QHBoxLayout;
+        auto add_button = [this, row](const QString& text,
+                                      const QString& name,
+                                      std::function<void()> fn) {
+            auto* b = new QPushButton(text, this);
+            b->setAccessibleName(name);
+            connect(b, &QPushButton::clicked, this, [fn](bool) { fn(); });
+            row->addWidget(b);
+        };
+        add_button(tr("Añadir franja..."), tr("Añadir franja horaria"),
+                   [this] {
+                       QJsonObject item;
+                       item[QStringLiteral("days")] =
+                           QJsonArray{0, 1, 2, 3, 4};
+                       SrbScheduleDialog dlg(this, item);
+                       if (dlg.exec() == QDialog::Accepted) {
+                           for (const QJsonValue& v : dlg.values()) {
+                               if (!json_array_contains(schedules_, v)) {
+                                   schedules_.append(v);
+                               }
+                           }
+                           refresh_schedules();
+                       }
+                   });
+        add_button(tr("Editar..."), tr("Editar franja horaria"), [this] {
+            const int row = schedule_list_->currentRow();
+            if (row < 0 || row >= schedules_.size()) return;
+            SrbScheduleDialog dlg(this, schedules_.at(row).toObject());
+            if (dlg.exec() == QDialog::Accepted) {
+                schedules_.replace(row, dlg.value());
+                refresh_schedules();
+            }
+        });
+        add_button(tr("Perfil de la franja..."),
+                   tr("Editar el perfil de la franja seleccionada: carpetas "
+                      "de mensajes y música propias"),
+                   [this] {
+                       const int row = schedule_list_->currentRow();
+                       if (row < 0 || row >= schedules_.size()) return;
+                       QJsonObject item = schedules_.at(row).toObject();
+                       SrbSlotProfileDialog dlg(this, item);
+                       if (dlg.exec() == QDialog::Accepted) {
+                           item[QStringLiteral("profile")] = dlg.value();
+                           schedules_.replace(row, item);
+                           refresh_schedules();
+                       }
+                   });
+        add_button(tr("Eliminar"), tr("Eliminar franja horaria"),
+                   [this] { del_schedule(); });
+        layout->addLayout(row);
+        refresh_schedules();
+    }
+
+    void refresh_schedules() {
+        const int row = schedule_list_->currentRow();
+        schedule_list_->clear();
+        for (const QJsonValue& v : schedules_) {
+            schedule_list_->add_marked(presenter_schedule_label(v.toObject()));
+        }
+        if (!schedules_.isEmpty()) {
+            schedule_list_->setCurrentRow(
+                qBound(0, row, int(schedules_.size()) - 1));
+        }
+    }
+
+    void del_schedule() {
+        const QList<int> rows = schedule_list_->rows_to_act_on();
+        for (int i = rows.size() - 1; i >= 0; --i) {
+            if (rows[i] >= 0 && rows[i] < schedules_.size()) {
+                schedules_.removeAt(rows[i]);
+            }
+        }
+        if (!rows.isEmpty()) refresh_schedules();
+    }
+
+    void build_message_page(MessagePage* page, const QString& title,
+                            const QString& kind, bool with_random,
+                            bool with_every, bool with_minute,
+                            const QString& note_text) {
+        auto* widget = new QWidget;
+        auto* form = new QFormLayout(widget);
+        tabs_->addTab(widget, title);
+        const QJsonObject s = section(kind);
+        if (with_minute) {
+            page->minute = new QSpinBox(widget);
+            page->minute->setRange(0, 59);
+            page->minute->setValue(
+                s.value(QStringLiteral("minute")).toInt(0));
+            page->minute->setAccessibleName(
+                tr("Minuto de la pausa publicitaria. El aviso suena dos "
+                   "minutos antes"));
+            form->addRow(
+                tr("Minuto de la pausa (el aviso suena 2 minutos antes):"),
+                page->minute);
+        }
+        page->folder = presenter_folder_row(
+            widget, form, folder_label(kind),
+            folder_accessible(kind),
+            s.value(QStringLiteral("folder")).toString());
+        page->backgrounds = presenter_folder_row(
+            widget, form, tr("Carpeta de fondos musicales:"),
+            backgrounds_accessible(kind),
+            s.value(QStringLiteral("backgrounds")).toString());
+        if (with_every) {
+            page->every = new QSpinBox(widget);
+            page->every->setRange(1, 100);
+            page->every->setValue(
+                s.value(QStringLiteral("every")).toInt(4));
+            page->every->setAccessibleName(
+                tr("Cada cuántas canciones suena un mensaje"));
+            form->addRow(tr("Cada cuántas canciones:"), page->every);
+        }
+        if (with_random) {
+            page->random = new QCheckBox(random_label(kind), widget);
+            page->random->setChecked(
+                s.value(QStringLiteral("random")).toBool(true));
+            form->addRow(page->random);
+        }
+        page->level = presenter_level_slider(
+            widget, form, level_accessible(kind),
+            s.value(QStringLiteral("level")).toInt(30));
+        page->slots = s.value(QStringLiteral("slots")).toArray();
+        auto* slots_button =
+            new QPushButton(tr("Carpetas por franja horaria..."), widget);
+        slots_button->setAccessibleName(
+            tr("Gestionar carpetas por franja horaria de %1").arg(title));
+        connect(slots_button, &QPushButton::clicked, this, [this, page, title] {
+            SrbFolderSlotsDialog dlg(this, page->slots,
+                                     tr("Carpetas por franja horaria: %1")
+                                         .arg(title));
+            if (dlg.exec() == QDialog::Accepted) page->slots = dlg.value();
+        });
+        form->addRow(slots_button);
+        if (!note_text.isEmpty()) {
+            auto* note = new QLabel(note_text, widget);
+            note->setWordWrap(true);
+            form->addRow(note);
+        }
+    }
+
+    QJsonObject message_value(const MessagePage& page, bool with_random,
+                              bool with_every, bool with_minute) const {
+        QJsonObject out;
+        if (with_minute && page.minute) {
+            out[QStringLiteral("minute")] = page.minute->value();
+        }
+        out[QStringLiteral("folder")] = page.folder->text().trimmed();
+        out[QStringLiteral("backgrounds")] =
+            page.backgrounds->text().trimmed();
+        if (with_every && page.every) {
+            out[QStringLiteral("every")] = page.every->value();
+        }
+        if (with_random && page.random) {
+            out[QStringLiteral("random")] = page.random->isChecked();
+        }
+        out[QStringLiteral("level")] = page.level->value();
+        out[QStringLiteral("slots")] = page.slots;
+        return out;
+    }
+
+    static QString folder_label(const QString& kind) {
+        if (kind == QLatin1String("interactive"))
+            return tr("Carpeta de mensajes del locutor:");
+        if (kind == QLatin1String("shift_intro"))
+            return tr("Carpeta de saludos:");
+        if (kind == QLatin1String("pause_call"))
+            return tr("Carpeta de avisos:");
+        if (kind == QLatin1String("pause_return"))
+            return tr("Carpeta de mensajes de vuelta:");
+        return tr("Carpeta de despedidas:");
+    }
+
+    static QString folder_accessible(const QString& kind) {
+        if (kind == QLatin1String("interactive"))
+            return tr("Carpeta de mensajes interactivos");
+        if (kind == QLatin1String("shift_intro"))
+            return tr("Carpeta de saludos de intro de turno");
+        if (kind == QLatin1String("pause_call"))
+            return tr("Carpeta de avisos de pausa comercial");
+        if (kind == QLatin1String("pause_return"))
+            return tr("Carpeta de mensajes de vuelta de la pausa");
+        return tr("Carpeta de despedidas");
+    }
+
+    static QString backgrounds_accessible(const QString& kind) {
+        if (kind == QLatin1String("interactive"))
+            return tr("Carpeta de fondos musicales de los mensajes");
+        if (kind == QLatin1String("shift_intro"))
+            return tr("Carpeta de fondos musicales de la intro de turno");
+        if (kind == QLatin1String("pause_call"))
+            return tr("Carpeta de fondos musicales del aviso de pausa");
+        if (kind == QLatin1String("pause_return"))
+            return tr("Carpeta de fondos musicales de la vuelta de la pausa");
+        return tr("Carpeta de fondos musicales de la despedida");
+    }
+
+    static QString random_label(const QString& kind) {
+        if (kind == QLatin1String("shift_intro"))
+            return tr("Elegir el fondo al azar");
+        return tr("Elegir el mensaje al azar");
+    }
+
+    static QString level_accessible(const QString& kind) {
+        if (kind == QLatin1String("interactive"))
+            return tr("Nivel de la música durante el mensaje");
+        if (kind == QLatin1String("shift_intro"))
+            return tr("Nivel de la música durante la intro de turno");
+        if (kind == QLatin1String("pause_call"))
+            return tr("Nivel de la música durante el aviso de pausa");
+        if (kind == QLatin1String("pause_return"))
+            return tr("Nivel de la música durante la vuelta de la pausa");
+        return tr("Nivel de la música durante la despedida");
+    }
+
+    QJsonObject rule_;
+    QLineEdit* name_ = nullptr;
+    QCheckBox* enabled_ = nullptr;
+    QTabWidget* tabs_ = nullptr;
+    QLineEdit* songs_folder_ = nullptr;
+    QLineEdit* songs_own_ = nullptr;
+    QSlider* songs_level_ = nullptr;
+    QSpinBox* songs_down_ = nullptr;
+    QSpinBox* songs_up_ = nullptr;
+    QSpinBox* songs_every_ = nullptr;
+    QCheckBox* songs_exclude_ = nullptr;
+    MarkableList* schedule_list_ = nullptr;
+    QJsonArray schedules_;
+    MessagePage int_, shift_, call_, ret_, bye_;
+};
+
+// Gestor de locutores: Espacio activa o desactiva el seleccionado
+// (PresenterManagerPanel de presentador_ui.py, como diálogo).
+class SrbPresenterManagerDialog : public QDialog {
+public:
+    SrbPresenterManagerDialog(QWidget* parent, const QJsonArray& rules)
+        : QDialog(parent), rules_(rules) {
+        setWindowTitle(tr("Presentador automático"));
+        resize(520, 380);
+        auto* layout = new QVBoxLayout(this);
+        listing_ = new QListWidget(this);
+        listing_->setAccessibleName(tr("Locutores"));
+        listing_->setAccessibleDescription(
+            tr("Pulsa espacio para activar o desactivar el locutor "
+               "seleccionado"));
+        listing_->installEventFilter(this);
+        connect(listing_, &QListWidget::itemChanged, this,
+                [this](QListWidgetItem* item) {
+                    const int row = listing_->row(item);
+                    if (row < 0 || row >= rules_.size()) return;
+                    const bool checked = item->checkState() == Qt::Checked;
+                    QJsonObject r = rules_.at(row).toObject();
+                    if (checked != r.value(QStringLiteral("enabled")).toBool(true)) {
+                        listing_->setCurrentRow(row);
+                        toggle();
+                    }
+                });
+        layout->addWidget(listing_);
+        auto* row = new QHBoxLayout;
+        auto add_button = [this, row](const QString& text,
+                                      const QString& name,
+                                      std::function<void()> fn) {
+            auto* b = new QPushButton(text, this);
+            b->setAccessibleName(name);
+            connect(b, &QPushButton::clicked, this, [fn](bool) { fn(); });
+            row->addWidget(b);
+        };
+        add_button(tr("Añadir locutor..."), tr("Añadir locutor"), [this] {
+            SrbPresenterRuleDialog dlg(this, QJsonObject());
+            if (dlg.exec() == QDialog::Accepted) {
+                rules_.append(dlg.value());
+                refresh();
+                listing_->setCurrentRow(int(rules_.size()) - 1);
+            }
+        });
+        add_button(tr("Editar..."), tr("Editar locutor"), [this] {
+            const int row = listing_->currentRow();
+            if (row < 0 || row >= rules_.size()) return;
+            SrbPresenterRuleDialog dlg(this, rules_.at(row).toObject());
+            if (dlg.exec() == QDialog::Accepted) {
+                rules_.replace(row, dlg.value());
+                refresh();
+            }
+        });
+        add_button(tr("Eliminar"), tr("Eliminar locutor"), [this] {
+            const int row = listing_->currentRow();
+            if (row < 0 || row >= rules_.size()) return;
+            const QString name = rules_.at(row).toObject()
+                .value(QStringLiteral("name")).toString();
+            if (QMessageBox::question(this, tr("Eliminar locutor"),
+                                      tr("¿Eliminar %1?").arg(name),
+                                      QMessageBox::Yes | QMessageBox::No,
+                                      QMessageBox::No) == QMessageBox::Yes) {
+                rules_.removeAt(row);
+                refresh();
+            }
+        });
+        layout->addLayout(row);
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
+            this);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+        refresh();
+    }
+
+    QJsonArray value() const { return rules_; }
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* event) override {
+        if (obj == listing_ && event->type() == QEvent::KeyPress &&
+            static_cast<QKeyEvent*>(event)->key() == Qt::Key_Space) {
+            toggle();
+            return true;
+        }
+        return QDialog::eventFilter(obj, event);
+    }
+
+private:
+    static QString label(const QJsonObject& rule) {
+        const bool on = rule.value(QStringLiteral("enabled")).toBool(true);
+        return (on ? QStringLiteral("[ACTIVO] ")
+                   : QStringLiteral("[DESACTIVADO] ")) +
+               rule.value(QStringLiteral("name")).toString();
+    }
+
+    void refresh() {
+        const int row = listing_->currentRow();
+        listing_->clear();
+        for (const QJsonValue& v : rules_) listing_->addItem(label(v.toObject()));
+        QVector<bool> states;
+        for (const QJsonValue& v : rules_) {
+            states.append(v.toObject()
+                              .value(QStringLiteral("enabled"))
+                              .toBool(true));
+        }
+        presenter_set_check_states(listing_, states);
+        if (!rules_.isEmpty()) {
+            listing_->setCurrentRow(qBound(0, row, int(rules_.size()) - 1));
+        }
+    }
+
+    void toggle() {
+        const int row = listing_->currentRow();
+        if (row < 0 || row >= rules_.size()) return;
+        QJsonObject r = rules_.at(row).toObject();
+        r[QStringLiteral("enabled")] =
+            !r.value(QStringLiteral("enabled")).toBool(true);
+        rules_.replace(row, r);
+        refresh();
+        listing_->setCurrentRow(row);
+    }
+
+    QJsonArray rules_;
+    QListWidget* listing_ = nullptr;
+};
+
+// Pisador automático (_AutoPisadorDialog de presentador_ui.py).
+class SrbAutoPisadorDialog : public QDialog {
+public:
+    SrbAutoPisadorDialog(QWidget* parent, const QJsonObject& raw)
+        : QDialog(parent) {
+        setWindowTitle(tr("Pisador automático"));
+        resize(520, 520);
+        auto* layout = new QVBoxLayout(this);
+        auto* form = new QFormLayout;
+        layout->addLayout(form);
+        name_ = new QLineEdit(raw.value(QStringLiteral("name")).toString(),
+                              this);
+        name_->setAccessibleName(tr("Nombre del perfil de pisadores"));
+        form->addRow(tr("Nombre:"), name_);
+        enabled_ = new QCheckBox(tr("Perfil activo"), this);
+        enabled_->setChecked(raw.value(QStringLiteral("enabled")).toBool(true));
+        form->addRow(enabled_);
+        folder_ = presenter_folder_row(
+            this, form, tr("Carpeta de pisadores:"),
+            tr("Carpeta de pisadores"),
+            raw.value(QStringLiteral("folder")).toString());
+        every_ = new QSpinBox(this);
+        every_->setRange(1, 240);
+        every_->setValue(raw.value(QStringLiteral("every_minutes")).toInt(10));
+        every_->setAccessibleName(tr("Cada cuántos minutos suena un pisador"));
+        form->addRow(tr("Cada cuántos minutos suena uno:"), every_);
+        random_ = new QCheckBox(
+            tr("Elegir el pisador al azar (si no, en orden)"), this);
+        random_->setChecked(raw.value(QStringLiteral("random")).toBool(true));
+        form->addRow(random_);
+        volume_ = presenter_level_slider(this, form, tr("Volumen del pisador"),
+                                         raw.value(QStringLiteral("volume"))
+                                             .toInt(100));
+        music_ = presenter_level_slider(
+            this, form, tr("Nivel de la música mientras suena el pisador"),
+            raw.value(QStringLiteral("music")).toInt(30));
+        auto* note = new QLabel(
+            tr("Suena sobre la música cuando hay algo sonando en el aire. "
+               "Sin ninguna franja horaria, el perfil no actúa nunca."),
+            this);
+        note->setWordWrap(true);
+        form->addRow(note);
+        schedules_ = new SrbScheduleManager(
+            this, raw.value(QStringLiteral("schedules")).toArray(),
+            tr("Franjas horarias del perfil de pisadores"));
+        layout->addWidget(schedules_);
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
+            this);
+        connect(buttons, &QDialogButtonBox::accepted, this, [this] {
+            if (name_->text().trimmed().isEmpty()) {
+                QMessageBox::warning(this, tr("Pisador automático"),
+                                     tr("Escribe un nombre para el perfil."));
+                return;
+            }
+            accept();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+    }
+
+    QJsonObject value() const {
+        QJsonObject item;
+        item[QStringLiteral("name")] = name_->text().trimmed();
+        item[QStringLiteral("enabled")] = enabled_->isChecked();
+        item[QStringLiteral("folder")] = folder_->text().trimmed();
+        item[QStringLiteral("schedules")] = schedules_->value();
+        item[QStringLiteral("every_minutes")] = every_->value();
+        item[QStringLiteral("random")] = random_->isChecked();
+        item[QStringLiteral("volume")] = volume_->value();
+        item[QStringLiteral("music")] = music_->value();
+        return item;
+    }
+
+private:
+    QLineEdit* name_ = nullptr;
+    QCheckBox* enabled_ = nullptr;
+    QLineEdit* folder_ = nullptr;
+    QSpinBox* every_ = nullptr;
+    QCheckBox* random_ = nullptr;
+    QSlider* volume_ = nullptr;
+    QSlider* music_ = nullptr;
+    SrbScheduleManager* schedules_ = nullptr;
+};
+
+// Gestor de pisadores automáticos: Espacio activa o desactiva el perfil
+// (AutoPisadoresPanel de presentador_ui.py, como diálogo).
+class SrbAutoPisadoresDialog : public QDialog {
+public:
+    SrbAutoPisadoresDialog(QWidget* parent, const QJsonArray& profiles)
+        : QDialog(parent), profiles_(profiles) {
+        setWindowTitle(tr("Pisadores automáticos"));
+        resize(520, 380);
+        auto* layout = new QVBoxLayout(this);
+        listing_ = new QListWidget(this);
+        listing_->setAccessibleName(tr("Perfiles de pisadores automáticos"));
+        listing_->setAccessibleDescription(
+            tr("Pulsa espacio para activar o desactivar el perfil "
+               "seleccionado"));
+        listing_->installEventFilter(this);
+        connect(listing_, &QListWidget::itemChanged, this,
+                [this](QListWidgetItem* item) {
+                    const int row = listing_->row(item);
+                    if (row < 0 || row >= profiles_.size()) return;
+                    const bool checked = item->checkState() == Qt::Checked;
+                    QJsonObject p = profiles_.at(row).toObject();
+                    if (checked != p.value(QStringLiteral("enabled")).toBool(true)) {
+                        listing_->setCurrentRow(row);
+                        toggle();
+                    }
+                });
+        layout->addWidget(listing_);
+        auto* row = new QHBoxLayout;
+        auto add_button = [this, row](const QString& text,
+                                      const QString& name,
+                                      std::function<void()> fn) {
+            auto* b = new QPushButton(text, this);
+            b->setAccessibleName(name);
+            connect(b, &QPushButton::clicked, this, [fn](bool) { fn(); });
+            row->addWidget(b);
+        };
+        add_button(tr("Añadir perfil..."), tr("Añadir perfil de pisadores"),
+                   [this] {
+                       SrbAutoPisadorDialog dlg(this, QJsonObject());
+                       if (dlg.exec() == QDialog::Accepted) {
+                           profiles_.append(dlg.value());
+                           refresh();
+                           listing_->setCurrentRow(int(profiles_.size()) - 1);
+                       }
+                   });
+        add_button(tr("Editar..."), tr("Editar perfil de pisadores"), [this] {
+            const int row = listing_->currentRow();
+            if (row < 0 || row >= profiles_.size()) return;
+            SrbAutoPisadorDialog dlg(this, profiles_.at(row).toObject());
+            if (dlg.exec() == QDialog::Accepted) {
+                profiles_.replace(row, dlg.value());
+                refresh();
+            }
+        });
+        add_button(tr("Eliminar"), tr("Eliminar perfil de pisadores"), [this] {
+            const int row = listing_->currentRow();
+            if (row < 0 || row >= profiles_.size()) return;
+            const QString name = profiles_.at(row).toObject()
+                .value(QStringLiteral("name")).toString();
+            if (QMessageBox::question(this, tr("Eliminar perfil"),
+                                      tr("¿Eliminar %1?").arg(name),
+                                      QMessageBox::Yes | QMessageBox::No,
+                                      QMessageBox::No) == QMessageBox::Yes) {
+                profiles_.removeAt(row);
+                refresh();
+            }
+        });
+        layout->addLayout(row);
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
+            this);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+        refresh();
+    }
+
+    QJsonArray value() const { return profiles_; }
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* event) override {
+        if (obj == listing_ && event->type() == QEvent::KeyPress &&
+            static_cast<QKeyEvent*>(event)->key() == Qt::Key_Space) {
+            toggle();
+            return true;
+        }
+        return QDialog::eventFilter(obj, event);
+    }
+
+private:
+    static QString label(const QJsonObject& item) {
+        const bool on = item.value(QStringLiteral("enabled")).toBool(true);
+        QString text = (on ? QStringLiteral("[ACTIVO] ")
+                           : QStringLiteral("[DESACTIVADO] ")) +
+                       item.value(QStringLiteral("name")).toString() +
+                       QObject::tr(" - cada %1 min")
+                           .arg(item.value(QStringLiteral("every_minutes"))
+                                    .toInt(10));
+        if (item.value(QStringLiteral("schedules")).toArray().isEmpty()) {
+            text += QObject::tr(" - sin franjas, no actúa");
+        }
+        return text;
+    }
+
+    void refresh() {
+        const int row = listing_->currentRow();
+        listing_->clear();
+        for (const QJsonValue& v : profiles_) listing_->addItem(label(v.toObject()));
+        QVector<bool> states;
+        for (const QJsonValue& v : profiles_) {
+            states.append(v.toObject()
+                              .value(QStringLiteral("enabled"))
+                              .toBool(true));
+        }
+        presenter_set_check_states(listing_, states);
+        if (!profiles_.isEmpty()) {
+            listing_->setCurrentRow(qBound(0, row, int(profiles_.size()) - 1));
+        }
+    }
+
+    void toggle() {
+        const int row = listing_->currentRow();
+        if (row < 0 || row >= profiles_.size()) return;
+        QJsonObject p = profiles_.at(row).toObject();
+        p[QStringLiteral("enabled")] =
+            !p.value(QStringLiteral("enabled")).toBool(true);
+        profiles_.replace(row, p);
+        refresh();
+        listing_->setCurrentRow(row);
+    }
+
+    QJsonArray profiles_;
+    QListWidget* listing_ = nullptr;
+};
+
+// Gestor de AutoIntros (_intro_rules_dialog de main_app.py).
+class SrbAutoIntroDialog : public QDialog {
+public:
+    SrbAutoIntroDialog(QWidget* parent, const QJsonArray& rules)
+        : QDialog(parent), rules_(rules) {
+        setWindowTitle(tr("Gestor de AutoIntros"));
+        resize(560, 420);
+        auto* layout = new QVBoxLayout(this);
+        listing_ = new QListWidget(this);
+        listing_->setAccessibleName(tr("Perfiles de AutoIntros"));
+        layout->addWidget(listing_);
+        auto* row = new QHBoxLayout;
+        auto add_button = [this, row](const QString& text,
+                                      std::function<void()> fn) {
+            auto* b = new QPushButton(text, this);
+            b->setAccessibleName(text);
+            connect(b, &QPushButton::clicked, this, [fn](bool) { fn(); });
+            row->addWidget(b);
+        };
+        add_button(tr("Añadir"), [this] { edit(-1); });
+        add_button(tr("Editar"), [this] {
+            if (listing_->currentRow() >= 0) edit(listing_->currentRow());
+        });
+        add_button(tr("Eliminar"), [this] {
+            const int row = listing_->currentRow();
+            if (row < 0 || row >= rules_.size()) return;
+            if (QMessageBox::question(this, tr("Eliminar AutoIntro"),
+                                      tr("¿Eliminar este perfil?"),
+                                      QMessageBox::Yes | QMessageBox::No,
+                                      QMessageBox::No) == QMessageBox::Yes) {
+                rules_.removeAt(row);
+                refresh();
+            }
+        });
+        layout->addLayout(row);
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
+            this);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+        refresh();
+    }
+
+    QJsonArray value() const { return rules_; }
+
+private:
+    static QString label(const QJsonObject& rule) {
+        return rule.value(QStringLiteral("name")).toString() +
+               QStringLiteral(" - ") +
+               rule.value(QStringLiteral("music")).toString() +
+               (rule.value(QStringLiteral("enabled")).toBool(true)
+                    ? QStringLiteral(" - Activo")
+                    : QStringLiteral(" - Inactivo"));
+    }
+
+    void refresh() {
+        listing_->clear();
+        for (const QJsonValue& v : rules_) listing_->addItem(label(v.toObject()));
+    }
+
+    // Subdiálogo de un perfil, como el interno de _intro_rules_dialog.
+    void edit(int index) {
+        const QJsonObject old =
+            index >= 0 ? rules_.at(index).toObject() : QJsonObject();
+        QDialog sub(this);
+        sub.setWindowTitle(tr("Configuración de AutoIntro"));
+        auto* form = new QFormLayout(&sub);
+        auto* name = new QLineEdit(old.value(QStringLiteral("name")).toString(),
+                                   &sub);
+        name->setAccessibleName(tr("Nombre"));
+        form->addRow(tr("Nombre"), name);
+        auto* music = presenter_folder_row(
+            &sub, form, tr("Carpeta musical"), tr("Carpeta musical"),
+            old.value(QStringLiteral("music")).toString());
+        auto* folder = presenter_folder_row(
+            &sub, form, tr("Carpeta de AutoIntros"),
+            tr("Carpeta de AutoIntros"),
+            old.value(QStringLiteral("folder")).toString());
+        auto* enabled = new QCheckBox(tr("Activar perfil"), &sub);
+        enabled->setChecked(old.value(QStringLiteral("enabled")).toBool(true));
+        form->addRow(enabled);
+        form->addRow(new QLabel(
+            tr("Horarios del perfil. Sin ninguna franja, el perfil no actúa "
+               "nunca. Para todas las horas, una franja de todos los días de "
+               "00:00 a 23:59."),
+            &sub));
+        auto* schedules = new SrbScheduleManager(
+            &sub, old.value(QStringLiteral("schedules")).toArray(),
+            tr("Franjas horarias del perfil de AutoIntro"));
+        form->addRow(schedules);
+        auto* recursive = new QCheckBox(tr("Incluir subcarpetas"), &sub);
+        recursive->setChecked(
+            old.value(QStringLiteral("recursive")).toBool(true));
+        form->addRow(recursive);
+        auto* volume = new QSpinBox(&sub);
+        volume->setRange(0, 100);
+        volume->setValue(old.value(QStringLiteral("volume")).toInt(80));
+        volume->setAccessibleName(tr("Volumen (%)"));
+        form->addRow(tr("Volumen (%)"), volume);
+        auto* chance = new QSpinBox(&sub);
+        chance->setRange(0, 100);
+        chance->setValue(old.value(QStringLiteral("chance")).toInt(100));
+        chance->setAccessibleName(tr("Probabilidad (%)"));
+        form->addRow(tr("Probabilidad (%)"), chance);
+        auto* delay = new QDoubleSpinBox(&sub);
+        delay->setRange(0, 30);
+        delay->setValue(old.value(QStringLiteral("delay")).toDouble(0));
+        delay->setAccessibleName(tr("Retraso (segundos)"));
+        form->addRow(tr("Retraso (segundos)"), delay);
+        auto* buttons = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
+            &sub);
+        connect(buttons, &QDialogButtonBox::accepted, &sub, [&] {
+            if (name->text().trimmed().isEmpty() ||
+                !QFileInfo(music->text().trimmed()).isDir() ||
+                !QFileInfo(folder->text().trimmed()).isDir()) {
+                QMessageBox::warning(
+                    &sub, tr("AutoIntros"),
+                    tr("Introduzca un nombre y dos carpetas válidas."));
+                return;
+            }
+            sub.accept();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, &sub, &QDialog::reject);
+        form->addRow(buttons);
+        if (sub.exec() != QDialog::Accepted) return;
+        QJsonObject rule;
+        rule[QStringLiteral("name")] = name->text().trimmed();
+        rule[QStringLiteral("music")] = music->text().trimmed();
+        rule[QStringLiteral("folder")] = folder->text().trimmed();
+        rule[QStringLiteral("enabled")] = enabled->isChecked();
+        rule[QStringLiteral("schedules")] = schedules->value();
+        rule[QStringLiteral("recursive")] = recursive->isChecked();
+        rule[QStringLiteral("volume")] = volume->value();
+        rule[QStringLiteral("chance")] = chance->value();
+        rule[QStringLiteral("delay")] = delay->value();
+        if (index < 0) {
+            rules_.append(rule);
+        } else {
+            rules_.replace(index, rule);
+        }
+        refresh();
+        listing_->setCurrentRow(index >= 0 ? index : int(rules_.size()) - 1);
+    }
+
+    QJsonArray rules_;
+    QListWidget* listing_ = nullptr;
+};
+
 class ShellWindow;
 
 #ifdef Q_OS_WIN
@@ -3790,8 +5541,14 @@ public:
         // configuración real y ningún evento debe sonar.
         clock_timer_ = new QTimer(this);
         connect(clock_timer_, &QTimer::timeout, this, [this] { clock_tick(); });
+        // Reloj del Presentador y pisadores automáticos, cada 5 s como la
+        // app actual.
+        presenter_timer_ = new QTimer(this);
+        connect(presenter_timer_, &QTimer::timeout, this,
+                [this] { presenter_tick(); });
         if (QGuiApplication::platformName() != QStringLiteral("offscreen")) {
             clock_timer_->start(250);
+            presenter_timer_->start(5000);
         }
         auto* play_sc = new QShortcut(QKeySequence(QStringLiteral("P")), this);
         connect(play_sc, &QShortcut::activated, this, [this] {
@@ -3810,6 +5567,8 @@ public:
             if (!typing_focus()) play_hour_background();
         });
         pisador_player_ = srb_deck_create();
+        intro_player_ = srb_deck_create();
+        presenter_clock_ = srb_presenter_clock_new();
         preview_player_ = srb_deck_create();
         toks_player_ = srb_deck_create();
         hora_player_ = srb_deck_create();
@@ -3936,6 +5695,14 @@ public:
         if (pisador_player_) {
             srb_deck_stop(pisador_player_);
             srb_deck_destroy(pisador_player_);
+        }
+        if (intro_player_) {
+            srb_deck_stop(intro_player_);
+            srb_deck_destroy(intro_player_);
+        }
+        if (presenter_clock_) {
+            srb_presenter_clock_free(presenter_clock_);
+            presenter_clock_ = nullptr;
         }
         if (toks_player_) {
             srb_deck_stop(toks_player_);
@@ -4449,7 +6216,8 @@ public:
                 std::fill(mix.begin(), mix.end(), 0.0f);
                 for (void* player : {slots_[0].player, slots_[1].player,
                                      slots_[2].player, pisador_player_,
-                                     toks_player_, hora_player_}) {
+                                     intro_player_, toks_player_,
+                                     hora_player_}) {
                     if (player) {
                         srb_deck_mix_read(player, mix.data(), (int64_t)kFrames, 1);
                     }
@@ -5002,6 +6770,7 @@ public:
         }
         slot.pending_name = name;
         slot.pending_random = is_random;
+        slot.pending_path = path;
         auto* proc = new QProcess(this);
         slot.decode = proc;
         QStringList args;
@@ -5053,15 +6822,17 @@ public:
         std::vector<float> pcm(size_t(out.size() / 4));
         std::memcpy(pcm.data(), out.constData(), size_t(out.size()));
         start_playback(deck, pcm, slot.pending_name, slot.pending_random,
-                       true);
+                       true, -1, slot.pending_path);
     }
 
     // volume_pct >= 0 fuerza el volumen (toks); < 0 usa el del deck.
     void start_playback(int deck, std::vector<float>& pcm,
                         const QString& name, bool is_random,
-                        bool announce_it, int volume_pct = -1) {
+                        bool announce_it, int volume_pct = -1,
+                        const QString& path = QString()) {
         DeckSlot& slot = slots_[deck];
         if (!slot.player) return;
+        slot.playing_path = path;
         if (srb_deck_load(slot.player, pcm.data(),
                           int64_t(pcm.size() / 2)) < 0) {
             announce_invalid(deck);
@@ -5123,6 +6894,11 @@ public:
             set_emission_title(QFileInfo(name).completeBaseName());
         }
         if (deck_poll_) deck_poll_->start(500);
+        // Al empezar una canción en Principal: música de la franja,
+        // Presentador y AutoIntro, como intro_music_started de la app.
+        if (deck == 0 && !path.isEmpty() && QFileInfo(path).isFile()) {
+            on_music_started(path);
+        }
     }
 
     void poll_decks() {
@@ -5139,11 +6915,13 @@ public:
             if (state == 3) {
                 announce_invalid(deck);
                 slot.playing_row = -1;
+                slot.playing_path.clear();
                 continue;
             }
             if (state == 2) {
                 const int row = slot.playing_row;
                 slot.playing_row = -1;
+                slot.playing_path.clear();
                 on_track_finished(deck, row);
                 if (srb_deck_state(slot.player) == 1) any_playing = true;
             }
@@ -5164,7 +6942,7 @@ public:
                 srb_deck_stop(pisador_player_);
             }
         }
-        for (void* extra : {toks_player_, hora_player_}) {
+        for (void* extra : {intro_player_, toks_player_, hora_player_}) {
             if (!extra) continue;
             const int state = srb_deck_state(extra);
             if (state == 1) {
@@ -5405,16 +7183,7 @@ public:
             return;
         }
         apply_ducks(false);
-        if (!duck_timer_) {
-            duck_timer_ = new QTimer(this);
-            connect(duck_timer_, &QTimer::timeout, this, [this] {
-                if (!pisador_player_ || srb_deck_state(pisador_player_) != 1) {
-                    apply_ducks(false);
-                    duck_timer_->stop();
-                }
-            });
-        }
-        duck_timer_->start(40);
+        ensure_duck_timer();
         announce(pisador_playing_label_);
         if (deck_poll_) deck_poll_->start(500);
     }
@@ -5430,7 +7199,1628 @@ public:
         apply_ducks(false);
     }
 
+    // ── Presentador automático y AutoIntros ─────────────────────────────
+    // Voz del locutor y AutoIntros por el reproductor de intros
+    // (intro_player_), espejo de main_app.py: _intro_on_music_started,
+    // _presenter_intro, _presenter_clip, _presenter_tick,
+    // _auto_pisadores_tick, _schedule_intro, _start_intro,
+    // _start_presenter_voice y _maybe_swap_slot_music. Las AutoIntros no
+    // atenúan la música; las locuciones del Presentador la bajan al nivel
+    // del apartado, con las rampas de la canción o las de la voz.
+
+    struct IntroPending {
+        QString path;           // voz
+        QString background;     // fondo musical, o vacío
+        double volume = 1.0;    // volumen del reproductor (0..1)
+        int music_level = -1;   // % que conserva la música; <0 = sin duck
+        int down_ms = -1;       // rampa de bajada; <0 = la de la voz
+        int up_ms = -1;         // rampa de subida; <0 = la de la voz
+        bool owner_deck0 = false;  // exige que la canción siga sonando
+        QString track;          // canción dueña de la locución
+    };
+
+    QJsonObject autointro_settings() const {
+        return config_object().value(QStringLiteral("autointros")).toObject();
+    }
+
+    QJsonObject presenter_settings() const {
+        return config_object().value(QStringLiteral("presenters")).toObject();
+    }
+
+    // Elige un archivo del conjunto de carpetas (varias a la vez, sin
+    // repetir el último si hay más de uno) o en orden
+    // (pick_from_folders de presentador.py).
+    QString presenter_pick_from_folders(const QStringList& folders,
+                                        const QString& key, bool randomize) {
+        QStringList files;
+        for (const QString& folder : folders) {
+            for (const QString& path : list_audio_files(folder)) {
+                if (!files.contains(path)) files.append(path);
+            }
+        }
+        files.sort();
+        if (files.isEmpty()) return QString();
+        const QString last = presenter_last_pick_.value(key);
+        QString choice;
+        if (randomize) {
+            QStringList options;
+            for (const QString& f : files) {
+                if (f != last) options.append(f);
+            }
+            if (options.isEmpty()) options = files;
+            choice = options.at(
+                int(QRandomGenerator::global()->bounded(quint32(options.size()))));
+        } else {
+            const int index =
+                (presenter_pick_index_.value(key, -1) + 1) % int(files.size());
+            presenter_pick_index_.insert(key, index);
+            choice = files.at(index);
+        }
+        presenter_last_pick_.insert(key, choice);
+        return choice;
+    }
+
+    // Elige un archivo de la carpeta: al azar (sin repetir el último) o en
+    // orden (pick_file de presentador.py).
+    QString presenter_pick_file(const QString& folder, const QString& key,
+                                bool randomize) {
+        const QStringList files = list_audio_files(folder);
+        if (files.isEmpty()) return QString();
+        const QString last = presenter_last_pick_.value(key);
+        QString choice;
+        if (randomize) {
+            QStringList options;
+            for (const QString& f : files) {
+                if (f != last) options.append(f);
+            }
+            if (options.isEmpty()) options = files;
+            choice = options.at(
+                int(QRandomGenerator::global()->bounded(quint32(options.size()))));
+        } else {
+            const int index =
+                (presenter_pick_index_.value(key, -1) + 1) % int(files.size());
+            presenter_pick_index_.insert(key, index);
+            choice = files.at(index);
+        }
+        presenter_last_pick_.insert(key, choice);
+        return choice;
+    }
+
+    // Carpetas de la franja activa del apartado; false si el apartado no
+    // tiene franjas (se usa su carpeta de siempre). Lista vacía si hay
+    // franjas pero ninguna activa a esta hora (slot_folders de
+    // presentador.py).
+    bool presenter_slot_folders(const QJsonObject& section, int weekday,
+                                int minutes, QStringList* out) const {
+        const QJsonArray slots =
+            section.value(QStringLiteral("slots")).toArray();
+        if (slots.isEmpty()) return false;
+        out->clear();
+        for (const QJsonValue& v : slots) {
+            const QJsonObject s = v.toObject();
+            QJsonObject probe;
+            probe[QStringLiteral("days")] = s.value(QStringLiteral("days"));
+            probe[QStringLiteral("start")] = s.value(QStringLiteral("start"));
+            probe[QStringLiteral("end")] = s.value(QStringLiteral("end"));
+            if (presenter_schedule_active_json(QJsonArray{probe}, weekday,
+                                               minutes)) {
+                for (const QJsonValue& f :
+                     s.value(QStringLiteral("folders")).toArray()) {
+                    const QString folder = f.toString();
+                    if (!folder.isEmpty()) out->append(folder);
+                }
+                return true;
+            }
+        }
+        return true;
+    }
+
+    // Voz de un apartado de mensajes: la franja activa si tiene audio; si
+    // no, la carpeta de siempre (pick_section_voice de presentador.py).
+    QString presenter_pick_section_voice(const QJsonObject& section,
+                                         const QString& key, int weekday,
+                                         int minutes) {
+        const bool randomize =
+            section.value(QStringLiteral("random")).toBool(true);
+        QStringList folders;
+        if (presenter_slot_folders(section, weekday, minutes, &folders)) {
+            const QString choice =
+                presenter_pick_from_folders(folders, key, randomize);
+            if (!choice.isEmpty()) return choice;
+        }
+        return presenter_pick_file(
+            section.value(QStringLiteral("folder")).toString(), key,
+            randomize);
+    }
+
+    // Voz con la parrilla enlazada: primero las carpetas del perfil de la
+    // franja del locutor activa (pick_rule_voice de presentador.py).
+    QString presenter_pick_rule_voice(const QJsonObject& rule,
+                                      const QString& kind, const QString& key,
+                                      int weekday, int minutes) {
+        const QJsonObject section = rule.value(kind).toObject();
+        const QJsonObject item = presenter_active_item(rule, weekday, minutes);
+        if (!item.isEmpty()) {
+            const QJsonArray folders =
+                item.value(QStringLiteral("profile"))
+                    .toObject()
+                    .value(QStringLiteral("sections"))
+                    .toObject()
+                    .value(kind)
+                    .toObject()
+                    .value(QStringLiteral("folders"))
+                    .toArray();
+            if (!folders.isEmpty()) {
+                QStringList list;
+                for (const QJsonValue& f : folders) list.append(f.toString());
+                const QString choice = presenter_pick_from_folders(
+                    list, key,
+                    section.value(QStringLiteral("random")).toBool(true));
+                if (!choice.isEmpty()) return choice;
+            }
+        }
+        return presenter_pick_section_voice(section, key, weekday, minutes);
+    }
+
+    // Locución con el mismo nombre que la canción: primero la carpeta
+    // propia, luego la del locutor; nunca la propia canción ni una copia
+    // (find_song_locution de presentador.py).
+    QString presenter_find_song_locution(const QJsonObject& rule,
+                                         const QString& track) const {
+        const QString stem = QFileInfo(track).completeBaseName();
+        const QJsonObject songs =
+            rule.value(QStringLiteral("songs")).toObject();
+        const QString me =
+            QDir::cleanPath(QFileInfo(track).canonicalFilePath());
+        for (const char* key : {"own_folder", "folder"}) {
+            const QString folder =
+                songs.value(QLatin1String(key)).toString();
+            if (folder.isEmpty() || !QFileInfo(folder).isDir()) continue;
+            const QDir dir(folder);
+            const QStringList names =
+                dir.entryList(QDir::Files | QDir::Readable, QDir::Name);
+            for (const QString& name : names) {
+                if (!is_audio_name(name)) continue;
+                if (QFileInfo(name).completeBaseName().compare(
+                        stem, Qt::CaseInsensitive) != 0) {
+                    continue;
+                }
+                const QString path = dir.filePath(name);
+                if (QDir::cleanPath(QFileInfo(path).canonicalFilePath()) ==
+                    me) {
+                    continue;  // es la propia canción
+                }
+                if (QFileInfo(path).fileName().compare(
+                        QFileInfo(track).fileName(), Qt::CaseInsensitive) ==
+                        0 &&
+                    QFileInfo(path).size() == QFileInfo(track).size()) {
+                    continue;  // una copia con el mismo nombre y tamaño
+                }
+                return path;
+            }
+        }
+        return QString();
+    }
+
+    // Prepara el audio de un apartado: voz de su carpeta y, si hay fondos
+    // musicales, el fondo para mezclar (_presenter_clip de main_app.py).
+    bool presenter_clip(const QJsonObject& rule, const QString& kind,
+                        IntroPending* out) {
+        const QJsonObject section = rule.value(kind).toObject();
+        const QString key = rule.value(QStringLiteral("name")).toString() +
+                            QStringLiteral(":") + kind;
+        const QDateTime now = QDateTime::currentDateTime();
+        const QString voice = presenter_pick_rule_voice(
+            rule, kind, key, now.date().dayOfWeek() - 1,
+            now.time().hour() * 60 + now.time().minute());
+        if (voice.isEmpty()) return false;
+        out->path = voice;
+        out->background = presenter_pick_file(
+            section.value(QStringLiteral("backgrounds")).toString(),
+            key + QStringLiteral(":fondo"), true);
+        out->music_level =
+            qBound(0, section.value(QStringLiteral("level")).toInt(30), 100);
+        out->down_ms = section.value(QStringLiteral("down_ms")).toInt(-1);
+        out->up_ms = section.value(QStringLiteral("up_ms")).toInt(-1);
+        out->volume = 1.0;
+        return true;
+    }
+
+    // Encola una locución del Presentador: suena un segundo después, como
+    // la app actual (QTimer.singleShot(1000, _start_presenter_voice)).
+    void presenter_voice_request(const IntroPending& clip) {
+        intro_pending_ = clip;
+        intro_pending_valid_ = true;
+        QTimer::singleShot(1000, this, [this] { start_presenter_voice(); });
+    }
+
+    // _start_presenter_voice de la app actual: solo si la canción sigue
+    // siendo la actual, y una sola vez por canción y clip.
+    void start_presenter_voice() {
+        if (!intro_pending_valid_) return;
+        const IntroPending clip = intro_pending_;
+        intro_pending_valid_ = false;
+        if (clip.owner_deck0 &&
+            !(slots_[0].player && srb_deck_state(slots_[0].player) == 1 &&
+              slots_[0].playing_path == clip.track)) {
+            return;  // la canción ya no es la actual
+        }
+        if (clip.owner_deck0) {
+            const QString marker = clip.track + QLatin1Char('\n') + clip.path;
+            if (presenter_last_voice_ == marker) return;
+            presenter_last_voice_ = marker;
+        }
+        intro_play_voice(clip);
+    }
+
+    void stop_intro_voice() {
+        if (intro_decode_) {
+            intro_decode_->kill();
+            intro_decode_->deleteLater();
+            intro_decode_ = nullptr;
+        }
+        if (intro_timeout_) intro_timeout_->stop();
+        if (intro_player_) srb_deck_stop(intro_player_);
+        if (intro_ducking_) {
+            intro_ducking_ = false;
+            presenter_ramp_pending_ = true;  // la música vuelve con su rampa
+            apply_ducks(false);
+        }
+    }
+
+    // Decodifica la voz (y el fondo, si lo hay) con ffmpeg, la mezcla como
+    // render_with_background de presentador.py y la echa al aire por
+    // intro_player_ con su duck de la música.
+    void intro_play_voice(const IntroPending& clip) {
+        if (!intro_player_ || !QFileInfo(clip.path).isFile()) return;
+        const QString exe = find_ffmpeg();
+        if (exe.isEmpty()) return;
+        stop_intro_voice();
+        intro_voice_clip_ = clip;
+        intro_decode_stage_ = 0;  // 0 = voz, 1 = fondo
+        intro_start_decode(exe, clip.path);
+    }
+
+    void intro_start_decode(const QString& exe, const QString& path) {
+        auto* proc = new QProcess(this);
+        intro_decode_ = proc;
+        QStringList args;
+        args << QStringLiteral("-nostdin") << QStringLiteral("-v")
+             << QStringLiteral("error") << QStringLiteral("-i") << path
+             << QStringLiteral("-vn") << QStringLiteral("-ac")
+             << QStringLiteral("2") << QStringLiteral("-ar")
+             << QStringLiteral("44100") << QStringLiteral("-f")
+             << QStringLiteral("f32le") << QStringLiteral("pipe:1");
+        connect(proc,
+                QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this, proc](int code, QProcess::ExitStatus) {
+                    on_intro_decoded(proc, code);
+                });
+        if (!intro_timeout_) {
+            intro_timeout_ = new QTimer(this);
+            intro_timeout_->setSingleShot(true);
+            connect(intro_timeout_, &QTimer::timeout, this, [this] {
+                if (intro_decode_) intro_decode_->kill();
+            });
+        }
+        intro_timeout_->start(120000);  // como la app actual: 120 s
+        proc->start(exe, args);
+    }
+
+    void on_intro_decoded(QProcess* proc, int code) {
+        if (proc != intro_decode_) {
+            proc->deleteLater();
+            return;
+        }
+        intro_decode_ = nullptr;
+        if (intro_timeout_) intro_timeout_->stop();
+        const QByteArray out = proc->readAllStandardOutput();
+        proc->deleteLater();
+        const qint64 kMaxBytes = 400ll * 1024 * 1024;
+        const bool bad = code != 0 || out.size() < 8 ||
+                         out.size() > kMaxBytes || (out.size() % 8);
+        if (intro_decode_stage_ == 0) {
+            if (bad) return;  // sin voz no hay locución
+            intro_voice_pcm_.assign(
+                reinterpret_cast<const float*>(out.constData()),
+                reinterpret_cast<const float*>(out.constData()) +
+                    size_t(out.size() / 4));
+            if (intro_voice_clip_.background.isEmpty()) {
+                intro_play_mixed(intro_voice_pcm_);
+                return;
+            }
+            const QString exe = find_ffmpeg();
+            if (exe.isEmpty()) {
+                intro_play_mixed(intro_voice_pcm_);
+                return;
+            }
+            intro_decode_stage_ = 1;
+            intro_start_decode(exe, intro_voice_clip_.background);
+            return;
+        }
+        // Fondo: si no se puede leer, suena la voz sola, como la app.
+        if (bad) {
+            intro_play_mixed(intro_voice_pcm_);
+            return;
+        }
+        std::vector<float> bg(
+            reinterpret_cast<const float*>(out.constData()),
+            reinterpret_cast<const float*>(out.constData()) +
+                size_t(out.size() / 4));
+        intro_play_mixed(mix_voice_background(intro_voice_pcm_, bg));
+    }
+
+    void intro_play_mixed(const std::vector<float>& pcm) {
+        if (pcm.size() < 2 || !intro_player_) return;
+        if (srb_deck_load(intro_player_, const_cast<float*>(pcm.data()),
+                          int64_t(pcm.size() / 2)) < 0) {
+            return;
+        }
+        // Duck de la música mientras habla el locutor (los AutoIntros no
+        // atenúan: music_level < 0). Las rampas de la locución, o las de
+        // la voz si no las trae.
+        intro_ducking_ = intro_voice_clip_.music_level >= 0;
+        if (intro_ducking_) {
+            presenter_music_ = double(intro_voice_clip_.music_level);
+            presenter_down_ms_ = intro_voice_clip_.down_ms;
+            presenter_up_ms_ = intro_voice_clip_.up_ms;
+            presenter_ramp_pending_ = true;
+        }
+        char err[256] = {0};
+        if (play_all_outputs(
+                intro_player_,
+                config_object().value(QStringLiteral("audio")).toObject(),
+                intro_voice_clip_.volume, err, sizeof(err)) != 0) {
+            intro_ducking_ = false;
+            return;
+        }
+        apply_ducks(false);
+        ensure_duck_timer();
+        if (deck_poll_) deck_poll_->start(500);
+    }
+
+    // Temporizador que vigila pisadores e intros: al terminar cualquiera,
+    // la música recupera su nivel.
+    void ensure_duck_timer() {
+        if (!duck_timer_) {
+            duck_timer_ = new QTimer(this);
+            connect(duck_timer_, &QTimer::timeout, this, [this] {
+                const bool pis =
+                    pisador_player_ && srb_deck_state(pisador_player_) == 1;
+                const bool intro =
+                    intro_player_ && srb_deck_state(intro_player_) == 1;
+                if (pis == duck_was_pis_ && intro == duck_was_intro_) return;
+                if (intro_ducking_ && !intro) {
+                    intro_ducking_ = false;
+                    presenter_ramp_pending_ = true;
+                }
+                duck_was_pis_ = pis;
+                duck_was_intro_ = intro;
+                apply_ducks(false);
+                if (!pis && !intro) duck_timer_->stop();
+            });
+        }
+        duck_was_pis_ =
+            pisador_player_ && srb_deck_state(pisador_player_) == 1;
+        duck_was_intro_ =
+            intro_player_ && srb_deck_state(intro_player_) == 1;
+        duck_timer_->start(40);
+    }
+
+    // Presentador al empezar una canción: presentación de la canción o, si
+    // toca, un mensaje interactivo. True si un locutor habla (entonces no
+    // corre AutoIntro), como _presenter_intro de main_app.py.
+    bool presenter_intro(const QString& track) {
+        const QJsonArray rules =
+            presenter_settings().value(QStringLiteral("rules")).toArray();
+        if (rules.isEmpty()) return false;
+        const QDateTime now = QDateTime::currentDateTime();
+        const int weekday = now.date().dayOfWeek() - 1;  // Qt: lunes = 1
+        const int minutes = now.time().hour() * 60 + now.time().minute();
+        QJsonArray active;
+        for (const QJsonValue& v : rules) {
+            const QJsonObject r = v.toObject();
+            if (r.value(QStringLiteral("enabled")).toBool(true) &&
+                presenter_schedule_active_json(
+                    r.value(QStringLiteral("schedules")).toArray(), weekday,
+                    minutes)) {
+                active.append(r);
+            }
+        }
+        // Mensajes interactivos: cuenta una canción por locutor activo
+        // (song_interactive_due de presentador.py).
+        QJsonArray due;
+        for (const QJsonValue& v : active) {
+            const QJsonObject r = v.toObject();
+            const QJsonObject interactive =
+                r.value(QStringLiteral("interactive")).toObject();
+            const QString name = r.value(QStringLiteral("name")).toString();
+            const int every =
+                qMax(1, interactive.value(QStringLiteral("every")).toInt(4));
+            const int count = presenter_songs_since_.value(name, 0) + 1;
+            if (count >= every &&
+                !list_audio_files(
+                     interactive.value(QStringLiteral("folder")).toString())
+                     .isEmpty()) {
+                presenter_songs_since_.insert(name, 0);
+                due.append(r);
+            } else {
+                presenter_songs_since_.insert(name, count);
+            }
+        }
+        // Presentación de la canción (pick_song_presenter).
+        for (const QJsonValue& v : active) {
+            const QJsonObject r = v.toObject();
+            const QJsonObject songs =
+                r.value(QStringLiteral("songs")).toObject();
+            if (event_playing_ &&
+                songs.value(QStringLiteral("exclude_music_events"))
+                    .toBool(true)) {
+                continue;
+            }
+            const QString path = presenter_find_song_locution(r, track);
+            if (path.isEmpty()) continue;
+            const int every =
+                qMax(1, songs.value(QStringLiteral("every")).toInt(1));
+            const QString name = r.value(QStringLiteral("name")).toString();
+            const int n = presenter_song_count_.value(name, 0) + 1;
+            if (n < every) {
+                presenter_song_count_.insert(name, n);
+                continue;
+            }
+            presenter_song_count_.insert(name, 0);
+            IntroPending clip;
+            clip.path = path;
+            clip.music_level =
+                qBound(0, songs.value(QStringLiteral("level")).toInt(30), 100);
+            clip.down_ms = songs.value(QStringLiteral("down_ms")).toInt(-1);
+            clip.up_ms = songs.value(QStringLiteral("up_ms")).toInt(-1);
+            clip.owner_deck0 = true;
+            clip.track = track;
+            presenter_voice_request(clip);
+            return true;
+        }
+        // Mensaje interactivo si toca (con evento de música en el aire, los
+        // locutores que lo excluyen no actúan).
+        for (const QJsonValue& v : due) {
+            const QJsonObject r = v.toObject();
+            if (event_playing_ &&
+                r.value(QStringLiteral("songs"))
+                    .toObject()
+                    .value(QStringLiteral("exclude_music_events"))
+                    .toBool(true)) {
+                continue;
+            }
+            IntroPending clip;
+            if (presenter_clip(r, QStringLiteral("interactive"), &clip)) {
+                clip.owner_deck0 = true;
+                clip.track = track;
+                presenter_voice_request(clip);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // AutoIntro al empezar una canción (_schedule_intro de main_app.py):
+    // la regla con la raíz de música más larga que contiene la pista, si
+    // está activa y gana la probabilidad.
+    void schedule_intro(const QString& track) {
+        if (intro_delay_timer_) intro_delay_timer_->stop();
+        intro_pending_valid_ = false;
+        stop_intro_voice();
+        const QJsonObject cfg = autointro_settings();
+        if (!cfg.value(QStringLiteral("enabled")).toBool(false)) return;
+        if (!QFileInfo(track).isFile()) return;
+        const QDateTime now = QDateTime::currentDateTime();
+        const int weekday = now.date().dayOfWeek() - 1;
+        const int minutes = now.time().hour() * 60 + now.time().minute();
+        const QStringList track_paths = {
+            QDir::cleanPath(QFileInfo(track).absoluteFilePath()).toLower(),
+            QDir::cleanPath(QFileInfo(track).canonicalFilePath()).toLower()};
+        QJsonObject best;
+        int best_len = -1;
+        const QJsonArray rules = cfg.value(QStringLiteral("rules")).toArray();
+        const QJsonArray candidates =
+            rules.isEmpty() ? QJsonArray{cfg} : rules;
+        for (const QJsonValue& v : candidates) {
+            const QJsonObject rule = v.toObject();
+            const QString music =
+                rule.value(QStringLiteral("music")).toString();
+            if (!rule.value(QStringLiteral("enabled")).toBool(true) ||
+                music.isEmpty()) {
+                continue;
+            }
+            if (rule.contains(QStringLiteral("schedules")) &&
+                !presenter_schedule_active_json(
+                    rule.value(QStringLiteral("schedules")).toArray(),
+                    weekday, minutes)) {
+                continue;  // sin franjas o fuera de ellas: no actúa
+            }
+            const bool recursive =
+                rule.value(QStringLiteral("recursive")).toBool(true);
+            const QStringList roots = {
+                QDir::cleanPath(QFileInfo(music).absoluteFilePath())
+                    .toLower(),
+                QDir::cleanPath(QFileInfo(music).canonicalFilePath())
+                    .toLower()};
+            for (const QString& root : roots) {
+                if (root.isEmpty()) continue;
+                for (const QString& path : track_paths) {
+                    if (path.isEmpty()) continue;
+                    const bool match =
+                        recursive
+                            ? (path == root ||
+                               path.startsWith(root + QLatin1Char('/')))
+                            : (QDir::cleanPath(QFileInfo(path).absolutePath())
+                                   .toLower() == root);
+                    if (match && root.size() > best_len) {
+                        best_len = root.size();
+                        best = rule;
+                    }
+                }
+            }
+        }
+        if (best_len < 0) return;
+        const double chance =
+            best.value(QStringLiteral("chance")).toDouble(100);
+        if (QRandomGenerator::global()->generateDouble() * 100 >= chance) {
+            return;  // descartada por probabilidad
+        }
+        const QString folder =
+            best.value(QStringLiteral("folder")).toString();
+        if (!QFileInfo(folder).isDir()) return;
+        const QString intro = pick_random_audio(folder);
+        if (intro.isEmpty()) return;
+        IntroPending clip;
+        clip.path = intro;
+        clip.volume = qBound(0, best.value(QStringLiteral("volume")).toInt(80),
+                             100) / 100.0;
+        clip.music_level = -1;  // los AutoIntros no atenúan la música
+        clip.owner_deck0 = true;
+        clip.track = track;
+        intro_pending_ = clip;
+        intro_pending_valid_ = true;
+        const int delay =
+            qMax(0, int(best.value(QStringLiteral("delay")).toDouble(0) *
+                        1000));
+        if (delay == 0) {
+            start_autointro();
+        } else {
+            if (!intro_delay_timer_) {
+                intro_delay_timer_ = new QTimer(this);
+                intro_delay_timer_->setSingleShot(true);
+                connect(intro_delay_timer_, &QTimer::timeout, this,
+                        [this] { start_autointro(); });
+            }
+            intro_delay_timer_->start(delay);
+        }
+    }
+
+    // _start_intro de la app actual: solo si la pista sigue siendo la
+    // actual.
+    void start_autointro() {
+        if (!intro_pending_valid_) return;
+        const IntroPending clip = intro_pending_;
+        intro_pending_valid_ = false;
+        if (clip.owner_deck0 &&
+            !(slots_[0].player && srb_deck_state(slots_[0].player) == 1 &&
+              slots_[0].playing_path == clip.track)) {
+            return;  // la pista cambió
+        }
+        intro_play_voice(clip);
+    }
+
+    // Al empezar una canción en Principal (_intro_on_music_started de la
+    // app actual): cambio de música de la franja, Presentador y AutoIntro.
+    void on_music_started(const QString& track) {
+        if (!event_playing_) maybe_swap_slot_music();
+        if (presenter_intro(track)) return;
+        schedule_intro(track);
+    }
+
+    // Cambia la Lista Principal a las carpetas de música del perfil de la
+    // franja activa del locutor, al empezar un tema nuevo
+    // (_maybe_swap_slot_music de main_app.py). Si la franja no tiene música
+    // enlazada, la lista sigue como estaba.
+    void maybe_swap_slot_music() {
+        const QJsonArray rules =
+            presenter_settings().value(QStringLiteral("rules")).toArray();
+        if (rules.isEmpty()) return;
+        const QDateTime now = QDateTime::currentDateTime();
+        const int weekday = now.date().dayOfWeek() - 1;
+        const int minutes = now.time().hour() * 60 + now.time().minute();
+        QString name, key;
+        QStringList folders;
+        bool shuffle = true;
+        bool found = false;
+        for (const QJsonValue& v : rules) {
+            const QJsonObject r = v.toObject();
+            if (!r.value(QStringLiteral("enabled")).toBool(true) ||
+                !presenter_schedule_active_json(
+                    r.value(QStringLiteral("schedules")).toArray(), weekday,
+                    minutes)) {
+                continue;
+            }
+            const QJsonObject item = presenter_active_item(r, weekday, minutes);
+            if (item.isEmpty()) continue;
+            const QJsonObject profile =
+                item.value(QStringLiteral("profile")).toObject();
+            const QJsonArray music =
+                profile.value(QStringLiteral("music_folders")).toArray();
+            if (music.isEmpty()) continue;
+            name = r.value(QStringLiteral("name")).toString();
+            QStringList days;
+            for (const QJsonValue& d :
+                 item.value(QStringLiteral("days")).toArray()) {
+                days.append(QString::number(d.toInt()));
+            }
+            key = name + QStringLiteral("|") +
+                  item.value(QStringLiteral("start")).toString() +
+                  QStringLiteral("-") +
+                  item.value(QStringLiteral("end")).toString() +
+                  QStringLiteral("|") + days.join(QStringLiteral(","));
+            for (const QJsonValue& f : music) folders.append(f.toString());
+            shuffle =
+                profile.value(QStringLiteral("music_shuffle")).toBool(true);
+            found = true;
+            break;
+        }
+        if (key == slot_music_key_) return;
+        slot_music_key_ = key;
+        if (!found) return;
+        QStringList files;
+        for (const QString& folder : folders) {
+            const QDir dir(folder);
+            const QStringList names =
+                dir.entryList(QDir::Files | QDir::Readable, QDir::Name);
+            for (const QString& n : names) {
+                if (is_audio_name(n)) files.append(dir.filePath(n));
+            }
+        }
+        if (files.isEmpty()) {
+            announce(tr("Franja %1: las carpetas de música están vacías, la "
+                        "lista no cambia")
+                         .arg(name));
+            return;
+        }
+        if (shuffle) {
+            std::shuffle(files.begin(), files.end(),
+                         *QRandomGenerator::global());
+        }
+        DeckSlot& slot = slots_[0];
+        if (!slot.list) return;
+        slot.list->clear();
+        for (const QString& f : files) {
+            auto* item = new QListWidgetItem(track_label(f));
+            item->setData(Qt::UserRole, f);
+            item->setToolTip(f);
+            slot.list->addItem(item);
+        }
+        // La canción que suena termina y la lista nueva sigue desde la
+        // primera pista, como la app actual.
+        if (slot.playing_row >= 0) slot.playing_row = int(files.size()) - 1;
+        slot.list->setCurrentRow(-1);
+        QString err;
+        if (!save_playlist(config_path_, &err)) {
+            announce(tr("No se pudo guardar la lista: %1").arg(err));
+        }
+        announce(tr("Música de la franja %1, %2 pistas")
+                     .arg(name)
+                     .arg(files.size()));
+    }
+
+    // Reloj del Presentador y pisadores automáticos (_presenter_tick +
+    // _auto_pisadores_tick de main_app.py; la app los corre cada 5 s).
+    void presenter_tick() {
+        const QJsonObject settings = presenter_settings();
+        const QDateTime now = QDateTime::currentDateTime();
+        const int weekday = now.date().dayOfWeek() - 1;
+        const int minutes = now.time().hour() * 60 + now.time().minute();
+        // Pisadores automáticos: cada N minutos, dentro de sus franjas,
+        // sobre la música que esté en el aire.
+        for (const QJsonValue& v :
+             settings.value(QStringLiteral("pisadores")).toArray()) {
+            const QJsonObject p = v.toObject();
+            const QString name = p.value(QStringLiteral("name")).toString();
+            const bool active =
+                p.value(QStringLiteral("enabled")).toBool(true) &&
+                presenter_schedule_active_json(
+                    p.value(QStringLiteral("schedules")).toArray(), weekday,
+                    minutes);
+            if (!active) {
+                pisador_last_.remove(name);  // al entrar en franja, de cero
+                continue;
+            }
+            const qint64 now_ts = now.toSecsSinceEpoch();
+            if (!pisador_last_.contains(name)) {
+                pisador_last_.insert(name, now_ts);
+                continue;
+            }
+            const int every =
+                qMax(1, p.value(QStringLiteral("every_minutes")).toInt(10));
+            if (now_ts - pisador_last_.value(name) < qint64(every) * 60) {
+                continue;
+            }
+            pisador_last_.insert(name, now_ts);
+            const bool music =
+                slots_[0].player && srb_deck_state(slots_[0].player) == 1;
+            const bool pis_busy =
+                pisador_player_ && srb_deck_state(pisador_player_) == 1;
+            const bool intro_busy =
+                intro_player_ && srb_deck_state(intro_player_) == 1;
+            if (!music || pis_busy || intro_busy) continue;
+            const QString path = presenter_pick_file(
+                p.value(QStringLiteral("folder")).toString(),
+                QStringLiteral("pisador:") + name,
+                p.value(QStringLiteral("random")).toBool(true));
+            if (path.isEmpty()) continue;
+            QJsonObject slot;
+            slot[QStringLiteral("name")] = name;
+            slot[QStringLiteral("path")] = path;
+            slot[QStringLiteral("music")] =
+                p.value(QStringLiteral("music")).toInt(30);
+            slot[QStringLiteral("volume")] =
+                p.value(QStringLiteral("volume")).toInt(100);
+            play_pisador_slot(slot);
+        }
+        // Eventos por reloj: intro de turno, aviso de pausa, vuelta de la
+        // pausa y despedida. Cada uno suena una sola vez.
+        const QJsonArray rules =
+            settings.value(QStringLiteral("rules")).toArray();
+        if (rules.isEmpty() || !presenter_clock_) return;
+        const QByteArray day =
+            now.date().toString(QStringLiteral("yyyy-MM-dd")).toUtf8();
+        srb_presenter_clock_begin(presenter_clock_, day.constData());
+        for (const QJsonValue& v : rules) {
+            const QJsonObject r = v.toObject();
+            const QVector<SrbPresenterSlot> slots = presenter_slots_of(
+                r.value(QStringLiteral("schedules")).toArray());
+            const int pause_minute =
+                r.value(QStringLiteral("pause_call"))
+                    .toObject()
+                    .value(QStringLiteral("minute"))
+                    .toInt(0);
+            const QByteArray rname =
+                r.value(QStringLiteral("name")).toString().toUtf8();
+            const int events = srb_presenter_clock_tick(
+                presenter_clock_, rname.constData(),
+                r.value(QStringLiteral("enabled")).toBool(true) ? 1 : 0,
+                slots.constData(), slots.size(), weekday, day.constData(),
+                now.time().hour(), now.time().minute(), pause_minute);
+            static const struct {
+                int bit;
+                const char* kind;
+            } kKinds[] = {{SRB_PRESENTER_SHIFT_INTRO, "shift_intro"},
+                          {SRB_PRESENTER_PAUSE_CALL, "pause_call"},
+                          {SRB_PRESENTER_PAUSE_RETURN, "pause_return"},
+                          {SRB_PRESENTER_FAREWELL, "farewell"}};
+            for (const auto& k : kKinds) {
+                if (!(events & k.bit)) continue;
+                // Ya habla otra locución: descartada, como la app actual.
+                if (intro_player_ && srb_deck_state(intro_player_) == 1) {
+                    continue;
+                }
+                IntroPending clip;
+                if (presenter_clip(r, QString::fromLatin1(k.kind), &clip)) {
+                    presenter_voice_request(clip);
+                }
+            }
+        }
+    }
+
     void stop_deck(int deck, bool announce_it) {
+        slots_[deck].playing_path.clear();
+    // ── Presentador automático y AutoIntros ─────────────────────────────
+    // Voz del locutor y AutoIntros por el reproductor de intros
+    // (intro_player_), espejo de main_app.py: _intro_on_music_started,
+    // _presenter_intro, _presenter_clip, _presenter_tick,
+    // _auto_pisadores_tick, _schedule_intro, _start_intro,
+    // _start_presenter_voice y _maybe_swap_slot_music. Las AutoIntros no
+    // atenúan la música; las locuciones del Presentador la bajan al nivel
+    // del apartado, con las rampas de la canción o las de la voz.
+
+    struct IntroPending {
+        QString path;           // voz
+        QString background;     // fondo musical, o vacío
+        double volume = 1.0;    // volumen del reproductor (0..1)
+        int music_level = -1;   // % que conserva la música; <0 = sin duck
+        int down_ms = -1;       // rampa de bajada; <0 = la de la voz
+        int up_ms = -1;         // rampa de subida; <0 = la de la voz
+        bool owner_deck0 = false;  // exige que la canción siga sonando
+        QString track;          // canción dueña de la locución
+    };
+
+    QJsonObject autointro_settings() const {
+        return config_object().value(QStringLiteral("autointros")).toObject();
+    }
+
+    QJsonObject presenter_settings() const {
+        return config_object().value(QStringLiteral("presenters")).toObject();
+    }
+
+    // Elige un archivo del conjunto de carpetas (varias a la vez, sin
+    // repetir el último si hay más de uno) o en orden
+    // (pick_from_folders de presentador.py).
+    QString presenter_pick_from_folders(const QStringList& folders,
+                                        const QString& key, bool randomize) {
+        QStringList files;
+        for (const QString& folder : folders) {
+            for (const QString& path : list_audio_files(folder)) {
+                if (!files.contains(path)) files.append(path);
+            }
+        }
+        files.sort();
+        if (files.isEmpty()) return QString();
+        const QString last = presenter_last_pick_.value(key);
+        QString choice;
+        if (randomize) {
+            QStringList options;
+            for (const QString& f : files) {
+                if (f != last) options.append(f);
+            }
+            if (options.isEmpty()) options = files;
+            choice = options.at(
+                int(QRandomGenerator::global()->bounded(quint32(options.size()))));
+        } else {
+            const int index =
+                (presenter_pick_index_.value(key, -1) + 1) % int(files.size());
+            presenter_pick_index_.insert(key, index);
+            choice = files.at(index);
+        }
+        presenter_last_pick_.insert(key, choice);
+        return choice;
+    }
+
+    // Elige un archivo de la carpeta: al azar (sin repetir el último) o en
+    // orden (pick_file de presentador.py).
+    QString presenter_pick_file(const QString& folder, const QString& key,
+                                bool randomize) {
+        const QStringList files = list_audio_files(folder);
+        if (files.isEmpty()) return QString();
+        const QString last = presenter_last_pick_.value(key);
+        QString choice;
+        if (randomize) {
+            QStringList options;
+            for (const QString& f : files) {
+                if (f != last) options.append(f);
+            }
+            if (options.isEmpty()) options = files;
+            choice = options.at(
+                int(QRandomGenerator::global()->bounded(quint32(options.size()))));
+        } else {
+            const int index =
+                (presenter_pick_index_.value(key, -1) + 1) % int(files.size());
+            presenter_pick_index_.insert(key, index);
+            choice = files.at(index);
+        }
+        presenter_last_pick_.insert(key, choice);
+        return choice;
+    }
+
+    // Carpetas de la franja activa del apartado; false si el apartado no
+    // tiene franjas (se usa su carpeta de siempre). Lista vacía si hay
+    // franjas pero ninguna activa a esta hora (slot_folders de
+    // presentador.py).
+    bool presenter_slot_folders(const QJsonObject& section, int weekday,
+                                int minutes, QStringList* out) const {
+        const QJsonArray slots =
+            section.value(QStringLiteral("slots")).toArray();
+        if (slots.isEmpty()) return false;
+        out->clear();
+        for (const QJsonValue& v : slots) {
+            const QJsonObject s = v.toObject();
+            QJsonObject probe;
+            probe[QStringLiteral("days")] = s.value(QStringLiteral("days"));
+            probe[QStringLiteral("start")] = s.value(QStringLiteral("start"));
+            probe[QStringLiteral("end")] = s.value(QStringLiteral("end"));
+            if (presenter_schedule_active_json(QJsonArray{probe}, weekday,
+                                               minutes)) {
+                for (const QJsonValue& f :
+                     s.value(QStringLiteral("folders")).toArray()) {
+                    const QString folder = f.toString();
+                    if (!folder.isEmpty()) out->append(folder);
+                }
+                return true;
+            }
+        }
+        return true;
+    }
+
+    // Voz de un apartado de mensajes: la franja activa si tiene audio; si
+    // no, la carpeta de siempre (pick_section_voice de presentador.py).
+    QString presenter_pick_section_voice(const QJsonObject& section,
+                                         const QString& key, int weekday,
+                                         int minutes) {
+        const bool randomize =
+            section.value(QStringLiteral("random")).toBool(true);
+        QStringList folders;
+        if (presenter_slot_folders(section, weekday, minutes, &folders)) {
+            const QString choice =
+                presenter_pick_from_folders(folders, key, randomize);
+            if (!choice.isEmpty()) return choice;
+        }
+        return presenter_pick_file(
+            section.value(QStringLiteral("folder")).toString(), key,
+            randomize);
+    }
+
+    // Voz con la parrilla enlazada: primero las carpetas del perfil de la
+    // franja del locutor activa (pick_rule_voice de presentador.py).
+    QString presenter_pick_rule_voice(const QJsonObject& rule,
+                                      const QString& kind, const QString& key,
+                                      int weekday, int minutes) {
+        const QJsonObject section = rule.value(kind).toObject();
+        const QJsonObject item = presenter_active_item(rule, weekday, minutes);
+        if (!item.isEmpty()) {
+            const QJsonArray folders =
+                item.value(QStringLiteral("profile"))
+                    .toObject()
+                    .value(QStringLiteral("sections"))
+                    .toObject()
+                    .value(kind)
+                    .toObject()
+                    .value(QStringLiteral("folders"))
+                    .toArray();
+            if (!folders.isEmpty()) {
+                QStringList list;
+                for (const QJsonValue& f : folders) list.append(f.toString());
+                const QString choice = presenter_pick_from_folders(
+                    list, key,
+                    section.value(QStringLiteral("random")).toBool(true));
+                if (!choice.isEmpty()) return choice;
+            }
+        }
+        return presenter_pick_section_voice(section, key, weekday, minutes);
+    }
+
+    // Locución con el mismo nombre que la canción: primero la carpeta
+    // propia, luego la del locutor; nunca la propia canción ni una copia
+    // (find_song_locution de presentador.py).
+    QString presenter_find_song_locution(const QJsonObject& rule,
+                                         const QString& track) const {
+        const QString stem = QFileInfo(track).completeBaseName();
+        const QJsonObject songs =
+            rule.value(QStringLiteral("songs")).toObject();
+        const QString me =
+            QDir::cleanPath(QFileInfo(track).canonicalFilePath());
+        for (const char* key : {"own_folder", "folder"}) {
+            const QString folder =
+                songs.value(QLatin1String(key)).toString();
+            if (folder.isEmpty() || !QFileInfo(folder).isDir()) continue;
+            const QDir dir(folder);
+            const QStringList names =
+                dir.entryList(QDir::Files | QDir::Readable, QDir::Name);
+            for (const QString& name : names) {
+                if (!is_audio_name(name)) continue;
+                if (QFileInfo(name).completeBaseName().compare(
+                        stem, Qt::CaseInsensitive) != 0) {
+                    continue;
+                }
+                const QString path = dir.filePath(name);
+                if (QDir::cleanPath(QFileInfo(path).canonicalFilePath()) ==
+                    me) {
+                    continue;  // es la propia canción
+                }
+                if (QFileInfo(path).fileName().compare(
+                        QFileInfo(track).fileName(), Qt::CaseInsensitive) ==
+                        0 &&
+                    QFileInfo(path).size() == QFileInfo(track).size()) {
+                    continue;  // una copia con el mismo nombre y tamaño
+                }
+                return path;
+            }
+        }
+        return QString();
+    }
+
+    // Prepara el audio de un apartado: voz de su carpeta y, si hay fondos
+    // musicales, el fondo para mezclar (_presenter_clip de main_app.py).
+    bool presenter_clip(const QJsonObject& rule, const QString& kind,
+                        IntroPending* out) {
+        const QJsonObject section = rule.value(kind).toObject();
+        const QString key = rule.value(QStringLiteral("name")).toString() +
+                            QStringLiteral(":") + kind;
+        const QDateTime now = QDateTime::currentDateTime();
+        const QString voice = presenter_pick_rule_voice(
+            rule, kind, key, now.date().dayOfWeek() - 1,
+            now.time().hour() * 60 + now.time().minute());
+        if (voice.isEmpty()) return false;
+        out->path = voice;
+        out->background = presenter_pick_file(
+            section.value(QStringLiteral("backgrounds")).toString(),
+            key + QStringLiteral(":fondo"), true);
+        out->music_level =
+            qBound(0, section.value(QStringLiteral("level")).toInt(30), 100);
+        out->down_ms = section.value(QStringLiteral("down_ms")).toInt(-1);
+        out->up_ms = section.value(QStringLiteral("up_ms")).toInt(-1);
+        out->volume = 1.0;
+        return true;
+    }
+
+    // Encola una locución del Presentador: suena un segundo después, como
+    // la app actual (QTimer.singleShot(1000, _start_presenter_voice)).
+    void presenter_voice_request(const IntroPending& clip) {
+        intro_pending_ = clip;
+        intro_pending_valid_ = true;
+        QTimer::singleShot(1000, this, [this] { start_presenter_voice(); });
+    }
+
+    // _start_presenter_voice de la app actual: solo si la canción sigue
+    // siendo la actual, y una sola vez por canción y clip.
+    void start_presenter_voice() {
+        if (!intro_pending_valid_) return;
+        const IntroPending clip = intro_pending_;
+        intro_pending_valid_ = false;
+        if (clip.owner_deck0 &&
+            !(slots_[0].player && srb_deck_state(slots_[0].player) == 1 &&
+              slots_[0].playing_path == clip.track)) {
+            return;  // la canción ya no es la actual
+        }
+        if (clip.owner_deck0) {
+            const QString marker = clip.track + QLatin1Char('\n') + clip.path;
+            if (presenter_last_voice_ == marker) return;
+            presenter_last_voice_ = marker;
+        }
+        intro_play_voice(clip);
+    }
+
+    void stop_intro_voice() {
+        if (intro_decode_) {
+            intro_decode_->kill();
+            intro_decode_->deleteLater();
+            intro_decode_ = nullptr;
+        }
+        if (intro_timeout_) intro_timeout_->stop();
+        if (intro_player_) srb_deck_stop(intro_player_);
+        if (intro_ducking_) {
+            intro_ducking_ = false;
+            presenter_ramp_pending_ = true;  // la música vuelve con su rampa
+            apply_ducks(false);
+        }
+    }
+
+    // Decodifica la voz (y el fondo, si lo hay) con ffmpeg, la mezcla como
+    // render_with_background de presentador.py y la echa al aire por
+    // intro_player_ con su duck de la música.
+    void intro_play_voice(const IntroPending& clip) {
+        if (!intro_player_ || !QFileInfo(clip.path).isFile()) return;
+        const QString exe = find_ffmpeg();
+        if (exe.isEmpty()) return;
+        stop_intro_voice();
+        intro_voice_clip_ = clip;
+        intro_decode_stage_ = 0;  // 0 = voz, 1 = fondo
+        intro_start_decode(exe, clip.path);
+    }
+
+    void intro_start_decode(const QString& exe, const QString& path) {
+        auto* proc = new QProcess(this);
+        intro_decode_ = proc;
+        QStringList args;
+        args << QStringLiteral("-nostdin") << QStringLiteral("-v")
+             << QStringLiteral("error") << QStringLiteral("-i") << path
+             << QStringLiteral("-vn") << QStringLiteral("-ac")
+             << QStringLiteral("2") << QStringLiteral("-ar")
+             << QStringLiteral("44100") << QStringLiteral("-f")
+             << QStringLiteral("f32le") << QStringLiteral("pipe:1");
+        connect(proc,
+                QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [this, proc](int code, QProcess::ExitStatus) {
+                    on_intro_decoded(proc, code);
+                });
+        if (!intro_timeout_) {
+            intro_timeout_ = new QTimer(this);
+            intro_timeout_->setSingleShot(true);
+            connect(intro_timeout_, &QTimer::timeout, this, [this] {
+                if (intro_decode_) intro_decode_->kill();
+            });
+        }
+        intro_timeout_->start(120000);  // como la app actual: 120 s
+        proc->start(exe, args);
+    }
+
+    void on_intro_decoded(QProcess* proc, int code) {
+        if (proc != intro_decode_) {
+            proc->deleteLater();
+            return;
+        }
+        intro_decode_ = nullptr;
+        if (intro_timeout_) intro_timeout_->stop();
+        const QByteArray out = proc->readAllStandardOutput();
+        proc->deleteLater();
+        const qint64 kMaxBytes = 400ll * 1024 * 1024;
+        const bool bad = code != 0 || out.size() < 8 ||
+                         out.size() > kMaxBytes || (out.size() % 8);
+        if (intro_decode_stage_ == 0) {
+            if (bad) return;  // sin voz no hay locución
+            intro_voice_pcm_.assign(
+                reinterpret_cast<const float*>(out.constData()),
+                reinterpret_cast<const float*>(out.constData()) +
+                    size_t(out.size() / 4));
+            if (intro_voice_clip_.background.isEmpty()) {
+                intro_play_mixed(intro_voice_pcm_);
+                return;
+            }
+            const QString exe = find_ffmpeg();
+            if (exe.isEmpty()) {
+                intro_play_mixed(intro_voice_pcm_);
+                return;
+            }
+            intro_decode_stage_ = 1;
+            intro_start_decode(exe, intro_voice_clip_.background);
+            return;
+        }
+        // Fondo: si no se puede leer, suena la voz sola, como la app.
+        if (bad) {
+            intro_play_mixed(intro_voice_pcm_);
+            return;
+        }
+        std::vector<float> bg(
+            reinterpret_cast<const float*>(out.constData()),
+            reinterpret_cast<const float*>(out.constData()) +
+                size_t(out.size() / 4));
+        intro_play_mixed(mix_voice_background(intro_voice_pcm_, bg));
+    }
+
+    void intro_play_mixed(const std::vector<float>& pcm) {
+        if (pcm.size() < 2 || !intro_player_) return;
+        if (srb_deck_load(intro_player_, const_cast<float*>(pcm.data()),
+                          int64_t(pcm.size() / 2)) < 0) {
+            return;
+        }
+        // Duck de la música mientras habla el locutor (los AutoIntros no
+        // atenúan: music_level < 0). Las rampas de la locución, o las de
+        // la voz si no las trae.
+        intro_ducking_ = intro_voice_clip_.music_level >= 0;
+        if (intro_ducking_) {
+            presenter_music_ = double(intro_voice_clip_.music_level);
+            presenter_down_ms_ = intro_voice_clip_.down_ms;
+            presenter_up_ms_ = intro_voice_clip_.up_ms;
+            presenter_ramp_pending_ = true;
+        }
+        char err[256] = {0};
+        if (play_all_outputs(
+                intro_player_,
+                config_object().value(QStringLiteral("audio")).toObject(),
+                intro_voice_clip_.volume, err, sizeof(err)) != 0) {
+            intro_ducking_ = false;
+            return;
+        }
+        apply_ducks(false);
+        ensure_duck_timer();
+        if (deck_poll_) deck_poll_->start(500);
+    }
+
+    // Temporizador que vigila pisadores e intros: al terminar cualquiera,
+    // la música recupera su nivel.
+    void ensure_duck_timer() {
+        if (!duck_timer_) {
+            duck_timer_ = new QTimer(this);
+            connect(duck_timer_, &QTimer::timeout, this, [this] {
+                const bool pis =
+                    pisador_player_ && srb_deck_state(pisador_player_) == 1;
+                const bool intro =
+                    intro_player_ && srb_deck_state(intro_player_) == 1;
+                if (pis == duck_was_pis_ && intro == duck_was_intro_) return;
+                if (intro_ducking_ && !intro) {
+                    intro_ducking_ = false;
+                    presenter_ramp_pending_ = true;
+                }
+                duck_was_pis_ = pis;
+                duck_was_intro_ = intro;
+                apply_ducks(false);
+                if (!pis && !intro) duck_timer_->stop();
+            });
+        }
+        duck_was_pis_ =
+            pisador_player_ && srb_deck_state(pisador_player_) == 1;
+        duck_was_intro_ =
+            intro_player_ && srb_deck_state(intro_player_) == 1;
+        duck_timer_->start(40);
+    }
+
+    // Presentador al empezar una canción: presentación de la canción o, si
+    // toca, un mensaje interactivo. True si un locutor habla (entonces no
+    // corre AutoIntro), como _presenter_intro de main_app.py.
+    bool presenter_intro(const QString& track) {
+        const QJsonArray rules =
+            presenter_settings().value(QStringLiteral("rules")).toArray();
+        if (rules.isEmpty()) return false;
+        const QDateTime now = QDateTime::currentDateTime();
+        const int weekday = now.date().dayOfWeek() - 1;  // Qt: lunes = 1
+        const int minutes = now.time().hour() * 60 + now.time().minute();
+        QJsonArray active;
+        for (const QJsonValue& v : rules) {
+            const QJsonObject r = v.toObject();
+            if (r.value(QStringLiteral("enabled")).toBool(true) &&
+                presenter_schedule_active_json(
+                    r.value(QStringLiteral("schedules")).toArray(), weekday,
+                    minutes)) {
+                active.append(r);
+            }
+        }
+        // Mensajes interactivos: cuenta una canción por locutor activo
+        // (song_interactive_due de presentador.py).
+        QJsonArray due;
+        for (const QJsonValue& v : active) {
+            const QJsonObject r = v.toObject();
+            const QJsonObject interactive =
+                r.value(QStringLiteral("interactive")).toObject();
+            const QString name = r.value(QStringLiteral("name")).toString();
+            const int every =
+                qMax(1, interactive.value(QStringLiteral("every")).toInt(4));
+            const int count = presenter_songs_since_.value(name, 0) + 1;
+            if (count >= every &&
+                !list_audio_files(
+                     interactive.value(QStringLiteral("folder")).toString())
+                     .isEmpty()) {
+                presenter_songs_since_.insert(name, 0);
+                due.append(r);
+            } else {
+                presenter_songs_since_.insert(name, count);
+            }
+        }
+        // Presentación de la canción (pick_song_presenter).
+        for (const QJsonValue& v : active) {
+            const QJsonObject r = v.toObject();
+            const QJsonObject songs =
+                r.value(QStringLiteral("songs")).toObject();
+            if (event_playing_ &&
+                songs.value(QStringLiteral("exclude_music_events"))
+                    .toBool(true)) {
+                continue;
+            }
+            const QString path = presenter_find_song_locution(r, track);
+            if (path.isEmpty()) continue;
+            const int every =
+                qMax(1, songs.value(QStringLiteral("every")).toInt(1));
+            const QString name = r.value(QStringLiteral("name")).toString();
+            const int n = presenter_song_count_.value(name, 0) + 1;
+            if (n < every) {
+                presenter_song_count_.insert(name, n);
+                continue;
+            }
+            presenter_song_count_.insert(name, 0);
+            IntroPending clip;
+            clip.path = path;
+            clip.music_level =
+                qBound(0, songs.value(QStringLiteral("level")).toInt(30), 100);
+            clip.down_ms = songs.value(QStringLiteral("down_ms")).toInt(-1);
+            clip.up_ms = songs.value(QStringLiteral("up_ms")).toInt(-1);
+            clip.owner_deck0 = true;
+            clip.track = track;
+            presenter_voice_request(clip);
+            return true;
+        }
+        // Mensaje interactivo si toca (con evento de música en el aire, los
+        // locutores que lo excluyen no actúan).
+        for (const QJsonValue& v : due) {
+            const QJsonObject r = v.toObject();
+            if (event_playing_ &&
+                r.value(QStringLiteral("songs"))
+                    .toObject()
+                    .value(QStringLiteral("exclude_music_events"))
+                    .toBool(true)) {
+                continue;
+            }
+            IntroPending clip;
+            if (presenter_clip(r, QStringLiteral("interactive"), &clip)) {
+                clip.owner_deck0 = true;
+                clip.track = track;
+                presenter_voice_request(clip);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // AutoIntro al empezar una canción (_schedule_intro de main_app.py):
+    // la regla con la raíz de música más larga que contiene la pista, si
+    // está activa y gana la probabilidad.
+    void schedule_intro(const QString& track) {
+        if (intro_delay_timer_) intro_delay_timer_->stop();
+        intro_pending_valid_ = false;
+        stop_intro_voice();
+        const QJsonObject cfg = autointro_settings();
+        if (!cfg.value(QStringLiteral("enabled")).toBool(false)) return;
+        if (!QFileInfo(track).isFile()) return;
+        const QDateTime now = QDateTime::currentDateTime();
+        const int weekday = now.date().dayOfWeek() - 1;
+        const int minutes = now.time().hour() * 60 + now.time().minute();
+        const QStringList track_paths = {
+            QDir::cleanPath(QFileInfo(track).absoluteFilePath()).toLower(),
+            QDir::cleanPath(QFileInfo(track).canonicalFilePath()).toLower()};
+        QJsonObject best;
+        int best_len = -1;
+        const QJsonArray rules = cfg.value(QStringLiteral("rules")).toArray();
+        const QJsonArray candidates =
+            rules.isEmpty() ? QJsonArray{cfg} : rules;
+        for (const QJsonValue& v : candidates) {
+            const QJsonObject rule = v.toObject();
+            const QString music =
+                rule.value(QStringLiteral("music")).toString();
+            if (!rule.value(QStringLiteral("enabled")).toBool(true) ||
+                music.isEmpty()) {
+                continue;
+            }
+            if (rule.contains(QStringLiteral("schedules")) &&
+                !presenter_schedule_active_json(
+                    rule.value(QStringLiteral("schedules")).toArray(),
+                    weekday, minutes)) {
+                continue;  // sin franjas o fuera de ellas: no actúa
+            }
+            const bool recursive =
+                rule.value(QStringLiteral("recursive")).toBool(true);
+            const QStringList roots = {
+                QDir::cleanPath(QFileInfo(music).absoluteFilePath())
+                    .toLower(),
+                QDir::cleanPath(QFileInfo(music).canonicalFilePath())
+                    .toLower()};
+            for (const QString& root : roots) {
+                if (root.isEmpty()) continue;
+                for (const QString& path : track_paths) {
+                    if (path.isEmpty()) continue;
+                    const bool match =
+                        recursive
+                            ? (path == root ||
+                               path.startsWith(root + QLatin1Char('/')))
+                            : (QDir::cleanPath(QFileInfo(path).absolutePath())
+                                   .toLower() == root);
+                    if (match && root.size() > best_len) {
+                        best_len = root.size();
+                        best = rule;
+                    }
+                }
+            }
+        }
+        if (best_len < 0) return;
+        const double chance =
+            best.value(QStringLiteral("chance")).toDouble(100);
+        if (QRandomGenerator::global()->generateDouble() * 100 >= chance) {
+            return;  // descartada por probabilidad
+        }
+        const QString folder =
+            best.value(QStringLiteral("folder")).toString();
+        if (!QFileInfo(folder).isDir()) return;
+        const QString intro = pick_random_audio(folder);
+        if (intro.isEmpty()) return;
+        IntroPending clip;
+        clip.path = intro;
+        clip.volume = qBound(0, best.value(QStringLiteral("volume")).toInt(80),
+                             100) / 100.0;
+        clip.music_level = -1;  // los AutoIntros no atenúan la música
+        clip.owner_deck0 = true;
+        clip.track = track;
+        intro_pending_ = clip;
+        intro_pending_valid_ = true;
+        const int delay =
+            qMax(0, int(best.value(QStringLiteral("delay")).toDouble(0) *
+                        1000));
+        if (delay == 0) {
+            start_autointro();
+        } else {
+            if (!intro_delay_timer_) {
+                intro_delay_timer_ = new QTimer(this);
+                intro_delay_timer_->setSingleShot(true);
+                connect(intro_delay_timer_, &QTimer::timeout, this,
+                        [this] { start_autointro(); });
+            }
+            intro_delay_timer_->start(delay);
+        }
+    }
+
+    // _start_intro de la app actual: solo si la pista sigue siendo la
+    // actual.
+    void start_autointro() {
+        if (!intro_pending_valid_) return;
+        const IntroPending clip = intro_pending_;
+        intro_pending_valid_ = false;
+        if (clip.owner_deck0 &&
+            !(slots_[0].player && srb_deck_state(slots_[0].player) == 1 &&
+              slots_[0].playing_path == clip.track)) {
+            return;  // la pista cambió
+        }
+        intro_play_voice(clip);
+    }
+
+    // Al empezar una canción en Principal (_intro_on_music_started de la
+    // app actual): cambio de música de la franja, Presentador y AutoIntro.
+    void on_music_started(const QString& track) {
+        if (!event_playing_) maybe_swap_slot_music();
+        if (presenter_intro(track)) return;
+        schedule_intro(track);
+    }
+
+    // Cambia la Lista Principal a las carpetas de música del perfil de la
+    // franja activa del locutor, al empezar un tema nuevo
+    // (_maybe_swap_slot_music de main_app.py). Si la franja no tiene música
+    // enlazada, la lista sigue como estaba.
+    void maybe_swap_slot_music() {
+        const QJsonArray rules =
+            presenter_settings().value(QStringLiteral("rules")).toArray();
+        if (rules.isEmpty()) return;
+        const QDateTime now = QDateTime::currentDateTime();
+        const int weekday = now.date().dayOfWeek() - 1;
+        const int minutes = now.time().hour() * 60 + now.time().minute();
+        QString name, key;
+        QStringList folders;
+        bool shuffle = true;
+        bool found = false;
+        for (const QJsonValue& v : rules) {
+            const QJsonObject r = v.toObject();
+            if (!r.value(QStringLiteral("enabled")).toBool(true) ||
+                !presenter_schedule_active_json(
+                    r.value(QStringLiteral("schedules")).toArray(), weekday,
+                    minutes)) {
+                continue;
+            }
+            const QJsonObject item = presenter_active_item(r, weekday, minutes);
+            if (item.isEmpty()) continue;
+            const QJsonObject profile =
+                item.value(QStringLiteral("profile")).toObject();
+            const QJsonArray music =
+                profile.value(QStringLiteral("music_folders")).toArray();
+            if (music.isEmpty()) continue;
+            name = r.value(QStringLiteral("name")).toString();
+            QStringList days;
+            for (const QJsonValue& d :
+                 item.value(QStringLiteral("days")).toArray()) {
+                days.append(QString::number(d.toInt()));
+            }
+            key = name + QStringLiteral("|") +
+                  item.value(QStringLiteral("start")).toString() +
+                  QStringLiteral("-") +
+                  item.value(QStringLiteral("end")).toString() +
+                  QStringLiteral("|") + days.join(QStringLiteral(","));
+            for (const QJsonValue& f : music) folders.append(f.toString());
+            shuffle =
+                profile.value(QStringLiteral("music_shuffle")).toBool(true);
+            found = true;
+            break;
+        }
+        if (key == slot_music_key_) return;
+        slot_music_key_ = key;
+        if (!found) return;
+        QStringList files;
+        for (const QString& folder : folders) {
+            const QDir dir(folder);
+            const QStringList names =
+                dir.entryList(QDir::Files | QDir::Readable, QDir::Name);
+            for (const QString& n : names) {
+                if (is_audio_name(n)) files.append(dir.filePath(n));
+            }
+        }
+        if (files.isEmpty()) {
+            announce(tr("Franja %1: las carpetas de música están vacías, la "
+                        "lista no cambia")
+                         .arg(name));
+            return;
+        }
+        if (shuffle) {
+            std::shuffle(files.begin(), files.end(),
+                         *QRandomGenerator::global());
+        }
+        DeckSlot& slot = slots_[0];
+        if (!slot.list) return;
+        slot.list->clear();
+        for (const QString& f : files) {
+            auto* item = new QListWidgetItem(track_label(f));
+            item->setData(Qt::UserRole, f);
+            item->setToolTip(f);
+            slot.list->addItem(item);
+        }
+        // La canción que suena termina y la lista nueva sigue desde la
+        // primera pista, como la app actual.
+        if (slot.playing_row >= 0) slot.playing_row = int(files.size()) - 1;
+        slot.list->setCurrentRow(-1);
+        QString err;
+        if (!save_playlist(config_path_, &err)) {
+            announce(tr("No se pudo guardar la lista: %1").arg(err));
+        }
+        announce(tr("Música de la franja %1, %2 pistas")
+                     .arg(name)
+                     .arg(files.size()));
+    }
+
+    // Reloj del Presentador y pisadores automáticos (_presenter_tick +
+    // _auto_pisadores_tick de main_app.py; la app los corre cada 5 s).
+    void presenter_tick() {
+        const QJsonObject settings = presenter_settings();
+        const QDateTime now = QDateTime::currentDateTime();
+        const int weekday = now.date().dayOfWeek() - 1;
+        const int minutes = now.time().hour() * 60 + now.time().minute();
+        // Pisadores automáticos: cada N minutos, dentro de sus franjas,
+        // sobre la música que esté en el aire.
+        for (const QJsonValue& v :
+             settings.value(QStringLiteral("pisadores")).toArray()) {
+            const QJsonObject p = v.toObject();
+            const QString name = p.value(QStringLiteral("name")).toString();
+            const bool active =
+                p.value(QStringLiteral("enabled")).toBool(true) &&
+                presenter_schedule_active_json(
+                    p.value(QStringLiteral("schedules")).toArray(), weekday,
+                    minutes);
+            if (!active) {
+                pisador_last_.remove(name);  // al entrar en franja, de cero
+                continue;
+            }
+            const qint64 now_ts = now.toSecsSinceEpoch();
+            if (!pisador_last_.contains(name)) {
+                pisador_last_.insert(name, now_ts);
+                continue;
+            }
+            const int every =
+                qMax(1, p.value(QStringLiteral("every_minutes")).toInt(10));
+            if (now_ts - pisador_last_.value(name) < qint64(every) * 60) {
+                continue;
+            }
+            pisador_last_.insert(name, now_ts);
+            const bool music =
+                slots_[0].player && srb_deck_state(slots_[0].player) == 1;
+            const bool pis_busy =
+                pisador_player_ && srb_deck_state(pisador_player_) == 1;
+            const bool intro_busy =
+                intro_player_ && srb_deck_state(intro_player_) == 1;
+            if (!music || pis_busy || intro_busy) continue;
+            const QString path = presenter_pick_file(
+                p.value(QStringLiteral("folder")).toString(),
+                QStringLiteral("pisador:") + name,
+                p.value(QStringLiteral("random")).toBool(true));
+            if (path.isEmpty()) continue;
+            QJsonObject slot;
+            slot[QStringLiteral("name")] = name;
+            slot[QStringLiteral("path")] = path;
+            slot[QStringLiteral("music")] =
+                p.value(QStringLiteral("music")).toInt(30);
+            slot[QStringLiteral("volume")] =
+                p.value(QStringLiteral("volume")).toInt(100);
+            play_pisador_slot(slot);
+        }
+        // Eventos por reloj: intro de turno, aviso de pausa, vuelta de la
+        // pausa y despedida. Cada uno suena una sola vez.
+        const QJsonArray rules =
+            settings.value(QStringLiteral("rules")).toArray();
+        if (rules.isEmpty() || !presenter_clock_) return;
+        const QByteArray day =
+            now.date().toString(QStringLiteral("yyyy-MM-dd")).toUtf8();
+        srb_presenter_clock_begin(presenter_clock_, day.constData());
+        for (const QJsonValue& v : rules) {
+            const QJsonObject r = v.toObject();
+            const QVector<SrbPresenterSlot> slots = presenter_slots_of(
+                r.value(QStringLiteral("schedules")).toArray());
+            const int pause_minute =
+                r.value(QStringLiteral("pause_call"))
+                    .toObject()
+                    .value(QStringLiteral("minute"))
+                    .toInt(0);
+            const QByteArray rname =
+                r.value(QStringLiteral("name")).toString().toUtf8();
+            const int events = srb_presenter_clock_tick(
+                presenter_clock_, rname.constData(),
+                r.value(QStringLiteral("enabled")).toBool(true) ? 1 : 0,
+                slots.constData(), slots.size(), weekday, day.constData(),
+                now.time().hour(), now.time().minute(), pause_minute);
+            static const struct {
+                int bit;
+                const char* kind;
+            } kKinds[] = {{SRB_PRESENTER_SHIFT_INTRO, "shift_intro"},
+                          {SRB_PRESENTER_PAUSE_CALL, "pause_call"},
+                          {SRB_PRESENTER_PAUSE_RETURN, "pause_return"},
+                          {SRB_PRESENTER_FAREWELL, "farewell"}};
+            for (const auto& k : kKinds) {
+                if (!(events & k.bit)) continue;
+                // Ya habla otra locución: descartada, como la app actual.
+                if (intro_player_ && srb_deck_state(intro_player_) == 1) {
+                    continue;
+                }
+                IntroPending clip;
+                if (presenter_clip(r, QString::fromLatin1(k.kind), &clip)) {
+                    presenter_voice_request(clip);
+                }
+            }
+        }
+    }
+
         // Detener Principal a mano durante un evento también detiene la
         // grabación que el evento inició, como _check_event_recording de
         // la app actual al morir el reproductor del evento.
@@ -6085,12 +9475,24 @@ public:
             audio.value(QStringLiteral("ducking_attenuation_pct")).toInt(30);
         const bool pis = pisador_player_ &&
                          srb_deck_state(pisador_player_) == 1;
+        const bool pres = intro_ducking_ && intro_player_ &&
+                          srb_deck_state(intro_player_) == 1;
         const bool voice = voice_ducking_.load();
         const double voice_pct =
             audio.value(QStringLiteral("ducking_voice_pct")).toInt(30);
         double down = 60.0;
         double up = 60.0;
-        if (voice_ramp_pending_.exchange(false)) {
+        if (presenter_ramp_pending_) {
+            // Rampa de la locución del Presentador; sin propia, la de la
+            // voz (como pisador_ramp_ms de la app actual).
+            presenter_ramp_pending_ = false;
+            down = presenter_down_ms_ >= 0
+                ? double(presenter_down_ms_)
+                : audio.value(QStringLiteral("ducking_voice_down_ms")).toInt(100);
+            up = presenter_up_ms_ >= 0
+                ? double(presenter_up_ms_)
+                : audio.value(QStringLiteral("ducking_voice_up_ms")).toInt(500);
+        } else if (voice_ramp_pending_.exchange(false)) {
             down = audio.value(QStringLiteral("ducking_voice_down_ms")).toInt(100);
             up = audio.value(QStringLiteral("ducking_voice_up_ms")).toInt(500);
         } else if (manual_changed) {
@@ -6099,10 +9501,13 @@ public:
         }
         for (int deck = 0; deck < 3; ++deck) {
             if (!slots_[deck].player) continue;
-            srb_deck_set_duck(slots_[deck].player,
-                              duck_target_for(deck, manual_ducking_, pct, pis,
-                                              pisador_music_, voice, voice_pct),
-                              down, up);
+            double target =
+                duck_target_for(deck, manual_ducking_, pct, pis,
+                                pisador_music_, voice, voice_pct);
+            if (deck != 2 && pres) {
+                target *= qBound(0.0, presenter_music_, 100.0) / 100.0;
+            }
+            srb_deck_set_duck(slots_[deck].player, target, down, up);
         }
     }
 
@@ -6512,6 +9917,8 @@ public:
             }
             if (pisador_player_)
                 srb_deck_set_output_gain(pisador_player_, sink, g);
+            if (intro_player_)
+                srb_deck_set_output_gain(intro_player_, sink, g);
         }
     }
 
@@ -9063,15 +12470,52 @@ private:
         auto* ai_enabled = new QCheckBox(tr("Activar AutoIntros"));
         ai_enabled->setChecked(ai0.value(QStringLiteral("enabled")).toBool(false));
         ai_form->addRow(ai_enabled);
+        QJsonArray ai_rules_working =
+            ai0.value(QStringLiteral("rules")).toArray();
         auto* ai_manage = new QPushButton(tr("Gestionar AutoIntros..."));
         ai_manage->setAccessibleName(tr("Gestionar AutoIntros..."));
-        QObject::connect(ai_manage, &QPushButton::clicked, &dialog, [&] {
-            QMessageBox::information(&dialog, tr("AutoIntros"),
-                tr("La gestión de AutoIntros aún no está disponible en la "
-                   "nueva interfaz. Se conservan las reglas que ya hay."));
+        QObject::connect(ai_manage, &QPushButton::clicked, &dialog,
+                         [&dialog, &ai_rules_working] {
+            SrbAutoIntroDialog dlg(&dialog, ai_rules_working);
+            if (dlg.exec() == QDialog::Accepted) {
+                ai_rules_working = dlg.value();
+            }
         });
         ai_form->addRow(ai_manage);
         tabs->addTab(ai_tab, tr("AutoIntros"));
+
+        // Presentador automático: locutores y pisadores automáticos, como
+        // las pestañas de Locuciones de la app actual.
+        const QJsonObject pres0 =
+            cfg1.value(QStringLiteral("presenters")).toObject();
+        QJsonArray pres_rules_working =
+            pres0.value(QStringLiteral("rules")).toArray();
+        QJsonArray pres_pisadores_working =
+            pres0.value(QStringLiteral("pisadores")).toArray();
+        auto* pres_tab = new QWidget;
+        auto* pres_form = new QFormLayout(pres_tab);
+        auto* pres_manage = new QPushButton(tr("Gestionar locutores..."));
+        pres_manage->setAccessibleName(
+            tr("Gestionar locutores del Presentador automático"));
+        QObject::connect(pres_manage, &QPushButton::clicked, &dialog,
+                         [&dialog, &pres_rules_working] {
+            SrbPresenterManagerDialog dlg(&dialog, pres_rules_working);
+            if (dlg.exec() == QDialog::Accepted) {
+                pres_rules_working = dlg.value();
+            }
+        });
+        pres_form->addRow(pres_manage);
+        auto* pres_pis = new QPushButton(tr("Gestionar pisadores automáticos..."));
+        pres_pis->setAccessibleName(tr("Gestionar pisadores automáticos"));
+        QObject::connect(pres_pis, &QPushButton::clicked, &dialog,
+                         [&dialog, &pres_pisadores_working] {
+            SrbAutoPisadoresDialog dlg(&dialog, pres_pisadores_working);
+            if (dlg.exec() == QDialog::Accepted) {
+                pres_pisadores_working = dlg.value();
+            }
+        });
+        pres_form->addRow(pres_pis);
+        tabs->addTab(pres_tab, tr("Presentador"));
 
         // Sistema (tres apartados) y Plugins VST vacío.
         const QJsonObject sy0 = cfg1.value(QStringLiteral("system")).toObject();
@@ -9416,6 +12860,10 @@ private:
         fades[QStringLiteral("silence_db")] = fd_db->value();
         QJsonObject autointros = ai0;
         autointros[QStringLiteral("enabled")] = ai_enabled->isChecked();
+        autointros[QStringLiteral("rules")] = ai_rules_working;
+        QJsonObject presenters = pres0;
+        presenters[QStringLiteral("rules")] = pres_rules_working;
+        presenters[QStringLiteral("pisadores")] = pres_pisadores_working;
         QJsonObject system = sy0;
         system[QStringLiteral("start_minimized")] = sys_min->isChecked();
         system[QStringLiteral("tray")] = sys_tray->isChecked();
@@ -9480,6 +12928,7 @@ private:
         sections[QStringLiteral("ad_warnings")] = ad_warnings;
         sections[QStringLiteral("fades")] = fades;
         sections[QStringLiteral("autointros")] = autointros;
+        sections[QStringLiteral("presenters")] = presenters;
         sections[QStringLiteral("system")] = system;
         sections[QStringLiteral("ddns")] = ddns_sec;
         QString err;
@@ -13212,6 +16661,8 @@ public:
         QTimer* decode_timeout = nullptr;
         int playing_row = -1;
         QString pending_name;
+        QString pending_path;    // archivo en decodificación (para el hook de canción)
+        QString playing_path;    // archivo sonando ahora, o vacío
         bool pending_random = false;
     };
     DeckSlot slots_[3];  // 0 Principal, 1 Sintonías, 2 Auxiliar
@@ -13329,6 +16780,34 @@ public:
     QTimer* pisador_timeout_ = nullptr;
     QString pisador_playing_label_;
     double pisador_pending_volume_ = 1.0;
+    // Presentador automático y AutoIntros: reproductor de intros (voces y
+    // AutoIntros), decodificación con fondo, locución pendiente y estado
+    // por locutor (espejo de new_state de presentador.py).
+    void* intro_player_ = nullptr;
+    QProcess* intro_decode_ = nullptr;
+    QTimer* intro_timeout_ = nullptr;
+    QTimer* intro_delay_timer_ = nullptr;   // retardo del AutoIntro
+    QTimer* presenter_timer_ = nullptr;     // reloj del Presentador (5 s)
+    void* presenter_clock_ = nullptr;       // eventos por reloj (nativo)
+    IntroPending intro_pending_;
+    bool intro_pending_valid_ = false;
+    IntroPending intro_voice_clip_;         // la que se está decodificando
+    std::vector<float> intro_voice_pcm_;    // voz a la espera del fondo
+    int intro_decode_stage_ = 0;            // 0 = voz, 1 = fondo
+    bool intro_ducking_ = false;            // la intro actual atenúa
+    double presenter_music_ = 30.0;         // % que conserva la música
+    int presenter_down_ms_ = -1;
+    int presenter_up_ms_ = -1;
+    bool presenter_ramp_pending_ = false;
+    bool duck_was_pis_ = false;
+    bool duck_was_intro_ = false;
+    QString presenter_last_voice_;          // canción + clip, para no repetir
+    QHash<QString, int> presenter_song_count_;
+    QHash<QString, int> presenter_songs_since_;
+    QHash<QString, QString> presenter_last_pick_;
+    QHash<QString, int> presenter_pick_index_;
+    QHash<QString, qint64> pisador_last_;
+    QString slot_music_key_;                // música de franja aplicada
 };
 
 // Botón visible para videntes pero fuera del árbol de accesibilidad
