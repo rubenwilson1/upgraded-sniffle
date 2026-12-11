@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16490038650'
-          run-id: '48720129685'
+          artifact-ids: '16492510895'
+          run-id: '48723557709'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.413-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.413-dev" --notes "Solapes horarios y eventos superpuestos nativos: con el adelanto configurado, la siguiente pista entra solapada al terminar la locucion horaria en vez de arrancar en frio. Los eventos superpuestos suenan encima del programa por su propio deck con su volumen, sin cortar nada; los corta un inmediato o una parada manual, y su grabacion termina cuando el superpuesto termina. Editor de eventos con volumen superpuesto y envio de metadatos. Incluye todo lo de la 411-dev." --prerelease --latest=false
+          gh release create v1.70.414-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.414-dev" --notes "Cola de prioridad nativa de Principal y Sintonias: Espacio marca pistas, Q las encola y Mayus+Q las saca; al terminar la pista que suena entra primero lo encolado, y el solape de fundido tambien respeta la cola. Ctrl+A marca todas. Incluye todo lo de la 413-dev." --prerelease --latest=false
