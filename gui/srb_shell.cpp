@@ -228,6 +228,22 @@ void srb_capture_destroy(void*);
 void srb_capture_clear(void*);
 int srb_capture_append(void*, const float*, size_t);
 size_t srb_capture_read(void*, float*, size_t);
+// Retransmisión por URL: búfer nativo con marcas de tiempo, pacer,
+// detector de silencio, fundido y escalado (mixer.cpp).
+void* srb_relay_create(size_t, size_t);
+void srb_relay_destroy(void*);
+void srb_relay_close(void*);
+int srb_relay_empty(void*);
+int srb_relay_put(void*, const float*, unsigned);
+int srb_relay_get(void*, float*, unsigned);
+void* srb_relay_pacer_create();
+void srb_relay_pacer_destroy(void*);
+void srb_relay_pacer_reset(void*);
+void srb_relay_pacer_stop(void*);
+void srb_relay_pacer_wait(void*, size_t, int);
+int srb_relay_silence(const float*, size_t, double, double, int, size_t*);
+void srb_relay_fade(float*, size_t, double, double);
+void srb_scale_float(float*, const float*, size_t, float);
 float srb_voice_rms(const float*, size_t);
 int srb_audio_default_input();
 void* srb_audio_stream_open_cb(int, int, int, int, double, unsigned long,
@@ -1286,6 +1302,7 @@ QStringList event_actions() {
             QStringLiteral("Insertar / Reproducir Locución Horaria"),
             QStringLiteral("Emitir secuencia DTMF"),
             QStringLiteral("Iniciar retransmisión"),
+            QStringLiteral("Detener retransmisión"),
             QStringLiteral("Activar recepción remota"),
             QStringLiteral("Desactivar recepción remota"),
             QStringLiteral("Activar y desactivar línea de entrada")};
@@ -1358,6 +1375,44 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
         QObject::tr("Volumen del evento superpuesto en porcentaje"));
     form->addRow(QObject::tr("Volumen superpuesto (%):"), overlay_volume);
 
+    // Retransmisión por URL (acción "Iniciar retransmisión"): latencia y
+    // detector de silencio por evento, como la app actual.
+    auto* relay_latency = new QComboBox(&dialog);
+    relay_latency->addItems({QStringLiteral("300"), QStringLiteral("600"),
+                             QStringLiteral("2000")});
+    {
+        const int lat =
+            ev.value(QStringLiteral("relay_latency_ms")).toInt(600);
+        relay_latency->setCurrentText(QString::number(
+            (lat == 300 || lat == 2000) ? lat : 600));
+    }
+    relay_latency->setAccessibleName(
+        QObject::tr("Latencia de la retransmisión en milisegundos"));
+    form->addRow(QObject::tr("Latencia retransmisión (ms):"), relay_latency);
+
+    auto* relay_silence = new QCheckBox(
+        QObject::tr("Detectar silencio en la retransmisión"), &dialog);
+    relay_silence->setChecked(
+        ev.value(QStringLiteral("silence_enabled")).toBool(false));
+    form->addRow(relay_silence);
+
+    auto* relay_threshold = new QSpinBox(&dialog);
+    relay_threshold->setRange(-80, -10);
+    relay_threshold->setValue(qBound(
+        -80, ev.value(QStringLiteral("silence_threshold")).toInt(-45), -10));
+    relay_threshold->setAccessibleName(
+        QObject::tr("Umbral de silencio de la retransmisión en decibelios"));
+    form->addRow(QObject::tr("Umbral de silencio (dB):"), relay_threshold);
+
+    auto* relay_seconds = new QSpinBox(&dialog);
+    relay_seconds->setRange(1, 300);
+    relay_seconds->setValue(qBound(
+        1, ev.value(QStringLiteral("silence_seconds")).toInt(5), 300));
+    relay_seconds->setAccessibleName(
+        QObject::tr("Segundos de silencio antes de pasar a la lista de "
+                    "respaldo"));
+    form->addRow(QObject::tr("Segundos de silencio:"), relay_seconds);
+
     auto* enabled = new QCheckBox(QObject::tr("Evento activado"), &dialog);
     enabled->setChecked(!ev.value(QStringLiteral("disabled")).toBool());
     form->addRow(enabled);
@@ -1427,6 +1482,20 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
         QObject::connect(kind, &QComboBox::currentTextChanged, &dialog,
                          sync_block);
         sync_block();
+    }
+
+    // Los campos de retransmisión solo aplican a "Iniciar retransmisión".
+    {
+        QWidget* relay_fields[] = {relay_latency, relay_silence,
+                                   relay_threshold, relay_seconds};
+        auto sync_relay = [action, relay_fields] {
+            const bool on = action->currentText() ==
+                            QStringLiteral("Iniciar retransmisión");
+            for (QWidget* w : relay_fields) w->setEnabled(on);
+        };
+        QObject::connect(action, &QComboBox::currentTextChanged, &dialog,
+                         sync_relay);
+        sync_relay();
     }
 
     // Horarios: lista editable. El editor de hora y días trabaja sobre el
@@ -1679,6 +1748,11 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     result[QStringLiteral("record_event")] = record_event->isChecked();
     result[QStringLiteral("event_metadata")] = event_metadata->isChecked();
     result[QStringLiteral("overlay_volume")] = overlay_volume->value();
+    result[QStringLiteral("relay_latency_ms")] =
+        relay_latency->currentText().toInt();
+    result[QStringLiteral("silence_enabled")] = relay_silence->isChecked();
+    result[QStringLiteral("silence_threshold")] = relay_threshold->value();
+    result[QStringLiteral("silence_seconds")] = relay_seconds->value();
     result[QStringLiteral("block")] = block->isChecked();
     const qint64 total_block_secs =
         qint64(block_days->value()) * 86400 +
@@ -5648,6 +5722,18 @@ private:
     QListWidget* listing_ = nullptr;
 };
 
+// Configuración de una retransmisión por URL tomada del evento, como la
+// app actual (latencia y detector de silencio por evento).
+struct RelayConfig {
+    QString url;
+    int latency_ms = 600;
+    bool silence_enabled = false;
+    int silence_threshold = -45;
+    int silence_seconds = 5;
+    int devs[4] = {-1, -1, -1, -1};
+    double vols[4] = {1.0, 1.0, 1.0, 1.0};
+};
+
 class ShellWindow;
 
 #ifdef Q_OS_WIN
@@ -5854,6 +5940,7 @@ public:
         if (recording_.load()) stop_recording_local();
         encoders_shutdown();
         save_playlist_session();
+        shutdown_relay();
         shutdown_inputs();
         if (pisador_player_) {
             srb_deck_stop(pisador_player_);
@@ -6402,6 +6489,14 @@ public:
                         srb_capture_read(bus_ring_, in.data(), kFrames);
                     for (std::size_t i = 0; i < got * 2; ++i) mix[i] += in[i];
                 }
+                // Retransmisión por URL: su anillo entra en la mezcla de
+                // emisión, como la fuente "relay" del bus de la app actual.
+                if (relay_ring_) {
+                    std::vector<float> in(kFrames * 2);
+                    const std::size_t got =
+                        srb_capture_read(relay_ring_, in.data(), kFrames);
+                    for (std::size_t i = 0; i < got * 2; ++i) mix[i] += in[i];
+                }
                 {
                     std::lock_guard<std::mutex> lock(encoders_mutex_);
                     for (const auto& rt : encoders_rt_) {
@@ -6793,6 +6888,12 @@ public:
         }
         // Fuera del Auxiliar, S detiene los tres decks; el anuncio que se
         // oye es el del Principal (va último e interrumpe a los demás).
+        // S también detiene la retransmisión, como _stop_focused_deck de la
+        // app actual.
+        if (relay_thread_.joinable() && !relay_stop_.load()) {
+            stop_relay(false);
+            relay_live_.store(false);
+        }
         stop_deck(1, false);
         stop_deck(2, false);
         stop_deck(0, true);
@@ -6812,6 +6913,12 @@ public:
                             "Reproductor Auxiliar"));
             }
             return;
+        }
+        if (deck == 0 && relay_thread_.joinable() && !relay_stop_.load()) {
+            // Reproducir Principal a mano corta la retransmisión, como
+            // _play_manual_principal de la app actual.
+            stop_relay(false);
+            relay_live_.store(false);
         }
         int row = slot.list->currentRow();
         if (row < 0) {
@@ -7523,6 +7630,8 @@ public:
     }
 
     void maybe_crossfade_principal() {
+        // Sin solape mientras suena la retransmisión, como la app actual.
+        if (relay_live_.load()) return;
         DeckSlot& slot = slots_[0];
         if (!slot.player || srb_deck_state(slot.player) != 1) return;
         if (slot.playing_row < 0 || slot.playing_path.isEmpty()) return;
@@ -7749,6 +7858,8 @@ public:
         if (deck == 0 && event_playing_) {
             event_playing_ = false;
             maybe_stop_event_recording();
+            // La retransmisión pausada por el evento se reanuda.
+            relay_local_break_.store(false);
         }
         // Al terminar una pista sale primero el evento en espera, como
         // _on_deck_finished de la app actual; la lista retoma su cursor
@@ -8937,6 +9048,8 @@ public:
         if (deck == 0 && announce_it && event_playing_) {
             event_playing_ = false;
             maybe_stop_event_recording();
+            // La retransmisión pausada por el evento se reanuda.
+            relay_local_break_.store(false);
         }
         // Detener el programa a mano también corta los superpuestos, como
         // _stop_deck de la app actual.
@@ -9418,6 +9531,47 @@ public:
     const QVector<QJsonObject>& events_for_test() const { return events_; }
 
     QString config_status_for_test() const { return config_status_; }
+
+    // Configuración de retransmisión sin diálogos ni red (modo --selftest):
+    // validación de URL y límites de latencia y silencio por evento, como
+    // la app actual.
+    QString relay_selftest() {
+        const QJsonObject audio;   // sin salidas enrutadas
+        QJsonObject ev;
+        RelayConfig cfg;
+        ev[QStringLiteral("param")] =
+            QStringLiteral("http://example.com/stream");
+        if (!relay_config_from_event(ev, audio, &cfg)) {
+            return QStringLiteral("fallo: URL http válida rechazada");
+        }
+        if (cfg.latency_ms != 600 || cfg.silence_enabled ||
+            cfg.silence_threshold != -45 || cfg.silence_seconds != 5) {
+            return QStringLiteral("fallo: valores por defecto");
+        }
+        ev[QStringLiteral("param")] = QStringLiteral("ftp://example.com/x");
+        if (relay_config_from_event(ev, audio, &cfg)) {
+            return QStringLiteral("fallo: URL no http aceptada");
+        }
+        ev[QStringLiteral("param")] =
+            QStringLiteral("https://example.com/radio");
+        ev[QStringLiteral("relay_latency_ms")] = 300;
+        ev[QStringLiteral("silence_enabled")] = true;
+        ev[QStringLiteral("silence_threshold")] = -100;
+        ev[QStringLiteral("silence_seconds")] = 9999;
+        if (!relay_config_from_event(ev, audio, &cfg)) {
+            return QStringLiteral("fallo: URL https válida rechazada");
+        }
+        if (cfg.latency_ms != 300 || !cfg.silence_enabled ||
+            cfg.silence_threshold != -80 || cfg.silence_seconds != 300) {
+            return QStringLiteral("fallo: límites no aplicados");
+        }
+        ev[QStringLiteral("relay_latency_ms")] = 1234;
+        if (!relay_config_from_event(ev, audio, &cfg) ||
+            cfg.latency_ms != 600) {
+            return QStringLiteral("fallo: latencia inválida no cae a 600");
+        }
+        return QStringLiteral("ok");
+    }
 
     // Roundtrip de edición sin diálogos (modo --selftest): añade un evento
     // interno, guarda en un archivo temporal (nunca en la config real),
@@ -15642,7 +15796,8 @@ public:
 
     bool programme_busy() const {
         // Ocupado si suena Principal o Sintonías, como _programme_track_busy
-        // de la app actual (el shell aún no tiene temporizador de silencio).
+        // de la app actual.
+        if (relay_live_.load()) return true;   // retransmisión en curso
         for (int deck = 0; deck < 2; ++deck) {
             if (slots_[deck].player && srb_deck_state(slots_[deck].player) == 1) {
                 return true;
@@ -15814,8 +15969,8 @@ public:
     // descartan.
     void check_event_lock() {
         if (!event_lock_active_) return;
-        const bool owner_alive = event_playing_ && slots_[0].player &&
-            srb_deck_state(slots_[0].player) == 1;
+        const bool owner_alive = (event_playing_ && slots_[0].player &&
+            srb_deck_state(slots_[0].player) == 1) || relay_live_.load();
         const bool expired = event_lock_deadline_.isValid() &&
             QDateTime::currentDateTime() >= event_lock_deadline_;
         if (owner_alive && !expired) return;
@@ -15830,6 +15985,552 @@ public:
     }
 
     // (acción aún no disponible o archivo inaccesible).
+    // ---- Retransmisión por URL (retransmisión) ----
+    // Como PersistentURLStreamManager de la app actual: un hilo propio
+    // decodifica la URL con ffmpeg a bloques de PCM flotante estéreo de
+    // 50 ms, los pasa por un búfer nativo con marcas de tiempo y los saca
+    // por las salidas enrutadas y por el anillo relay_ring_ (que mezcla
+    // ensure_mixer en la emisión). Los estados llegan a la interfaz por
+    // on_relay_state. La detección de tonos de desconexión queda pendiente.
+
+    // Lleva un estado del hilo de retransmisión a la interfaz. La URL
+    // identifica al hilo: los estados de un hilo ya sustituido se ignoran.
+    void relay_post_state(const QString& state, const QString& url) {
+        QMetaObject::invokeMethod(
+            this, [this, state, url] { on_relay_state(state, url); },
+            Qt::QueuedConnection);
+    }
+
+    // Espera el ack de la interfaz al estado "live", como ready.wait(5) de
+    // la app actual.
+    bool relay_wait_ready() {
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::seconds(5);
+        while (!relay_ready_.load() && !relay_stop_.load() &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return relay_ready_.load() && !relay_stop_.load();
+    }
+
+    // Pausa de un segundo entre intentos de conexión.
+    void relay_cooldown() {
+        for (int i = 0; i < 20 && !relay_stop_.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    }
+
+    // Lista Principal de respaldo durante una caída de la retransmisión,
+    // como la app actual: cola de prioridad si la hay, si no la lista.
+    void start_relay_backup() {
+        if (!event_lock_active_ && pending_events_.isEmpty() &&
+            play_from_priority_queue(0)) {
+            return;
+        }
+        if (!principal_list_ || !principal_list_->count()) return;
+        const int row = principal_list_->currentRow();
+        play_row(0, row >= 0 ? row : 0);
+    }
+
+    // Reanuda el programa tras "Detener retransmisión" si no hay eventos en
+    // espera ni bloqueados y Principal no suena, como la app actual.
+    void resume_programme_after_relay() {
+        if (!pending_events_.isEmpty() || !blocked_events_.isEmpty()) return;
+        if (slots_[0].player && srb_deck_state(slots_[0].player) == 1) return;
+        if (play_from_priority_queue(0)) return;
+        if (!principal_list_ || !principal_list_->count()) return;
+        const int row = principal_list_->currentRow();
+        play_row(0, row >= 0 ? row : 0);
+    }
+
+    // Estados de la retransmisión en el hilo de la interfaz, como
+    // _on_relay_state de la app actual.
+    void on_relay_state(const QString& state, const QString& url) {
+        if (url != relay_url_) return;   // estado de un hilo ya sustituido
+        if (state == QLatin1String("live")) {
+            const bool recovering = relay_backup_active_;
+            relay_backup_active_ = false;
+            relay_live_.store(true);
+            if (recovering) {
+                // Para la lista de respaldo que sonó durante la caída.
+                stop_deck(1, false);
+                stop_deck(0, false);
+                announce(tr("Retransmisión recuperada"));
+            }
+            relay_ready_.store(true);
+            return;
+        }
+        if (state == QLatin1String("stopped")) {
+            relay_live_.store(false);
+            relay_backup_active_ = false;
+            announce(tr("Retransmisión detenida"));
+            if (rec_event_owned_) maybe_stop_event_recording();
+            if (relay_resume_after_stop_) {
+                relay_resume_after_stop_ = false;
+                resume_programme_after_relay();
+            }
+            relay_ready_.store(true);
+            return;
+        }
+        // backup / silence: Lista Principal de respaldo, como la app actual.
+        relay_live_.store(false);
+        if (relay_stop_.load()) return;
+        if (!principal_list_ || !principal_list_->count()) return;
+        if (!relay_backup_active_ && slots_[0].player &&
+            srb_deck_state(slots_[0].player) == 1) return;
+        announce(state == QLatin1String("silence")
+                     ? tr("Silencio en retransmisión, Lista Principal de "
+                          "respaldo")
+                     : tr("Retransmisión no disponible, Lista Principal de "
+                          "respaldo"));
+        relay_backup_active_ = true;
+        start_relay_backup();
+    }
+
+    // Configuración de una retransmisión a partir del evento, con las
+    // mismas validaciones y límites que la app actual (URL http(s),
+    // latencia 300/600/2000, umbral -80..-10 dB, 1..300 s).
+    static bool relay_config_from_event(const QJsonObject& ev,
+                                        const QJsonObject& audio,
+                                        RelayConfig* cfg) {
+        const QString param =
+            ev.value(QStringLiteral("param")).toString().trimmed();
+        if (!param.startsWith(QLatin1String("http://")) &&
+            !param.startsWith(QLatin1String("https://"))) {
+            return false;
+        }
+        cfg->url = param;
+        const int lat =
+            ev.value(QStringLiteral("relay_latency_ms")).toInt(600);
+        cfg->latency_ms = (lat == 300 || lat == 2000) ? lat : 600;
+        cfg->silence_enabled =
+            ev.value(QStringLiteral("silence_enabled")).toBool(false);
+        cfg->silence_threshold = qBound(
+            -80, ev.value(QStringLiteral("silence_threshold")).toInt(-45), -10);
+        cfg->silence_seconds = qBound(
+            1, ev.value(QStringLiteral("silence_seconds")).toInt(5), 300);
+        double g = 1.0;
+        master_output(audio, &cfg->devs[0], &g);
+        cfg->vols[0] = g;
+        g = 1.0;
+        master2_output(audio, &cfg->devs[1], &g);
+        cfg->vols[1] = g;
+        g = 1.0;
+        monitor_output(audio, QStringLiteral("monitor"), &cfg->devs[2], &g);
+        cfg->vols[2] = g;
+        g = 1.0;
+        monitor_output(audio, QStringLiteral("monitor2"), &cfg->devs[3], &g);
+        cfg->vols[3] = g;
+        return true;
+    }
+
+    // Acción "Iniciar retransmisión", como la app actual: valida la URL,
+    // sustituye la retransmisión anterior y arranca el hilo con la
+    // configuración del evento.
+    bool start_relay_event(const QJsonObject& ev) {
+        RelayConfig cfg;
+        if (!relay_config_from_event(
+                ev,
+                config_object().value(QStringLiteral("audio")).toObject(),
+                &cfg)) {
+            announce(tr("Error en evento: No se pudo iniciar la "
+                        "retransmisión"));
+            return false;
+        }
+        if (relay_thread_.joinable() && !relay_stop_.load() &&
+            relay_url_ == cfg.url) {
+            return true;   // la misma URL ya suena: se mantiene, como la app
+        }
+        stop_relay(true);
+        relay_url_ = cfg.url;
+        relay_name_ = ev.value(QStringLiteral("name")).toString();
+        if (!relay_ring_) relay_ring_ = srb_capture_create(2, 6);
+        if (relay_ring_) srb_capture_clear(relay_ring_);
+        relay_stop_.store(false);
+        relay_live_.store(false);
+        relay_local_break_.store(false);
+        relay_fade_req_.store(false);
+        relay_pause_req_.store(false);
+        relay_backup_active_ = false;
+        relay_resume_after_stop_ = false;
+        {
+            std::lock_guard<std::mutex> lock(relay_title_mutex_);
+            relay_stream_title_.clear();
+        }
+        ensure_mixer();   // la mezcla de emisión lee relay_ring_
+        relay_thread_ = std::thread([this, cfg] { relay_run(cfg); });
+        if (ev.value(QStringLiteral("event_metadata")).toBool(false)) {
+            set_emission_title(relay_name_.isEmpty() ? tr("Retransmisión")
+                                                     : relay_name_);
+        }
+        // Grabación por evento: empieza con la retransmisión y termina
+        // cuando ella para, como los owners de la app actual.
+        if (ev.value(QStringLiteral("record_event")).toBool(false) &&
+            !recording_.load()) {
+            QString what;
+            if (start_recording_local(&what)) {
+                rec_event_owned_ = true;
+                announce(tr("Grabación local iniciada: %1").arg(what));
+                update_recording_ui();
+            }
+        }
+        protect_event(ev);
+        return true;
+    }
+
+    // Acción "Detener retransmisión", como la app actual: fundido de salida
+    // global si suena, y al terminar reanuda el programa.
+    void stop_relay_event() {
+        const bool running = relay_thread_.joinable() && !relay_stop_.load();
+        const QJsonObject f = fades_settings();
+        const double seconds =
+            (f.value(QStringLiteral("enabled")).toBool(false) &&
+             relay_live_.load() && !relay_local_break_.load())
+                ? std::max(0.0, f.value(QStringLiteral("out")).toDouble(3.0))
+                : 0.0;
+        if (seconds > 0.0 && running) {
+            relay_resume_after_stop_ = true;
+            relay_fade_seconds_.store(seconds);
+            relay_fade_req_.store(true);
+            return;   // el estado "stopped" reanuda el programa
+        }
+        stop_relay(false);
+        relay_live_.store(false);
+        resume_programme_after_relay();
+    }
+
+    // Detiene el hilo de retransmisión; con join espera a que termine.
+    void stop_relay(bool join) {
+        relay_stop_.store(true);
+        relay_ready_.store(true);   // desbloquea la espera del ack
+        if (join && relay_thread_.joinable()) relay_thread_.join();
+    }
+
+    // Pausa la retransmisión mientras suena un evento, como
+    // _pause_relay_for_event de la app actual: con fundidos activos baja
+    // con el fundido de salida y pausa; sin fundidos, pausa inmediata.
+    void pause_relay_for_event() {
+        if (!relay_live_.load() || !relay_thread_.joinable() ||
+            relay_stop_.load() || relay_local_break_.load()) return;
+        const QJsonObject f = fades_settings();
+        const double seconds =
+            f.value(QStringLiteral("enabled")).toBool(false)
+                ? std::max(0.0, f.value(QStringLiteral("out")).toDouble(3.0))
+                : 0.0;
+        if (seconds > 0.0) {
+            relay_fade_seconds_.store(seconds);
+            relay_pause_req_.store(true);
+        } else {
+            relay_local_break_.store(true);
+            if (relay_ring_) srb_capture_clear(relay_ring_);
+        }
+    }
+
+    void shutdown_relay() {
+        stop_relay(true);
+        if (relay_ring_) {
+            srb_capture_destroy(relay_ring_);
+            relay_ring_ = nullptr;
+        }
+    }
+
+    // Hilo de la retransmisión, como _run de PersistentURLStreamManager:
+    // ffmpeg decodifica la URL a PCM flotante estéreo de 50 ms; un lector
+    // llena el búfer nativo y este bucle lo consume con detector de
+    // silencio, fundidos de parada/pausa y salida a los dispositivos
+    // enrutados y al anillo de emisión. Sin salidas abiertas (o en pausa
+    // por un evento) el pacer nativo marca el ritmo.
+    void relay_run(const RelayConfig cfg) {
+        const std::size_t block_frames = 2205;
+        const std::size_t block_samples = block_frames * 2;
+        const std::size_t block_bytes = block_samples * sizeof(float);
+        const int target_blocks = std::max(1, cfg.latency_ms / 50);
+        void* pacer = srb_relay_pacer_create();
+        bool fast_probe = true;
+        bool first_attempt = true;
+        while (!relay_stop_.load()) {
+            if (!first_attempt) {
+                relay_post_state(QStringLiteral("backup"), cfg.url);
+            }
+            first_attempt = false;
+            bool connect_fail = false;
+
+            QProcess proc;
+            QStringList args;
+            args << QStringLiteral("-nostdin") << QStringLiteral("-loglevel")
+                 << QStringLiteral("info") << QStringLiteral("-rw_timeout")
+                 << QStringLiteral("5000000");
+            if (fast_probe) {
+                args << QStringLiteral("-probesize") << QStringLiteral("8192")
+                     << QStringLiteral("-analyzeduration")
+                     << QStringLiteral("150000")
+                     << QStringLiteral("-fpsprobesize") << QStringLiteral("0");
+            }
+            if (!QUrl(cfg.url).password().isEmpty()) {
+                // Credenciales en la URL: autenticación básica, como la app.
+                args << QStringLiteral("-auth_type") << QStringLiteral("basic");
+            }
+            args << QStringLiteral("-i") << cfg.url << QStringLiteral("-vn")
+                 << QStringLiteral("-f") << QStringLiteral("f32le")
+                 << QStringLiteral("-ac") << QStringLiteral("2")
+                 << QStringLiteral("-ar") << QStringLiteral("44100")
+                 << QStringLiteral("pipe:1");
+            proc.start(find_ffmpeg(), args);
+            if (!proc.waitForStarted(8000)) {
+                fast_probe = false;
+                relay_cooldown();
+                continue;
+            }
+            void* rb = srb_relay_create(block_frames,
+                                        std::size_t(target_blocks) + 2);
+            if (!rb) {
+                proc.kill();
+                proc.waitForFinished(3000);
+                break;
+            }
+            std::atomic<bool> attempt_stop{false};
+            // Lector del PCM y de los títulos del stream, como reader y
+            // read_metadata de la app actual. Cierra el búfer al salir para
+            // despertar al consumidor.
+            std::thread reader([this, &proc, rb, &attempt_stop, block_samples,
+                                block_bytes] {
+                QByteArray pending;
+                std::string meta_pending;
+                bool failed = false;
+                while (!failed && !attempt_stop.load() && !relay_stop_.load()) {
+                    const bool ready = proc.waitForReadyRead(300);
+                    if (!ready && proc.state() != QProcess::Running) break;
+                    if (ready) {
+                        pending.append(proc.readAllStandardOutput());
+                        while (pending.size() >= qint64(block_bytes) &&
+                               !attempt_stop.load() && !relay_stop_.load()) {
+                            const int rc =
+                                srb_relay_put(rb, pending.constData(), 200);
+                            if (rc == 1) {
+                                pending.remove(0, qint64(block_bytes));
+                            } else if (rc == -1) {
+                                failed = true;
+                                break;
+                            }
+                        }
+                    }
+                    // Títulos del stream (StreamTitle= / icy-title); la
+                    // interfaz aún no los muestra.
+                    const QByteArray err = proc.readAllStandardError();
+                    meta_pending.append(err.constData(), std::size_t(err.size()));
+                    std::size_t nl;
+                    while ((nl = meta_pending.find('\n')) != std::string::npos) {
+                        std::string line = meta_pending.substr(0, nl);
+                        meta_pending.erase(0, nl + 1);
+                        std::string title;
+                        const std::size_t st = line.find("StreamTitle=");
+                        const std::size_t ic = line.find("icy-title");
+                        if (st != std::string::npos) {
+                            title = line.substr(st + 12);
+                        } else if (ic != std::string::npos) {
+                            const std::size_t colon = line.find(':', ic);
+                            if (colon != std::string::npos) {
+                                title = line.substr(colon + 1);
+                            }
+                        }
+                        const std::size_t first =
+                            title.find_first_not_of(" \t\r\"';");
+                        if (!title.empty() && first != std::string::npos) {
+                            const std::size_t last =
+                                title.find_last_not_of(" \t\r\"';");
+                            title = title.substr(first, last - first + 1);
+                            std::lock_guard<std::mutex> lock(relay_title_mutex_);
+                            relay_stream_title_ =
+                                QString::fromUtf8(title.c_str());
+                        }
+                    }
+                    if (meta_pending.size() > 65536) {
+                        meta_pending.erase(0, 32768);
+                    }
+                }
+                proc.kill();
+                proc.waitForFinished(3000);
+                srb_relay_close(rb);
+            });
+
+            // Llenado inicial, como _fill_relay_buffer de la app actual:
+            // con análisis rápido basta menos cola para arrancar antes.
+            std::deque<std::vector<float>> initial;
+            const int startup_blocks =
+                (fast_probe && cfg.latency_ms <= 600)
+                    ? std::min(target_blocks, 4)
+                    : target_blocks;
+            {
+                const auto deadline =
+                    std::chrono::steady_clock::now() +
+                    std::chrono::seconds(fast_probe ? 8 : 15);
+                std::vector<float> block(block_samples);
+                while (int(initial.size()) < startup_blocks &&
+                       !relay_stop_.load()) {
+                    const long long remain =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            deadline - std::chrono::steady_clock::now())
+                            .count();
+                    if (remain <= 0) break;
+                    const int rc = srb_relay_get(
+                        rb, block.data(),
+                        unsigned(std::min<long long>(200, remain)));
+                    if (rc == 1) {
+                        initial.push_back(block);
+                    } else if (rc == -1) {
+                        connect_fail = true;
+                        break;
+                    }
+                }
+            }
+            const bool decoded = int(initial.size()) >= startup_blocks;
+            if (!relay_stop_.load() && decoded) {
+                // Salidas enrutadas: las escrituras bloqueantes marcan el
+                // ritmo, como NativeBlockingOutput de la app actual.
+                void* outs[4] = {nullptr, nullptr, nullptr, nullptr};
+                int opened = 0;
+                for (int i = 0; i < 4; ++i) {
+                    if (cfg.devs[i] < 0) continue;
+                    char err[256] = {0};
+                    outs[i] = srb_audio_output_open(cfg.devs[i], 44100.0, 2,
+                                                    1024, 0.05, 1, err,
+                                                    sizeof(err));
+                    if (outs[i] && srb_audio_output_start(outs[i], err,
+                                                          sizeof(err)) != 0) {
+                        srb_audio_output_close(outs[i], 1);
+                        outs[i] = nullptr;
+                    }
+                    if (outs[i]) ++opened;
+                }
+                srb_relay_pacer_reset(pacer);
+                relay_ready_.store(false);
+                relay_post_state(QStringLiteral("live"), cfg.url);
+                if (!relay_wait_ready()) relay_stop_.store(true);
+                bool silent = false;
+                std::size_t quiet = 0;
+                std::size_t fade_frames = 0, fade_total = 0;
+                std::size_t pause_frames = 0, pause_total = 0;
+                while (!relay_stop_.load()) {
+                    std::vector<float> block;
+                    if (!initial.empty()) {
+                        block = std::move(initial.front());
+                        initial.pop_front();
+                    } else {
+                        block.assign(block_samples, 0.0f);
+                        const int rc = srb_relay_get(rb, block.data(), 5000);
+                        if (rc != 1) {
+                            if (rc == 0 && !relay_stop_.load()) {
+                                // 5 s sin datos: se reconecta, como la app.
+                                relay_post_state(QStringLiteral("silence"),
+                                                 cfg.url);
+                            }
+                            break;
+                        }
+                    }
+                    if (relay_stop_.load()) break;
+                    // Detector de silencio con el umbral en potencia
+                    // (10 ** (db / 10)), como la app actual.
+                    if (cfg.silence_enabled && !relay_local_break_.load()) {
+                        const bool was = silent;
+                        silent = srb_relay_silence(
+                                     block.data(), block_frames,
+                                     std::pow(10.0, cfg.silence_threshold / 10.0),
+                                     double(cfg.silence_seconds) * 44100.0,
+                                     silent ? 1 : 0, &quiet) != 0;
+                        if (silent && !was) {
+                            if (relay_ring_) srb_capture_clear(relay_ring_);
+                            relay_post_state(QStringLiteral("silence"), cfg.url);
+                        } else if (was && !silent) {
+                            relay_ready_.store(false);
+                            relay_post_state(QStringLiteral("live"), cfg.url);
+                            if (!relay_wait_ready()) {
+                                relay_stop_.store(true);
+                                break;
+                            }
+                            srb_relay_pacer_reset(pacer);
+                        }
+                    }
+                    if (silent) {
+                        srb_relay_pacer_wait(pacer, block_frames, 0);
+                        continue;
+                    }
+                    // Fundidos pedidos desde la interfaz: parada y pausa.
+                    if (relay_fade_req_.load() && fade_total == 0) {
+                        fade_total = fade_frames = std::max<std::size_t>(
+                            1, std::size_t(relay_fade_seconds_.load() * 44100));
+                        relay_fade_req_.store(false);
+                    }
+                    if (relay_pause_req_.load() && pause_total == 0) {
+                        pause_total = pause_frames = std::max<std::size_t>(
+                            1, std::size_t(relay_fade_seconds_.load() * 44100));
+                        relay_pause_req_.store(false);
+                    }
+                    if (fade_total) {
+                        srb_relay_fade(block.data(), block_frames,
+                                       double(fade_frames), double(fade_total));
+                        fade_frames = fade_frames > block_frames
+                                          ? fade_frames - block_frames : 0;
+                    }
+                    if (pause_total) {
+                        srb_relay_fade(block.data(), block_frames,
+                                       double(pause_frames), double(pause_total));
+                        pause_frames = pause_frames > block_frames
+                                           ? pause_frames - block_frames : 0;
+                    }
+                    if (!relay_local_break_.load()) {
+                        if (relay_ring_) {
+                            srb_capture_append(relay_ring_, block.data(),
+                                               block_frames);
+                        }
+                        for (int i = 0; i < 4; ++i) {
+                            if (!outs[i]) continue;
+                            if (cfg.vols[i] != 1.0) {
+                                std::vector<float> scaled(block_samples);
+                                srb_scale_float(scaled.data(), block.data(),
+                                                block_samples,
+                                                float(cfg.vols[i]));
+                                srb_audio_output_write(outs[i], scaled.data(),
+                                                       block_frames);
+                            } else {
+                                srb_audio_output_write(outs[i], block.data(),
+                                                       block_frames);
+                            }
+                        }
+                    }
+                    if (opened == 0 || relay_local_break_.load()) {
+                        srb_relay_pacer_wait(pacer, block_frames, 1);
+                    } else {
+                        // Las escrituras bloqueantes marcan el ritmo.
+                        srb_relay_pacer_reset(pacer);
+                    }
+                    if (pause_total && pause_frames == 0) {
+                        pause_total = 0;
+                        relay_local_break_.store(true);
+                    }
+                    if (fade_total && fade_frames == 0) {
+                        relay_stop_.store(true);
+                        break;
+                    }
+                }
+                for (int i = 0; i < 4; ++i) {
+                    if (outs[i]) srb_audio_output_close(outs[i], 1);
+                }
+            } else if (!decoded && !connect_fail) {
+                fast_probe = false;   // el análisis rápido no bastó
+            }
+            // Fin del intento: para el lector (él mata ffmpeg y cierra el
+            // búfer) y limpia.
+            attempt_stop.store(true);
+            if (reader.joinable()) reader.join();
+            srb_relay_destroy(rb);
+            if (relay_ring_) srb_capture_clear(relay_ring_);
+            if (!relay_stop_.load()) relay_cooldown();
+        }
+        if (pacer) srb_relay_pacer_destroy(pacer);
+        relay_live_.store(false);
+        relay_post_state(QStringLiteral("stopped"), cfg.url);
+    }
+
     bool execute_audio_event(const QJsonObject& ev) {
         const QString name = ev.value(QStringLiteral("name")).toString();
         const QString action = ev.value(QStringLiteral("action")).toString();
@@ -15837,6 +16538,14 @@ public:
         // play_instead_of_insert de la app actual.
         const bool is_time_ann =
             action == QStringLiteral("Insertar / Reproducir Locución Horaria");
+        // Retransmisión por URL, como la app actual.
+        if (action == QStringLiteral("Iniciar retransmisión")) {
+            return start_relay_event(ev);
+        }
+        if (action == QStringLiteral("Detener retransmisión")) {
+            stop_relay_event();
+            return true;
+        }
         const bool playable =
             is_time_ann ||
             action.contains(QStringLiteral("Reproducir Archivo")) ||
@@ -15884,6 +16593,9 @@ public:
                 return false;
             }
         }
+        // Un evento de audio pausa la retransmisión mientras suena, como
+        // _pause_relay_for_event de la app actual.
+        pause_relay_for_event();
         // Cursor de la lista para retomarla al terminar el evento (la app
         // actual preserva el cursor del programa mientras suena el evento).
         // Solo si sonaba la lista: con el programa parado, el evento termina
@@ -16449,6 +17161,9 @@ public:
         // La locución horaria no suena durante un bloqueo de eventos, como
         // la app actual.
         if (event_lock_active_) return;
+        // La locución horaria automática no interrumpe una retransmisión,
+        // como la app actual.
+        if (relay_live_.load()) return;
         QList<int> minutes;
         if (ta.contains(QStringLiteral("minutes"))) {
             for (const QJsonValue& v :
@@ -17569,6 +18284,23 @@ public:
     std::mutex inputs_outs_mutex_;
     void* inputs_outs_[4] = {nullptr, nullptr, nullptr, nullptr};  // principal, master2, monitor, monitor2
     void* bus_ring_ = nullptr;
+    // Retransmisión por URL, como la app actual: hilo propio con ffmpeg →
+    // búfer nativo → salidas enrutadas y anillo de emisión relay_ring_.
+    std::thread relay_thread_;
+    std::atomic<bool> relay_stop_{false};
+    std::atomic<bool> relay_live_{false};
+    std::atomic<bool> relay_local_break_{false};
+    std::atomic<bool> relay_ready_{false};
+    std::atomic<bool> relay_fade_req_{false};
+    std::atomic<bool> relay_pause_req_{false};
+    std::atomic<double> relay_fade_seconds_{0.0};
+    std::mutex relay_title_mutex_;
+    QString relay_stream_title_;   // título del stream (aún sin mostrar)
+    void* relay_ring_ = nullptr;
+    QString relay_url_;
+    QString relay_name_;
+    bool relay_backup_active_ = false;
+    bool relay_resume_after_stop_ = false;
     std::mutex inputs_cfg_mutex_;
     QJsonObject inputs_audio_cfg_;    // foto de audio para el hilo de entradas
     std::atomic<bool> mic_open_{false};
@@ -17790,6 +18522,7 @@ int main(int argc, char** argv) {
             ts << "pisadores_edicion=" << window.pisadores_selftest() << "\n";
             ts << "lista=" << window.playlist_selftest() << "\n";
             ts << "cola=" << window.cola_selftest() << "\n";
+            ts << "retransmision=" << window.relay_selftest() << "\n";
             ts << "listas=" << window.files_selftest() << "\n";
             ts << "perfiles=" << window.profiles_selftest() << "\n";
             ts << "tonos=" << window.tone_selftest() << "\n";
