@@ -51,6 +51,12 @@ if(SRB_TIME_TESTS)
     add_executable(srb_direct_server_test tests/test_direct_server.cpp)
     target_compile_features(srb_direct_server_test PRIVATE cxx_std_17)
     target_link_libraries(srb_direct_server_test PRIVATE Threads::Threads)
+    # The Windows server includes the shared clock handshake. Link its real
+    # implementation to keep the standalone test target buildable there.
+    if(WIN32)
+        target_sources(srb_direct_server_test PRIVATE chain_clock.cpp srb_clock.cpp)
+        target_link_libraries(srb_direct_server_test PRIVATE ws2_32)
+    endif()
     add_test(NAME srb_direct_server_test COMMAND srb_direct_server_test)
     add_executable(srb_ddns_test tests/test_ddns.cpp)
     target_compile_features(srb_ddns_test PRIVATE cxx_std_17)
