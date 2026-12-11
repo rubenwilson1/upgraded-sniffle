@@ -7,6 +7,7 @@ $src = (Resolve-Path -LiteralPath $VerifiedBuild).Path
 $dst = [IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $dst) { throw 'Use a new staging directory' }
 $null = New-Item -ItemType Directory -Path $dst
+Set-Content -Encoding ascii -LiteralPath (Join-Path $dst 'native-trial.marker') -Value 'SRB isolated trial distribution'
 function Copy-Required([string]$InputName, [string]$OutputName = $InputName) {
   $from = Join-Path $src $InputName
   if (!(Test-Path -LiteralPath $from)) { throw "Missing native dependency: $InputName" }
@@ -14,7 +15,7 @@ function Copy-Required([string]$InputName, [string]$OutputName = $InputName) {
 }
 foreach ($name in @('srb_shell.exe','srb_audio.dll','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll',
                    'libssl-3-x64.dll','libcrypto-3-x64.dll','VSTBridge32.exe','VSTBridge64.exe','libmp3lame.dll',
-                   'libmpg123-0.dll','lego.exe','version.txt','platforms','tls','third_party')) {
+                   'libmpg123-0.dll','LAME-licenses','lego.exe','version.txt','platforms','tls','third_party')) {
   Copy-Required $name
 }
 foreach ($name in @('D3Dcompiler_47.dll','opengl32sw.dll','iconengines','imageformats','styles','networkinformation','VCRUNTIME140.dll','VCRUNTIME140_1.dll','MSVCP140.dll','MSVCP140_1.dll','MSVCP140_2.dll')) {

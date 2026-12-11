@@ -12,6 +12,7 @@
 // (junto al directorio de trabajo) y sale con código 0. Lo usa el CI para
 // verificar el esqueleto sin pantalla ni Windows interactivo.
 #include "srb_bridge_sender.h"
+#include "srb_hide_shortcut.h"
 #include "srb_podcast_fetch.h"
 #include "srb_podcast_input.h"
 
@@ -36,6 +37,9 @@
 #include <QHash>
 #include <QInputDialog>
 #include <QKeySequence>
+#include <QKeySequenceEdit>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QLineEdit>
 #include <QLockFile>
 #include <QMenu>
@@ -6086,10 +6090,13 @@ private:
 class ShellWindow : public QMainWindow {
     friend class Win32MenuFilter;
 public:
-    explicit ShellWindow(const QString& config_path)
-        : session_(srb_session_create()), config_path_(config_path) {
+    explicit ShellWindow(const QString& config_path, bool isolated_trial = false)
+        : session_(srb_session_create()), config_path_(config_path),
+          isolated_trial_(isolated_trial) {
         net_ = new QNetworkAccessManager(this);
-        setWindowTitle(tr("Servicios Radio Broadcaster - Nueva interfaz en pruebas"));
+        setWindowTitle(isolated_trial_
+            ? tr("Servicios Radio Broadcaster - Ensayo aislado")
+            : tr("Servicios Radio Broadcaster - Nueva interfaz en pruebas"));
         resize(1180, 800);
         setAccessibleName(tr("Ventana principal de Servicios Radio Broadcaster"));
         setAccessibleDescription(tr(
@@ -6272,6 +6279,13 @@ public:
     }
 
     ~ShellWindow() override {
+#ifdef Q_OS_WIN
+        if (hide_hotkey_window_) UnregisterHotKey(hide_hotkey_window_, kHideHotkeyId);
+        if (menu_filter_) {
+            QCoreApplication::instance()->removeNativeEventFilter(menu_filter_);
+            delete menu_filter_;
+        }
+#endif
         delete podcast_fetcher_;
         podcast_fetcher_ = nullptr;
         if (recording_.load()) stop_recording_local();
@@ -11667,6 +11681,18 @@ private:
     // durante el bucle del menú se desactivan los atajos globales, como
     // hace set_global_shortcuts en la app actual.
     bool handle_win32_menu_message(MSG* msg, qintptr* result) {
+        if (msg->message == WM_HOTKEY && msg->hwnd == hide_hotkey_window_ &&
+            msg->wParam == kHideHotkeyId && hide_hotkey_window_) {
+            if (QApplication::activeModalWidget()) return true;
+            if (isVisible() && !isMinimized() && isActiveWindow()) {
+                hide();
+                announce(tr("Broadcaster oculto; el atajo vuelve a mostrarlo"));
+            } else {
+                restore_from_hidden_mode();
+            }
+            if (result) *result = 0;
+            return true;
+        }
         if (msg->message == WM_COMMAND && HIWORD(msg->wParam) == 0) {
             QAction* a = menu_actions_.value((int)LOWORD(msg->wParam));
             if (!a) return false;
@@ -13546,6 +13572,17 @@ private:
         sys_min->setAccessibleName(tr("Iniciar el programa minimizado"));
         sys_min->setChecked(sy0.value(QStringLiteral("start_minimized")).toBool(false));
         sys_form->addRow(sys_min);
+        const auto shortcut_default = QStringLiteral("Ctrl+Shift+H");
+        auto* sys_hide = new QKeySequenceEdit(QKeySequence::fromString(
+            sy0.value(QStringLiteral("hide_shortcut")).toString(shortcut_default),
+            QKeySequence::PortableText));
+        sys_hide->setAccessibleName(tr("Atajo global para ocultar o mostrar el programa"));
+#ifdef Q_OS_WIN
+        sys_hide->setEnabled(hide_recovery_ready_);
+#else
+        sys_hide->setEnabled(false);
+#endif
+        sys_form->addRow(tr("Ocultar o mostrar el programa (atajo global):"), sys_hide);
         auto* sys_autoplay = new QCheckBox(
             tr("Iniciar automáticamente la lista principal al abrir el programa"));
         sys_autoplay->setChecked(sy0.value(QStringLiteral("playlist_autoplay")).toBool(false));
@@ -13864,6 +13901,17 @@ private:
         presenters[QStringLiteral("pisadores")] = pres_pisadores_working;
         QJsonObject system = sy0;
         system[QStringLiteral("start_minimized")] = sys_min->isChecked();
+        if (sys_hide->isEnabled()) {
+            const auto sequence = sys_hide->keySequence();
+            const QString shortcut = sequence.isEmpty() ? shortcut_default
+                : sequence.toString(QKeySequence::PortableText);
+            if (sequence.count() > 1 || !srb::parse_hide_shortcut(shortcut)) {
+                QMessageBox::warning(this, tr("Atajo global"),
+                    tr("Use una sola tecla con Ctrl, Alt, Mayús o Windows."));
+                return;
+            }
+            system[QStringLiteral("hide_shortcut")] = shortcut;
+        }
         system[QStringLiteral("tray")] = sys_tray->isChecked();
         system[QStringLiteral("tray_on_close")] = sys_close->currentIndex() == 1;
         system[QStringLiteral("playlist_autoplay")] = sys_autoplay->isChecked();
@@ -13934,6 +13982,9 @@ private:
         if (!save_sections(sections, &err)) {
             QMessageBox::warning(this, tr("Configuración"), err);
         } else {
+#ifdef Q_OS_WIN
+            refresh_hide_shortcut();
+#endif
             // La cadena se aplica en caliente; la recepción elegida pide la
             // hora del principal al reconectar (como en la app).
             apply_clock_chain_config();
@@ -13949,7 +14000,60 @@ private:
 public:
     void set_profile_name(const QString& name) { profile_name_ = name; }
 
+    void start_hide_shortcut(const QString& server_name) {
+#ifdef Q_OS_WIN
+        auto* server = new QLocalServer(this);
+        server->setSocketOptions(QLocalServer::UserAccessOption);
+        // The caller holds the per-profile lock. A stale socket is ours to clear.
+        QLocalServer::removeServer(server_name);
+        if (!server->listen(server_name)) {
+            announce(tr("No se pudo preparar el acceso para recuperar la ventana."));
+            return; // never hide without the recovery path
+        }
+        connect(server, &QLocalServer::newConnection, this, [this, server] {
+            while (server->hasPendingConnections()) {
+                auto* socket = server->nextPendingConnection();
+                restore_from_hidden_mode();
+                socket->deleteLater();
+            }
+        });
+        hide_recovery_ready_ = true;
+        refresh_hide_shortcut();
+#else
+        Q_UNUSED(server_name);
+#endif
+    }
+
 private:
+#ifdef Q_OS_WIN
+    void refresh_hide_shortcut() {
+        if (!hide_recovery_ready_) return;
+        const QString text = config_object().value(QStringLiteral("system")).toObject()
+            .value(QStringLiteral("hide_shortcut")).toString(QStringLiteral("Ctrl+Shift+H"));
+        const auto key = srb::parse_hide_shortcut(text);
+        if (hide_hotkey_window_) {
+            UnregisterHotKey(hide_hotkey_window_, kHideHotkeyId);
+            hide_hotkey_window_ = nullptr;
+        }
+        const HWND target = reinterpret_cast<HWND>(winId());
+        if (key && RegisterHotKey(target, kHideHotkeyId, key->modifiers | MOD_NOREPEAT, key->key)) {
+            hide_hotkey_window_ = target;
+        } else {
+            announce(tr("El atajo global para ocultar o mostrar el programa no está disponible."));
+        }
+    }
+
+    void restore_from_hidden_mode() {
+        showNormal();
+        raise();
+        activateWindow();
+        QTimer::singleShot(100, this, [this] {
+            if (isVisible() && !isMinimized() && principal_list_)
+                principal_list_->setFocus(Qt::OtherFocusReason);
+        });
+        announce(tr("Broadcaster visible"));
+    }
+#endif
 
     // Objeto de configuración completo (vacío si no se puede leer).
     QJsonObject config_object() const {
@@ -13968,6 +14072,10 @@ private:
     // como la app actual, pero solo informa; la descarga e instalación
     // siguen en la aplicación principal.
     void check_updates() {
+        if (isolated_trial_) {
+            announce(tr("El ensayo aislado no instala actualizaciones del programa de emisión."));
+            return;
+        }
         if (update_reply_) return;  // consulta en curso
         QString current;
         QFile vf(QDir(QCoreApplication::applicationDirPath())
@@ -14054,7 +14162,7 @@ private:
     // actualizaciones, con suma SHA-256 verificada, instalador silencioso
     // lanzado cuando este proceso termina, y reinicio al acabar.
     void start_update_download(const QJsonObject& release) {
-        if (download_reply_) return;
+        if (isolated_trial_ || download_reply_) return;
         QString url, name, digest;
         const QJsonArray assets =
             release.value(QStringLiteral("assets")).toArray();
@@ -14509,6 +14617,10 @@ public:
     // actual: crear perfil limpio, abrir el seleccionado en una instancia
     // nueva y eliminarlo con confirmación y bloqueo.
     void manage_profiles() {
+        if (isolated_trial_) {
+            announce(tr("El ensayo aislado no abre ni modifica los perfiles del programa de emisión."));
+            return;
+        }
         QDialog dialog(this);
         dialog.setWindowTitle(tr("Gestión de perfiles"));
         dialog.setAccessibleName(dialog.windowTitle());
@@ -19311,6 +19423,7 @@ public:
     void* session_;
     NvdaSpeech nvda_;
     QString config_path_;
+    const bool isolated_trial_;
     QString config_status_;
     bool scheduler_paused_ = false;
     QJsonObject event_warning_;
@@ -19502,6 +19615,9 @@ public:
     QVector<NativeMenuItem> menu_items_;
     QHash<QShortcut*, bool> menu_shortcuts_state_;
     Win32MenuFilter* menu_filter_ = nullptr;
+    static constexpr int kHideHotkeyId = 1041;
+    HWND hide_hotkey_window_ = nullptr;
+    bool hide_recovery_ready_ = false;
     int next_menu_id_ = 1001;
 #endif
     std::thread rec_writer_;
@@ -19569,8 +19685,12 @@ public:
 #ifdef Q_OS_WIN
 inline bool Win32MenuFilter::nativeEventFilter(const QByteArray& type,
                                                void* message, qintptr* result) {
-    if (type != "windows_generic_MSG" || !w_) return false;
-    return w_->handle_win32_menu_message(static_cast<MSG*>(message), result);
+    if (!w_ || !message) return false;
+    auto* event = static_cast<MSG*>(message);
+    if (type == "windows_dispatcher_MSG" && event->message == WM_HOTKEY)
+        return w_->handle_win32_menu_message(event, result);
+    if (type != "windows_generic_MSG") return false;
+    return w_->handle_win32_menu_message(event, result);
 }
 #endif  // Q_OS_WIN
 
@@ -19633,8 +19753,14 @@ int main(int argc, char** argv) {
         // only; NVDA and audio playback are verified separately by the operator.
         const QDir root(QCoreApplication::applicationDirPath());
         char error[256] = {};
-        if (!QFileInfo(root.filePath(QStringLiteral("ffmpeg.exe"))).isFile() ||
-            !QSslSocket::supportsSsl() || !srb_audio_load(nullptr, error, sizeof(error))) return 3;
+        const QString ffmpeg = root.filePath(QStringLiteral("ffmpeg.exe"));
+        if (!QFileInfo(ffmpeg).isFile() || !QSslSocket::supportsSsl() ||
+            !srb_audio_load(nullptr, error, sizeof(error))) return 3;
+        QProcess ffmpeg_probe;
+        ffmpeg_probe.start(ffmpeg, {QStringLiteral("-version")});
+        if (!ffmpeg_probe.waitForStarted(5000) || !ffmpeg_probe.waitForFinished(5000) ||
+            ffmpeg_probe.exitStatus() != QProcess::NormalExit || ffmpeg_probe.exitCode() != 0 ||
+            !ffmpeg_probe.readAllStandardOutput().contains("ffmpeg version")) return 6;
         QLibrary nvda(root.filePath(QStringLiteral("nvdaControllerClient64.dll")));
         if (!nvda.load() || !nvda.resolve("nvdaController_testIfRunning") ||
             !nvda.resolve("nvdaController_speakText")) return 4;
@@ -19649,6 +19775,13 @@ int main(int argc, char** argv) {
     // --profile <nombre>: la configuración vive en la carpeta del perfil,
     // igual que en la app actual.
     const int profile_idx = args.indexOf(QStringLiteral("--profile"));
+    const int data_idx = args.indexOf(QStringLiteral("--data-dir"));
+    // A staged executable cannot fall back to production if launched
+    // directly or if its shortcut was edited or lost.
+    const bool isolated_trial = args.contains(QStringLiteral("--isolated-trial")) ||
+        QFileInfo(QDir(QCoreApplication::applicationDirPath())
+                      .filePath(QStringLiteral("native-trial.marker"))).exists();
+    if (isolated_trial && (data_idx < 0 || profile_idx >= 0)) return 2;
     QString profile_name;
     if (profile_idx >= 0 && profile_idx + 1 < args.size()) {
         profile_name = args.at(profile_idx + 1);
@@ -19662,29 +19795,61 @@ int main(int argc, char** argv) {
     }
     // Optional explicit data folder for a staged or copied profile. This
     // does not migrate, overwrite, or silently retarget the default profile.
-    const int data_idx = args.indexOf(QStringLiteral("--data-dir"));
     if (data_idx >= 0) {
         if (profile_idx >= 0 || data_idx + 1 >= args.size()) return 2;
         const QFileInfo dir(args.at(data_idx + 1));
         if (!dir.isDir() || !dir.isAbsolute()) return 2;
         const auto path = dir.canonicalFilePath();
         if (path.isEmpty()) return 2;
+        if (isolated_trial) {
+            const QFileInfo marker(QDir(path).filePath(QStringLiteral("trial-profile.marker")));
+            if (!marker.isFile() || marker.isSymLink()) return 2;
+        }
         qputenv("SRB_PROFILE_DIR", path.toUtf8());
         config_path = QDir(path).filePath(QStringLiteral("radio_config.json"));
     }
+    if (selftest && isolated_trial) return 2;
     if (selftest && selftest_idx + 1 < args.size()) {
         config_path = args.at(selftest_idx + 1);
     }
 
+    std::unique_ptr<QLockFile> profile_lock;
+    QString show_server_name;
+    if (!selftest) {
+#ifdef Q_OS_WIN
+        const QDir folder = QFileInfo(config_path).dir();
+        const auto key = QCryptographicHash::hash(folder.canonicalPath().toCaseFolded().toUtf8(),
+                                                   QCryptographicHash::Sha256).toHex().left(24);
+        show_server_name = QStringLiteral("srb-native-show-") + QString::fromLatin1(key);
+        profile_lock = std::make_unique<QLockFile>(folder.filePath(QStringLiteral("instance.lock")));
+#else
+        if (isolated_trial) profile_lock = std::make_unique<QLockFile>(
+            QFileInfo(config_path).dir().filePath(QStringLiteral("instance.lock")));
+#endif
+        if (profile_lock) profile_lock->setStaleLockTime(0);
+        if (profile_lock && !profile_lock->tryLock(0)) {
+            if (!show_server_name.isEmpty()) {
+                QLocalSocket request;
+                request.connectToServer(show_server_name);
+                if (request.waitForConnected(350)) return 0;
+            }
+            QMessageBox::information(nullptr, QObject::tr("Servicios Radio Broadcaster"),
+                QObject::tr("La carpeta del perfil está en uso o no permite escritura."));
+            return 2;
+        }
+    }
     if (!selftest) {
         NvdaSpeech startup_speech;
         startup_speech.speak(QStringLiteral("Servicios de Radio Broadcaster iniciando"));
     }
 
-    ShellWindow window(config_path);
+    ShellWindow window(config_path, isolated_trial);
     window.set_profile_name(profile_name);
 
     if (selftest) {
+        const auto shortcut = srb::parse_hide_shortcut(QStringLiteral("Ctrl+Shift+H"));
+        if (!shortcut || shortcut->modifiers != 6 || shortcut->key != 'H' ||
+            srb::parse_hide_shortcut(QStringLiteral("Ctrl+H+J"))) return 2;
         // Exe WIN32 sin consola: el resultado va a un archivo, no a stdout.
         QFile out(QStringLiteral("srb_shell_selftest_result.txt"));
         bool ok = out.open(QIODevice::WriteOnly | QIODevice::Text);
@@ -19754,5 +19919,6 @@ int main(int argc, char** argv) {
     }
 
     window.show();
+    window.start_hide_shortcut(show_server_name);
     return QApplication::exec();
 }
