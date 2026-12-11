@@ -190,8 +190,7 @@ from PySide6.QtWidgets import (
     QLabel, QGroupBox, QPushButton, QMenu, QDialog,
     QFormLayout, QComboBox, QSlider, QCheckBox, QDialogButtonBox, QScrollArea,
     QListWidget, QListWidgetItem, QLineEdit, QSpinBox, QTabWidget, QFileDialog,
-    QDoubleSpinBox, QMessageBox, QDateEdit, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QSystemTrayIcon, QStyle, QInputDialog,
-    QKeySequenceEdit,
+    QDoubleSpinBox, QMessageBox, QDateEdit, QTimeEdit, QGridLayout, QPlainTextEdit, QTextEdit, QStyle, QInputDialog,
 )
 from PySide6.QtCore import QTimer, Qt, QDate, QTime, QObject, Signal, QEvent, QRect, QSize
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter, QTextCursor, QAccessible, QAccessibleEvent
@@ -3374,7 +3373,7 @@ class MultiDeckAudioEngine:
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
         self.event_categories = []
-        self.system_settings = {"start_minimized": False, "tray": False, "tray_on_close": False, "playlist_autoplay": False, "seek_seconds": 5, "autostart": False, "development_updates": False}
+        self.system_settings = {"playlist_autoplay": False, "seek_seconds": 5, "autostart": False, "development_updates": False}
         self.time_fades = {"curve": "linear", "enabled": True, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_format = 24
@@ -3923,7 +3922,8 @@ class ConfigManager:
         audio_engine.tone_generator_settings.update(data.get("tone_generator", {}))
         audio_engine.event_categories = sorted(set(data.get("event_categories", [])) - {"Todas las categorías", "Todos"})
         audio_engine.system_settings.update(data.get("system", {}))
-        audio_engine.system_settings.pop("hide_shortcut", None)  # atajo fijo
+        for obsolete in ("hide_shortcut", "start_minimized", "tray", "tray_on_close"):
+            audio_engine.system_settings.pop(obsolete, None)
         try:
             import logcats
             logcats.set_enabled(audio_engine.system_settings.get("log_categories"))
@@ -6268,25 +6268,10 @@ class AudioSettingsDialog(QDialog):
         self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "División de archivos")])
         system_tab = QWidget()
         system_form = QFormLayout(system_tab)
-        self.system_tray = QCheckBox("Minimizar a la bandeja del sistema")
-        self.system_tray.setChecked(self.engine.system_settings["tray"])
-        self.system_tray.setEnabled(QSystemTrayIcon.isSystemTrayAvailable())
         self.system_autostart = QCheckBox("Iniciar automáticamente con Windows")
         self.system_autostart.setChecked(self.engine.system_settings["autostart"])
         self.system_autostart.setEnabled(sys.platform == "win32")
-        system_form.addRow(self.system_tray)
-        self.system_close_action = QComboBox()
-        self.system_close_action.addItems(["Cerrar el programa", "Minimizar a la bandeja del sistema"])
-        self.system_close_action.setAccessibleName("Acción al cerrar la ventana o pulsar Alt+F4")
-        self.system_close_action.setCurrentIndex(int(bool(self.engine.system_settings.get("tray_on_close", False))))
-        self.system_close_action.setEnabled(self.system_tray.isEnabled() and self.system_tray.isChecked())
-        self.system_tray.toggled.connect(lambda checked: self.system_close_action.setEnabled(checked and self.system_tray.isEnabled()))
-        system_form.addRow("Al cerrar la ventana o pulsar Alt+F4", self.system_close_action)
         system_form.addRow(self.system_autostart)
-        self.system_start_minimized = QCheckBox("Iniciar el programa minimizado")
-        self.system_start_minimized.setAccessibleName("Iniciar el programa minimizado")
-        self.system_start_minimized.setChecked(self.engine.system_settings.get("start_minimized", False))
-        system_form.addRow(self.system_start_minimized)
         self.system_playlist_autoplay = QCheckBox("Iniciar automáticamente la lista principal al abrir el programa")
         self.system_playlist_autoplay.setChecked(self.engine.system_settings.get("playlist_autoplay", False))
         self.system_playlist_autoplay.setAccessibleName("Iniciar automáticamente la lista principal al abrir el programa")
@@ -7525,9 +7510,6 @@ class AudioSettingsDialog(QDialog):
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.currentData() if isinstance(widget, QComboBox) else widget.value()
         audio_engine.intro_settings["rules"] = [dict(rule) for rule in self.intro_rules]
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
-        audio_engine.system_settings["start_minimized"] = self.system_start_minimized.isChecked()
-        audio_engine.system_settings["tray"] = self.system_tray.isChecked()
-        audio_engine.system_settings["tray_on_close"] = self.system_close_action.currentIndex() == 1
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
         audio_engine.system_settings["seek_seconds"] = int(self.system_seek_seconds.currentData())
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
@@ -7764,6 +7746,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
+        self.setWindowFlag(Qt.WindowMinimizeButtonHint, False)
         self.setWindowTitle("Servicios Radio Broadcaster - Perfil: " + (PROFILE_NAME or "Principal"))
         self.resize(1180, 800)
         # Enumerar antes de iniciar los flujos de audio.
@@ -7841,7 +7824,6 @@ class RadioAutomationMainWindow(QMainWindow):
         self._dtmf_active = False
         self._load_pisadores()
         self._create_menu_bar()
-        self._setup_system_tray()
         self._setup_hide_shortcut()
         self._setup_show_server()
         self._tone_input = []
@@ -8097,8 +8079,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self.clock_timer.start()
 
         # Enfocar el Reproductor Principal al iniciar y arrancar autoconexión
-        if not self.audio_engine.system_settings.get("start_minimized", False):
-            QTimer.singleShot(80, self.deck_principal_list.setFocus)
+        QTimer.singleShot(80, self._focus_principal_list)
         self._startup_marks.append(("Interfaz y lista principal", time.perf_counter() - _STARTUP_T0))
         QTimer.singleShot(0, self._startup_services)
 
@@ -8181,7 +8162,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     raise ValueError("Posición o ruta inválida")
             if not isinstance(state.get("queue"), list) or not all(isinstance(x, str) or (isinstance(x, list) and len(x) == 2 and x[0] in (1, 2) and isinstance(x[1], str)) for x in state["queue"]):
                 raise ValueError("Cola inválida")
-            # Al arrancar no se anuncia nada ni se mueve el foco (sobre todo minimizado).
+            # Al arrancar no se anuncia nada ni se mueve el foco.
             self._restoring_session = True
             try:
                 for target, deck in zip((self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list), decks):
@@ -13316,7 +13297,7 @@ class RadioAutomationMainWindow(QMainWindow):
         for label, callback, shortcut in (("Nuevo", self._playlist_new, "Ctrl+Shift+N"), ("Abrir...", self._playlist_open, "Ctrl+Shift+O"), ("Guardar", self._playlist_save, "Ctrl+S"), ("Guardar como...", self._playlist_save_as, "Ctrl+Shift+S")):
             files_menu.addAction(QAction(label, self, shortcut=QKeySequence(shortcut), shortcutContext=Qt.WindowShortcut, triggered=callback))
         menu_lista.addSeparator()
-        exit_action = QAction("Cerrar el programa (sin minimizar a la bandeja)", self, triggered=self._exit_application)
+        exit_action = QAction("Cerrar el programa", self, triggered=self._exit_application)
         exit_action.setShortcut(QKeySequence("Ctrl+Alt+F4"))
         exit_action.setShortcutContext(Qt.ApplicationShortcut)
         exit_action.setAutoRepeat(False)
@@ -14223,22 +14204,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 deck.fade_curve = fades.get("curve", self.audio_engine.fade_settings.get("curve", "linear"))
                 deck.fade_parameters = tuple(float(fades[k]) if fades["enabled"] else 0.0 for k in ("in", "out", "overlap"))
 
-    def _setup_system_tray(self):
-        icon = self.windowIcon()
-        if icon.isNull():
-            icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
-        self._tray_icon = QSystemTrayIcon(icon, self)
-        self._tray_icon.setToolTip("Servicios Radio Broadcaster")
-        self._tray_menu = QMenu(self)
-        self._tray_menu.addAction("Restaurar ventana", self._restore_from_tray)
-        self._tray_menu.addAction("Salir del automatizador", self._exit_application)
-        self._tray_icon.setContextMenu(self._tray_menu)
-        self._tray_icon.activated.connect(self._tray_activated)
-
-    def _tray_activated(self, reason):
-        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
-            self._restore_from_tray()
-
     def _focus_principal_list(self):
         if self.isVisible() and not self.isMinimized():
             self.deck_principal_list.setFocus(Qt.OtherFocusReason)
@@ -14251,9 +14216,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _setup_hide_shortcut(self):
         """Atajo global fijo (Ctrl+Mayús+H) para ocultar o mostrar el
-        programa desde cualquier ventana; convive con el minimizado de siempre
-        (Rubén, dic 2026)."""
-        self._hidden_mode = False
+        programa desde cualquier ventana."""
         self._global_hotkey = GlobalHotkey(self)
         self._global_hotkey.triggered.connect(self._toggle_hidden_mode)
         if sys.platform == "win32":
@@ -14272,21 +14235,18 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 "El atajo global para ocultar o mostrar el programa no está disponible", interrupt=False)
 
     def _toggle_hidden_mode(self):
-        """El mismo atajo: si Broadcaster está al frente lo oculta (ventana e
-        icono de bandeja; el proceso y la emisión siguen); en cualquier otro
-        caso lo trae al frente con el foco en la lista de Principal."""
+        # Ocultar no cierra la sesión ni interrumpe la emisión.
         if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
-            self._hidden_mode = True
-            if hasattr(self, "_tray_icon"):
-                self._tray_icon.hide()
             self.hide()
             accessibility.speak_player("Broadcaster oculto; el atajo vuelve a mostrarlo", interrupt=True)
         else:
             self._show_from_hide()
 
     def _show_from_hide(self):
-        self._hidden_mode = False
-        self._restore_from_tray()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        QTimer.singleShot(100, self._focus_principal_list)
         accessibility.speak_player("Broadcaster visible", interrupt=True)
 
     def _setup_show_server(self):
@@ -14310,24 +14270,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             sock.deleteLater()
             self._show_from_hide()
 
-    def _restore_from_tray(self):
-        self.showNormal()
-        self.raise_()
-        self.activateWindow()
-        QTimer.singleShot(100, self._focus_principal_list)
-        self._tray_icon.hide()
-
-    def changeEvent(self, event):
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized() and hasattr(self, "_tray_icon"):
-            if self.audio_engine.system_settings["tray"] and QSystemTrayIcon.isSystemTrayAvailable():
-                self._tray_icon.show()
-                QTimer.singleShot(0, self._hide_minimized_to_tray)
-
-    def _hide_minimized_to_tray(self):
-        if self.isMinimized() and self._tray_icon.isVisible():
-            self.hide()
-
     def _autoplay_startup_playlist(self):
         if (self.audio_engine.system_settings.get("playlist_autoplay", False)
                 and self.list_tracks.count() > 0 and not self.relay_live
@@ -14339,11 +14281,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._play_deck(1)
 
     def _exit_application(self):
-        self._force_application_exit = True
-        try:
-            self.close()
-        finally:
-            self._force_application_exit = False
+        self.close()
 
     def _start_configured_remote_server(self):
         import ssl
@@ -14368,14 +14306,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             logging.getLogger(__name__).exception("Error al iniciar servidor de audio remoto")
 
     def closeEvent(self, event):
-        settings = self.audio_engine.system_settings
-        if (not getattr(self, "_force_application_exit", False)
-                and settings.get("tray", False) and settings.get("tray_on_close", False)
-                and hasattr(self, "_tray_icon") and QSystemTrayIcon.isSystemTrayAvailable()):
-            self._tray_icon.show()
-            event.ignore()
-            self.hide()
-            return
         if not self._save_playlist_session(sync=True):
             QMessageBox.warning(self, "Error de guardado", "No se pudo guardar la sesión de los reproductores.")
             event.ignore()
@@ -14388,8 +14318,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         self._tone_timer.stop()
         self.audio_engine.master_bus.remote_monitor_slots.clear()
         self._stop_tone_detector()
-        if hasattr(self, "_tray_icon"):
-            self._tray_icon.hide()
         for deck in self._overlay_decks:
             deck.stop()
         self.clock_timer.stop()
@@ -14500,12 +14428,9 @@ if __name__ == "__main__":
         accessibility.announce_warning(_sc_mensaje, "voice", interrupt=True)
         QMessageBox.information(None, "Autocomprobación del motor", _sc_informe)
     window = RadioAutomationMainWindow()
-    if window.audio_engine.system_settings.get("start_minimized", False):
-        window.showMinimized()
-    else:
-        window.show()
-        window.activateWindow()
-        window.deck_principal_list.setFocus(Qt.OtherFocusReason)
+    window.show()
+    window.activateWindow()
+    window.deck_principal_list.setFocus(Qt.OtherFocusReason)
     QTimer.singleShot(0, window._autoplay_startup_playlist)
     if getattr(window.audio_engine.master_bus, "_native_missing", False):
         accessibility.announce_warning(

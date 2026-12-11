@@ -70,18 +70,15 @@ class ToggleLogicTests(unittest.TestCase):
             isVisible=lambda: visible, isMinimized=lambda: minimized,
             isActiveWindow=lambda: active,
             hide=lambda: calls.append("hide"),
-            _show_from_hide=lambda: calls.append("show"),
-            _tray_icon=SimpleNamespace(hide=lambda: calls.append("tray_hide")),
-            _hidden_mode=False)
+            _show_from_hide=lambda: calls.append("show"))
         g = {"accessibility": SimpleNamespace(speak_player=lambda *a, **k: None)}
         exec(extract("_toggle_hidden_mode"), g)
         return obj, calls, g["_toggle_hidden_mode"]
 
-    def test_al_frente_oculta_ventana_y_bandeja(self):
+    def test_al_frente_oculta_sin_cerrar(self):
         obj, calls, fn = self._obj(visible=True, minimized=False, active=True)
         fn(obj)
-        self.assertEqual(calls, ["tray_hide", "hide"])
-        self.assertTrue(obj._hidden_mode)
+        self.assertEqual(calls, ["hide"])
 
     def test_oculto_minimizado_o_sin_foco_muestra(self):
         for visible, minimized, active in ((False, False, False), (True, True, False),
@@ -89,22 +86,22 @@ class ToggleLogicTests(unittest.TestCase):
             obj, calls, fn = self._obj(visible, minimized, active)
             fn(obj)
             self.assertEqual(calls, ["show"], (visible, minimized, active))
-            self.assertFalse(obj._hidden_mode)
 
     def test_mostrar_reusa_la_restauracion_con_foco(self):
-        g = {"accessibility": SimpleNamespace(speak_player=lambda *a, **k: None)}
-        exec(extract("_show_from_hide"), g)
         calls = []
-        obj = SimpleNamespace(_restore_from_tray=lambda: calls.append("restore"),
-                              _hidden_mode=True)
+        g = {"accessibility": SimpleNamespace(speak_player=lambda *a, **k: None),
+             "QTimer": SimpleNamespace(singleShot=lambda ms, callback: callback())}
+        exec(extract("_show_from_hide"), g)
+        obj = SimpleNamespace(showNormal=lambda: calls.append("show"),
+                              raise_=lambda: calls.append("raise"),
+                              activateWindow=lambda: calls.append("activate"),
+                              _focus_principal_list=lambda: calls.append("focus"))
         g["_show_from_hide"](obj)
-        self.assertEqual(calls, ["restore"])
-        self.assertFalse(obj._hidden_mode)
+        self.assertEqual(calls, ["show", "raise", "activate", "focus"])
 
 
 class WiringTests(unittest.TestCase):
-    """Cableado: ajuste por defecto, guardado, canal de recuperación y
-    coexistencia con el minimizado actual."""
+    """Atajo fijo y cierre sin bandeja."""
 
     def _method(self, name):
         match = re.search(rf"\n    def {name}\(self[^\n]*\n(.*?)(?=\n    def |\nclass |\Z)",
@@ -115,7 +112,7 @@ class WiringTests(unittest.TestCase):
     def test_atajo_fijo_ignora_perfiles_antiguos(self):
         self.assertEqual(hide_shortcut.FIXED_HIDE_SHORTCUT, "Ctrl+Shift+H")
         self.assertNotIn("system_hide_shortcut", SRC)
-        self.assertIn('system_settings.pop("hide_shortcut", None)', SRC)
+        self.assertIn('("hide_shortcut", "start_minimized", "tray", "tray_on_close")', SRC)
         calls = []
         obj = SimpleNamespace(_global_hotkey=SimpleNamespace(
             receiver_handle=lambda: 1234,
@@ -139,11 +136,21 @@ class WiringTests(unittest.TestCase):
         # El aviso de perfil en uso sigue como respaldo.
         self.assertIn("Perfil en uso", main_block)
 
-    def test_minimizado_actual_intacto(self):
-        body = self._method("changeEvent")
-        self.assertIn("_hide_minimized_to_tray", body)
-        body = self._method("_restore_from_tray")
-        self.assertIn("showNormal()", body)
+    def test_minimizado_antiguo_eliminado(self):
+        for name in ("QSystemTrayIcon", "showMinimized(", "_tray_icon", "_restore_from_tray",
+                     "system_close_action", "system_tray", "system_start_minimized"):
+            self.assertNotIn(name, SRC)
+        self.assertIn("setWindowFlag(Qt.WindowMinimizeButtonHint, False)", SRC)
+        self.assertIn("Iniciar automáticamente con Windows", SRC)
+
+    def test_cierre_guarda_y_conserva_salida_real(self):
+        body = self._method("closeEvent")
+        self.assertIn("_save_playlist_session(sync=True)", body)
+        self.assertIn("encoder_manager.save()", body)
+        self.assertIn("self.audio_engine.shutdown()", body)
+        self.assertIn("QApplication.instance().quit()", body)
+        self.assertNotIn("self.hide()", body)
+        self.assertIn("self.close()", self._method("_exit_application"))
 
 
 if __name__ == "__main__":

@@ -62,7 +62,6 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
-#include <QSystemTrayIcon>
 #include <algorithm>
 #include <functional>
 #include <QKeyEvent>
@@ -6311,6 +6310,7 @@ public:
         : session_(srb_session_create()), config_path_(config_path),
           isolated_trial_(isolated_trial) {
         net_ = new QNetworkAccessManager(this);
+        setWindowFlag(Qt::WindowMinimizeButtonHint, false);
         setWindowTitle(isolated_trial_
             ? tr("Servicios Radio Broadcaster - Ensayo aislado")
             : tr("Servicios Radio Broadcaster - Nueva interfaz en pruebas"));
@@ -13762,32 +13762,12 @@ private:
         sys_tabs->setAccessibleName(tr("Apartados de Sistema"));
         auto* sys_start = new QWidget;
         auto* sys_form = new QFormLayout(sys_start);
-        auto* sys_tray = new QCheckBox(tr("Minimizar a la bandeja del sistema"));
-        sys_tray->setChecked(sy0.value(QStringLiteral("tray")).toBool(false));
-        sys_tray->setEnabled(QSystemTrayIcon::isSystemTrayAvailable());
         auto* sys_autostart = new QCheckBox(tr("Iniciar automáticamente con Windows"));
         sys_autostart->setChecked(sy0.value(QStringLiteral("autostart")).toBool(false));
         // El registro de Windows lo gestiona la app actual; aquí solo se
         // muestra el estado guardado.
         sys_autostart->setEnabled(false);
-        sys_form->addRow(sys_tray);
-        auto* sys_close = new QComboBox;
-        sys_close->addItems({tr("Cerrar el programa"),
-                             tr("Minimizar a la bandeja del sistema")});
-        sys_close->setAccessibleName(tr("Acción al cerrar la ventana o pulsar Alt+F4"));
-        sys_close->setCurrentIndex(
-            sy0.value(QStringLiteral("tray_on_close")).toBool(false) ? 1 : 0);
-        sys_close->setEnabled(sys_tray->isEnabled() && sys_tray->isChecked());
-        QObject::connect(sys_tray, &QCheckBox::toggled, sys_close,
-                         [sys_tray, sys_close](bool on) {
-            sys_close->setEnabled(on && sys_tray->isEnabled());
-        });
-        sys_form->addRow(tr("Al cerrar la ventana o pulsar Alt+F4"), sys_close);
         sys_form->addRow(sys_autostart);
-        auto* sys_min = new QCheckBox(tr("Iniciar el programa minimizado"));
-        sys_min->setAccessibleName(tr("Iniciar el programa minimizado"));
-        sys_min->setChecked(sy0.value(QStringLiteral("start_minimized")).toBool(false));
-        sys_form->addRow(sys_min);
         auto* sys_autoplay = new QCheckBox(
             tr("Iniciar automáticamente la lista principal al abrir el programa"));
         sys_autoplay->setChecked(sy0.value(QStringLiteral("playlist_autoplay")).toBool(false));
@@ -14109,10 +14089,10 @@ private:
         presenters[QStringLiteral("rules")] = pres_rules_working;
         presenters[QStringLiteral("pisadores")] = pres_pisadores_working;
         QJsonObject system = sy0;
-        system[QStringLiteral("start_minimized")] = sys_min->isChecked();
-        system.remove(QStringLiteral("hide_shortcut"));  // atajo fijo
-        system[QStringLiteral("tray")] = sys_tray->isChecked();
-        system[QStringLiteral("tray_on_close")] = sys_close->currentIndex() == 1;
+        system.remove(QStringLiteral("hide_shortcut"));
+        system.remove(QStringLiteral("start_minimized"));
+        system.remove(QStringLiteral("tray"));
+        system.remove(QStringLiteral("tray_on_close"));
         system[QStringLiteral("playlist_autoplay")] = sys_autoplay->isChecked();
         system[QStringLiteral("seek_seconds")] = sys_seek->currentData().toInt();
         system[QStringLiteral("development_updates")] = sys_dev->isChecked();
