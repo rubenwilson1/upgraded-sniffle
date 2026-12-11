@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16489430908'
-          run-id: '48716211397'
+          artifact-ids: '16490038650'
+          run-id: '48720129685'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.411-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.411-dev" --notes "Fundidos nativos en la interfaz: la musica enlaza entre pistas con fundido cruzado (curva y duracion por carpeta, como la app), con recorte de silencio al inicio, fundido al parar y fundido en el cambio manual de pista. Las locuciones y toks suenan con sus fundidos y pre-fundido, y la musica baja antes de la voz. Bloqueo de eventos: un evento puede marcarse como bloqueante con su duracion; mientras esta activo, los demas eventos quedan bloqueados y se anuncian en lugar de dispararse. Los monitores de los receptores remotos ya alimentan la grabacion y los encoders. Incluye todo lo de la 408-dev." --prerelease --latest=false
+          gh release create v1.70.413-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.413-dev" --notes "Solapes horarios y eventos superpuestos nativos: con el adelanto configurado, la siguiente pista entra solapada al terminar la locucion horaria en vez de arrancar en frio. Los eventos superpuestos suenan encima del programa por su propio deck con su volumen, sin cortar nada; los corta un inmediato o una parada manual, y su grabacion termina cuando el superpuesto termina. Editor de eventos con volumen superpuesto y envio de metadatos. Incluye todo lo de la 411-dev." --prerelease --latest=false
