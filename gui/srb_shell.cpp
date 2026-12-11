@@ -16304,8 +16304,11 @@ public:
                         pending.append(proc.readAllStandardOutput());
                         while (pending.size() >= qint64(block_bytes) &&
                                !attempt_stop.load() && !relay_stop_.load()) {
-                            const int rc =
-                                srb_relay_put(rb, pending.constData(), 200);
+                            const int rc = srb_relay_put(
+                                rb,
+                                reinterpret_cast<const float*>(
+                                    pending.constData()),
+                                200);
                             if (rc == 1) {
                                 pending.remove(0, qint64(block_bytes));
                             } else if (rc == -1) {
