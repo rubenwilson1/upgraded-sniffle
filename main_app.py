@@ -50,6 +50,7 @@ from hide_shortcut import FIXED_HIDE_SHORTCUT, GlobalHotkey, show_server_name
 import native_json
 import presentador
 from timelist import parse_two_digit_list, cartesian_pairs
+from playlist_text import write_playlist_text
 try:
     import native_audio_io as _native_audio_io
 except Exception:
@@ -8096,16 +8097,26 @@ class RadioAutomationMainWindow(QMainWindow):
         self.btn_record.clicked.connect(self._toggle_recording)
         main_layout.addWidget(self.btn_record)
 
+        self._txt_export_target = self.deck_principal_list
+        QApplication.instance().focusChanged.connect(self._remember_txt_export_target)
+        self.btn_playlist_txt = QPushButton("Exportar lista a TXT…")
+        self.btn_playlist_txt.setAccessibleName("Exportar lista a TXT")
+        self.btn_playlist_txt.setAccessibleDescription(
+            "Exporta el último reproductor seleccionado. Atajo: Control, Mayúsculas y E.")
+        self.btn_playlist_txt.clicked.connect(self._playlist_export_txt)
+        main_layout.addWidget(self.btn_playlist_txt)
+
         # La lista interna conserva los datos; solo se muestra el Principal navegable.
         group_playlist.hide()
         self.list_tracks.setFocusPolicy(Qt.NoFocus)
         self.list_tracks.setAccessibleName("Datos internos de Principal")
         main_layout.addWidget(group_playlist)
 
-        # Orden explícito de tabulación: únicamente las listas de los 3 reproductores y la Lista Principal (el botón Grabar no entra en Tab)
+        # Orden de tabulación: los tres reproductores y Exportar lista a TXT (Grabar no entra en Tab)
         self.setTabOrder(self.deck_principal_list, self.deck_sintonias_list)
         self.setTabOrder(self.deck_sintonias_list, self.deck_auxiliar_list)
-        self.setTabOrder(self.deck_auxiliar_list, self.deck_principal_list)
+        self.setTabOrder(self.deck_auxiliar_list, self.btn_playlist_txt)
+        self.setTabOrder(self.btn_playlist_txt, self.deck_principal_list)
 
         self.setCentralWidget(central_widget)
         self._setup_global_actions()
@@ -13339,6 +13350,8 @@ class RadioAutomationMainWindow(QMainWindow):
         files_menu = menu_lista.addMenu("Gestionar listas")
         for label, callback, shortcut in (("Nuevo", self._playlist_new, "Ctrl+Shift+N"), ("Abrir...", self._playlist_open, "Ctrl+Shift+O"), ("Guardar", self._playlist_save, "Ctrl+S"), ("Guardar como...", self._playlist_save_as, "Ctrl+Shift+S")):
             files_menu.addAction(QAction(label, self, shortcut=QKeySequence(shortcut), shortcutContext=Qt.WindowShortcut, triggered=callback))
+        files_menu.addAction(QAction("Exportar lista a TXT…", self, shortcut=QKeySequence("Ctrl+Shift+E"),
+                                     shortcutContext=Qt.WindowShortcut, triggered=self._playlist_export_txt))
         menu_lista.addSeparator()
         exit_action = QAction("Cerrar el programa", self, triggered=self._exit_application)
         exit_action.setShortcut(QKeySequence("Ctrl+Alt+F4"))
@@ -13737,6 +13750,37 @@ class RadioAutomationMainWindow(QMainWindow):
     def _playlist_entries(self, target):
         return self._get_playlist_items() if target is self.deck_principal_list else [target.item(i).data(Qt.UserRole) for i in range(target.count())]
 
+    def _remember_txt_export_target(self, _previous, focus):
+        if focus is None:
+            return
+        for deck in (self.deck_principal_list, self.deck_sintonias_list, self.deck_auxiliar_list):
+            if focus is deck or deck.isAncestorOf(focus):
+                self._txt_export_target = deck
+                return
+
+    def _playlist_export_txt(self):
+        target = self._txt_export_target
+        entries = self._playlist_entries(target)
+        if not entries:
+            accessibility.speak_player(f"La lista {target.deck_title} está vacía", interrupt=True)
+            return False
+        title = f"Exportar lista {target.deck_title} a TXT"
+        path, _ = QFileDialog.getSaveFileName(self, title, f"{target.deck_title}.txt", "Texto (*.txt)")
+        if not path:
+            return False
+        if not path.lower().endswith(".txt"):
+            path += ".txt"
+            if os.path.exists(path) and QMessageBox.question(self, title, "¿Reemplazar el archivo existente?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return False
+        try:
+            write_playlist_text(path, entries)
+        except OSError as exc:
+            QMessageBox.warning(self, title, str(exc))
+            return False
+        accessibility.speak_player(f"Lista {target.deck_title} exportada a TXT: {len(entries)} pistas", interrupt=True)
+        return True
+
     def _playlist_save(self, target=None):
         target = self._focused_playlist() if target is None or isinstance(target, bool) else target
         path = self._playlist_file if target is self.deck_principal_list else getattr(target, "_playlist_path", None)
@@ -13826,6 +13870,7 @@ Lista > Gestionar listas: Ctrl+Mayús+N crea una lista nueva.
 Ctrl+Mayús+O abre M3U.
 Ctrl+S guarda.
 Ctrl+Mayús+S guarda como.
+Ctrl+Mayús+E exporta a TXT la lista del último reproductor seleccionado.
 Las acciones afectan al reproductor enfocado y Nuevo y Abrir solicitan guardar cambios pendientes.
 
 
