@@ -158,6 +158,12 @@ void srb_chain_clock_disconnect(int, uint64_t);
 int srb_chain_clock_accept(int, uint64_t, const uint8_t*, int);
 void srb_chain_clock_config(int*, int*, int*);
 int srb_chain_clock_now(int64_t*, int64_t*, int64_t*);
+// DNS dinámico (ddns.cpp): construye la petición de cada proveedor y
+// clasifica la respuesta. Sin E/S; el HTTPS lo hace Qt.
+int srb_ddns_build_request(const char*, const char*, const char*,
+                           const char*, const char*, const char*,
+                           const char*, char*, int, char*, int, char*, int);
+int srb_ddns_result(const char*, int, const char*, char*, int);
 // Reproductor de deck (deck_player.cpp) y tonos virtuales (mixer.cpp).
 void* srb_deck_create();
 void srb_deck_destroy(void*);
@@ -3884,6 +3890,7 @@ public:
                     srb_clock_ntp_configure(1, host.constData(), interval * 60, 0);
                 }
                 apply_clock_chain_config();
+                ddns_start();
             }
             sync_events_from_config();
             update_pause_button();  // scheduler_paused_ ya viene de la config
@@ -8311,16 +8318,119 @@ private:
                              [this](int row) { encoder_toggle_row(row); },
                              [this](int row) { return encoder_is_connected(row); }),
                          tr("Encoders"));
-        {
-            auto* dns_page = new QWidget;
-            auto* dns_lay = new QVBoxLayout(dns_page);
-            auto* dns_note = new QLabel(tr(
-                "DNS dinámico: el gestor de proveedores se añadirá en la próxima versión."));
-            dns_note->setWordWrap(true);
-            dns_lay->addWidget(dns_note);
-            dns_lay->addStretch(1);
-            red_tabs->addTab(dns_page, tr("DNS dinámico"));
-        }
+        // DNS dinámico: gestor de proveedores, como se acordó con Rubén el
+        // 8 dic 2026 (lista con casillas, Añadir/Editar/Eliminar/Actualizar
+        // ahora, estado que lee NVDA). Sin llaves de ámbito: la lista se lee
+        // al aceptar el diálogo.
+        auto* ddns_page = new QWidget;
+        auto* ddns_lay = new QVBoxLayout(ddns_page);
+        auto* ddns_list = new QListWidget(ddns_page);
+        ddns_list->setAccessibleName(tr("Proveedores de DNS dinámico"));
+        QJsonArray ddns_working =
+            config_object().value(QStringLiteral("ddns")).toObject()
+                .value(QStringLiteral("providers")).toArray();
+        int ddns_next_id = 1;
+        for (const QJsonValue& v : ddns_working)
+            ddns_next_id =
+                std::max(ddns_next_id,
+                         v.toObject().value(QStringLiteral("id")).toInt(0) + 1);
+        const auto ddns_refresh = [this, ddns_list, &ddns_working] {
+            QSignalBlocker block(ddns_list);
+            ddns_list->clear();
+            for (const QJsonValue& v : ddns_working) {
+                const QJsonObject p = v.toObject();
+                QString text = p.value(QStringLiteral("name")).toString();
+                const QString st =
+                    p.value(QStringLiteral("last_status")).toString();
+                if (!st.isEmpty()) text += QStringLiteral(" — ") + st;
+                auto* item = new QListWidgetItem(text, ddns_list);
+                item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+                item->setCheckState(p.value(QStringLiteral("enabled")).toBool()
+                                        ? Qt::Checked
+                                        : Qt::Unchecked);
+            }
+        };
+        ddns_refresh();
+        QObject::connect(ddns_list, &QListWidget::itemChanged, &dialog,
+                         [ddns_list, &ddns_working](QListWidgetItem* item) {
+            const int row = ddns_list->row(item);
+            if (row < 0 || row >= ddns_working.size()) return;
+            QJsonObject p = ddns_working[row].toObject();
+            p[QStringLiteral("enabled")] = item->checkState() == Qt::Checked;
+            ddns_working[row] = p;
+        });
+        auto* ddns_btns = new QHBoxLayout;
+        auto* ddns_add = new QPushButton(tr("Añadir..."), ddns_page);
+        auto* ddns_edit = new QPushButton(tr("Editar..."), ddns_page);
+        auto* ddns_del = new QPushButton(tr("Eliminar"), ddns_page);
+        auto* ddns_now = new QPushButton(tr("Actualizar ahora"), ddns_page);
+        ddns_btns->addWidget(ddns_add);
+        ddns_btns->addWidget(ddns_edit);
+        ddns_btns->addWidget(ddns_del);
+        ddns_btns->addWidget(ddns_now);
+        ddns_lay->addWidget(ddns_list);
+        ddns_lay->addLayout(ddns_btns);
+        QObject::connect(ddns_add, &QPushButton::clicked, &dialog,
+                         [this, &ddns_working, &ddns_next_id, ddns_refresh,
+                          ddns_page] {
+            const QJsonObject p = ddns_edit_dialog(ddns_page, {});
+            if (p.isEmpty()) return;
+            QJsonObject np = p;
+            np[QStringLiteral("id")] = ddns_next_id++;
+            ddns_working.append(np);
+            ddns_refresh();
+        });
+        QObject::connect(ddns_edit, &QPushButton::clicked, &dialog,
+                         [this, ddns_list, &ddns_working, ddns_refresh,
+                          ddns_page] {
+            const int row = ddns_list->currentRow();
+            if (row < 0 || row >= ddns_working.size()) {
+                announce(tr("Elige un proveedor de la lista"));
+                return;
+            }
+            const QJsonObject p =
+                ddns_edit_dialog(ddns_page, ddns_working[row].toObject());
+            if (p.isEmpty()) return;
+            ddns_working[row] = p;
+            ddns_refresh();
+        });
+        QObject::connect(ddns_del, &QPushButton::clicked, &dialog,
+                         [this, ddns_list, &ddns_working, ddns_refresh,
+                          ddns_page] {
+            const int row = ddns_list->currentRow();
+            if (row < 0 || row >= ddns_working.size()) {
+                announce(tr("Elige un proveedor de la lista"));
+                return;
+            }
+            const QString name = ddns_working[row]
+                                     .toObject()
+                                     .value(QStringLiteral("name"))
+                                     .toString();
+            if (QMessageBox::question(
+                    ddns_page, tr("DNS dinámico"),
+                    tr("¿Eliminar el proveedor %1?").arg(name)) !=
+                QMessageBox::Yes)
+                return;
+            ddns_working.removeAt(row);
+            ddns_refresh();
+        });
+        QObject::connect(ddns_now, &QPushButton::clicked, &dialog,
+                         [this, ddns_list, &ddns_working] {
+            const int row = ddns_list->currentRow();
+            if (row < 0 || row >= ddns_working.size()) {
+                announce(tr("Elige un proveedor de la lista"));
+                return;
+            }
+            const QJsonObject p = ddns_working[row].toObject();
+            if (!p.value(QStringLiteral("enabled")).toBool()) {
+                announce(tr("Ese proveedor está desactivado"));
+                return;
+            }
+            announce(tr("Actualizando DNS dinámico de %1...")
+                         .arg(p.value(QStringLiteral("name")).toString()));
+            ddns_update_provider(p, true);
+        });
+        red_tabs->addTab(ddns_page, tr("DNS dinámico"));
         // Sincronización de hora: cadena por la conexión remota, como la
         // página del mismo nombre de la app (el servidor NTP se gestiona en
         // la app actual). Sin llaves de ámbito: los controles se leen al
@@ -9262,6 +9372,32 @@ private:
                 ? clk_source->currentData().toInt()
                 : -1;
         system[QStringLiteral("clock_chain")] = clock_chain;
+        // DNS dinámico: conserva el estado en vivo (última IP, último
+        // estado) de los proveedores que siguen existiendo.
+        {
+            const QJsonArray live =
+                config_object().value(QStringLiteral("ddns")).toObject()
+                    .value(QStringLiteral("providers")).toArray();
+            for (int i = 0; i < ddns_working.size(); ++i) {
+                QJsonObject p = ddns_working[i].toObject();
+                const int pid = p.value(QStringLiteral("id")).toInt(-1);
+                for (const QJsonValue& lv : live) {
+                    const QJsonObject l = lv.toObject();
+                    if (l.value(QStringLiteral("id")).toInt(-2) == pid) {
+                        p[QStringLiteral("last_ip")] =
+                            l.value(QStringLiteral("last_ip"));
+                        p[QStringLiteral("last_ok")] =
+                            l.value(QStringLiteral("last_ok"));
+                        p[QStringLiteral("last_status")] =
+                            l.value(QStringLiteral("last_status"));
+                        break;
+                    }
+                }
+                ddns_working[i] = p;
+            }
+        }
+        QJsonObject ddns_sec;
+        ddns_sec[QStringLiteral("providers")] = ddns_working;
         {
             QJsonObject logcats;
             for (const auto& p : log_checks) {
@@ -9285,6 +9421,7 @@ private:
         sections[QStringLiteral("fades")] = fades;
         sections[QStringLiteral("autointros")] = autointros;
         sections[QStringLiteral("system")] = system;
+        sections[QStringLiteral("ddns")] = ddns_sec;
         QString err;
         if (!save_sections(sections, &err)) {
             QMessageBox::warning(this, tr("Configuración"), err);
@@ -9292,6 +9429,9 @@ private:
             // La cadena se aplica en caliente; la recepción elegida pide la
             // hora del principal al reconectar (como en la app).
             apply_clock_chain_config();
+            // Los proveedores de DNS dinámico se reprograman desde cero.
+            ddns_next_run_.clear();
+            ddns_tick();
         }
     }
 
@@ -10286,6 +10426,360 @@ public:
         }
         if (parts.isEmpty()) return tr("Cadena de hora desactivada.");
         return parts.join(QStringLiteral(". ")) + QStringLiteral(".");
+    }
+
+    // --- DNS dinámico (Red > DNS dinámico) ---
+    // Acordado con Rubén (8 dic 2026): No-IP, DynDNS y OVH por el protocolo
+    // estándar; cPanel por URL de actualización o por API con usuario y
+    // token; URL personalizada con marcador {ip}; frecuencia en minutos por
+    // proveedor (desde 1); aviso hablado solo al cambiar la IP o fallar una
+    // actualización; contraseñas cifradas con DPAPI y nunca visibles.
+
+    QJsonArray ddns_providers() const {
+        return config_object().value(QStringLiteral("ddns")).toObject()
+            .value(QStringLiteral("providers")).toArray();
+    }
+
+    void ddns_start() {
+        if (!ddns_timer_) {
+            ddns_timer_ = new QTimer(this);
+            ddns_timer_->setInterval(30000);
+            connect(ddns_timer_, &QTimer::timeout, this,
+                    [this] { ddns_tick(); });
+        }
+        ddns_timer_->start();
+        ddns_tick();
+    }
+
+    void ddns_tick() {
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        for (const QJsonValue& v : ddns_providers()) {
+            const QJsonObject p = v.toObject();
+            if (!p.value(QStringLiteral("enabled")).toBool()) continue;
+            const int id = p.value(QStringLiteral("id")).toInt(-1);
+            if (id < 0) continue;
+            if (now >= ddns_next_run_.value(id, 0))
+                ddns_update_provider(p, false);
+        }
+    }
+
+    QString ddns_password(const QJsonObject& p) const {
+        const QString b64 =
+            p.value(QStringLiteral("password_dpapi")).toString();
+        if (b64.isEmpty()) return QString();
+        QByteArray plain;
+        if (!dpapi_recover(QByteArray::fromBase64(b64.toLatin1()), &plain))
+            return QString();
+        return QString::fromUtf8(plain);
+    }
+
+    void ddns_update_provider(const QJsonObject& p, bool forced) {
+        const int id = p.value(QStringLiteral("id")).toInt(-1);
+        if (id < 0) return;
+        if (!forced && !p.value(QStringLiteral("enabled")).toBool()) return;
+        const int interval =
+            std::max(1, p.value(QStringLiteral("interval_min")).toInt(10));
+        ddns_next_run_[id] =
+            QDateTime::currentSecsSinceEpoch() + interval * 60;
+        ddns_with_public_ip([this, p, forced](const QString& ip) {
+            if (ip.isEmpty()) {
+                ddns_record_result(p, 2, tr("sin IP pública"), QString());
+                return;
+            }
+            const QString last_ip =
+                p.value(QStringLiteral("last_ip")).toString();
+            if (!forced && ip == last_ip &&
+                p.value(QStringLiteral("last_ok")).toBool())
+                return;  // sin cambios: silencio, como se acordó
+            ddns_send(p, ip);
+        });
+    }
+
+    void ddns_send(const QJsonObject& p, const QString& ip) {
+        const QByteArray kind =
+            p.value(QStringLiteral("kind")).toString().toUtf8();
+        const QByteArray host =
+            p.value(QStringLiteral("host")).toString().toUtf8();
+        const QByteArray zone =
+            p.value(QStringLiteral("zone")).toString().toUtf8();
+        const QByteArray user =
+            p.value(QStringLiteral("user")).toString().toUtf8();
+        const QByteArray pass = ddns_password(p).toUtf8();
+        const QByteArray url_cfg =
+            p.value(QStringLiteral("url")).toString().toUtf8();
+        const QByteArray ip8 = ip.toUtf8();
+        char url[1024] = {0}, auth[512] = {0}, err[256] = {0};
+        if (!srb_ddns_build_request(
+                kind.constData(), host.constData(), zone.constData(),
+                user.constData(), pass.constData(), url_cfg.constData(),
+                ip8.constData(), url, sizeof(url), auth, sizeof(auth), err,
+                sizeof(err))) {
+            ddns_record_result(p, 2, QString::fromUtf8(err), ip);
+            return;
+        }
+        QNetworkRequest req{QUrl(QString::fromUtf8(url))};
+        req.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("ServiciosRadioBroadcaster"));
+        if (auth[0]) req.setRawHeader("Authorization", auth);
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+        QNetworkReply* reply = net_->get(req);
+        QPointer<ShellWindow> guard(this);
+        QObject::connect(reply, &QNetworkReply::finished, this,
+                         [guard, reply, p, ip, kind] {
+            reply->deleteLater();
+            if (!guard) return;
+            if (reply->error() != QNetworkReply::NoError) {
+                guard->ddns_record_result(
+                    p, 2,
+                    QStringLiteral("red: %1").arg(reply->errorString()), ip);
+                return;
+            }
+            const QByteArray body = reply->readAll();
+            char detail[128] = {0};
+            const int code = srb_ddns_result(
+                kind.constData(),
+                reply->attribute(QNetworkRequest::HttpStatusCodeAttribute)
+                    .toInt(),
+                body.constData(), detail, sizeof(detail));
+            guard->ddns_record_result(p, code, QString::fromUtf8(detail), ip);
+        });
+    }
+
+    // Guarda última IP/estado del proveedor y avisa solo al cambiar la IP
+    // o fallar (códigos: 0 actualizado, 1 sin cambios, 2 error).
+    void ddns_record_result(QJsonObject p, int code, const QString& detail,
+                            const QString& ip) {
+        const int id = p.value(QStringLiteral("id")).toInt(-1);
+        if (id < 0) return;
+        const QString name = p.value(QStringLiteral("name")).toString();
+        const QString hhmm =
+            QDateTime::currentDateTime().toString(QStringLiteral("HH:mm"));
+        QString status;
+        if (code == 0)
+            status = tr("Al día (%1, %2)").arg(ip, hhmm);
+        else if (code == 1)
+            status = tr("Sin cambios (%1, %2)").arg(ip, hhmm);
+        else
+            status = tr("Error: %1 (%2)").arg(detail, hhmm);
+        p[QStringLiteral("last_ip")] = ip;
+        p[QStringLiteral("last_ok")] = code <= 1;
+        p[QStringLiteral("last_status")] = status;
+        QJsonArray arr = ddns_providers();
+        bool found = false;
+        for (int i = 0; i < arr.size(); ++i) {
+            if (arr[i].toObject().value(QStringLiteral("id")).toInt(-1) ==
+                id) {
+                arr[i] = p;
+                found = true;
+                break;
+            }
+        }
+        if (found) {
+            QJsonObject sections;
+            QJsonObject sec;
+            sec[QStringLiteral("providers")] = arr;
+            sections[QStringLiteral("ddns")] = sec;
+            QString err;
+            if (!save_sections(sections, &err))
+                announce(tr("No se pudo guardar el DNS dinámico: %1")
+                             .arg(err));
+        }
+        if (code == 0)
+            announce(tr("DNS dinámico %1: IP actualizada a %2")
+                         .arg(name, ip));
+        else if (code == 2)
+            announce(tr("DNS dinámico %1: %2").arg(name, status));
+    }
+
+    // IP pública con caché de un minuto: api.ipify.org y, si falla,
+    // ifconfig.me (recomendación aceptada el 8 dic 2026).
+    void ddns_with_public_ip(std::function<void(const QString&)> cb) {
+        if (ddns_ip_age_.isValid() && !ddns_public_ip_.isEmpty() &&
+            ddns_ip_age_.elapsed() < 60000) {
+            cb(ddns_public_ip_);
+            return;
+        }
+        ddns_ip_callbacks_.push_back(std::move(cb));
+        if (ddns_ip_pending_) return;
+        ddns_ip_pending_ = true;
+        ddns_fetch_ip(QStringLiteral("https://api.ipify.org"), true);
+    }
+
+    void ddns_fetch_ip(const QString& url, bool primary) {
+        QNetworkRequest req{QUrl(url)};
+        req.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("ServiciosRadioBroadcaster"));
+        QNetworkReply* reply = net_->get(req);
+        QPointer<ShellWindow> guard(this);
+        QObject::connect(reply, &QNetworkReply::finished, this,
+                         [guard, reply, primary] {
+            reply->deleteLater();
+            if (!guard) return;
+            const QString ip =
+                QString::fromUtf8(reply->readAll()).trimmed();
+            if (reply->error() == QNetworkReply::NoError && !ip.isEmpty() &&
+                ip.size() < 64) {
+                guard->ddns_public_ip_ = ip;
+                guard->ddns_ip_age_.start();
+                guard->ddns_flush_ip_callbacks(ip);
+            } else if (primary) {
+                guard->ddns_fetch_ip(
+                    QStringLiteral("https://ifconfig.me/ip"), false);
+            } else {
+                guard->ddns_ip_pending_ = false;
+                guard->ddns_flush_ip_callbacks(QString());
+            }
+        });
+    }
+
+    void ddns_flush_ip_callbacks(const QString& ip) {
+        ddns_ip_pending_ = false;
+        std::vector<std::function<void(const QString&)>> cbs;
+        cbs.swap(ddns_ip_callbacks_);
+        for (auto& cb : cbs) cb(ip);
+    }
+
+    // Diálogo de alta/edición de un proveedor. Devuelve el objeto listo
+    // para guardar, o vacío si se cancela. La contraseña nunca se muestra:
+    // al editar, dejarla vacía conserva la guardada (cifrada con DPAPI).
+    QJsonObject ddns_edit_dialog(QWidget* parent, const QJsonObject& existing) {
+        QDialog dlg(parent);
+        dlg.setWindowTitle(existing.isEmpty() ? tr("Añadir proveedor")
+                                              : tr("Editar proveedor"));
+        auto* lay = new QVBoxLayout(&dlg);
+        auto* form = new QFormLayout;
+        auto* kind = new QComboBox(&dlg);
+        kind->setAccessibleName(tr("Tipo de proveedor"));
+        kind->addItem(tr("No-IP"), QStringLiteral("noip"));
+        kind->addItem(tr("DynDNS"), QStringLiteral("dyndns"));
+        kind->addItem(tr("OVH"), QStringLiteral("ovh"));
+        kind->addItem(tr("cPanel (URL de actualización)"),
+                      QStringLiteral("cpanel_url"));
+        kind->addItem(tr("cPanel (API con usuario y token)"),
+                      QStringLiteral("cpanel_api"));
+        kind->addItem(tr("URL personalizada"), QStringLiteral("custom_url"));
+        const QString kind0 =
+            existing.value(QStringLiteral("kind")).toString();
+        const int kind_idx = kind->findData(kind0);
+        if (kind_idx >= 0) kind->setCurrentIndex(kind_idx);
+        auto* name = new QLineEdit(
+            existing.value(QStringLiteral("name")).toString(), &dlg);
+        name->setAccessibleName(tr("Nombre para mostrar"));
+        auto* host = new QLineEdit(
+            existing.value(QStringLiteral("host")).toString(), &dlg);
+        auto* zone = new QLineEdit(
+            existing.value(QStringLiteral("zone")).toString(), &dlg);
+        auto* user = new QLineEdit(
+            existing.value(QStringLiteral("user")).toString(), &dlg);
+        auto* pass = new QLineEdit(&dlg);
+        pass->setEchoMode(QLineEdit::Password);
+        pass->setAccessibleName(tr("Contraseña o token"));
+        if (!existing.isEmpty())
+            pass->setPlaceholderText(
+                tr("Guardada; escribe solo para cambiarla"));
+        auto* url = new QLineEdit(
+            existing.value(QStringLiteral("url")).toString(), &dlg);
+        auto* interval = new QSpinBox(&dlg);
+        interval->setRange(1, 1440);
+        interval->setSuffix(tr(" min"));
+        interval->setValue(std::max(
+            1, existing.value(QStringLiteral("interval_min")).toInt(10)));
+        interval->setAccessibleName(
+            tr("Frecuencia de comprobación en minutos"));
+        auto* enabled = new QCheckBox(tr("Activado"), &dlg);
+        enabled->setChecked(
+            existing.value(QStringLiteral("enabled")).toBool(true));
+        auto* host_label = new QLabel(tr("Host (nombre a actualizar):"), &dlg);
+        auto* zone_label = new QLabel(tr("Zona DNS (dominio principal):"), &dlg);
+        auto* user_label = new QLabel(tr("Usuario:"), &dlg);
+        auto* pass_label = new QLabel(tr("Contraseña o token:"), &dlg);
+        auto* url_label = new QLabel(
+            tr("URL de actualización ({ip} opcional):"), &dlg);
+        form->addRow(tr("Tipo:"), kind);
+        form->addRow(tr("Nombre:"), name);
+        form->addRow(host_label, host);
+        form->addRow(zone_label, zone);
+        form->addRow(user_label, user);
+        form->addRow(pass_label, pass);
+        form->addRow(url_label, url);
+        form->addRow(tr("Comprobar cada:"), interval);
+        lay->addLayout(form);
+        lay->addWidget(enabled);
+        const auto set_kind = [=] {
+            const QString k = kind->currentData().toString();
+            const bool dyndns2 =
+                k == QLatin1String("noip") || k == QLatin1String("dyndns") ||
+                k == QLatin1String("ovh");
+            const bool api = k == QLatin1String("cpanel_api");
+            const bool url_mode = k == QLatin1String("cpanel_url") ||
+                                  k == QLatin1String("custom_url");
+            host_label->setVisible(dyndns2 || api);
+            host->setVisible(dyndns2 || api);
+            zone_label->setVisible(api);
+            zone->setVisible(api);
+            user_label->setVisible(dyndns2 || api);
+            user->setVisible(dyndns2 || api);
+            pass_label->setVisible(dyndns2 || api);
+            pass->setVisible(dyndns2 || api);
+            url_label->setVisible(url_mode);
+            url->setVisible(url_mode);
+        };
+        QObject::connect(kind,
+                         QOverload<int>::of(&QComboBox::currentIndexChanged),
+                         &dlg, [set_kind](int) { set_kind(); });
+        set_kind();
+        auto* bb = new QDialogButtonBox(
+            QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+        bb->button(QDialogButtonBox::Ok)->setText(tr("Aceptar"));
+        bb->button(QDialogButtonBox::Cancel)->setText(tr("Cancelar"));
+        QObject::connect(bb, &QDialogButtonBox::accepted, &dlg,
+                         &QDialog::accept);
+        QObject::connect(bb, &QDialogButtonBox::rejected, &dlg,
+                         &QDialog::reject);
+        lay->addWidget(bb);
+        if (dlg.exec() != QDialog::Accepted) return {};
+        const QString k = kind->currentData().toString();
+        const bool dyndns2 = k == QLatin1String("noip") ||
+                             k == QLatin1String("dyndns") ||
+                             k == QLatin1String("ovh");
+        const bool api = k == QLatin1String("cpanel_api");
+        const bool url_mode = !dyndns2 && !api;
+        if ((dyndns2 || api) && host->text().trimmed().isEmpty()) {
+            QMessageBox::warning(parent, tr("DNS dinámico"),
+                                 tr("Falta el host."));
+            return {};
+        }
+        if (url_mode && url->text().trimmed().isEmpty()) {
+            QMessageBox::warning(parent, tr("DNS dinámico"),
+                                 tr("Falta la URL de actualización."));
+            return {};
+        }
+        if ((dyndns2 || api) && existing.isEmpty() &&
+            pass->text().isEmpty()) {
+            QMessageBox::warning(parent, tr("DNS dinámico"),
+                                 tr("Falta la contraseña o el token."));
+            return {};
+        }
+        QJsonObject out = existing;
+        out[QStringLiteral("kind")] = k;
+        QString shown = name->text().trimmed();
+        if (shown.isEmpty())
+            shown = host->text().trimmed().isEmpty()
+                        ? kind->currentText()
+                        : host->text().trimmed();
+        out[QStringLiteral("name")] = shown;
+        out[QStringLiteral("host")] = host->text().trimmed();
+        out[QStringLiteral("zone")] = zone->text().trimmed();
+        out[QStringLiteral("user")] = user->text().trimmed();
+        out[QStringLiteral("url")] = url->text().trimmed();
+        out[QStringLiteral("interval_min")] = interval->value();
+        out[QStringLiteral("enabled")] = enabled->isChecked();
+        if (!pass->text().isEmpty()) {
+            out[QStringLiteral("password_dpapi")] = QString::fromLatin1(
+                dpapi_protect(pass->text().toUtf8()).toBase64());
+        }
+        return out;
     }
 
     // Ajustes de la recepción i (remote_audio.receivers[i]); vacío si no
@@ -12254,6 +12748,13 @@ public:
     qint64 last_event_second_ = -1;
     qint64 last_clock_correction_ = 0;
     bool ntp_repeat_guard_ = false;
+    // DNS dinámico: temporizador, caché de IP pública y próximas pasadas.
+    QTimer* ddns_timer_ = nullptr;
+    QString ddns_public_ip_;
+    QElapsedTimer ddns_ip_age_;
+    bool ddns_ip_pending_ = false;
+    std::vector<std::function<void(const QString&)>> ddns_ip_callbacks_;
+    QHash<int, qint64> ddns_next_run_;
     std::deque<std::pair<qint64, std::chrono::steady_clock::time_point>> recent_clock_seconds_;
     QList<QJsonObject> pending_events_;
     QStringList event_m3u_remaining_;
