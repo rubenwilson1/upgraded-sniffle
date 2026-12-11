@@ -12314,10 +12314,10 @@ private:
         QObject::connect(fd_folders, &QPushButton::clicked, &dialog,
                          [&dialog, &fd_rules_working] {
             QDialog mgr(&dialog);
-            mgr.setWindowTitle(tr("Fundidos personalizados por carpetas"));
+            mgr.setWindowTitle(QObject::tr("Fundidos personalizados por carpetas"));
             auto* ml = new QVBoxLayout(&mgr);
             auto* rules_list = new QListWidget(&mgr);
-            rules_list->setAccessibleName(tr("Reglas de fundido por carpeta"));
+            rules_list->setAccessibleName(QObject::tr("Reglas de fundido por carpeta"));
             auto rule_label = [](const QJsonObject& r) {
                 return QStringLiteral("%1 — %2 (%3)")
                     .arg(r.value(QStringLiteral("name")).toString(),
@@ -12334,40 +12334,40 @@ private:
             refresh();
             auto edit_rule = [&](QJsonObject rule, int row) {
                 QDialog ed(&mgr);
-                ed.setWindowTitle(row < 0 ? tr("Añadir carpeta")
-                                          : tr("Editar carpeta"));
+                ed.setWindowTitle(row < 0 ? QObject::tr("Añadir carpeta")
+                                          : QObject::tr("Editar carpeta"));
                 auto* ef = new QFormLayout(&ed);
                 auto* name = new QLineEdit(
                     rule.value(QStringLiteral("name")).toString(), &ed);
-                name->setAccessibleName(tr("Nombre de la regla"));
-                ef->addRow(tr("Nombre:"), name);
+                name->setAccessibleName(QObject::tr("Nombre de la regla"));
+                ef->addRow(QObject::tr("Nombre:"), name);
                 auto* folder = new QLineEdit(
                     rule.value(QStringLiteral("folder")).toString(), &ed);
-                folder->setAccessibleName(tr("Carpeta"));
-                auto* browse = new QPushButton(tr("Examinar..."), &ed);
+                folder->setAccessibleName(QObject::tr("Carpeta"));
+                auto* browse = new QPushButton(QObject::tr("Examinar..."), &ed);
                 auto* frow = new QWidget(&ed);
                 auto* fh = new QHBoxLayout(frow);
                 fh->setContentsMargins(0, 0, 0, 0);
                 fh->addWidget(folder);
                 fh->addWidget(browse);
-                ef->addRow(tr("Carpeta:"), frow);
+                ef->addRow(QObject::tr("Carpeta:"), frow);
                 QObject::connect(browse, &QPushButton::clicked, &ed, [&] {
                     const QString dir = QFileDialog::getExistingDirectory(
-                        &ed, tr("Carpeta de la regla"), folder->text());
+                        &ed, QObject::tr("Carpeta de la regla"), folder->text());
                     if (!dir.isEmpty()) folder->setText(dir);
                 });
                 auto* recursive = new QCheckBox(
-                    tr("Incluir subcarpetas"), &ed);
+                    QObject::tr("Incluir subcarpetas"), &ed);
                 recursive->setChecked(
                     rule.value(QStringLiteral("recursive")).toBool(true));
                 ef->addRow(recursive);
                 auto* enabled = new QCheckBox(
-                    tr("Fundidos activados en esta carpeta"), &ed);
+                    QObject::tr("Fundidos activados en esta carpeta"), &ed);
                 enabled->setChecked(
                     rule.value(QStringLiteral("enabled")).toBool(true));
                 ef->addRow(enabled);
                 auto* exclude = new QCheckBox(
-                    tr("No recortar silencios en esta carpeta"), &ed);
+                    QObject::tr("No recortar silencios en esta carpeta"), &ed);
                 exclude->setChecked(
                     rule.value(QStringLiteral("exclude_silence")).toBool(false));
                 ef->addRow(exclude);
@@ -12383,29 +12383,29 @@ private:
                     return d;
                 };
                 auto* in_s = make_spin(QStringLiteral("in"),
-                    tr("Fundido de entrada (segundos)"), 2.0);
+                    QObject::tr("Fundido de entrada (segundos)"), 2.0);
                 auto* out_s = make_spin(QStringLiteral("out"),
-                    tr("Fundido de salida (segundos)"), 3.0);
+                    QObject::tr("Fundido de salida (segundos)"), 3.0);
                 auto* overlap = make_spin(QStringLiteral("overlap"),
-                    tr("Solapamiento (segundos)"), 3.0);
+                    QObject::tr("Solapamiento (segundos)"), 3.0);
                 auto* type = new QComboBox(&ed);
-                type->addItems({tr("Música"), tr("Indicativo"), tr("Promo"),
-                                tr("Publicidad"), tr("Otros contenidos")});
+                type->addItems({QObject::tr("Música"), QObject::tr("Indicativo"), QObject::tr("Promo"),
+                                QObject::tr("Publicidad"), QObject::tr("Otros contenidos")});
                 type->setCurrentText(
                     rule.value(QStringLiteral("type"))
                         .toString(QStringLiteral("Música")));
-                type->setAccessibleName(tr("Tipo de contenido"));
-                ef->addRow(tr("Tipo:"), type);
+                type->setAccessibleName(QObject::tr("Tipo de contenido"));
+                ef->addRow(QObject::tr("Tipo:"), type);
                 auto* bb = new QDialogButtonBox(
                     QDialogButtonBox::Save | QDialogButtonBox::Cancel, &ed);
-                bb->button(QDialogButtonBox::Save)->setText(tr("Guardar"));
-                bb->button(QDialogButtonBox::Cancel)->setText(tr("Cancelar"));
+                bb->button(QDialogButtonBox::Save)->setText(QObject::tr("Guardar"));
+                bb->button(QDialogButtonBox::Cancel)->setText(QObject::tr("Cancelar"));
                 QObject::connect(bb, &QDialogButtonBox::rejected,
                                  &ed, &QDialog::reject);
                 QObject::connect(bb, &QDialogButtonBox::accepted, &ed, [&] {
                     if (folder->text().trimmed().isEmpty()) {
-                        QMessageBox::warning(&ed, tr("Falta la carpeta"),
-                            tr("Elige la carpeta de la regla."));
+                        QMessageBox::warning(&ed, QObject::tr("Falta la carpeta"),
+                            QObject::tr("Elige la carpeta de la regla."));
                         return;
                     }
                     // No dos reglas para la misma carpeta, como la app.
@@ -12415,8 +12415,8 @@ private:
                         if (norm_folder(fd_rules_working.at(i).toObject()
                                 .value(QStringLiteral("folder")).toString()) ==
                             norm) {
-                            QMessageBox::warning(&ed, tr("Carpeta repetida"),
-                                tr("Ya hay una regla para esa carpeta."));
+                            QMessageBox::warning(&ed, QObject::tr("Carpeta repetida"),
+                                QObject::tr("Ya hay una regla para esa carpeta."));
                             return;
                         }
                     }
@@ -12440,9 +12440,9 @@ private:
                 ef->addRow(bb);
                 ed.exec();
             };
-            auto* add_btn = new QPushButton(tr("Añadir..."), &mgr);
-            auto* edit_btn = new QPushButton(tr("Editar..."), &mgr);
-            auto* remove_btn = new QPushButton(tr("Quitar"), &mgr);
+            auto* add_btn = new QPushButton(QObject::tr("Añadir..."), &mgr);
+            auto* edit_btn = new QPushButton(QObject::tr("Editar..."), &mgr);
+            auto* remove_btn = new QPushButton(QObject::tr("Quitar"), &mgr);
             auto* brow = new QHBoxLayout;
             brow->addWidget(add_btn);
             brow->addWidget(edit_btn);
@@ -12466,7 +12466,7 @@ private:
                 refresh();
             });
             auto* mbb = new QDialogButtonBox(QDialogButtonBox::Close, &mgr);
-            mbb->button(QDialogButtonBox::Close)->setText(tr("Cerrar"));
+            mbb->button(QDialogButtonBox::Close)->setText(QObject::tr("Cerrar"));
             QObject::connect(mbb, &QDialogButtonBox::rejected,
                              &mgr, &QDialog::reject);
             ml->addWidget(mbb);
