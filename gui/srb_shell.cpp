@@ -19727,7 +19727,8 @@ int main(int argc, char** argv) {
     for (int i = 0; i < argc; ++i) args << QString::fromLocal8Bit(argv[i]);
     const int selftest_idx = args.indexOf(QStringLiteral("--selftest"));
     const bool selftest = selftest_idx >= 0;
-    if (selftest || args.contains(QStringLiteral("--native-dependency-test"))) {
+    const bool trial_profile_check = args.contains(QStringLiteral("--trial-profile-check"));
+    if (selftest || trial_profile_check || args.contains(QStringLiteral("--native-dependency-test"))) {
         // Antes de crear QApplication: sin pantalla en el CI.
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
@@ -19781,6 +19782,7 @@ int main(int argc, char** argv) {
     const bool isolated_trial = args.contains(QStringLiteral("--isolated-trial")) ||
         QFileInfo(QDir(QCoreApplication::applicationDirPath())
                       .filePath(QStringLiteral("native-trial.marker"))).exists();
+    if (trial_profile_check && !isolated_trial) return 2;
     if (isolated_trial && (data_idx < 0 || profile_idx >= 0)) return 2;
     QString profile_name;
     if (profile_idx >= 0 && profile_idx + 1 < args.size()) {
@@ -19808,6 +19810,9 @@ int main(int argc, char** argv) {
         qputenv("SRB_PROFILE_DIR", path.toUtf8());
         config_path = QDir(path).filePath(QStringLiteral("radio_config.json"));
     }
+    // The isolated profile check exercises the real argument validation,
+    // then exits before opening a session, starting a timer or loading audio.
+    if (trial_profile_check) return 0;
     if (selftest && isolated_trial) return 2;
     if (selftest && selftest_idx + 1 < args.size()) {
         config_path = args.at(selftest_idx + 1);
