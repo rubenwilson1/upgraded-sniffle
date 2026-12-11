@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16486596572'
-          run-id: '48710185982'
+          artifact-ids: '16489430908'
+          run-id: '48716211397'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.408-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.408-dev" --notes "AutoIntros y Presentador automatico nativos en la interfaz: la locucion suena con su musica de fondo (voz mezclada con sus fundidos, como la app), el Presentador presenta las canciones cada N temas, cambia la Lista Principal a la musica de la franja al entrar en ella, lanza los pisadores automaticos por reloj y los mensajes de saludo, ida y vuelta de pausa y despedida en sus horarios y perfiles. Los AutoIntros suenan en su carpeta, minuto, retardo y probabilidad. Gestion completa desde Configuracion: pestañas AutoIntros y Presentador con locutores, franjas, perfiles, mensajes y pisadores automaticos. Incluye todo lo de la 405-dev." --prerelease --latest=false
+          gh release create v1.70.411-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.411-dev" --notes "Fundidos nativos en la interfaz: la musica enlaza entre pistas con fundido cruzado (curva y duracion por carpeta, como la app), con recorte de silencio al inicio, fundido al parar y fundido en el cambio manual de pista. Las locuciones y toks suenan con sus fundidos y pre-fundido, y la musica baja antes de la voz. Bloqueo de eventos: un evento puede marcarse como bloqueante con su duracion; mientras esta activo, los demas eventos quedan bloqueados y se anuncian en lugar de dispararse. Los monitores de los receptores remotos ya alimentan la grabacion y los encoders. Incluye todo lo de la 408-dev." --prerelease --latest=false
