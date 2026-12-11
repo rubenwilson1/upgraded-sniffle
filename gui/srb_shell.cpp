@@ -1302,6 +1302,14 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     kind->setAccessibleName(QObject::tr("Tipo de evento"));
     form->addRow(QObject::tr("Tipo:"), kind);
 
+    auto* overlay_volume = new QSpinBox(&dialog);
+    overlay_volume->setRange(0, 100);
+    overlay_volume->setValue(
+        ev.value(QStringLiteral("overlay_volume")).toInt(80));
+    overlay_volume->setAccessibleName(
+        QObject::tr("Volumen del evento superpuesto en porcentaje"));
+    form->addRow(QObject::tr("Volumen superpuesto (%):"), overlay_volume);
+
     auto* enabled = new QCheckBox(QObject::tr("Evento activado"), &dialog);
     enabled->setChecked(!ev.value(QStringLiteral("disabled")).toBool());
     form->addRow(enabled);
@@ -1315,6 +1323,14 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     record_event->setChecked(
         ev.value(QStringLiteral("record_event")).toBool(false));
     form->addRow(record_event);
+
+    auto* event_metadata = new QCheckBox(
+        QObject::tr("Enviar el nombre del evento a los metadatos del "
+                    "encoder"),
+        &dialog);
+    event_metadata->setChecked(
+        ev.value(QStringLiteral("event_metadata")).toBool(false));
+    form->addRow(event_metadata);
 
     // Bloqueo de eventos (solo eventos normales), como el editor de la app
     // actual: bloquea los demás eventos hasta que este termina o vence el
@@ -1354,10 +1370,11 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     {
         QWidget* block_fields[] = {block, block_days, block_hours,
                                    block_min, block_sec};
-        auto sync_block = [kind, block_fields] {
+        auto sync_block = [kind, block_fields, overlay_volume] {
             const bool normal =
                 kind->currentText() == QStringLiteral("Normal");
             for (QWidget* w : block_fields) w->setEnabled(normal);
+            overlay_volume->setEnabled(!normal);
         };
         QObject::connect(kind, &QComboBox::currentTextChanged, &dialog,
                          sync_block);
@@ -1612,6 +1629,8 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     result[QStringLiteral("disabled")] = !enabled->isChecked();
     result[QStringLiteral("immediate")] = immediate->isChecked();
     result[QStringLiteral("record_event")] = record_event->isChecked();
+    result[QStringLiteral("event_metadata")] = event_metadata->isChecked();
+    result[QStringLiteral("overlay_volume")] = overlay_volume->value();
     result[QStringLiteral("block")] = block->isChecked();
     const qint64 total_block_secs =
         qint64(block_days->value()) * 86400 +
@@ -5801,6 +5820,15 @@ public:
             srb_deck_stop(preview_player_);
             srb_deck_destroy(preview_player_);
         }
+        while (!overlay_decks_.isEmpty()) {
+            OverlayDeck* ov = overlay_decks_.takeFirst();
+            if (ov->decode) ov->decode->kill();
+            if (ov->player) {
+                srb_deck_stop(ov->player);
+                srb_deck_destroy(ov->player);
+            }
+            delete ov;
+        }
         for (auto& slot : slots_) {
             if (slot.player) {
                 srb_deck_stop(slot.player);
@@ -7019,6 +7047,9 @@ public:
             o.in_s = f.value(QStringLiteral("in")).toDouble(0.0);
             o.out_s = f.value(QStringLiteral("out")).toDouble(0.0);
         }
+        // Adelanto de la siguiente pista (solape horario), como
+        // time_fades["overlap"] de la app actual.
+        o.overlap_s = f.value(QStringLiteral("overlap")).toDouble(0.0);
         return o;
     }
 
@@ -7273,6 +7304,26 @@ public:
                 srb_deck_stop(extra);
             }
         }
+        for (int i = overlay_decks_.size() - 1; i >= 0; --i) {
+            OverlayDeck* ov = overlay_decks_.at(i);
+            if (!ov->player) {
+                any_playing = true;  // decodificando
+                continue;
+            }
+            const int state = srb_deck_state(ov->player);
+            if (state == 1) {
+                any_playing = true;
+                continue;
+            }
+            if (state == 3) {
+                char err[256] = {0};
+                srb_deck_error(ov->player, err, sizeof(err));
+                announce(tr("Error en evento superpuesto: %1")
+                             .arg(QString::fromUtf8(err)));
+            }
+            // Terminado o con error: fuera, como la poda de la app actual.
+            cleanup_overlay(ov);
+        }
         update_toks_prefade_gain();
         watch_crossfade_generation();
         maybe_crossfade_principal();
@@ -7297,6 +7348,7 @@ public:
         xfade_pending_row_ = -1;
         xfade_path_.clear();
         xfade_failed_path_.clear();
+        xfade_overlap_s_ = 0.0;
     }
 
     // Siguiente fila de música real de Principal tras row (salta silencios,
@@ -7421,7 +7473,16 @@ public:
         if (xfade_decode_ || xfade_pending_row_ >= 0) return;
         if (xfade_failed_path_ == slot.playing_path) return;  // ya falló
         if (srb_deck_next_armed(slot.player)) return;
-        const FadeOpts o = playback_fade_opts(slot.playing_path);
+        // Sonando la locución horaria, el solape es su adelanto
+        // configurado (time_advance de la app actual), no el de carpeta.
+        const bool hourly_playing =
+            slot.list && slot.playing_row < slot.list->count() &&
+            slot.list->item(slot.playing_row)
+                    ->data(Qt::UserRole)
+                    .toString() == QStringLiteral("[LOCUCIÓN HORARIA]");
+        const FadeOpts o = hourly_playing
+                               ? time_fade_opts()
+                               : playback_fade_opts(slot.playing_path);
         if (o.overlap_s <= 0.0) return;
         const double remaining = double(srb_deck_frames(slot.player) -
                                         srb_deck_position(slot.player)) /
@@ -7449,11 +7510,12 @@ public:
              !QFileInfo::exists(path))) {
             return;
         }
-        start_xfade_decode(row, path, QFileInfo(path).fileName(), is_random);
+        start_xfade_decode(row, path, QFileInfo(path).fileName(), is_random,
+                           o.overlap_s);
     }
 
     void start_xfade_decode(int row, const QString& path, const QString& name,
-                            bool is_random) {
+                            bool is_random, double overlap_s) {
         const QString exe = find_ffmpeg();
         if (exe.isEmpty()) return;
         cancel_xfade();
@@ -7462,6 +7524,7 @@ public:
         xfade_name_ = name;
         xfade_random_ = is_random;
         xfade_fades_ = playback_fade_opts(path);
+        xfade_overlap_s_ = overlap_s;
         const quint64 ticket = xfade_ticket_;
         auto* proc = new QProcess(this);
         xfade_decode_ = proc;
@@ -7518,7 +7581,7 @@ public:
         if (xfade_fades_.trim) trim_pcm(&pcm, xfade_fades_.silence_db);
         const int rc = srb_deck_queue_next(
             slot.player, pcm.data(), std::int64_t(pcm.size() / 2),
-            xfade_fades_.overlap_s, xfade_fades_.in_s, xfade_fades_.out_s,
+            xfade_overlap_s_, xfade_fades_.in_s, xfade_fades_.out_s,
             xfade_fades_.curve);
         if (rc == 1) {
             xfade_pending_row_ = xfade_row_;
@@ -7592,13 +7655,7 @@ public:
         // grabación que él mismo inició, si la hay.
         if (deck == 0 && event_playing_) {
             event_playing_ = false;
-            if (rec_event_owned_ && recording_.load()) {
-                rec_event_owned_ = false;
-                const QString saved = stop_recording_local();
-                announce(tr("Grabación local guardada: %1")
-                             .arg(QFileInfo(saved).fileName()));
-                update_recording_ui();
-            }
+            maybe_stop_event_recording();
         }
         // Al terminar una pista sale primero el evento en espera, como
         // _on_deck_finished de la app actual; la lista retoma su cursor
@@ -8637,14 +8694,11 @@ public:
         // la app actual al morir el reproductor del evento.
         if (deck == 0 && announce_it && event_playing_) {
             event_playing_ = false;
-            if (rec_event_owned_ && recording_.load()) {
-                rec_event_owned_ = false;
-                const QString saved = stop_recording_local();
-                announce(tr("Grabación local guardada: %1")
-                             .arg(QFileInfo(saved).fileName()));
-                update_recording_ui();
-            }
+            maybe_stop_event_recording();
         }
+        // Detener el programa a mano también corta los superpuestos, como
+        // _stop_deck de la app actual.
+        if (announce_it) stop_overlay_decks();
         DeckSlot& slot = slots_[deck];
         if (slot.decode) {
             slot.decode->kill();
@@ -15563,6 +15617,11 @@ public:
         cancel_xfade();
         auto start_event = [this, ev, path, name, is_random, resume_row,
                             is_time_ann]() {
+            // El inmediato de audio corta todo, también los superpuestos
+            // (Rubén, 10-12-2026); fuera de este corte no cambian.
+            if (ev.value(QStringLiteral("immediate")).toBool()) {
+                stop_overlay_decks();
+            }
             stop_deck(1, false);
             stop_deck(0, false);
             slots_[0].playing_row = resume_row;
@@ -15796,6 +15855,200 @@ public:
     // actual: segundo 55 de los minutos 29 y 59 según media hora/hora, con
     // exclusiones. La nueva interfaz aún no tiene fundidos ni bloqueo de
     // eventos: suenan con su volumen configurado y sin fundido previo.
+    // Fin de la grabación iniciada por un evento: se detiene cuando ya no
+    // queda ningún dueño vivo (evento en Principal o superpuestos), como
+    // _check_event_recording de la app actual.
+    void maybe_stop_event_recording() {
+        if (!rec_event_owned_ || !recording_.load()) return;
+        if (event_playing_ && slots_[0].player &&
+            srb_deck_state(slots_[0].player) == 1) {
+            return;
+        }
+        for (const OverlayDeck* ov : overlay_decks_) {
+            if (ov->rec_owner && ov->player &&
+                srb_deck_state(ov->player) == 1) {
+                return;
+            }
+        }
+        rec_event_owned_ = false;
+        const QString saved = stop_recording_local();
+        announce(tr("Grabación local guardada: %1")
+                     .arg(QFileInfo(saved).fileName()));
+        update_recording_ui();
+    }
+
+    void cleanup_overlay(OverlayDeck* ov) {
+        if (!ov) return;
+        if (ov->decode) {
+            ov->decode->kill();
+            ov->decode->deleteLater();
+            ov->decode = nullptr;
+        }
+        if (ov->timeout) {
+            ov->timeout->stop();
+            ov->timeout->deleteLater();
+            ov->timeout = nullptr;
+        }
+        if (ov->player) {
+            srb_deck_stop(ov->player);
+            srb_deck_destroy(ov->player);
+            ov->player = nullptr;
+        }
+        overlay_decks_.removeAll(ov);
+        delete ov;
+        maybe_stop_event_recording();
+    }
+
+    // Corte de superpuestos: por un inmediato de audio (Rubén, 10-12-2026)
+    // o al detener el programa a mano, como
+    // _stop_overlay_decks_for_immediate/_stop_deck de la app actual.
+    void stop_overlay_decks() {
+        while (!overlay_decks_.isEmpty()) {
+            cleanup_overlay(overlay_decks_.first());
+        }
+    }
+
+    // Evento superpuesto: suena encima del programa por un deck propio, sin
+    // cortar nada, como _play_overlay_event de la app actual.
+    void play_overlay_event(const QJsonObject& ev) {
+        const QString name = ev.value(QStringLiteral("name")).toString();
+        const QString action = ev.value(QStringLiteral("action")).toString();
+        QString path;
+        if (action ==
+            QStringLiteral("Insertar / Reproducir Locución Horaria")) {
+            const QDateTime now = programme_now();
+            path = find_time_announcement(now);
+            if (path.isEmpty()) {
+                announce(tr("Error en evento superpuesto: %1 no encontrado")
+                             .arg(time_announcement_filename(now)));
+                return;
+            }
+        } else if (action.contains(QStringLiteral("Reproducir Archivo")) ||
+                   action ==
+                       QStringLiteral("Reproducir rotación (.rot)")) {
+            const QString param =
+                ev.value(QStringLiteral("param")).toString();
+            if (param.endsWith(QStringLiteral(".m3u"),
+                               Qt::CaseInsensitive)) {
+                announce(tr("Error en evento superpuesto: las listas M3U "
+                            "requieren un evento normal"));
+                return;
+            }
+            bool is_random = false;
+            path = resolve_event_entry(param, &is_random);
+            if (path.isEmpty()) {
+                announce(tr("Error en evento superpuesto: Archivo "
+                            "inaccesible"));
+                return;
+            }
+        } else {
+            announce(tr("Error en evento superpuesto: la acción «%1» no es "
+                        "compatible con superposición").arg(action));
+            return;
+        }
+        const QString exe = find_ffmpeg();
+        if (exe.isEmpty()) {
+            announce(tr("Error en evento superpuesto: decodificador no "
+                        "disponible"));
+            return;
+        }
+        // Grabación por evento: termina cuando el deck superpuesto termina,
+        // como los owners de la app actual.
+        bool rec_owner = false;
+        if (ev.value(QStringLiteral("record_event")).toBool(false) &&
+            !recording_.load()) {
+            QString what;
+            if (start_recording_local(&what)) {
+                rec_event_owned_ = true;
+                rec_owner = true;
+                announce(tr("Grabación local iniciada: %1").arg(what));
+                update_recording_ui();
+            }
+        }
+        // Metadatos: solo si el evento lo pide, como _send_event_metadata.
+        if (ev.value(QStringLiteral("event_metadata")).toBool(false)) {
+            set_emission_title(name.isEmpty() ? tr("Evento") : name);
+        }
+        const int volume =
+            qBound(0, ev.value(QStringLiteral("overlay_volume")).toInt(80),
+                   100);
+        auto* ov = new OverlayDeck;
+        ov->rec_owner = rec_owner;
+        auto* proc = new QProcess(this);
+        ov->decode = proc;
+        QStringList args;
+        args << QStringLiteral("-nostdin") << QStringLiteral("-v")
+             << QStringLiteral("error");
+        if (path.contains(QStringLiteral("://"))) {
+            args << QStringLiteral("-rw_timeout")
+                 << QStringLiteral("15000000");
+        }
+        args << QStringLiteral("-i") << path << QStringLiteral("-vn")
+             << QStringLiteral("-ac") << QStringLiteral("2")
+             << QStringLiteral("-ar") << QStringLiteral("44100")
+             << QStringLiteral("-f") << QStringLiteral("f32le")
+             << QStringLiteral("pipe:1");
+        connect(proc,
+                QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this,
+                [this, ov, proc, volume](int code, QProcess::ExitStatus) {
+                    on_overlay_decoded(ov, proc, code, volume);
+                });
+        ov->timeout = new QTimer(this);
+        ov->timeout->setSingleShot(true);
+        connect(ov->timeout, &QTimer::timeout, this,
+                [proc] { proc->kill(); });
+        ov->timeout->start(120000);  // como la app actual: 120 s
+        overlay_decks_.append(ov);
+        proc->start(exe, args);
+    }
+
+    void on_overlay_decoded(OverlayDeck* ov, QProcess* proc, int code,
+                            int volume) {
+        if (!overlay_decks_.contains(ov) || proc != ov->decode) {
+            proc->deleteLater();
+            return;
+        }
+        ov->decode = nullptr;
+        if (ov->timeout) {
+            ov->timeout->stop();
+            ov->timeout->deleteLater();
+            ov->timeout = nullptr;
+        }
+        const QByteArray out = proc->readAllStandardOutput();
+        proc->deleteLater();
+        const qint64 kMaxBytes = 400ll * 1024 * 1024;
+        if (code != 0 || out.size() < 8 || out.size() > kMaxBytes ||
+            (out.size() % 8)) {
+            announce(tr("Error en evento superpuesto: Archivo inaccesible"));
+            cleanup_overlay(ov);
+            return;
+        }
+        std::vector<float> pcm(size_t(out.size() / 4));
+        std::memcpy(pcm.data(), out.constData(), size_t(out.size()));
+        if (!ov->player) ov->player = srb_deck_create();
+        if (!ov->player ||
+            srb_deck_load(ov->player, pcm.data(),
+                          int64_t(pcm.size() / 2)) < 0) {
+            announce(tr("Error en evento superpuesto: Archivo inaccesible"));
+            cleanup_overlay(ov);
+            return;
+        }
+        // Sin fundidos propios: suenan tal cual sobre el programa, como la
+        // app actual (play_track sin fade_in/fade_out).
+        const QJsonObject audio =
+            config_object().value(QStringLiteral("audio")).toObject();
+        char err[256] = {0};
+        if (play_all_outputs(ov->player, audio, volume / 100.0, err,
+                             sizeof(err)) != 0) {
+            announce(tr("Error en evento superpuesto: %1")
+                         .arg(QString::fromUtf8(err)));
+            cleanup_overlay(ov);
+            return;
+        }
+        if (deck_poll_) deck_poll_->start(500);
+    }
+
     void fire_toks(const SrbEventStamp& st) {
         if (st.second != 55) return;
         const QJsonObject toks =
@@ -16123,10 +16376,8 @@ public:
                 blocked_keys.insert(key);
                 if (ev.value(QStringLiteral("kind")).toString() ==
                     QStringLiteral("Superpuesto")) {
-                    announce(tr("Evento %1: los eventos superpuestos aún no "
-                                "están disponibles en la nueva interfaz")
-                                 .arg(ev.value(QStringLiteral("name"))
-                                          .toString()));
+                    // Los superpuestos ignoran el bloqueo, como la app.
+                    play_overlay_event(ev);
                     continue;
                 }
                 blocked_events_.append(ev);
@@ -16167,13 +16418,11 @@ public:
             const QByteArray key = event_key(ev);
             if (waiting.contains(key)) continue;
             waiting.insert(key);
-            // Los superpuestos suenan sobre el programa en la app actual; el
-            // shell aún no tiene deck de superposición: avisa una vez.
+            // Los superpuestos suenan encima del programa al vencer, sin
+            // cola ni espera, como la app actual.
             if (ev.value(QStringLiteral("kind")).toString() ==
                     QStringLiteral("Superpuesto")) {
-                announce(tr("Evento %1: los eventos superpuestos aún no están "
-                            "disponibles en la nueva interfaz")
-                             .arg(ev.value(QStringLiteral("name")).toString()));
+                play_overlay_event(ev);
                 continue;
             }
             if (ev.value(QStringLiteral("immediate")).toBool()) {
@@ -16968,6 +17217,7 @@ public:
     QString xfade_failed_path_;  // pista cuyo solape falló (no reintentar)
     bool xfade_random_ = false;
     FadeOpts xfade_fades_;
+    double xfade_overlap_s_ = 0.0;
     std::uint64_t xfade_gen_seen_ = 0;
     // Atenuación: tecla M (manual) y música restante bajo un pisador.
     bool manual_ducking_ = false;
@@ -17004,6 +17254,15 @@ public:
     void* pisador_player_ = nullptr;
     void* toks_player_ = nullptr;       // toks en superposición (player_toks)
     void* hora_player_ = nullptr;       // locución en segundo plano (tecla H)
+    // Eventos superpuestos: decks propios que suenan encima del programa,
+    // como _overlay_decks de la app actual.
+    struct OverlayDeck {
+        void* player = nullptr;
+        QProcess* decode = nullptr;
+        QTimer* timeout = nullptr;
+        bool rec_owner = false;  // la grabación del evento termina con él
+    };
+    QList<OverlayDeck*> overlay_decks_;
     QProcess* hora_decode_ = nullptr;
     QTimer* hora_timeout_ = nullptr;
     QString hora_pending_label_;
