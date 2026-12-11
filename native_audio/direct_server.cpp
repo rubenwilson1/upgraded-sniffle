@@ -9,6 +9,7 @@
 // vive fuera: AuthFn decide usuario, contraseña y bitrate.
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -455,24 +456,26 @@ void ds_client_run(DirectServer* srv, DirectServer::Client* client) {
                         ds_json_bool(doc, "srb_clock_v1", &wants_clock) &&
                         wants_clock;
                     if (tls.write_packet("OK", 2)) {
-                        // Bucle de envío hasta cierre o fin del servidor.
+                        // Bucle de envío hasta cierre o fin del servidor
+                        // (_send_pending de remote_transport.py): la hora
+                        // propia cada 5 s al cliente que la pidió, haya o no
+                        // audio pendiente, y luego el paquete de audio.
                         unsigned long long last_clock = 0;
                         for (;;) {
                             std::vector<unsigned char> packet;
                             {
                                 std::unique_lock<std::mutex> lock(client->mutex);
-                                client->cv.wait(lock, [&] {
+                                client->cv.wait_for(lock,
+                                    std::chrono::seconds(1), [&] {
                                     return client->closed ||
                                            !client->pending.empty();
                                 });
                                 if (client->closed) break;
-                                packet.swap(client->pending.front());
-                                client->pending.pop_front();
+                                if (!client->pending.empty()) {
+                                    packet.swap(client->pending.front());
+                                    client->pending.pop_front();
+                                }
                             }
-                            if (!tls.write_packet(packet.data(), packet.size()))
-                                break;
-                            // Tras cada paquete de audio, la hora propia cada
-                            // 5 s si el cliente la pidió (remote_transport.py).
                             if (client->clock_capable) {
                                 const unsigned long long now_ms =
                                     GetTickCount64();
@@ -491,6 +494,9 @@ void ds_client_run(DirectServer* srv, DirectServer::Client* client) {
                                     }
                                 }
                             }
+                            if (!packet.empty() &&
+                                !tls.write_packet(packet.data(), packet.size()))
+                                break;
                         }
                     }
                 } else {
