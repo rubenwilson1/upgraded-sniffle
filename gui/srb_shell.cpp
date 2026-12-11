@@ -422,6 +422,43 @@ protected:
     }
 };
 
+// Lista de pistas de un reproductor (Principal, Sintonías, Auxiliar):
+// Espacio marca o desmarca la pista actual y Ctrl+A las marca todas,
+// como la TrackList de la app actual; la búsqueda incremental queda
+// desactivada para que las teclas de atajo no muevan el cursor.
+class DeckTrackList : public QListWidget {
+public:
+    using QListWidget::QListWidget;
+    std::function<void(const QString&)> speak;
+    void keyboardSearch(const QString&) override {}  // como la app actual
+protected:
+    void keyPressEvent(QKeyEvent* e) override {
+        if (e->matches(QKeySequence::SelectAll)) {
+            for (int i = 0; i < count(); ++i) {
+                item(i)->setData(Qt::UserRole + 1, true);
+                item(i)->setCheckState(Qt::Checked);
+            }
+            if (speak) speak(tr("%1 pistas seleccionadas").arg(count()));
+            e->accept();
+            return;
+        }
+        if (e->key() == Qt::Key_Space) {
+            if (auto* it = currentItem()) {
+                const bool marked = !it->data(Qt::UserRole + 1).toBool();
+                it->setData(Qt::UserRole + 1, marked);
+                it->setCheckState(marked ? Qt::Checked : Qt::Unchecked);
+                if (speak) {
+                    speak(it->text() + (marked ? tr(", seleccionada")
+                                               : tr(", deseleccionada")));
+                }
+            }
+            e->accept();
+            return;
+        }
+        QListWidget::keyPressEvent(e);
+    }
+};
+
 // Nombre del día (0 = lunes, como en la app actual).
 QString day_name(int d) {
     static const char* kNames[] = {"lunes", "martes", "miércoles", "jueves",
@@ -715,6 +752,17 @@ QString track_label(const QString& path) {
         return path;
     }
     return QFileInfo(path).fileName();
+}
+
+// Ítem de lista de pistas: etiqueta visible, ruta en UserRole y casilla
+// de marca (Espacio la marca, Q la encola), como la app actual.
+QListWidgetItem* make_track_item(const QString& label, const QString& raw) {
+    auto* item = new QListWidgetItem(label);
+    item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+    item->setCheckState(Qt::Unchecked);
+    item->setData(Qt::UserRole, raw);
+    item->setToolTip(raw);
+    return item;
 }
 
 // Slot de pisador con sus valores por defecto, como en la app actual
@@ -5670,6 +5718,17 @@ public:
         connect(hour_sc, &QShortcut::activated, this, [this] {
             if (!typing_focus()) play_hour_background();
         });
+        // Q / Mayús+Q: cola de prioridad de Principal y Sintonías, como
+        // la app actual.
+        auto* queue_sc = new QShortcut(QKeySequence(QStringLiteral("Q")), this);
+        connect(queue_sc, &QShortcut::activated, this, [this] {
+            queue_marked();
+        });
+        auto* unqueue_sc =
+            new QShortcut(QKeySequence(QStringLiteral("Shift+Q")), this);
+        connect(unqueue_sc, &QShortcut::activated, this, [this] {
+            unqueue_marked();
+        });
         pisador_player_ = srb_deck_create();
         intro_player_ = srb_deck_create();
         presenter_clock_ = srb_presenter_clock_new();
@@ -7349,6 +7408,7 @@ public:
         xfade_path_.clear();
         xfade_failed_path_.clear();
         xfade_overlap_s_ = 0.0;
+        xfade_queued_path_.clear();
     }
 
     // Siguiente fila de música real de Principal tras row (salta silencios,
@@ -7489,14 +7549,32 @@ public:
                                  44100.0;
         if (remaining > o.overlap_s + 3.0) return;  // margen para decodificar
         if (remaining <= 0.2) return;               // demasiado tarde
-        if (!slot.list || slot.list->count() < 2) return;
         if (event_or_hourly_due_soon(int(o.overlap_s) + 2)) return;
-        const int row = next_music_row(slot.playing_row);
-        if (row < 0) return;
-        // Resuelve la fila como play_row: [ALEATORIA] suena una pista
-        // aleatoria de la carpeta.
-        const QString raw =
-            slot.list->item(row)->data(Qt::UserRole).toString();
+        // Cola de prioridad: si lo próximo es de Sintonías suena en su
+        // deck sin solape; si es de Principal, el solape va a esa pista,
+        // como _maybe_crossfade de la app actual.
+        prune_priority_queue();
+        int row = -1;
+        QString raw;
+        QString queued_path;
+        if (!priority_queue_.isEmpty()) {
+            if (priority_queue_.first().first == 1) return;
+            raw = priority_queue_.first().second;
+            if (raw.startsWith(QStringLiteral("[")) &&
+                !raw.startsWith(QStringLiteral("[ALEATORIA]"))) {
+                return;  // marcas y locución: entran por la cadena normal
+            }
+            row = find_path_row(slot.list, raw);
+            if (row < 0) return;
+            queued_path = raw;
+        } else {
+            if (!slot.list || slot.list->count() < 2) return;
+            row = next_music_row(slot.playing_row);
+            if (row < 0) return;
+            // Resuelve la fila como play_row: [ALEATORIA] suena una pista
+            // aleatoria de la carpeta.
+            raw = slot.list->item(row)->data(Qt::UserRole).toString();
+        }
         QString path = raw;
         bool is_random = false;
         if (raw.startsWith(QStringLiteral("[ALEATORIA]"))) {
@@ -7511,14 +7589,16 @@ public:
             return;
         }
         start_xfade_decode(row, path, QFileInfo(path).fileName(), is_random,
-                           o.overlap_s);
+                           o.overlap_s, queued_path);
     }
 
     void start_xfade_decode(int row, const QString& path, const QString& name,
-                            bool is_random, double overlap_s) {
+                            bool is_random, double overlap_s,
+                            const QString& queued_path) {
         const QString exe = find_ffmpeg();
         if (exe.isEmpty()) return;
         cancel_xfade();
+        xfade_queued_path_ = queued_path;
         xfade_row_ = row;
         xfade_path_ = path;
         xfade_name_ = name;
@@ -7571,6 +7651,7 @@ public:
             // Inválido: la cadena normal sigue; no reintentar en esta pista.
             if (ticket == xfade_ticket_) {
                 xfade_failed_path_ = slots_[0].playing_path;
+                xfade_queued_path_.clear();
             }
             return;
         }
@@ -7586,7 +7667,19 @@ public:
         if (rc == 1) {
             xfade_pending_row_ = xfade_row_;
             xfade_gen_seen_ = srb_deck_generation(slot.player);
+            if (!xfade_queued_path_.isEmpty()) {
+                // La entrada de la cola que entró por el solape sale de
+                // ella, como el pop de _next_track_deck en la app actual.
+                for (int i = 0; i < priority_queue_.size(); ++i) {
+                    if (priority_queue_.at(i).first == 0 &&
+                        priority_queue_.at(i).second == xfade_queued_path_) {
+                        priority_queue_.removeAt(i);
+                        break;
+                    }
+                }
+            }
         }
+        xfade_queued_path_.clear();
         // Si la pista terminó antes, la cadena normal (estado 2) avanza.
     }
 
@@ -7682,7 +7775,7 @@ public:
             if (programme_deck_ == 1 &&
                 !(slots_[0].player &&
                   srb_deck_state(slots_[0].player) == 1)) {
-                advance_sintonias(row);
+                if (!play_from_priority_queue(1)) advance_sintonias(row);
             }
             return;
         }
@@ -7692,12 +7785,13 @@ public:
                   srb_deck_state(slots_[1].player) == 1)) {
                 const int base =
                     slots_[1].list ? slots_[1].list->currentRow() : -1;
-                advance_sintonias(base);
+                if (!play_from_priority_queue(1)) advance_sintonias(base);
             }
             return;
         }
-        // Avance automático a la siguiente pista, como la app actual.
-        advance_from(0, row);
+        // Avance automático a la siguiente pista, como la app actual;
+        // antes se consume la cola de prioridad, si la hay.
+        if (!play_from_priority_queue(0)) advance_from(0, row);
     }
 
     // Entrada reproducible en Sintonías: archivo, carpeta, URL, silencio,
@@ -7744,6 +7838,149 @@ public:
         const int base = slot.playing_row >= 0
             ? slot.playing_row : slot.list->currentRow();
         play_row(0, ((base < 0 ? 0 : base) + 1) % count);
+    }
+
+    // Fila de una ruta en una lista, o -1.
+    int find_path_row(QListWidget* list, const QString& path) const {
+        if (!list) return -1;
+        for (int i = 0; i < list->count(); ++i) {
+            if (list->item(i)->data(Qt::UserRole).toString() == path) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // Quita de la cola las entradas cuya pista ya no está en su lista,
+    // como _prune_priority_queue de la app actual.
+    void prune_priority_queue() {
+        if (priority_queue_.isEmpty()) return;
+        QSet<QString> principal_paths;
+        QSet<QString> sintonias_paths;
+        if (principal_list_) {
+            for (int i = 0; i < principal_list_->count(); ++i) {
+                principal_paths.insert(
+                    principal_list_->item(i)->data(Qt::UserRole).toString());
+            }
+        }
+        if (slots_[1].list) {
+            for (int i = 0; i < slots_[1].list->count(); ++i) {
+                sintonias_paths.insert(
+                    slots_[1].list->item(i)->data(Qt::UserRole).toString());
+            }
+        }
+        for (int i = priority_queue_.size() - 1; i >= 0; --i) {
+            const QPair<int, QString>& e = priority_queue_.at(i);
+            const bool ok =
+                (e.first == 0 && principal_paths.contains(e.second)) ||
+                (e.first == 1 && sintonias_paths.contains(e.second));
+            if (!ok) priority_queue_.removeAt(i);
+        }
+    }
+
+    // Rutas marcadas de una lista; si no hay ninguna, la actual, como
+    // _marked_paths de la app actual.
+    QStringList marked_or_current_paths(QListWidget* list) const {
+        QStringList paths;
+        if (!list) return paths;
+        for (int i = 0; i < list->count(); ++i) {
+            if (list->item(i)->data(Qt::UserRole + 1).toBool()) {
+                paths << list->item(i)->data(Qt::UserRole).toString();
+            }
+        }
+        if (paths.isEmpty() && list->currentItem()) {
+            paths << list->currentItem()->data(Qt::UserRole).toString();
+        }
+        return paths;
+    }
+
+    // Encola las rutas dadas con su origen y anuncia el total, como
+    // _queue_marked de la app actual.
+    void queue_paths(const QStringList& paths, int origin) {
+        if (paths.isEmpty()) return;
+        for (const QString& p : paths) {
+            if (!p.isEmpty()) priority_queue_.append({origin, p});
+        }
+        announce(tr("%1 pistas añadidas a la cola de Principal y Sintonías. "
+                    "Total %2")
+                     .arg(paths.size())
+                     .arg(priority_queue_.size()));
+    }
+
+    // Saca de la cola las rutas dadas de un origen y anuncia cuántas,
+    // como _unqueue_marked de la app actual.
+    void unqueue_paths(const QStringList& paths, int origin) {
+        const int before = priority_queue_.size();
+        for (int i = priority_queue_.size() - 1; i >= 0; --i) {
+            const QPair<int, QString>& e = priority_queue_.at(i);
+            if (e.first == origin && paths.contains(e.second)) {
+                priority_queue_.removeAt(i);
+            }
+        }
+        announce(tr("%1 pistas retiradas de la cola de Principal y Sintonías")
+                     .arg(before - priority_queue_.size()));
+    }
+
+    // Q / Mayús+Q sobre la lista con el foco, como _queue_for_focus de la
+    // app actual: el Auxiliar no tiene cola.
+    void queue_marked() {
+        QWidget* fw = QApplication::focusWidget();
+        if (fw == slots_[2].list) {
+            announce(tr("El reproductor Auxiliar no tiene cola"));
+            return;
+        }
+        if (fw == slots_[1].list) {
+            queue_paths(marked_or_current_paths(slots_[1].list), 1);
+        } else if (fw == principal_list_) {
+            queue_paths(marked_or_current_paths(principal_list_), 0);
+        }
+    }
+
+    void unqueue_marked() {
+        QWidget* fw = QApplication::focusWidget();
+        if (fw == slots_[2].list) {
+            announce(tr("El reproductor Auxiliar no tiene cola"));
+            return;
+        }
+        if (fw == slots_[1].list) {
+            unqueue_paths(marked_or_current_paths(slots_[1].list), 1);
+        } else if (fw == principal_list_) {
+            unqueue_paths(marked_or_current_paths(principal_list_), 0);
+        }
+    }
+
+    // Saca de la cola la siguiente entrada para el deck que encadena
+    // (0 = Principal, 1 = Sintonías) y la pone a sonar, como
+    // _next_track_deck/_advance_secondary_playlist de la app actual.
+    bool play_from_priority_queue(int consumer) {
+        prune_priority_queue();
+        while (!priority_queue_.isEmpty()) {
+            const QPair<int, QString> e = priority_queue_.takeFirst();
+            if (consumer == 0) {
+                if (e.first == 1) {
+                    const int r = find_path_row(slots_[1].list, e.second);
+                    if (r < 0) continue;
+                    play_row(1, r);
+                    return true;
+                }
+                const int r = find_path_row(principal_list_, e.second);
+                if (r < 0) continue;
+                principal_list_->setCurrentRow(r);
+                play_row(0, r);
+                return true;
+            }
+            if (e.first == 0) {
+                const int r = find_path_row(principal_list_, e.second);
+                if (r < 0) continue;
+                play_row(0, r);
+                return true;
+            }
+            const int r = find_path_row(slots_[1].list, e.second);
+            if (r < 0) continue;
+            play_row(1, r);
+            return true;
+        }
+        return false;
     }
 
     // --- Cartuchera de pisadores (F6a) ---
@@ -8568,10 +8805,15 @@ public:
         DeckSlot& slot = slots_[0];
         if (!slot.list) return;
         slot.list->clear();
+        // La lista nueva invalida las entradas de Principal de la cola,
+        // como _maybe_swap_slot_music de la app actual.
+        for (int i = priority_queue_.size() - 1; i >= 0; --i) {
+            if (priority_queue_.at(i).first == 0) {
+                priority_queue_.removeAt(i);
+            }
+        }
         for (const QString& f : files) {
-            auto* item = new QListWidgetItem(track_label(f));
-            item->setData(Qt::UserRole, f);
-            item->setToolTip(f);
+            auto* item = make_track_item(track_label(f), f);
             slot.list->addItem(item);
         }
         // La canción que suena termina y la lista nueva sigue desde la
@@ -9095,6 +9337,82 @@ public:
             return QStringLiteral("fallo: la marca de silencio no se guardó");
         }
         return QStringLiteral("ok");
+    }
+
+    // Cola de prioridad sin diálogos (modo --selftest): marcar, encolar,
+    // podar las entradas que salen de su lista y desencolar, como Q y
+    // Mayús+Q de la app actual.
+    QString cola_selftest() {
+        if (!principal_list_ || !slots_[1].list) {
+            return QStringLiteral("fallo: listas no creadas");
+        }
+        if (!priority_queue_.isEmpty()) {
+            return QStringLiteral("fallo: cola no vacía al empezar");
+        }
+        const int principal_before = principal_list_->count();
+        const int sintonias_before = slots_[1].list->count();
+        auto* p1 = make_track_item(QStringLiteral("cola p1"),
+                                   QStringLiteral("/tmp/cola_p1.mp3"));
+        auto* p2 = make_track_item(QStringLiteral("cola p2"),
+                                   QStringLiteral("/tmp/cola_p2.mp3"));
+        principal_list_->addItem(p1);
+        principal_list_->addItem(p2);
+        auto* s1 = make_track_item(QStringLiteral("cola s1"),
+                                   QStringLiteral("/tmp/cola_s1.mp3"));
+        slots_[1].list->addItem(s1);
+        QString fail;
+        // Marca con datos + casilla, como Espacio en la lista.
+        p1->setData(Qt::UserRole + 1, true);
+        p1->setCheckState(Qt::Checked);
+        p2->setData(Qt::UserRole + 1, true);
+        p2->setCheckState(Qt::Checked);
+        queue_paths(marked_or_current_paths(principal_list_), 0);
+        if (priority_queue_.size() != 2 ||
+            priority_queue_.at(0).second != QStringLiteral("/tmp/cola_p1.mp3") ||
+            priority_queue_.at(1).second != QStringLiteral("/tmp/cola_p2.mp3")) {
+            fail = QStringLiteral("fallo: encolado de marcadas");
+        }
+        // Sin marcas en Sintonías se encola la actual, como la app actual.
+        if (fail.isEmpty()) {
+            slots_[1].list->setCurrentRow(sintonias_before);
+            queue_paths(marked_or_current_paths(slots_[1].list), 1);
+            if (priority_queue_.size() != 3 ||
+                priority_queue_.at(2).first != 1 ||
+                priority_queue_.at(2).second !=
+                    QStringLiteral("/tmp/cola_s1.mp3")) {
+                fail = QStringLiteral("fallo: encolado de la actual");
+            }
+        }
+        // Poda: la pista que sale de su lista sale de la cola.
+        if (fail.isEmpty()) {
+            delete principal_list_->takeItem(principal_list_->row(p2));
+            prune_priority_queue();
+            if (priority_queue_.size() != 2 ||
+                priority_queue_.at(1).second !=
+                    QStringLiteral("/tmp/cola_s1.mp3")) {
+                fail = QStringLiteral("fallo: poda");
+            }
+        }
+        // Mayús+Q: quita solo las rutas dadas de su origen.
+        if (fail.isEmpty()) {
+            unqueue_paths(QStringList{QStringLiteral("/tmp/cola_p1.mp3")}, 0);
+            if (priority_queue_.size() != 1 ||
+                priority_queue_.at(0).first != 1) {
+                fail = QStringLiteral("fallo: desencolado");
+            }
+            unqueue_paths(QStringList{QStringLiteral("/tmp/cola_s1.mp3")}, 1);
+            if (!priority_queue_.isEmpty()) {
+                fail = QStringLiteral("fallo: cola no vacía al terminar");
+            }
+        }
+        priority_queue_.clear();
+        delete principal_list_->takeItem(principal_list_->row(p1));
+        delete slots_[1].list->takeItem(slots_[1].list->row(s1));
+        if (principal_list_->count() != principal_before ||
+            slots_[1].list->count() != sintonias_before) {
+            return QStringLiteral("fallo: listas no restauradas");
+        }
+        return fail.isEmpty() ? QStringLiteral("ok") : fail;
     }
 
     const QVector<QJsonObject>& events_for_test() const { return events_; }
@@ -10776,7 +11094,8 @@ private:
 #endif  // Q_OS_WIN
 
     QListWidget* create_deck_list(const QString& deck_name) {
-        auto* list = new QListWidget;
+        auto* list = new DeckTrackList;
+        list->speak = [this](const QString& text) { announce(text); };
         list->setAccessibleName(deck_name);  // como la app actual
         // Sin descripción accesible: la app actual no la pone en las
         // listas de reproductores (igualdad NVDA).
@@ -11041,9 +11360,7 @@ private:
         for (const QJsonValue& v : playlist) {
             const QString path = v.toString();
             if (path.isEmpty()) continue;
-            auto* item = new QListWidgetItem(track_label(path));
-            item->setData(Qt::UserRole, path);
-            item->setToolTip(path);
+            auto* item = make_track_item(track_label(path), path);
             principal_list_->addItem(item);
         }
     }
@@ -11119,9 +11436,7 @@ private:
             for (const QJsonValue& v : entries) {
                 const QString raw = v.toString();
                 if (raw.isEmpty()) continue;
-                auto* item = new QListWidgetItem(track_label(raw));
-                item->setData(Qt::UserRole, raw);
-                item->setToolTip(raw);
+                auto* item = make_track_item(track_label(raw), raw);
                 list->addItem(item);
             }
             const int row = deck.value(QStringLiteral("row")).toInt(-1);
@@ -16672,9 +16987,7 @@ public:
         }
         if (files.isEmpty()) return;
         for (const QString& f : files) {
-            auto* item = new QListWidgetItem(track_label(f));
-            item->setData(Qt::UserRole, f);
-            item->setToolTip(f);
+            auto* item = make_track_item(track_label(f), f);
             slot.list->addItem(item);
         }
         // La app actual anuncia la carga en Sintonías; en el Auxiliar no.
@@ -16698,7 +17011,18 @@ public:
         if (!slot.list) return;
         const int row = slot.list->currentRow();
         if (row < 0) return;
+        const QString path =
+            slot.list->item(row)->data(Qt::UserRole).toString();
         delete slot.list->takeItem(row);
+        // La pista eliminada sale también de la cola, como la app actual.
+        if (deck == 1) {
+            for (int i = priority_queue_.size() - 1; i >= 0; --i) {
+                if (priority_queue_.at(i).first == 1 &&
+                    priority_queue_.at(i).second == path) {
+                    priority_queue_.removeAt(i);
+                }
+            }
+        }
         if (slot.list->count() > 0) {
             slot.list->setCurrentRow(
                 row < slot.list->count() ? row : slot.list->count() - 1);
@@ -16713,9 +17037,7 @@ public:
                "*.m4a *.alac *.aiff *.aif *.wma *.opus *.rot *.m3u)"));
         if (files.isEmpty()) return;
         for (const QString& f : files) {
-            auto* item = new QListWidgetItem(track_label(f));
-            item->setData(Qt::UserRole, f);
-            item->setToolTip(f);
+            auto* item = make_track_item(track_label(f), f);
             principal_list_->addItem(item);
         }
         QString err;
@@ -16735,7 +17057,16 @@ public:
             return;
         }
         const QString name = principal_list_->item(row)->text();
+        const QString path =
+            principal_list_->item(row)->data(Qt::UserRole).toString();
         delete principal_list_->takeItem(row);
+        // La pista eliminada sale también de la cola, como la app actual.
+        for (int i = priority_queue_.size() - 1; i >= 0; --i) {
+            if (priority_queue_.at(i).first == 0 &&
+                priority_queue_.at(i).second == path) {
+                priority_queue_.removeAt(i);
+            }
+        }
         QString err;
         if (!save_playlist(config_path_, &err)) {
             announce(tr("No se pudo guardar la lista: %1").arg(err));
@@ -16753,9 +17084,7 @@ public:
     // Inserta una entrada generada (marca, URL o carpeta aleatoria) tras la
     // pista seleccionada, o al final si no hay selección, y la guarda.
     void insert_generated_entry(const QString& entry) {
-        auto* item = new QListWidgetItem(track_label(entry));
-        item->setData(Qt::UserRole, entry);
-        item->setToolTip(entry);
+        auto* item = make_track_item(track_label(entry), entry);
         const int row = principal_list_->currentRow();
         if (row < 0) {
             principal_list_->addItem(item);
@@ -16854,9 +17183,7 @@ public:
     void fill_playlist(const QStringList& entries) {
         principal_list_->clear();
         for (const QString& entry : entries) {
-            auto* item = new QListWidgetItem(track_label(entry));
-            item->setData(Qt::UserRole, entry);
-            item->setToolTip(entry);
+            auto* item = make_track_item(track_label(entry), entry);
             principal_list_->addItem(item);
         }
     }
@@ -17255,6 +17582,13 @@ public:
     // Deck que lleva el programa: 0 = Principal, 1 = Sintonías. El
     // Auxiliar es siempre independiente, como en la app actual.
     int programme_deck_ = 0;
+    // Cola de prioridad compartida de Principal y Sintonías (Q la llena,
+    // Mayús+Q la vacía), como _priority_queue de la app actual. Origen:
+    // 0 = Principal, 1 = Sintonías.
+    QList<QPair<int, QString>> priority_queue_;
+    // Ruta de la cola cuyo solape se está preparando (vacía si el solape
+    // viene de la lista); al aplicarse el solape la entrada sale de la cola.
+    QString xfade_queued_path_;
     QHash<QString, QString> last_random_;
     // Sesión de reproductores: banderas m3u, como la app actual.
     bool sintonias_m3u_ = false;
@@ -17455,6 +17789,7 @@ int main(int argc, char** argv) {
             ts << "pisadores=" << window.pisadores_count_for_test() << "\n";
             ts << "pisadores_edicion=" << window.pisadores_selftest() << "\n";
             ts << "lista=" << window.playlist_selftest() << "\n";
+            ts << "cola=" << window.cola_selftest() << "\n";
             ts << "listas=" << window.files_selftest() << "\n";
             ts << "perfiles=" << window.profiles_selftest() << "\n";
             ts << "tonos=" << window.tone_selftest() << "\n";
