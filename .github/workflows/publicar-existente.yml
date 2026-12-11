@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16481649659'
-          run-id: '48703219782'
+          artifact-ids: '16486596572'
+          run-id: '48710185982'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.405-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.405-dev" --notes "Locuciones horarias y tonos (toks) suenan en la interfaz nativa: las locuciones automaticas en sus minutos configurados, la marca [LOCUCION HORARIA] en las listas, la accion de evento Insertar / Reproducir Locucion Horaria y la tecla H en segundo plano, con la busqueda tolerante de siempre (carpetas manual y principal, mayusculas, formato 12 o 24 horas). Los toks de media hora y en punto suenan en el segundo 55 con su volumen y sus exclusiones, encima del programa o cortandolo segun la regla. Incluye todo lo de la 403-dev." --prerelease --latest=false
+          gh release create v1.70.408-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.408-dev" --notes "AutoIntros y Presentador automatico nativos en la interfaz: la locucion suena con su musica de fondo (voz mezclada con sus fundidos, como la app), el Presentador presenta las canciones cada N temas, cambia la Lista Principal a la musica de la franja al entrar en ella, lanza los pisadores automaticos por reloj y los mensajes de saludo, ida y vuelta de pausa y despedida en sus horarios y perfiles. Los AutoIntros suenan en su carpeta, minuto, retardo y probabilidad. Gestion completa desde Configuracion: pestañas AutoIntros y Presentador con locutores, franjas, perfiles, mensajes y pisadores automaticos. Incluye todo lo de la 405-dev." --prerelease --latest=false
