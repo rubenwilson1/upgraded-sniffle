@@ -199,6 +199,39 @@ void test_fade_stop() {
     srb_deck_destroy(h);
 }
 
+// Una pista puede sonar antes de EOF; el bus oye los mismos bloques y el
+// último fragmento no se pierde si el tamaño no es múltiplo de 1024.
+void test_stream_eof_and_mix() {
+    void* h = srb_deck_create();
+    assert(h && srb_deck_stream_load(h, 44100) == 0);
+    auto pcm = constant_pcm(44100 * 3, 0.25f);
+    assert(srb_deck_stream_write(h, pcm.data(), 44100 * 3) == 88200);
+    char err[256] = {};
+    assert(srb_deck_play(h, -3, 0.8, err, sizeof(err)) == 0);
+    std::array<float, 2048> mix{};
+    for (int i = 0; i < 100 && srb_deck_position(h) == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(srb_deck_state(h) == 1 && srb_deck_position(h) > 0);
+    assert(srb_deck_mix_read(h, mix.data(), 1024, 0) == 1024);
+    assert(std::abs(mix[0] - 0.2f) < 1e-6f);
+    srb_deck_stop(h);
+    assert(srb_deck_state(h) == 0 && srb_deck_stream_write(h, pcm.data(), 10) < 0);
+
+    assert(srb_deck_stream_load(h, 0) == 0);
+    assert(srb_deck_stream_write(h, pcm.data(), 1029) == 1029);
+    srb_deck_stream_finish(h, 0);
+    assert(srb_deck_play(h, -3, 1.0, err, sizeof(err)) == 0);
+    for (int i = 0; i < 100 && srb_deck_state(h) == 1; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(srb_deck_state(h) == 2 && srb_deck_position(h) == 1029);
+    assert(srb_deck_mix_read(h, mix.data(), 1024, 0) == 1024);
+    assert(srb_deck_mix_read(h, mix.data(), 1024, 0) == 5);
+    assert(mix[0] == 0.25f && mix[10] == 0);
+    srb_deck_destroy(h);
+}
+
 }  // namespace
 
 int main() {
@@ -208,6 +241,7 @@ int main() {
     test_mix_read_crossfade();
     test_queue_next_end_to_end();
     test_fade_stop();
+    test_stream_eof_and_mix();
     std::puts("test_deck_fade: ok");
     return 0;
 }

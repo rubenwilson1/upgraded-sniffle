@@ -11,6 +11,9 @@
 // plataforma offscreen, vuelca un resumen en srb_shell_selftest_result.txt
 // (junto al directorio de trabajo) y sale con código 0. Lo usa el CI para
 // verificar el esqueleto sin pantalla ni Windows interactivo.
+#include "srb_podcast_fetch.h"
+#include "srb_podcast_input.h"
+
 #include <QAction>
 #include <QApplication>
 #include <QAccessibleWidget>
@@ -204,6 +207,9 @@ int32_t srb_rules_match(const uint8_t*, const uint8_t*, const uint8_t*,
 void* srb_deck_create();
 void srb_deck_destroy(void*);
 int64_t srb_deck_load(void*, const float*, int64_t);
+int srb_deck_stream_load(void*, int64_t);
+int64_t srb_deck_stream_write(void*, const float*, int64_t);
+void srb_deck_stream_finish(void*, int);
 int64_t srb_deck_frames(void*);
 int64_t srb_deck_position(void*);
 int srb_deck_state(void*);
@@ -1374,6 +1380,20 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
         QObject::tr("Parámetro de la acción (archivo, carpeta o URL)"));
     form->addRow(QObject::tr("Parámetro:"), param);
 
+    auto* podcast_download = new QCheckBox(
+        QObject::tr("Descargar el episodio en vez de escucharlo en streaming"),
+        &dialog);
+    podcast_download->setChecked(
+        ev.value(QStringLiteral("podcast_download")).toBool(false));
+    form->addRow(podcast_download);
+    const auto sync_podcast = [action, podcast_download] {
+        podcast_download->setEnabled(action->currentText() ==
+                                     QStringLiteral("Reproducir podcast (RSS)"));
+    };
+    QObject::connect(action, &QComboBox::currentTextChanged, &dialog,
+                     sync_podcast);
+    sync_podcast();
+
     auto* kind = new QComboBox(&dialog);
     kind->addItems({QStringLiteral("Normal"), QStringLiteral("Superpuesto")});
     kind->setCurrentText(
@@ -1822,6 +1842,13 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         commit_schedule_editor(scheds, editing_row, sched_list, time,
                                day_boxes);
+        if (action->currentText() == QStringLiteral("Reproducir podcast (RSS)") &&
+            !srb_podcast::http_url(QUrl(param->text().trimmed()))) {
+            QMessageBox::warning(&dialog, QObject::tr("Podcast RSS"),
+                QObject::tr("La URL del feed debe ser HTTP o HTTPS."));
+            param->setFocus();
+            return;
+        }
         const bool has_dates =
             !ev.value(QStringLiteral("emission_dates")).toArray().isEmpty();
         if (!has_dates) {
@@ -1854,6 +1881,9 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     result[QStringLiteral("category")] = category->currentText().trimmed();
     result[QStringLiteral("action")] = action->currentText();
     result[QStringLiteral("param")] = param->text().trimmed();
+    if (action->currentText() == QStringLiteral("Reproducir podcast (RSS)")) {
+        result[QStringLiteral("podcast_download")] = podcast_download->isChecked();
+    }
     result[QStringLiteral("kind")] = kind->currentText();
     result[QStringLiteral("disabled")] = !enabled->isChecked();
     result[QStringLiteral("immediate")] = immediate->isChecked();
@@ -6229,6 +6259,8 @@ public:
     }
 
     ~ShellWindow() override {
+        delete podcast_fetcher_;
+        podcast_fetcher_ = nullptr;
         if (recording_.load()) stop_recording_local();
         encoders_shutdown();
         save_playlist_session();
@@ -6260,6 +6292,7 @@ public:
         }
         while (!overlay_decks_.isEmpty()) {
             OverlayDeck* ov = overlay_decks_.takeFirst();
+            ov->podcast_input.reset();
             if (ov->decode) ov->decode->kill();
             if (ov->player) {
                 srb_deck_stop(ov->player);
@@ -6268,6 +6301,7 @@ public:
             delete ov;
         }
         for (auto& slot : slots_) {
+            slot.podcast_input.reset();
             if (slot.player) {
                 srb_deck_stop(slot.player);
                 srb_deck_destroy(slot.player);
@@ -6770,6 +6804,12 @@ public:
                                      intro_player_, toks_player_,
                                      hora_player_}) {
                     if (player) {
+                        srb_deck_mix_read(player, mix.data(), (int64_t)kFrames, 1);
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lock(podcast_overlay_mutex_);
+                    for (void* player : podcast_overlay_players_) {
                         srb_deck_mix_read(player, mix.data(), (int64_t)kFrames, 1);
                     }
                 }
@@ -7584,7 +7624,7 @@ public:
         connect(proc, &QProcess::errorOccurred, this,
                 [this, deck, proc](QProcess::ProcessError error) {
                     if (error == QProcess::FailedToStart && deck == 0 &&
-                        relay_dtmf_active_ && event_playing_) {
+                        event_playing_ && (relay_dtmf_active_ || event_podcast_playing_)) {
                         on_decoded(deck, proc, -1);
                     }
                 });
@@ -7606,7 +7646,8 @@ public:
             (out.size() % 8)) {
             announce_invalid(deck);
             slot.playing_row = -1;
-            if (deck == 0 && relay_dtmf_active_ && event_playing_) {
+            if (deck == 0 && event_playing_ &&
+                (relay_dtmf_active_ || event_podcast_playing_)) {
                 on_track_finished(deck, -1);
             }
             return;
@@ -7618,7 +7659,8 @@ public:
         start_playback(deck, pcm, slot.pending_name, slot.pending_random,
                        true, -1, slot.pending_path, fades);
         slot.pending_fades_set = false;
-        if (deck == 0 && relay_dtmf_active_ && event_playing_ &&
+        if (deck == 0 && event_playing_ &&
+            (relay_dtmf_active_ || event_podcast_playing_) &&
             (!slot.player || srb_deck_state(slot.player) != 1)) {
             on_track_finished(deck, -1);
         }
@@ -7729,23 +7771,32 @@ public:
             if (!slot.player) continue;
             const int state = srb_deck_state(slot.player);
             if (state == 1) {
+                if (deck == 0 && slot.podcast_input && !podcast_pending_announcement_.isEmpty() &&
+                    srb_deck_position(slot.player) > 0) {
+                    announce(tr("%1, en emisión en Principal").arg(podcast_pending_announcement_));
+                    podcast_pending_announcement_.clear();
+                }
                 any_playing = true;
                 continue;
             }
             if (slot.playing_row < 0 &&
-                !(deck == 0 && event_playing_ && relay_dtmf_active_)) {
+                !(deck == 0 && event_playing_ &&
+                  (relay_dtmf_active_ || event_podcast_playing_))) {
                 continue;  // ya gestionado
             }
             if (state == 3) {
+                slot.podcast_input.reset();
                 announce_invalid(deck);
                 slot.playing_row = -1;
                 slot.playing_path.clear();
-                if (deck == 0 && relay_dtmf_active_ && event_playing_) {
+                if (deck == 0 && event_playing_ &&
+                    (relay_dtmf_active_ || event_podcast_playing_)) {
                     on_track_finished(deck, -1);
                 }
                 continue;
             }
             if (state == 2) {
+                slot.podcast_input.reset();
                 const int row = slot.playing_row;
                 slot.playing_row = -1;
                 slot.playing_path.clear();
@@ -8168,11 +8219,15 @@ public:
         // El evento que sonaba en Principal terminó: se detiene la
         // grabación que él mismo inició, si la hay.
         if (deck == 0 && event_playing_) {
+            podcast_pending_announcement_.clear();
+            const bool podcast_with_no_cursor = event_podcast_playing_ && row < 0;
+            event_podcast_playing_ = false;
             event_playing_ = false;
             maybe_stop_event_recording();
             // La retransmisión pausada por el evento se reanuda (no durante
             // la cadena de eventos de un tono de desconexión).
             if (!relay_dtmf_active_) relay_local_break_.store(false);
+            if (podcast_with_no_cursor && !relay_dtmf_active_) return;
         }
         if (relay_dtmf_active_) {
             QTimer::singleShot(0, this, [this] { dtmf_next(); });
@@ -8182,8 +8237,12 @@ public:
         // _on_deck_finished de la app actual; la lista retoma su cursor
         // cuando el evento termina.
         if (deck == 0 && !scheduler_paused_ && !relay_holds_events() &&
-            !pending_events_.isEmpty()) {
+            !pending_events_.isEmpty() &&
+            (!event_lock_active_ || !is_podcast(pending_events_.first()))) {
             while (!pending_events_.isEmpty()) {
+                const QJsonObject head = pending_events_.first();
+                if (head.contains(QStringLiteral("_podcast_wait")) ||
+                    (event_lock_active_ && is_podcast(head))) break;
                 const QJsonObject ev = pending_events_.takeFirst();
                 if (event_wait_expired(ev)) {
                     announce(tr("Evento %1: tiempo de espera agotado. Evento "
@@ -8193,6 +8252,7 @@ public:
                     continue;
                 }
                 if (execute_audio_event(ev)) {
+                    if (is_podcast(ev) && !ev.contains(QStringLiteral("_podcast_path"))) break;
                     slots_[0].playing_row = row;
                     return;
                 }
@@ -9358,12 +9418,14 @@ public:
     }
 
     void stop_deck(int deck, bool announce_it) {
+        if (deck == 0 && announce_it) ++podcast_immediate_generation_;
         if (deck == 0) cancel_xfade();
         slots_[deck].playing_path.clear();
         // Detener Principal a mano durante un evento también detiene la
         // grabación que el evento inició, como _check_event_recording de
         // la app actual al morir el reproductor del evento.
         if (deck == 0 && announce_it && event_playing_) {
+            event_podcast_playing_ = false;
             event_playing_ = false;
             maybe_stop_event_recording();
             // La retransmisión pausada por el evento se reanuda (no durante
@@ -9379,6 +9441,8 @@ public:
         // _stop_deck de la app actual.
         if (announce_it) stop_overlay_decks();
         DeckSlot& slot = slots_[deck];
+        slot.podcast_input.reset();
+        if (deck == 0) podcast_pending_announcement_.clear();
         if (slot.decode) {
             slot.decode->kill();
             slot.decode->deleteLater();
@@ -16578,6 +16642,7 @@ public:
             return;
         }
         if (!pending_events_.isEmpty() && !event_lock_active_ &&
+            !pending_events_.first().contains(QStringLiteral("_podcast_wait")) &&
             !scheduler_paused_ && !programme_busy()) {
             const QJsonObject ev = pending_events_.takeFirst();
             if (!event_wait_expired(ev)) execute_audio_event(ev);
@@ -17187,9 +17252,161 @@ public:
         relay_post_state(QStringLiteral("stopped"), cfg.url);
     }
 
+    static bool is_podcast(const QJsonObject& ev) {
+        return ev.value(QStringLiteral("action")) ==
+               QStringLiteral("Reproducir podcast (RSS)");
+    }
+
+    srb_podcast::Fetcher* podcast_fetcher() {
+        if (!podcast_fetcher_) {
+            const QDir base(QFileInfo(config_path_).absolutePath());
+            podcast_fetcher_ = new srb_podcast::Fetcher(
+                QDir(base.filePath(QStringLiteral("podcasts"))), this);
+        }
+        return podcast_fetcher_;
+    }
+
+    void prefetch_podcasts(const QDateTime& now) {
+        if (podcast_prefetch_clock_.isValid() &&
+            podcast_prefetch_clock_.elapsed() < 300000) return;
+        podcast_prefetch_clock_.start();
+        for (const QJsonObject& ev : events_) {
+            if (!is_podcast(ev) || !ev.value(QStringLiteral("podcast_download")).toBool()) continue;
+            const QDateTime when = next_occurrence(ev, now);
+            if (when.isValid() && now.secsTo(when) <= 600) {
+                podcast_fetcher()->request(QUrl(ev.value(QStringLiteral("param")).toString()), true);
+            }
+        }
+    }
+
+    bool prepare_podcast(QJsonObject ev) {
+        if (ev.value(QStringLiteral("disabled")).toBool()) return false;
+        const bool download = ev.value(QStringLiteral("podcast_download")).toBool(false);
+        const QUrl feed(ev.value(QStringLiteral("param")).toString());
+        if (!srb_podcast::http_url(feed)) {
+            announce(tr("Error en podcast: la URL del RSS debe ser HTTP o HTTPS"));
+            return false;
+        }
+        const bool overlay = ev.value(QStringLiteral("kind")) == QStringLiteral("Superpuesto");
+        const bool immediate = ev.value(QStringLiteral("immediate")).toBool();
+        const bool normal = !overlay && !immediate;
+        if (overlay && scheduler_paused_) return false;
+        const quint64 immediate_generation = immediate && !overlay
+            ? ++podcast_immediate_generation_ : 0;
+        if (!ev.contains(QStringLiteral("_queued_wall"))) {
+            ev[QStringLiteral("_queued_wall")] = QDateTime::currentSecsSinceEpoch();
+        }
+        const QString ticket = QUuid::createUuid().toString();
+        if (normal) {
+            ev[QStringLiteral("_podcast_wait")] = ticket;
+            pending_events_.prepend(ev);
+        }
+        const auto generation = podcast_event_generation_;
+        podcast_fetcher()->request(feed, download,
+            [this, ev, ticket, overlay, normal, generation, download,
+             immediate_generation](
+                const srb_podcast::Episode& episode, const QString& local_path,
+                const QString& error) {
+            if (generation != podcast_event_generation_ ||
+                (immediate_generation && immediate_generation != podcast_immediate_generation_)) return;
+            const QString path = download ? local_path : episode.url.toString(QUrl::FullyEncoded);
+            const auto set_ready = [path, download, &episode](QJsonObject& target) {
+                target.remove(QStringLiteral("_podcast_wait"));
+                target[QStringLiteral("_podcast_path")] = path;
+                target[QStringLiteral("_podcast_remote")] = !download;
+                target[QStringLiteral("_podcast_seconds")] = episode.duration;
+            };
+            if (normal) {
+                const auto it = std::find_if(pending_events_.begin(), pending_events_.end(),
+                    [&ticket](const QJsonObject& queued) {
+                        return queued.value(QStringLiteral("_podcast_wait")) == ticket;
+                    });
+                if (it == pending_events_.end()) return;
+                if (event_wait_expired(*it) || !error.isEmpty()) {
+                    const bool expired = event_wait_expired(*it);
+                    pending_events_.erase(it);
+                    announce(expired ? tr("Evento %1: tiempo de espera agotado. Evento descartado.")
+                             .arg(ev.value(QStringLiteral("name")).toString())
+                             : tr("Error en podcast %1: %2")
+                             .arg(ev.value(QStringLiteral("name")).toString(), error));
+                } else {
+                    set_ready(*it);
+                }
+                return;
+            }
+            if (!error.isEmpty()) {
+                announce(tr("Error en podcast %1: %2")
+                             .arg(ev.value(QStringLiteral("name")).toString(), error));
+                return;
+            }
+            QJsonObject ready = ev;
+            set_ready(ready);
+            if (overlay) {
+                if (!scheduler_paused_) play_overlay_event(ready);
+            } else if (event_lock_active_) {
+                blocked_events_.append(ready);
+            } else if (!scheduler_paused_ && !event_wait_expired(ready)) {
+                execute_audio_event(ready);
+            }
+        });
+        return true;
+    }
+
+    std::unique_ptr<srb_podcast::Input> start_podcast_input(
+        void* player, const QJsonObject& ev, const QString& path,
+        double gain, const FadeOpts& fades) {
+        const bool remote = ev.value(QStringLiteral("_podcast_remote")).toBool();
+        const double seconds = ev.value(QStringLiteral("_podcast_seconds")).toDouble();
+        const auto hint = seconds > 0 && seconds < 48 * 3600
+            ? int64_t(seconds * 44100.0) : int64_t(0);
+        const QString ffmpeg = find_ffmpeg();
+        if (!player || ffmpeg.isEmpty() || srb_deck_stream_load(player, hint) != 0) {
+            announce(tr("Error en podcast: no se pudo preparar la reproducción"));
+            return {};
+        }
+        srb_deck_set_fade(player, fades.in_s, fades.out_s, fades.curve);
+        const QJsonObject audio = config_object().value(QStringLiteral("audio")).toObject();
+        char err[256] = {};
+        if (play_all_outputs(player, audio, gain, err, sizeof(err)) != 0) {
+            announce(tr("Error en podcast: %1").arg(QString::fromUtf8(err)));
+            return {};
+        }
+        try {
+            auto input = std::make_unique<srb_podcast::Input>(ffmpeg, path, remote,
+                player, srb_deck_stream_write, srb_deck_stream_finish);
+            if (deck_poll_) deck_poll_->start(500);
+            return input;
+        } catch (...) {
+            srb_deck_stop(player);
+            announce(tr("Error en podcast: no se pudo arrancar el decodificador"));
+            return {};
+        }
+    }
+
+    void start_podcast_deck(const QJsonObject& ev, const QString& path, const QString& name) {
+        const QJsonObject audio = config_object().value(QStringLiteral("audio")).toObject();
+        const double gain = qBound(0, audio.value(QStringLiteral("principal_volume")).toInt(100), 100) / 100.0;
+        programme_deck_ = 0;
+        apply_ducks(false);
+        slots_[0].podcast_input = start_podcast_input(slots_[0].player, ev, path,
+            gain, playback_fade_opts(path));
+        if (slots_[0].podcast_input) {
+            slots_[0].playing_path = path;
+            podcast_pending_announcement_ = name.isEmpty() ? tr("Podcast") : name;
+        }
+    }
+
     bool execute_audio_event(const QJsonObject& ev) {
         const QString name = ev.value(QStringLiteral("name")).toString();
-        const QString action = ev.value(QStringLiteral("action")).toString();
+        const QString download = ev.value(QStringLiteral("_podcast_path")).toString();
+        if (is_podcast(ev) && download.isEmpty()) return prepare_podcast(ev);
+        if (!download.isEmpty() && find_ffmpeg().isEmpty()) {
+            announce(tr("Error en podcast: decodificador no disponible"));
+            return false;
+        }
+        const QString action = download.isEmpty()
+            ? ev.value(QStringLiteral("action")).toString()
+            : QStringLiteral("Reproducir Archivo de Audio...");
         // Las acciones antiguas de insertar cuentan como reproducir, como
         // play_instead_of_insert de la app actual.
         const bool is_time_ann =
@@ -17213,7 +17430,8 @@ public:
                         "la nueva interfaz").arg(name, action));
             return false;
         }
-        const QString param = ev.value(QStringLiteral("param")).toString();
+        const QString param = download.isEmpty()
+            ? ev.value(QStringLiteral("param")).toString() : download;
         if (!is_time_ann && param.isEmpty()) return false;
         event_m3u_remaining_.clear();
         QString path;
@@ -17299,7 +17517,7 @@ public:
         }
         cancel_xfade();
         auto start_event = [this, ev, path, name, is_random, resume_row,
-                            is_time_ann]() {
+                            is_time_ann, podcast = !download.isEmpty()]() {
             // El inmediato de audio corta todo, también los superpuestos
             // (Rubén, 10-12-2026); fuera de este corte no cambian.
             if (ev.value(QStringLiteral("immediate")).toBool()) {
@@ -17308,7 +17526,9 @@ public:
             stop_deck(1, false);
             stop_deck(0, false);
             slots_[0].playing_row = resume_row;
-            if (is_time_ann) {
+            if (podcast) {
+                start_podcast_deck(ev, path, name);
+            } else if (is_time_ann) {
                 const FadeOpts tf = time_fade_opts();
                 decode_and_play(0, path, QFileInfo(path).fileName(),
                                 is_random, &tf);
@@ -17319,8 +17539,16 @@ public:
             // El título del evento manda sobre el del archivo, como la app
             // actual.
             set_emission_title(name.isEmpty() ? tr("Evento") : name);
-            event_playing_ = !relay_dtmf_active_ || slots_[0].decode;
-            if (event_playing_) protect_event(ev);
+            event_podcast_playing_ = podcast;
+            event_playing_ = podcast ? bool(slots_[0].podcast_input)
+                : (!relay_dtmf_active_ || slots_[0].decode);
+            if (event_playing_) {
+                protect_event(ev);
+            } else if (podcast) {
+                event_podcast_playing_ = false;
+                maybe_stop_event_recording();
+                if (!relay_dtmf_active_) relay_local_break_.store(false);
+            }
         };
         if (carrier >= 0) {
             slots_[carrier].after_fade = start_event;
@@ -17544,6 +17772,7 @@ public:
         void* player = nullptr;
         QProcess* decode = nullptr;
         QTimer* timeout = nullptr;
+        std::unique_ptr<srb_podcast::Input> podcast_input;
         bool rec_owner = false;  // la grabación del evento termina con él
     };
 
@@ -17571,6 +17800,11 @@ public:
 
     void cleanup_overlay(OverlayDeck* ov) {
         if (!ov) return;
+        ov->podcast_input.reset();
+        if (ov->player) {
+            std::lock_guard<std::mutex> lock(podcast_overlay_mutex_);
+            podcast_overlay_players_.removeAll(ov->player);
+        }
         if (ov->decode) {
             ov->decode->kill();
             ov->decode->deleteLater();
@@ -17604,9 +17838,16 @@ public:
     // cortar nada, como _play_overlay_event de la app actual.
     void play_overlay_event(const QJsonObject& ev) {
         const QString name = ev.value(QStringLiteral("name")).toString();
+        const QString download = ev.value(QStringLiteral("_podcast_path")).toString();
+        if (is_podcast(ev) && download.isEmpty()) {
+            prepare_podcast(ev);
+            return;
+        }
         const QString action = ev.value(QStringLiteral("action")).toString();
         QString path;
-        if (action ==
+        if (!download.isEmpty()) {
+            path = download;
+        } else if (action ==
             QStringLiteral("Insertar / Reproducir Locución Horaria")) {
             const QDateTime now = programme_now();
             path = find_time_announcement(now);
@@ -17666,6 +17907,19 @@ public:
                    100);
         auto* ov = new OverlayDeck;
         ov->rec_owner = rec_owner;
+        if (!download.isEmpty()) {
+            ov->player = srb_deck_create();
+            overlay_decks_.append(ov);
+            ov->podcast_input = start_podcast_input(ov->player, ev, path,
+                                                    volume / 100.0, FadeOpts{});
+            if (!ov->podcast_input) {
+                cleanup_overlay(ov);
+            } else {
+                std::lock_guard<std::mutex> lock(podcast_overlay_mutex_);
+                podcast_overlay_players_.append(ov->player);
+            }
+            return;
+        }
         auto* proc = new QProcess(this);
         ov->decode = proc;
         QStringList args;
@@ -17958,6 +18212,7 @@ public:
         const qint64 prev = adjusted ? -1 : last_event_second_;
         last_clock_correction_ = correction;
         last_event_second_ = sec;
+        prefetch_podcasts(now);
         ntp_repeat_guard_ = ntp_repeat_guard_ || adjusted;
 
         // Pre-fundido de toks (fade_stop): se arma por adelantado y la
@@ -18093,7 +18348,9 @@ public:
                              .arg(ev.value(QStringLiteral("name")).toString()));
                 continue;
             }
-            if (programme_busy() || relay_holds_events() || relay_dtmf_active_) break;
+            if (ev.contains(QStringLiteral("_podcast_wait")) ||
+                programme_busy() || relay_holds_events() || relay_dtmf_active_ ||
+                (is_podcast(ev) && slots_[0].decode)) break;
             pending_events_.removeFirst();
             execute_audio_event(ev);
             break;
@@ -18145,6 +18402,7 @@ public:
                              .arg(winner.value(QStringLiteral("name")).toString()));
             }
             for (const QJsonObject& ev : normals) queue_pending_event(ev);
+            if (!is_podcast(winner)) ++podcast_immediate_generation_;
             execute_audio_event(winner);
             return;
         }
@@ -18152,7 +18410,9 @@ public:
         // resto espera, como la app actual.
         for (int i = 0; i < normals.size(); ++i) {
             if (i == 0 && !programme_busy() && !relay_holds_events() &&
-                !relay_dtmf_active_) {
+                !relay_dtmf_active_ &&
+                (pending_events_.isEmpty() ||
+                 !pending_events_.first().contains(QStringLiteral("_podcast_wait")))) {
                 execute_audio_event(normals.at(i));
             } else {
                 queue_pending_event(normals.at(i));
@@ -18161,6 +18421,10 @@ public:
     }
 
     void reload_events() {
+        ++podcast_event_generation_;
+        for (qsizetype i = pending_events_.size(); i > 0; --i) {
+            if (is_podcast(pending_events_.at(i - 1))) pending_events_.removeAt(i - 1);
+        }
         events_list_->clear();
         events_.clear();
         load_events(true);
@@ -18874,6 +19138,7 @@ public:
         void* player = nullptr;
         QProcess* decode = nullptr;
         QTimer* decode_timeout = nullptr;
+        std::unique_ptr<srb_podcast::Input> podcast_input;
         int playing_row = -1;
         QString pending_name;
         QString pending_path;    // archivo en decodificación (para el hook de canción)
@@ -18901,6 +19166,12 @@ public:
     QHash<int, qint64> ddns_next_run_;
     std::deque<std::pair<qint64, std::chrono::steady_clock::time_point>> recent_clock_seconds_;
     QList<QJsonObject> pending_events_;
+    srb_podcast::Fetcher* podcast_fetcher_ = nullptr;
+    bool event_podcast_playing_ = false;
+    QString podcast_pending_announcement_;
+    quint64 podcast_event_generation_ = 0;
+    quint64 podcast_immediate_generation_ = 0;
+    QElapsedTimer podcast_prefetch_clock_;
     QStringList event_m3u_remaining_;
     // Bloqueo de eventos: mientras dura, los eventos que vencen quedan
     // bloqueados y se descartan al finalizar, como _event_lock de la app.
@@ -18995,6 +19266,8 @@ public:
     void* toks_player_ = nullptr;       // toks en superposición (player_toks)
     void* hora_player_ = nullptr;       // locución en segundo plano (tecla H)
     QList<OverlayDeck*> overlay_decks_;
+    std::mutex podcast_overlay_mutex_;
+    QList<void*> podcast_overlay_players_;
     QProcess* hora_decode_ = nullptr;
     QTimer* hora_timeout_ = nullptr;
     QString hora_pending_label_;

@@ -7,7 +7,12 @@
 // cortar (la generación avisa del cambio de pista). La app actual abre el
 // stream a la tasa nativa del dispositivo; aquí se abre a 44100 con
 // autoconversión WASAPI.
+#include "deck_stream_buffer.h"
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -43,9 +48,20 @@ namespace {
 constexpr double kRate = 44100.0;
 constexpr unsigned long kBlock = 1024;
 
+struct DeckStream {
+    DeckStreamBuffer input{44100 * 2};
+    DeckStreamBuffer emission{1024 * 6};
+    std::condition_variable changed;
+    std::int64_t hint = 0;
+    std::int64_t received = 0;
+    bool eof = false;
+    bool failed = false;
+};
+
 struct Deck {
     std::mutex mutex;                // protege pcm y error
     std::vector<float> pcm;          // estéreo entrelazado a kRate
+    std::unique_ptr<DeckStream> stream;  // se cambia después de unir el worker
     std::atomic<std::int64_t> position{0};
     // 0 = parado/cargado, 1 = sonando, 2 = terminado, 3 = error
     std::atomic<int> state{0};
@@ -89,7 +105,11 @@ struct Deck {
     ~Deck() { join(); }
     void join() {
         if (worker.joinable()) {
-            stop_requested.store(true);
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                stop_requested.store(true);
+                if (stream) stream->changed.notify_all();
+            }
             worker.join();
         }
     }
@@ -129,7 +149,104 @@ double envelope(std::int64_t i, std::int64_t total, double in_s, double out_s,
     return fade_shape(g, curve);
 }
 
+// Reproducción secuencial de un episodio. El productor espera en su
+// propio hilo si el búfer está lleno. El mixer consume una copia aparte
+// de lo ya procesado, con los mismos fundidos/ducking que las salidas.
+void run_stream(Deck* d, void* const* outs, const double* vols, int nsinks,
+                bool null_sink, DeckStream& stream) {
+    std::array<float, kBlock * 2> pcm{}, output{};
+    std::int64_t pos = 0;
+    double duck = d->duck_target.load();
+    bool stopped_with_fade = false;
+    bool failed = false;
+    auto tick = std::chrono::steady_clock::now();
+    while (!d->stop_requested.load()) {
+        std::size_t n = 0;
+        {
+            std::unique_lock<std::mutex> lock(d->mutex);
+            const bool woke = stream.changed.wait_for(lock, std::chrono::seconds(16), [&] {
+                return d->stop_requested.load() || stream.eof || stream.input.size() >= kBlock ||
+                    d->fade_stop_active;
+            });
+            if (d->stop_requested.load()) break;
+            if (d->fade_stop_active && stream.input.size() == 0) {
+                stopped_with_fade = true;
+                break;
+            }
+            if (!woke || (stream.eof && stream.input.size() == 0)) {
+                failed = !woke || stream.failed || pos == 0;
+                if (failed) d->error = "no se pudo completar la reproducción del podcast";
+                break;
+            }
+            n = stream.input.read(pcm.data(), kBlock);
+            stream.changed.notify_all();
+            const auto total = stream.eof ? stream.received : stream.hint;
+            const double target = d->duck_target.load();
+            const double ms = target < duck ? d->duck_down_ms.load() : d->duck_up_ms.load();
+            const double step = ms <= 0.0 ? 1.0 : 1000.0 / (ms * kRate);
+            for (std::size_t f = 0; f < n; ++f) {
+                const auto i = pos + static_cast<std::int64_t>(f);
+                // A hint supplies an end fade until exceeded. Actual EOF,
+                // not a duration estimate, determines when playback ends.
+                const double out_s = total > i ? d->fade_out_s : 0.0;
+                double g = envelope(i, total, d->fade_in_s, out_s, d->fade_curve);
+                if (duck < target) duck = std::min(target, duck + step);
+                else if (duck > target) duck = std::max(target, duck - step);
+                if (d->fade_stop_active) {
+                    const double k = static_cast<double>(i - d->fade_stop_start) /
+                                     static_cast<double>(d->fade_stop_frames);
+                    g *= fade_shape(1.0 - k, d->fade_stop_curve);
+                    if (k >= 1.0) { n = f + 1; stopped_with_fade = true; }
+                }
+                pcm[f * 2] *= static_cast<float>(g * duck);
+                pcm[f * 2 + 1] *= static_cast<float>(g * duck);
+            }
+            for (std::size_t i = 0; i < n * 2; ++i) {
+                output[i] = pcm[i] * static_cast<float>(vols[0]);
+            }
+            const auto room = stream.emission.capacity() - stream.emission.size();
+            if (room < n) stream.emission.discard(n - room);
+            stream.emission.write(output.data(), n);
+        }
+        if (null_sink) {
+            tick = std::max(tick, std::chrono::steady_clock::now());
+            tick += std::chrono::microseconds(1000000LL * n / 44100);
+            std::this_thread::sleep_until(tick);
+        } else {
+            for (int k = 0; k < nsinks; ++k) {
+                if (!outs[k]) continue;
+                const double gain = vols[k] * d->out_gain[k].load();
+                for (std::size_t i = 0; i < n * 2; ++i) {
+                    output[i] = static_cast<float>(std::clamp(pcm[i] * gain, -1.0, 1.0));
+                }
+                std::fill(output.begin() + n * 2, output.end(), 0.0f);
+                (void)srb_audio_output_write(outs[k], output.data(), kBlock);
+            }
+        }
+        pos += static_cast<std::int64_t>(n);
+        d->position.store(pos);
+        d->duck_live.store(duck);
+        if (stopped_with_fade) break;
+    }
+    for (int k = 0; k < nsinks; ++k) {
+        if (outs[k]) srb_audio_output_close(outs[k], d->stop_requested.load() ? 1 : 0);
+    }
+    {
+        std::lock_guard<std::mutex> lock(d->mutex);
+        if (stopped_with_fade || d->stop_requested.load()) {
+            stream.emission.discard(stream.emission.size());
+        }
+        d->fade_stop_active = false;
+        d->state.store(d->stop_requested.load() || stopped_with_fade ? 0 : failed ? 3 : 2);
+        stream.changed.notify_all();
+    }
+}
+
 void run(Deck* d, void* const* outs, const double* vols, int nsinks, bool null_sink) {
+    if (d->stream) {
+        run_stream(d, outs, vols, nsinks, null_sink, *d->stream);
+        return;
+    }
     std::vector<float> src(kBlock * 2, 0.0f);
     std::vector<float> block(kBlock * 2, 0.0f);
     std::int64_t total;
@@ -260,6 +377,7 @@ extern "C" SRB_EXPORT std::int64_t srb_deck_load(void* h, const float* pcm,
     d->join();
     {
         std::lock_guard<std::mutex> lock(d->mutex);
+        d->stream.reset();
         d->pcm.assign(pcm, pcm + static_cast<std::size_t>(frames) * 2);
         d->error.clear();
         // La pista nueva arranca sin fundidos ni pista siguiente: la shell
@@ -278,10 +396,63 @@ extern "C" SRB_EXPORT std::int64_t srb_deck_load(void* h, const float* pcm,
     return frames;
 }
 
+extern "C" SRB_EXPORT int srb_deck_stream_load(void* h, std::int64_t hint) {
+    Deck* d = deck(h);
+    if (!d || hint < 0) return -1;
+    try {
+        auto stream = std::make_unique<DeckStream>();
+        stream->hint = hint;
+        d->join();
+        std::lock_guard<std::mutex> lock(d->mutex);
+        d->stream = std::move(stream);
+        d->pcm.clear();
+        d->next_pcm.clear();
+        d->next_armed = false;
+        d->next_overlap = 0;
+        d->fade_stop_active = false;
+        d->fade_in_s = d->fade_out_s = 0;
+        d->position.store(0);
+        d->stop_requested.store(false);
+        d->state.store(0);
+        d->error.clear();
+        return 0;
+    } catch (...) { return -1; }
+}
+
+// Non-blocking producer write. A short return is backpressure; the producer
+// retains the unwritten frames. A negative result means the source is gone.
+extern "C" SRB_EXPORT std::int64_t srb_deck_stream_write(void* h, const float* pcm,
+                                                          std::int64_t frames) {
+    Deck* d = deck(h);
+    if (!d || !pcm || frames < 0) return -1;
+    std::lock_guard<std::mutex> lock(d->mutex);
+    auto* s = d->stream.get();
+    if (!s || s->eof || d->stop_requested.load() || d->state.load() >= 2) return -1;
+    const auto wrote = s->input.write(pcm, static_cast<std::size_t>(frames));
+    s->received += static_cast<std::int64_t>(wrote);
+    if (wrote) s->changed.notify_all();
+    return static_cast<std::int64_t>(wrote);
+}
+
+extern "C" SRB_EXPORT void srb_deck_stream_finish(void* h, int error) {
+    Deck* d = deck(h);
+    if (!d) return;
+    std::lock_guard<std::mutex> lock(d->mutex);
+    if (auto* s = d->stream.get()) {
+        s->eof = true;
+        s->failed = error != 0;
+        s->changed.notify_all();
+    }
+}
+
 extern "C" SRB_EXPORT std::int64_t srb_deck_frames(void* h) {
     Deck* d = deck(h);
     if (!d) return 0;
     std::lock_guard<std::mutex> lock(d->mutex);
+    if (d->stream) {
+        return d->stream->eof ? d->stream->received :
+            std::max(d->stream->hint, d->stream->received);
+    }
     return static_cast<std::int64_t>(d->pcm.size() / 2);
 }
 
@@ -416,6 +587,7 @@ extern "C" SRB_EXPORT void srb_deck_stop(void* h) {
         d->next_armed = false;
         d->next_pcm.clear();
         d->next_overlap = 0;
+        d->stream.reset();
     }
     d->state.store(0);
 }
@@ -442,10 +614,15 @@ extern "C" SRB_EXPORT std::int64_t srb_deck_mix_read(void* h, float* dst,
                                                      int add) {
     Deck* d = deck(h);
     if (!d || !dst || frames <= 0) return -1;
+    std::lock_guard<std::mutex> lock(d->mutex);
+    if (d->stream) {
+        if (!add) std::fill(dst, dst + frames * 2, 0.0f);
+        return static_cast<std::int64_t>(d->stream->emission.read(
+            dst, static_cast<std::size_t>(frames), add != 0));
+    }
     if (d->state.load() != 1) return 0;
     const std::int64_t pos = d->position.load();
     const double duck = d->duck_live.load();
-    std::lock_guard<std::mutex> lock(d->mutex);
     const std::int64_t total = static_cast<std::int64_t>(d->pcm.size() / 2);
     if (pos >= total) return 0;
     const std::int64_t n = std::min(frames, total - pos);
@@ -515,7 +692,7 @@ extern "C" SRB_EXPORT int srb_deck_queue_next(void* h, const float* pcm,
     if (!d || !pcm || frames <= 0) return -1;
     if (d->state.load() != 1) return 0;
     std::lock_guard<std::mutex> lock(d->mutex);
-    if (d->state.load() != 1) return 0;
+    if (d->state.load() != 1 || d->stream) return 0;
     try {
         d->next_pcm.assign(pcm, pcm + static_cast<std::size_t>(frames) * 2);
     } catch (...) {
@@ -564,13 +741,14 @@ extern "C" SRB_EXPORT int srb_deck_fade_stop(void* h, double seconds,
     const std::int64_t pos = d->position.load();
     std::int64_t frames = static_cast<std::int64_t>(seconds * kRate);
     const std::int64_t left = total - pos;
-    if (left < 1) return 0;
+    if (!d->stream && left < 1) return 0;
     if (frames < 1) frames = 1;
-    if (frames > left) frames = left;
+    if (!d->stream && frames > left) frames = left;
     d->fade_stop_start = pos;
     d->fade_stop_frames = frames;
     d->fade_stop_curve = (curve >= 0 && curve <= 4) ? curve : 0;
     d->fade_stop_active = true;
+    if (d->stream) d->stream->changed.notify_all();
     d->next_armed = false;
     d->next_pcm.clear();
     return 1;
