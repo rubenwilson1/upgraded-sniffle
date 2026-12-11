@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 import numpy as np
+from monitor_effects import routes_for_output
 
 _F = ctypes.POINTER(ctypes.c_float)
 _SZ = ctypes.c_size_t
@@ -144,7 +145,7 @@ class NativeBus:
             mute = mic_open and cfg.mute_on_mic.get(name, False)
             L.srb_bus_set_output(h, i, 0.0 if mute else cfg.output_volumes[name] / 100.0, int(name.startswith("monitor")))
             L.srb_bus_set_output_mode(h, i, int(bool(cfg.output_processed[name])), variant, 0)
-            routes = cfg.output_routes[name]
+            routes = routes_for_output(cfg, name)
             if routes != self._known_routes.get(name):
                 L.srb_bus_set_route(h, i, None, 0, 1)
                 for sid, ok in routes.items():

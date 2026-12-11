@@ -65,9 +65,9 @@ def programme_routes(blocks, routes, exclusive_hourly, preview, remote, event_so
     if fn is None:
         return [
             sid for sid in blocks
-            if (routes is None or routes.get(sid, not sid.startswith(("mic_", "line_"))))
+            if (routes is None or routes.get(sid, not sid.startswith(("mic_", "line_", "monitor_fx:"))))
             and (not exclusive_hourly or sid != "relay")
-            and (preview or sid != "preview")
+            and (preview or (sid != "preview" and not sid.startswith("monitor_fx:")))
             and (not remote or sid not in _REPLACED_PROGRAMME_SOURCES or sid == event_source)
         ]
     byte = ctypes.c_ubyte
@@ -81,8 +81,8 @@ def programme_routes(blocks, routes, exclusive_hourly, preview, remote, event_so
         "deck_5_Principal B": 4, "deck_2_Sintonías": 4,
     }
     sources = (byte * len(blocks))(*(
-        roles.get(sid, 0) | (8 if sid == event_source else 0)
-        | (16 if routes is None or routes.get(sid, not sid.startswith(("mic_", "line_"))) else 0)
+        (2 if sid.startswith("monitor_fx:") else roles.get(sid, 0)) | (8 if sid == event_source else 0)
+        | (16 if routes is None or routes.get(sid, not sid.startswith(("mic_", "line_", "monitor_fx:"))) else 0)
         for sid in blocks
     ))
     selected = (byte * len(blocks))()
@@ -2491,7 +2491,7 @@ def gate_envelope(block, start, end):
     return out
 
 
-def stereo_delay_into(out, audio, left, right, pos, dl, dr, feedback, mix):
+def stereo_delay_into(out, audio, left, right, pos, dl, dr, feedback, mix, *, wet_only=False):
     fn = getattr(_lib, "srb_stereo_delay", None)
     if (fn is None or audio.ndim != 2 or audio.shape[1] < 2
             or out.shape != (len(audio), 2) or left.ndim != 1 or right.shape != left.shape
@@ -2507,7 +2507,7 @@ def stereo_delay_into(out, audio, left, right, pos, dl, dr, feedback, mix):
         fn._srb_signature_ready = True
     fn(out.ctypes.data_as(ptr), audio.ctypes.data_as(ptr), len(audio), audio.shape[1],
        left.ctypes.data_as(ptr), right.ctypes.data_as(ptr), len(left), pos, dl, dr,
-       feedback, 1.0-mix, mix)
+       feedback, 0.0 if wet_only else 1.0 - mix, mix)
     return True
 
 

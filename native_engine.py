@@ -76,7 +76,7 @@ class NativeEngine:
             f |= F_LOCAL | F_REPLACED
         if sid == "relay":
             f |= F_RELAY | F_REPLACED
-        if sid == "preview":
+        if sid == "preview" or sid.startswith("monitor_fx:"):
             f |= F_PREVIEW
         if sid in duck_sources:
             f |= F_DUCK
@@ -84,7 +84,7 @@ class NativeEngine:
             f |= F_TOKS_M
         if sid == toks_intro:
             f |= F_TOKS_I
-        if sid.startswith(("mic_", "line_")):
+        if sid.startswith(("mic_", "line_", "monitor_fx:")):
             f |= F_HW
         return f
 

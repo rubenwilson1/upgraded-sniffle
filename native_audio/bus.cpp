@@ -110,7 +110,7 @@ float fade_gain(const Fade& f, double now) {
 unsigned role_flags(const std::string& id) {
     unsigned f = 0;
     if (id == "relay") f |= bus_relay | bus_replaced | bus_uses_previous | bus_uses_duck | bus_uses_toks;
-    if (id == "preview") f |= bus_preview;
+    if (id == "preview" || id.rfind("monitor_fx:", 0) == 0) f |= bus_preview;
     if (id == "deck_1_Principal" || id == "deck_5_Principal B" || id == "deck_2_Sinton\xc3\xad" "as")
         f |= bus_replaced | bus_uses_pad | bus_uses_previous | bus_uses_duck;
     if (id == "deck_3_Auxiliar") f |= bus_uses_duck;
@@ -190,7 +190,8 @@ void bus_tick(Bus& b) {
             if (!out.has_routes) allowed = true;
             else {
                 auto r = out.routes.find(c.first);
-                bool hardware = c.first.rfind("mic_", 0) == 0 || c.first.rfind("line_", 0) == 0;
+                bool hardware = c.first.rfind("mic_", 0) == 0 || c.first.rfind("line_", 0) == 0
+                    || c.first.rfind("monitor_fx:", 0) == 0;
                 allowed = r != out.routes.end() ? r->second : !hardware;
             }
             if (allowed) f |= bus_allowed;
