@@ -337,6 +337,25 @@ jobs:
           path: dist/ServiciosRadioBroadcaster/
           retention-days: 1
           if-no-files-found: error
+      - name: Ensayar distribución nativa sin Python
+        if: github.ref_name == 'motor-cpp'
+        shell: pwsh
+        run: |
+          $native = Join-Path $env:RUNNER_TEMP 'srb-native-stage'
+          & ./packaging/stage-native-windows.ps1 -VerifiedBuild 'dist/ServiciosRadioBroadcaster' -Output $native
+          Push-Location $native
+          try {
+            $p = Start-Process -FilePath '.\srb_shell.exe' -ArgumentList '--native-dependency-test' -Wait -PassThru -NoNewWindow
+            if ($p.ExitCode -ne 0) { throw "Dependencia nativa no disponible: salida $($p.ExitCode)" }
+            Write-Host 'Native staging: FFmpeg, PortAudio, NVDA exports, remote codecs and TLS OK'
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@v4
+        if: github.ref_name == 'motor-cpp'
+        with:
+          name: ServiciosRadioBroadcaster-Nativo-Ensayo
+          path: ${{ runner.temp }}/srb-native-stage/
+          retention-days: 7
+          if-no-files-found: error
       - name: Crear instalador
         shell: pwsh
         run: |
