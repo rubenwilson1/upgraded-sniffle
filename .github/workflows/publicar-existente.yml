@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16507743257'
-          run-id: '48754113689'
+          artifact-ids: '16517747389'
+          run-id: '48772398672'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,5 +26,5 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          sha256sum "$file"
-          gh release create v1.70.427-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.427-dev" --notes "Puentes de emision remota: configura los tuneles de salida que usan el servidor de audio y conserva la validacion TLS del puente y del origen. Recepcion nativa por puente o en modo automatico aun pendiente. Incluye todo lo de la 420-dev." --prerelease --latest=false
+          printf '%s  %s\n' aa85374881ff1796d42c0b62623ba1852baf65bdff96c3f48a74e616c57f9214 "$file" | sha256sum -c
+          gh release create v1.70.433-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.433-dev" --notes "Ctrl+Mayus+H fijo para ocultar y recuperar la ventana, sin cambiar el minimizado habitual. Ignora el ajuste antiguo de perfiles. Incluye todo lo de la 427-dev." --prerelease --latest=false
