@@ -244,6 +244,20 @@ void srb_relay_pacer_wait(void*, size_t, int);
 int srb_relay_silence(const float*, size_t, double, double, int, size_t*);
 void srb_relay_fade(float*, size_t, double, double);
 void srb_scale_float(float*, const float*, size_t, float);
+// Detección de tonos (DTMF/MF) sobre PCM flotante (mixer.cpp).
+size_t srb_tone_loudest_channel_f32(const float*, size_t, size_t);
+double srb_tone_prepare_f32(const float*, const float*, float*, size_t);
+double srb_tone_energy_f32(const float*, size_t);
+void srb_tone_power_f32(double*, const float*, const double*, const double*,
+                        size_t, size_t);
+int srb_dtmf_key(const double*, double, double, double);
+int srb_dtmf_debounce(int, int, int, int*);
+void srb_dtmf_prefix_build(const int*, size_t*, size_t);
+int srb_dtmf_sequence_step(const int*, const size_t*, size_t, size_t*, int,
+                           int);
+int srb_low_mf_key(const double*, size_t, double, double, double);
+int srb_low_mf_step(double, const double*, size_t, double, double, double,
+                    double, double*);
 float srb_voice_rms(const float*, size_t);
 int srb_audio_default_input();
 void* srb_audio_stream_open_cb(int, int, int, int, double, unsigned long,
@@ -1413,6 +1427,98 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
                     "respaldo"));
     form->addRow(QObject::tr("Segundos de silencio:"), relay_seconds);
 
+    // Tonos de desconexión y conexión de la retransmisión, por evento, como
+    // la app actual.
+    auto* tone_enabled = new QCheckBox(
+        QObject::tr("Detectar tono de desconexión"), &dialog);
+    tone_enabled->setChecked(
+        ev.value(QStringLiteral("dtmf_enabled")).toBool(false));
+    form->addRow(tone_enabled);
+    auto* tone_type = new QComboBox(&dialog);
+    tone_type->addItems({QStringLiteral("DTMF"), QStringLiteral("MF")});
+    tone_type->setCurrentText(
+        ev.value(QStringLiteral("tone_type")).toString(QStringLiteral("DTMF")));
+    tone_type->setAccessibleName(
+        QObject::tr("Tipo del tono de desconexión"));
+    form->addRow(QObject::tr("Tipo de tono:"), tone_type);
+    auto* tone_code = new QLineEdit(
+        ev.value(QStringLiteral("dtmf_code")).toString(QStringLiteral("*")),
+        &dialog);
+    tone_code->setAccessibleName(
+        QObject::tr("Secuencia DTMF de desconexión"));
+    form->addRow(QObject::tr("Secuencia DTMF:"), tone_code);
+    auto* tone_mf_hz = new QSpinBox(&dialog);
+    tone_mf_hz->setRange(5, 100);
+    tone_mf_hz->setValue(
+        qBound(5, ev.value(QStringLiteral("mf_d_hz")).toInt(50), 100));
+    tone_mf_hz->setAccessibleName(
+        QObject::tr("Frecuencia MF de desconexión en hercios"));
+    form->addRow(QObject::tr("Frecuencia MF (Hz):"), tone_mf_hz);
+    auto* tone_mf_secs = new QSpinBox(&dialog);
+    tone_mf_secs->setRange(1, 60);
+    tone_mf_secs->setValue(
+        std::max(1, ev.value(QStringLiteral("mf_d_seconds")).toInt(2)));
+    tone_mf_secs->setAccessibleName(
+        QObject::tr("Duración del tono MF de desconexión en segundos"));
+    form->addRow(QObject::tr("Duración MF (s):"), tone_mf_secs);
+    auto* tone_action = new QComboBox(&dialog);
+    tone_action->addItems({QStringLiteral("Ejecutar eventos pendientes"),
+                           QStringLiteral("Sin acción")});
+    {
+        QString act = ev.value(QStringLiteral("tone_action"))
+            .toString(QStringLiteral("Ejecutar eventos pendientes"));
+        if (act != QStringLiteral("Sin acción")) {
+            act = QStringLiteral("Ejecutar eventos pendientes");
+        }
+        tone_action->setCurrentText(act);
+    }
+    tone_action->setAccessibleName(
+        QObject::tr("Acción al detectar el tono de desconexión"));
+    form->addRow(QObject::tr("Acción del tono:"), tone_action);
+    auto* conn_enabled = new QCheckBox(
+        QObject::tr("Esperar tono de conexión antes de emitir"), &dialog);
+    conn_enabled->setChecked(
+        ev.value(QStringLiteral("connection_enabled")).toBool(false));
+    form->addRow(conn_enabled);
+    auto* conn_type = new QComboBox(&dialog);
+    conn_type->addItems({QStringLiteral("DTMF"), QStringLiteral("MF")});
+    conn_type->setCurrentText(
+        ev.value(QStringLiteral("connection_type"))
+            .toString(ev.value(QStringLiteral("tone_type"))
+                          .toString(QStringLiteral("DTMF"))));
+    conn_type->setAccessibleName(
+        QObject::tr("Tipo del tono de conexión"));
+    form->addRow(QObject::tr("Tipo de conexión:"), conn_type);
+    auto* conn_code = new QLineEdit(
+        ev.value(QStringLiteral("connection_code"))
+            .toString(QStringLiteral("#")),
+        &dialog);
+    conn_code->setAccessibleName(
+        QObject::tr("Secuencia DTMF de conexión"));
+    form->addRow(QObject::tr("Secuencia de conexión:"), conn_code);
+    auto* conn_mf_hz = new QSpinBox(&dialog);
+    conn_mf_hz->setRange(5, 100);
+    conn_mf_hz->setValue(
+        qBound(5, ev.value(QStringLiteral("mf_c_hz")).toInt(25), 100));
+    conn_mf_hz->setAccessibleName(
+        QObject::tr("Frecuencia MF de conexión en hercios"));
+    form->addRow(QObject::tr("Frecuencia MF conexión (Hz):"), conn_mf_hz);
+    auto* conn_mf_secs = new QSpinBox(&dialog);
+    conn_mf_secs->setRange(1, 60);
+    conn_mf_secs->setValue(
+        std::max(1, ev.value(QStringLiteral("mf_c_seconds")).toInt(2)));
+    conn_mf_secs->setAccessibleName(
+        QObject::tr("Duración del tono MF de conexión en segundos"));
+    form->addRow(QObject::tr("Duración MF conexión (s):"), conn_mf_secs);
+    auto* conn_wait = new QSpinBox(&dialog);
+    conn_wait->setRange(1, 1440);
+    conn_wait->setValue(
+        qBound(1, ev.value(QStringLiteral("connection_wait")).toInt(5),
+               1440));
+    conn_wait->setAccessibleName(
+        QObject::tr("Minutos máximos de espera del tono de conexión"));
+    form->addRow(QObject::tr("Espera de conexión (min):"), conn_wait);
+
     auto* enabled = new QCheckBox(QObject::tr("Evento activado"), &dialog);
     enabled->setChecked(!ev.value(QStringLiteral("disabled")).toBool());
     form->addRow(enabled);
@@ -1487,7 +1593,11 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     // Los campos de retransmisión solo aplican a "Iniciar retransmisión".
     {
         QWidget* relay_fields[] = {relay_latency, relay_silence,
-                                   relay_threshold, relay_seconds};
+                                   relay_threshold, relay_seconds,
+                                   tone_enabled, tone_type, tone_code,
+                                   tone_mf_hz, tone_mf_secs, tone_action,
+                                   conn_enabled, conn_type, conn_code,
+                                   conn_mf_hz, conn_mf_secs, conn_wait};
         auto sync_relay = [action, relay_fields] {
             const bool on = action->currentText() ==
                             QStringLiteral("Iniciar retransmisión");
@@ -1753,6 +1863,18 @@ bool edit_event_dialog(QWidget* parent, QJsonObject& ev,
     result[QStringLiteral("silence_enabled")] = relay_silence->isChecked();
     result[QStringLiteral("silence_threshold")] = relay_threshold->value();
     result[QStringLiteral("silence_seconds")] = relay_seconds->value();
+    result[QStringLiteral("dtmf_enabled")] = tone_enabled->isChecked();
+    result[QStringLiteral("tone_type")] = tone_type->currentText();
+    result[QStringLiteral("dtmf_code")] = tone_code->text().trimmed();
+    result[QStringLiteral("mf_d_hz")] = tone_mf_hz->value();
+    result[QStringLiteral("mf_d_seconds")] = tone_mf_secs->value();
+    result[QStringLiteral("tone_action")] = tone_action->currentText();
+    result[QStringLiteral("connection_enabled")] = conn_enabled->isChecked();
+    result[QStringLiteral("connection_type")] = conn_type->currentText();
+    result[QStringLiteral("connection_code")] = conn_code->text().trimmed();
+    result[QStringLiteral("mf_c_hz")] = conn_mf_hz->value();
+    result[QStringLiteral("mf_c_seconds")] = conn_mf_secs->value();
+    result[QStringLiteral("connection_wait")] = conn_wait->value();
     result[QStringLiteral("block")] = block->isChecked();
     const qint64 total_block_secs =
         qint64(block_days->value()) * 86400 +
@@ -5732,6 +5854,164 @@ struct RelayConfig {
     int silence_seconds = 5;
     int devs[4] = {-1, -1, -1, -1};
     double vols[4] = {1.0, 1.0, 1.0, 1.0};
+    // Tonos de desconexión y conexión (DTMF o MF grave), como la app actual.
+    bool dtmf_enabled = false;
+    bool tone_mf = false;
+    QString dtmf_code = QStringLiteral("*");
+    int mf_d_hz = 50;
+    int mf_d_seconds = 2;
+    QString tone_action = QStringLiteral("Ejecutar eventos pendientes");
+    bool connection_enabled = false;
+    bool connection_mf = false;
+    QString connection_code = QStringLiteral("#");
+    int mf_c_hz = 25;
+    int mf_c_seconds = 2;
+    int connection_wait_min = 5;
+};
+
+// Detector de tonos en streaming para la retransmisión (DTMF o MF grave),
+// como DTMFDetector y LowMFSequenceDetector de la app actual, sobre las
+// primitivas nativas de mixer.cpp.
+class RelayToneDetector {
+public:
+    static constexpr double kPi = 3.14159265358979323846;
+
+    static std::unique_ptr<RelayToneDetector> dtmf(const QString& code) {
+        auto det = std::unique_ptr<RelayToneDetector>(new RelayToneDetector);
+        const double sr = 44100.0;
+        det->n_ = int(sr * 0.04);
+        det->hop_ = det->n_ / 2;
+        det->make_window();
+        static const double freqs[8] = {697, 770, 852, 941,
+                                        1209, 1336, 1477, 1633};
+        det->make_bank(std::vector<double>(freqs, freqs + 8));
+        det->required_ = std::max(
+            1, int(std::ceil((0.040 - det->n_ / sr) / (det->hop_ / sr))) + 1);
+        det->max_gap_ = std::max(1, int(3.0 * sr / det->hop_));
+        det->threshold_ = std::pow(10.0, -60.0 / 10.0);
+        static const char* keys = "123A456B789C*0#D";
+        const QString upper = code.toUpper();
+        for (const QChar& c : upper) {
+            const char* p = std::strchr(keys, c.toLatin1());
+            if (p) det->target_.push_back(int(p - keys));
+        }
+        det->prefix_.resize(det->target_.size());
+        if (!det->target_.empty()) {
+            srb_dtmf_prefix_build(det->target_.data(), det->prefix_.data(),
+                                  det->target_.size());
+        }
+        return det;
+    }
+    static std::unique_ptr<RelayToneDetector> low_mf(double freq,
+                                                     double duration_s) {
+        auto det = std::unique_ptr<RelayToneDetector>(new RelayToneDetector);
+        const double sr = 44100.0;
+        det->mf_ = true;
+        det->freqs_ = {freq};
+        det->n_ = int(sr * std::min(duration_s, std::max(1.0, 5.0 / freq)));
+        det->hop_ = std::max(1, int(sr) / 10);
+        det->duration_ = std::max(duration_s, det->n_ / sr);
+        det->threshold_ = std::pow(10.0, -50.0 / 10.0);
+        det->dt_ = det->hop_ / sr;
+        det->minimum_ = std::max(det->dt_, det->duration_ - det->n_ / sr);
+        det->make_window();
+        det->make_bank(det->freqs_);
+        return det;
+    }
+    void reset() {
+        acc_.clear();
+        seq_pos_ = 0;
+        debounce_[0] = -1; debounce_[1] = 0;
+        debounce_[2] = -1; debounce_[3] = 0;
+        for (int i = 0; i < 4; ++i) mf_state_[i] = 0;
+        mf_state_[4] = -1;
+    }
+    // true al detectar la secuencia en el bloque estéreo dado.
+    bool process(const float* stereo, std::size_t frames) {
+        const std::size_t ch =
+            srb_tone_loudest_channel_f32(stereo, frames, 2);
+        const std::size_t old = acc_.size();
+        acc_.resize(old + frames);
+        for (std::size_t i = 0; i < frames; ++i) {
+            acc_[old + i] = stereo[2 * i + ch];
+        }
+        bool matched = false;
+        std::vector<float> w(std::size_t(n_));
+        std::vector<double> p(bins_);
+        while (acc_.size() >= std::size_t(n_)) {
+            const double energy = srb_tone_prepare_f32(
+                acc_.data(), window_.data(), w.data(), std::size_t(n_));
+            const double total =
+                srb_tone_energy_f32(w.data(), std::size_t(n_)) * n_;
+            srb_tone_power_f32(p.data(), w.data(), real_.data(), imag_.data(),
+                               std::size_t(n_), bins_);
+            if (!mf_) {
+                const int key =
+                    srb_dtmf_key(p.data(), energy, threshold_, total);
+                const int flags =
+                    srb_dtmf_debounce(key, required_, max_gap_, debounce_);
+                if (!target_.empty() &&
+                    srb_dtmf_sequence_step(target_.data(), prefix_.data(),
+                                           target_.size(), &seq_pos_, key,
+                                           flags)) {
+                    matched = true;
+                }
+            } else {
+                const int index = srb_low_mf_key(p.data(), bins_, energy,
+                                                 threshold_, total);
+                const double key =
+                    index >= 0 ? freqs_[std::size_t(index)] : -1.0;
+                if (srb_low_mf_step(key, freqs_.data(), freqs_.size(), dt_,
+                                    gap_, duration_, minimum_, mf_state_)) {
+                    matched = true;
+                }
+            }
+            acc_.erase(acc_.begin(), acc_.begin() + hop_);
+        }
+        return matched;
+    }
+private:
+    void make_window() {
+        window_.resize(std::size_t(n_));
+        for (int i = 0; i < n_; ++i) {
+            window_[std::size_t(i)] =
+                float(0.5 - 0.5 * std::cos(2.0 * kPi * i / (n_ - 1)));
+        }
+    }
+    void make_bank(const std::vector<double>& freqs) {
+        bins_ = freqs.size();
+        real_.resize(bins_ * std::size_t(n_));
+        imag_.resize(bins_ * std::size_t(n_));
+        for (std::size_t k = 0; k < bins_; ++k) {
+            for (int t = 0; t < n_; ++t) {
+                const double phase = 2.0 * kPi * freqs[k] * t / 44100.0;
+                real_[k * std::size_t(n_) + std::size_t(t)] = std::cos(phase);
+                imag_[k * std::size_t(n_) + std::size_t(t)] = -std::sin(phase);
+            }
+        }
+    }
+    int n_ = 0;
+    int hop_ = 0;
+    bool mf_ = false;
+    double threshold_ = 0.0;
+    std::vector<float> window_;
+    std::vector<double> real_, imag_;
+    std::size_t bins_ = 0;
+    std::vector<float> acc_;
+    // DTMF: secuencia objetivo, tabla de prefijos y antirrebote.
+    std::vector<int> target_;
+    std::vector<std::size_t> prefix_;
+    std::size_t seq_pos_ = 0;
+    int debounce_[4] = {-1, 0, -1, 0};
+    int required_ = 1;
+    int max_gap_ = 150;
+    // MF grave: frecuencias con tiempos de duración y hueco.
+    std::vector<double> freqs_;
+    double mf_state_[5] = {0, 0, 0, 0, -1};
+    double dt_ = 0.1;
+    double gap_ = 5.0;
+    double duration_ = 2.0;
+    double minimum_ = 0.1;
 };
 
 class ShellWindow;
@@ -7858,13 +8138,20 @@ public:
         if (deck == 0 && event_playing_) {
             event_playing_ = false;
             maybe_stop_event_recording();
-            // La retransmisión pausada por el evento se reanuda.
-            relay_local_break_.store(false);
+            // La retransmisión pausada por el evento se reanuda (no durante
+            // la cadena de eventos de un tono de desconexión).
+            if (!relay_dtmf_active_) relay_local_break_.store(false);
+            // La cadena de eventos del tono sigue con el siguiente, como la
+            // app actual.
+            if (relay_dtmf_active_) {
+                QTimer::singleShot(0, this, [this] { dtmf_next(); });
+            }
         }
         // Al terminar una pista sale primero el evento en espera, como
         // _on_deck_finished de la app actual; la lista retoma su cursor
         // cuando el evento termina.
-        if (deck == 0 && !scheduler_paused_ && !pending_events_.isEmpty()) {
+        if (deck == 0 && !scheduler_paused_ && !relay_dtmf_active_ &&
+            !pending_events_.isEmpty()) {
             while (!pending_events_.isEmpty()) {
                 const QJsonObject ev = pending_events_.takeFirst();
                 if (event_wait_expired(ev)) {
@@ -9048,8 +9335,9 @@ public:
         if (deck == 0 && announce_it && event_playing_) {
             event_playing_ = false;
             maybe_stop_event_recording();
-            // La retransmisión pausada por el evento se reanuda.
-            relay_local_break_.store(false);
+            // La retransmisión pausada por el evento se reanuda (no durante
+            // la cadena de eventos de un tono de desconexión).
+            if (!relay_dtmf_active_) relay_local_break_.store(false);
         }
         // Detener el programa a mano también corta los superpuestos, como
         // _stop_deck de la app actual.
@@ -9569,6 +9857,64 @@ public:
         if (!relay_config_from_event(ev, audio, &cfg) ||
             cfg.latency_ms != 600) {
             return QStringLiteral("fallo: latencia inválida no cae a 600");
+        }
+        return QStringLiteral("ok");
+    }
+
+    // Detectores de tonos de la retransmisión sin red (modo --selftest):
+    // DTMF "*" y MF de 50 Hz sintetizados, como la app actual.
+    QString tonos_relay_selftest() {
+        const double pi = 3.14159265358979323846;
+        // DTMF "*": 941 + 1209 Hz durante 0,5 s en estéreo.
+        {
+            const std::size_t frames = 22050;
+            std::vector<float> pcm(frames * 2);
+            for (std::size_t i = 0; i < frames; ++i) {
+                const float v = float(
+                    0.35 * (std::sin(2.0 * pi * 941.0 * i / 44100.0) +
+                            std::sin(2.0 * pi * 1209.0 * i / 44100.0)));
+                pcm[2 * i] = v;
+                pcm[2 * i + 1] = v;
+            }
+            auto det = RelayToneDetector::dtmf(QStringLiteral("*"));
+            bool hit = false;
+            for (std::size_t off = 0; off < frames; off += 2205) {
+                if (det->process(pcm.data() + off * 2, 2205)) hit = true;
+            }
+            if (!hit) return QStringLiteral("fallo: DTMF * no detectado");
+            auto det2 = RelayToneDetector::dtmf(QStringLiteral("5"));
+            bool hit2 = false;
+            for (std::size_t off = 0; off < frames; off += 2205) {
+                if (det2->process(pcm.data() + off * 2, 2205)) hit2 = true;
+            }
+            if (hit2) {
+                return QStringLiteral("fallo: DTMF * confundido con 5");
+            }
+            auto det3 = RelayToneDetector::dtmf(QStringLiteral("*"));
+            std::vector<float> sil(2205 * 2, 0.0f);
+            if (det3->process(sil.data(), 2205)) {
+                return QStringLiteral("fallo: silencio detectado como DTMF");
+            }
+        }
+        // MF: 50 Hz durante 3 s.
+        {
+            auto det = RelayToneDetector::low_mf(50.0, 2.0);
+            bool hit = false;
+            std::vector<float> block(2205 * 2);
+            for (std::size_t off = 0; off < 44100 * 3; off += 2205) {
+                for (std::size_t i = 0; i < 2205; ++i) {
+                    const float v = float(
+                        0.35 * std::sin(2.0 * pi * 50.0 * (off + i) /
+                                        44100.0));
+                    block[2 * i] = v;
+                    block[2 * i + 1] = v;
+                }
+                if (det->process(block.data(), 2205)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) return QStringLiteral("fallo: MF 50 Hz no detectado");
         }
         return QStringLiteral("ok");
     }
@@ -15794,10 +16140,16 @@ public:
     // si ninguno, el primero); el resto espera a que el programa quede libre
     // y caduca por wait_minutes/wait_seconds.
 
+    // Mientras suena la retransmisión con detector de tonos, los eventos
+    // y la locución horaria automática esperan al tono de desconexión,
+    // como la app actual.
+    bool relay_holds_events() const {
+        return relay_live_.load() && relay_disconnect_detector_;
+    }
+
     bool programme_busy() const {
         // Ocupado si suena Principal o Sintonías, como _programme_track_busy
         // de la app actual.
-        if (relay_live_.load()) return true;   // retransmisión en curso
         for (int deck = 0; deck < 2; ++deck) {
             if (slots_[deck].player && srb_deck_state(slots_[deck].player) == 1) {
                 return true;
@@ -15975,6 +16327,7 @@ public:
             QDateTime::currentDateTime() >= event_lock_deadline_;
         if (owner_alive && !expired) return;
         event_lock_active_ = false;
+        event_lock_relay_ = false;
         event_lock_deadline_ = QDateTime();
         announce(tr("Bloqueo de eventos finalizado"));
         for (const QJsonObject& ev : blocked_events_) {
@@ -16047,7 +16400,28 @@ public:
     // _on_relay_state de la app actual.
     void on_relay_state(const QString& state, const QString& url) {
         if (url != relay_url_) return;   // estado de un hilo ya sustituido
+        if (state == QLatin1String("connection_tone_dtmf") ||
+            state == QLatin1String("connection_tone_mf")) {
+            announce(state.endsWith(QLatin1String("_mf"))
+                         ? tr("Tono MF de conexión detectado")
+                         : tr("Tono DTMF de conexión detectado"));
+            return;
+        }
+        if (state == QLatin1String("disconnect_tone_dtmf") ||
+            state == QLatin1String("disconnect_tone_mf")) {
+            announce(state.endsWith(QLatin1String("_mf"))
+                         ? tr("Tono MF de desconexión detectado")
+                         : tr("Tono DTMF de desconexión detectado"));
+            dtmf_break();
+            return;
+        }
         if (state == QLatin1String("live")) {
+            if (relay_dtmf_active_) {
+                // Cadena de eventos del tono en marcha: solo ack, como la
+                // app actual.
+                relay_ready_.store(true);
+                return;
+            }
             const bool recovering = relay_backup_active_;
             relay_backup_active_ = false;
             relay_live_.store(true);
@@ -16063,6 +16437,7 @@ public:
         if (state == QLatin1String("stopped")) {
             relay_live_.store(false);
             relay_backup_active_ = false;
+            relay_disconnect_detector_ = false;
             announce(tr("Retransmisión detenida"));
             if (rec_event_owned_) maybe_stop_event_recording();
             if (relay_resume_after_stop_) {
@@ -16087,12 +16462,110 @@ public:
         start_relay_backup();
     }
 
+    // Tono de desconexión detectado: pausa la retransmisión y ejecuta los
+    // eventos de audio pendientes y bloqueados, como _dtmf_break de la app
+    // actual.
+    void dtmf_break() {
+        if ((event_lock_active_ && !event_lock_relay_) ||
+            !relay_live_.load() || relay_dtmf_active_ || scheduler_paused_ ||
+            !relay_disconnect_detector_) {
+            return;
+        }
+        if (relay_tone_action_ == QStringLiteral("Sin acción")) return;
+        QList<QJsonObject> ready;
+        auto collect = [&ready](QList<QJsonObject>& src) {
+            for (int i = src.size() - 1; i >= 0; --i) {
+                const QJsonObject ev = src.at(i);
+                const QString action =
+                    ev.value(QStringLiteral("action")).toString();
+                const bool hourly = action ==
+                    QStringLiteral("Insertar / Reproducir Locución Horaria");
+                const bool playable = hourly ||
+                    action.contains(QStringLiteral("Reproducir Archivo")) ||
+                    action == QStringLiteral("Reproducir rotación (.rot)");
+                if (!playable) continue;
+                if (hourly ||
+                    QFileInfo::exists(
+                        ev.value(QStringLiteral("param")).toString())) {
+                    ready.append(ev);
+                    src.removeAt(i);
+                }
+            }
+        };
+        collect(pending_events_);
+        collect(blocked_events_);
+        if (ready.isEmpty()) {
+            announce(tr("No hay eventos de audio pendientes"));
+            return;
+        }
+        if (event_lock_active_ && event_lock_relay_) {
+            // El bloqueo de la propia retransmisión no frena sus tonos.
+            event_lock_active_ = false;
+            event_lock_relay_ = false;
+            event_lock_deadline_ = QDateTime();
+        }
+        // La app actual los ordena por prioridad; el shell conserva el
+        // orden de llegada (pendientes y luego bloqueados).
+        relay_dtmf_queue_ = ready;
+        relay_dtmf_active_ = true;
+        relay_local_break_.store(true);
+        if (relay_ring_) srb_capture_clear(relay_ring_);
+        dtmf_next();
+    }
+
+    // Cadena de eventos tras el tono, como _dtmf_next de la app actual:
+    // primero los recogidos por el tono, luego los pendientes normales, y
+    // al final se reanuda la retransmisión o el programa.
+    void dtmf_next() {
+        if (!relay_dtmf_active_ || event_playing_ || programme_busy()) return;
+        if (!relay_dtmf_queue_.isEmpty()) {
+            const QJsonObject ev = relay_dtmf_queue_.takeFirst();
+            const QString action =
+                ev.value(QStringLiteral("action")).toString();
+            if (action == QStringLiteral("Insertar / Reproducir Locución Horaria") ||
+                QFileInfo::exists(
+                    ev.value(QStringLiteral("param")).toString())) {
+                execute_audio_event(ev);
+                if (slots_[0].player &&
+                    srb_deck_state(slots_[0].player) == 1) {
+                    return;
+                }
+            }
+            QTimer::singleShot(0, this, [this] { dtmf_next(); });
+            return;
+        }
+        if (!pending_events_.isEmpty() && !event_lock_active_ &&
+            !scheduler_paused_ && !programme_busy()) {
+            const QJsonObject ev = pending_events_.takeFirst();
+            execute_audio_event(ev);
+            if (!event_playing_) {
+                QTimer::singleShot(0, this, [this] { dtmf_next(); });
+            }
+            return;
+        }
+        relay_dtmf_active_ = false;
+        relay_local_break_.store(false);
+        if (relay_live_.load()) {
+            if (relay_metadata_ && !relay_name_.isEmpty()) {
+                set_emission_title(relay_name_);
+            }
+            announce(tr("Retransmisión recuperada"));
+        } else if (!(slots_[0].player &&
+                     srb_deck_state(slots_[0].player) == 1)) {
+            if (!play_from_priority_queue(0) && principal_list_ &&
+                principal_list_->count()) {
+                advance_from(0, slots_[0].playing_row);
+            }
+        }
+    }
+
     // Configuración de una retransmisión a partir del evento, con las
     // mismas validaciones y límites que la app actual (URL http(s),
     // latencia 300/600/2000, umbral -80..-10 dB, 1..300 s).
     static bool relay_config_from_event(const QJsonObject& ev,
                                         const QJsonObject& audio,
-                                        RelayConfig* cfg) {
+                                        RelayConfig* cfg,
+                                        QString* error = nullptr) {
         const QString param =
             ev.value(QStringLiteral("param")).toString().trimmed();
         if (!param.startsWith(QLatin1String("http://")) &&
@@ -16121,6 +16594,61 @@ public:
         g = 1.0;
         monitor_output(audio, QStringLiteral("monitor2"), &cfg->devs[3], &g);
         cfg->vols[3] = g;
+        // Tonos de desconexión y conexión, con las validaciones de la app.
+        const QString dtmf_chars = QStringLiteral("0123456789ABCD*#");
+        auto valid_code = [&dtmf_chars](const QString& code) {
+            if (code.isEmpty()) return false;
+            for (const QChar& c : code) {
+                if (!dtmf_chars.contains(c)) return false;
+            }
+            return true;
+        };
+        cfg->dtmf_enabled =
+            ev.value(QStringLiteral("dtmf_enabled")).toBool(false);
+        cfg->tone_mf = ev.value(QStringLiteral("tone_type")).toString() ==
+                       QStringLiteral("MF");
+        cfg->dtmf_code =
+            ev.value(QStringLiteral("dtmf_code")).toString(QStringLiteral("*"))
+                .toUpper();
+        if (cfg->dtmf_enabled && !cfg->tone_mf &&
+            !valid_code(cfg->dtmf_code)) {
+            if (error) *error = QStringLiteral("Secuencia DTMF inválida");
+            return false;
+        }
+        cfg->mf_d_hz =
+            qBound(5, ev.value(QStringLiteral("mf_d_hz")).toInt(50), 100);
+        cfg->mf_d_seconds =
+            std::max(1, ev.value(QStringLiteral("mf_d_seconds")).toInt(2));
+        cfg->tone_action = ev.value(QStringLiteral("tone_action"))
+            .toString(QStringLiteral("Ejecutar eventos pendientes"));
+        if (cfg->tone_action == QStringLiteral("Detener retransmisión") ||
+            cfg->tone_action == QStringLiteral("Activar línea de entrada") ||
+            cfg->tone_action == QStringLiteral("Desactivar línea de entrada")) {
+            cfg->tone_action = QStringLiteral("Sin acción");
+        }
+        cfg->connection_enabled =
+            ev.value(QStringLiteral("connection_enabled")).toBool(false);
+        cfg->connection_mf =
+            ev.value(QStringLiteral("connection_type"))
+                .toString(ev.value(QStringLiteral("tone_type")).toString()) ==
+            QStringLiteral("MF");
+        cfg->connection_code =
+            ev.value(QStringLiteral("connection_code"))
+                .toString(QStringLiteral("#"))
+                .toUpper();
+        if (cfg->connection_enabled && !cfg->connection_mf &&
+            !valid_code(cfg->connection_code)) {
+            if (error) {
+                *error = QStringLiteral("Secuencia de conexión inválida");
+            }
+            return false;
+        }
+        cfg->mf_c_hz =
+            qBound(5, ev.value(QStringLiteral("mf_c_hz")).toInt(25), 100);
+        cfg->mf_c_seconds =
+            std::max(1, ev.value(QStringLiteral("mf_c_seconds")).toInt(2));
+        cfg->connection_wait_min = qBound(
+            1, ev.value(QStringLiteral("connection_wait")).toInt(5), 1440);
         return true;
     }
 
@@ -16129,12 +16657,15 @@ public:
     // configuración del evento.
     bool start_relay_event(const QJsonObject& ev) {
         RelayConfig cfg;
+        QString relay_error;
         if (!relay_config_from_event(
                 ev,
                 config_object().value(QStringLiteral("audio")).toObject(),
-                &cfg)) {
-            announce(tr("Error en evento: No se pudo iniciar la "
-                        "retransmisión"));
+                &cfg, &relay_error)) {
+            announce(relay_error.isEmpty()
+                         ? tr("Error en evento: No se pudo iniciar la "
+                              "retransmisión")
+                         : tr("Error en evento: %1").arg(relay_error));
             return false;
         }
         if (relay_thread_.joinable() && !relay_stop_.load() &&
@@ -16153,6 +16684,14 @@ public:
         relay_pause_req_.store(false);
         relay_backup_active_ = false;
         relay_resume_after_stop_ = false;
+        relay_disconnect_detector_ = cfg.dtmf_enabled;
+        relay_tone_action_ = cfg.tone_action;
+        relay_metadata_ =
+            ev.value(QStringLiteral("event_metadata")).toBool(false);
+        relay_dtmf_active_ = false;
+        relay_dtmf_queue_.clear();
+        event_lock_relay_ =
+            ev.value(QStringLiteral("block")).toBool(false);
         {
             std::lock_guard<std::mutex> lock(relay_title_mutex_);
             relay_stream_title_.clear();
@@ -16246,6 +16785,24 @@ public:
         const std::size_t block_bytes = block_samples * sizeof(float);
         const int target_blocks = std::max(1, cfg.latency_ms / 50);
         void* pacer = srb_relay_pacer_create();
+        // Detectores de tonos por evento, como la app actual: el de
+        // desconexión vigila toda la emisión y el de conexión retiene la
+        // señal hasta oírlo o vencer el plazo.
+        std::unique_ptr<RelayToneDetector> disc_det, conn_det;
+        if (cfg.dtmf_enabled) {
+            disc_det = cfg.tone_mf
+                ? RelayToneDetector::low_mf(cfg.mf_d_hz, cfg.mf_d_seconds)
+                : RelayToneDetector::dtmf(cfg.dtmf_code);
+        }
+        if (cfg.connection_enabled) {
+            conn_det = cfg.connection_mf
+                ? RelayToneDetector::low_mf(cfg.mf_c_hz, cfg.mf_c_seconds)
+                : RelayToneDetector::dtmf(cfg.connection_code);
+        }
+        bool waiting = conn_det != nullptr;
+        const auto conn_deadline =
+            std::chrono::steady_clock::now() +
+            std::chrono::minutes(cfg.connection_wait_min);
         bool fast_probe = true;
         bool first_attempt = true;
         while (!relay_stop_.load()) {
@@ -16281,6 +16838,8 @@ public:
                 relay_cooldown();
                 continue;
             }
+            if (disc_det) disc_det->reset();
+            if (conn_det) conn_det->reset();
             void* rb = srb_relay_create(block_frames,
                                         std::size_t(target_blocks) + 2);
             if (!rb) {
@@ -16407,8 +16966,10 @@ public:
                 }
                 srb_relay_pacer_reset(pacer);
                 relay_ready_.store(false);
-                relay_post_state(QStringLiteral("live"), cfg.url);
-                if (!relay_wait_ready()) relay_stop_.store(true);
+                if (!waiting) {
+                    relay_post_state(QStringLiteral("live"), cfg.url);
+                    if (!relay_wait_ready()) relay_stop_.store(true);
+                }
                 bool silent = false;
                 std::size_t quiet = 0;
                 std::size_t fade_frames = 0, fade_total = 0;
@@ -16431,6 +16992,40 @@ public:
                         }
                     }
                     if (relay_stop_.load()) break;
+                    // Espera del tono de conexión: la señal no sale hasta
+                    // detectarlo o vencer el plazo, como la app actual.
+                    if (waiting) {
+                        if (std::chrono::steady_clock::now() >= conn_deadline) {
+                            relay_stop_.store(true);
+                            break;
+                        }
+                        if (!conn_det->process(block.data(), block_frames)) {
+                            srb_relay_pacer_wait(pacer, block_frames, 2);
+                            continue;
+                        }
+                        waiting = false;
+                        relay_post_state(cfg.connection_mf
+                                             ? QStringLiteral("connection_tone_mf")
+                                             : QStringLiteral("connection_tone_dtmf"),
+                                         cfg.url);
+                        relay_ready_.store(false);
+                        relay_post_state(QStringLiteral("live"), cfg.url);
+                        if (!relay_wait_ready()) {
+                            relay_stop_.store(true);
+                            break;
+                        }
+                        srb_relay_pacer_reset(pacer);
+                        continue;
+                    }
+                    // Tono de desconexión: vigila toda la emisión, como la
+                    // app actual.
+                    if (disc_det &&
+                        disc_det->process(block.data(), block_frames)) {
+                        relay_post_state(cfg.tone_mf
+                                             ? QStringLiteral("disconnect_tone_mf")
+                                             : QStringLiteral("disconnect_tone_dtmf"),
+                                         cfg.url);
+                    }
                     // Detector de silencio con el umbral en potencia
                     // (10 ** (db / 10)), como la app actual.
                     if (cfg.silence_enabled && !relay_local_break_.load()) {
@@ -17164,9 +17759,9 @@ public:
         // La locución horaria no suena durante un bloqueo de eventos, como
         // la app actual.
         if (event_lock_active_) return;
-        // La locución horaria automática no interrumpe una retransmisión,
-        // como la app actual.
-        if (relay_live_.load()) return;
+        // La locución horaria automática no interrumpe una retransmisión
+        // con detector de tonos, como la app actual.
+        if (relay_holds_events()) return;
         QList<int> minutes;
         if (ta.contains(QStringLiteral("minutes"))) {
             for (const QJsonValue& v :
@@ -17440,7 +18035,7 @@ public:
                              .arg(ev.value(QStringLiteral("name")).toString()));
                 continue;
             }
-            if (programme_busy()) break;
+            if (programme_busy() || relay_holds_events()) break;
             pending_events_.removeFirst();
             execute_audio_event(ev);
             break;
@@ -17498,7 +18093,7 @@ public:
         // Sin inmediatos: el primero sale si el programa está libre; el
         // resto espera, como la app actual.
         for (int i = 0; i < normals.size(); ++i) {
-            if (i == 0 && !programme_busy()) {
+            if (i == 0 && !programme_busy() && !relay_holds_events()) {
                 execute_audio_event(normals.at(i));
             } else {
                 queue_pending_event(normals.at(i));
@@ -18251,6 +18846,7 @@ public:
     // Bloqueo de eventos: mientras dura, los eventos que vencen quedan
     // bloqueados y se descartan al finalizar, como _event_lock de la app.
     bool event_lock_active_ = false;
+    bool event_lock_relay_ = false;   // el bloqueo lo puso la retransmisión
     QDateTime event_lock_deadline_;   // inválido = hasta que termine el evento
     QList<QJsonObject> blocked_events_;
     // Pre-fundido de toks (fade_stop): la música baja poco a poco hasta el
@@ -18304,6 +18900,13 @@ public:
     QString relay_name_;
     bool relay_backup_active_ = false;
     bool relay_resume_after_stop_ = false;
+    // Tonos de la retransmisión: detector de desconexión configurado y la
+    // cadena de eventos que dispara, como la app actual.
+    bool relay_disconnect_detector_ = false;
+    QString relay_tone_action_;
+    bool relay_metadata_ = false;
+    bool relay_dtmf_active_ = false;
+    QList<QJsonObject> relay_dtmf_queue_;
     std::mutex inputs_cfg_mutex_;
     QJsonObject inputs_audio_cfg_;    // foto de audio para el hilo de entradas
     std::atomic<bool> mic_open_{false};
@@ -18526,6 +19129,7 @@ int main(int argc, char** argv) {
             ts << "lista=" << window.playlist_selftest() << "\n";
             ts << "cola=" << window.cola_selftest() << "\n";
             ts << "retransmision=" << window.relay_selftest() << "\n";
+            ts << "tonosretransmision=" << window.tonos_relay_selftest() << "\n";
             ts << "listas=" << window.files_selftest() << "\n";
             ts << "perfiles=" << window.profiles_selftest() << "\n";
             ts << "tonos=" << window.tone_selftest() << "\n";
