@@ -4,11 +4,14 @@
 // {"user","password","bitrate"}; el servidor responde "OK" o "ERR" y, si la
 // autenticación pasa, envía los paquetes Opus publicados para ese bitrate.
 //
-// TLS con Schannel en Windows; en Linux queda un stub que compila para CI
+// TLS en Windows; en Linux queda un stub que compila para CI
 // (el servidor real solo corre en Windows). La validación de credenciales
 // vive fuera: AuthFn decide usuario, contraseña y bitrate.
 
 #include "direct_byte_transport.h"
+#if defined(_WIN32) && defined(SRB_ORIGIN_MEMORY_TLS)
+#include "direct_tls_memory.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -156,6 +159,7 @@ struct WsaInit {
 };
 WsaInit g_wsa;
 
+#ifndef SRB_ORIGIN_MEMORY_TLS
 // Primer bloque PEM con la etiqueta dada -> DER.
 bool pem_block(const char* path, const char* label, std::vector<BYTE>* der) {
     FILE* f = nullptr;
@@ -396,6 +400,36 @@ struct TlsSocket {
     }
 };
 
+#else
+struct TlsSocket {
+    SOCKET s = INVALID_SOCKET;
+    SSL_CTX* cred = nullptr;
+    srb_direct::MemoryTls tls;
+
+    static int socket_read(void* owner, char* data, std::size_t size) {
+        return recv(static_cast<TlsSocket*>(owner)->s, data, static_cast<int>(size), 0);
+    }
+    static int socket_write(void* owner, const char* data, std::size_t size) {
+        return send(static_cast<TlsSocket*>(owner)->s, data, static_cast<int>(size), 0);
+    }
+    srb_direct::ByteTransport transport{this, socket_read, socket_write};
+    bool handshake() { return tls.handshake(cred, transport); }
+    bool read_exact(char* dst, std::size_t len) { return tls.read_exact(dst, len); }
+    bool write_packet(const void* packet, std::size_t len) {
+        if (!len || len > kMaxPacket) return false;
+        const char header[2] = {static_cast<char>((len >> 8) & 0xff),
+                                static_cast<char>(len & 0xff)};
+        return tls.write_all(header, 2) && tls.write_all(static_cast<const char*>(packet), len);
+    }
+    ~TlsSocket() {
+        if (s != INVALID_SOCKET) {
+            shutdown(s, SD_BOTH);
+            closesocket(s);
+        }
+    }
+};
+#endif
+
 }  // namespace
 #endif  // _WIN32
 
@@ -411,9 +445,13 @@ struct DirectServer {
     int port = 0;
 #ifdef _WIN32
     SOCKET listener = INVALID_SOCKET;
+#ifdef SRB_ORIGIN_MEMORY_TLS
+    srb_direct::Context cred;
+#else
     CredHandle cred = {};
     bool have_cred = false;
     PCCERT_CONTEXT cert = nullptr;
+#endif
     struct Client {
         TlsSocket tls;
         using Cancel = void (*)(void*);
@@ -541,7 +579,11 @@ void ds_listen_run(DirectServer* srv) {
         if (raw == INVALID_SOCKET) break;
         auto client = std::make_unique<DirectServer::Client>();
         client->tls.s = raw;
+#ifdef SRB_ORIGIN_MEMORY_TLS
+        client->tls.cred = srv->cred.get();
+#else
         client->tls.cred = &srv->cred;
+#endif
         DirectServer::Client* ptr = client.get();
         {
             std::lock_guard<std::mutex> lock(srv->mutex);
@@ -578,6 +620,10 @@ extern "C" SRB_EXPORT int srb_ds_listen(void* h, const char* host, int port,
     auto* srv = static_cast<DirectServer*>(h);
     if (!srv || srv->running) return 0;
 #ifdef _WIN32
+#ifdef SRB_ORIGIN_MEMORY_TLS
+    srv->cred = srb_direct::server_context(cert_path, key_path);
+    if (!srv->cred) return 0;
+#else
     srv->cert = load_cert_context(cert_path, key_path);
     if (!srv->cert) return 0;
     SCHANNEL_CRED sc = {};
@@ -597,6 +643,7 @@ extern "C" SRB_EXPORT int srb_ds_listen(void* h, const char* host, int port,
         return 0;
     }
     srv->have_cred = true;
+#endif
     srv->listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (srv->listener == INVALID_SOCKET) return 0;
     sockaddr_in addr = {};
@@ -650,7 +697,11 @@ extern "C" SRB_EXPORT int srb_ds_serve_carrier(
         {
             std::lock_guard<std::mutex> lock(srv->mutex);
             if (!srv->running.load() || srv->stopping.load()) return 0;
+#ifdef SRB_ORIGIN_MEMORY_TLS
+            ptr->tls.cred = srv->cred.get();
+#else
             ptr->tls.cred = &srv->cred;
+#endif
             srv->clients.push_back(std::move(client));
             ++srv->active_external;
         }
@@ -800,6 +851,9 @@ extern "C" SRB_EXPORT void srb_ds_stop(void* h) {
         }
         srv->clients.clear();
     }
+#ifdef SRB_ORIGIN_MEMORY_TLS
+    srv->cred.reset();
+#else
     if (srv->have_cred) {
         FreeCredentialsHandle(&srv->cred);
         srv->have_cred = false;
@@ -808,6 +862,7 @@ extern "C" SRB_EXPORT void srb_ds_stop(void* h) {
         CertFreeCertificateContext(srv->cert);
         srv->cert = nullptr;
     }
+#endif
 #endif
     srv->running = false;
     srv->port = 0;

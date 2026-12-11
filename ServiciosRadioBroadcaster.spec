@@ -5,6 +5,10 @@ from pathlib import Path
 root = Path(SPECPATH)
 datas = []
 binaries = [(str(root / name), ".") for name in ("ffmpeg.exe", "srb_audio.dll") if (root / name).is_file()]
+# Both native shells use the same DLL; frozen Python resolves these beside it.
+for name in ("libssl-3-x64.dll", "libcrypto-3-x64.dll"):
+    if (root / name).is_file():
+        binaries.append((str(root / name), "."))
 hiddenimports = ['accessible_output2', 'sounddevice', 'native_selfcheck', 'presentador', 'presentador_ui', 'soundfile', 'numpy', 'win32com.client', 'pythoncom']
 tmp_ret = collect_all('accessible_output2')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
