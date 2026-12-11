@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
+import socket
 import ssl
 import sys
 import tempfile
@@ -20,22 +21,34 @@ def receive(port, bridge_pin, origin_pin, stop):
                             username='bridge-test', password='bridge-loopback-only', stop_event=stop)
     loan = InnerTLS(tunnel, None, fingerprint=origin_pin)
     try:
-        def exact(count):
-            data = b''
-            while len(data) < count:
-                chunk = loan.recv(count - len(data))
-                if not chunk:
-                    raise EOFError('origin disconnected')
-                data += chunk
-            return data
-
-        token = json.dumps(dict(user='origin-test', password='origin-loopback-only',
-                                bitrate=128000)).encode()
-        loan.sendall(len(token).to_bytes(2, 'big') + token)
-        assert exact(int.from_bytes(exact(2), 'big')) == b'OK'
-        assert exact(int.from_bytes(exact(2), 'big')) == b'\x10\x02\x20\x03'
+        verify_frames(loan)
     finally:
         loan.close()
+
+
+def verify_frames(conn):
+    def exact(count):
+        data = b''
+        while len(data) < count:
+            chunk = conn.recv(count - len(data))
+            if not chunk:
+                raise EOFError('origin disconnected')
+            data += chunk
+        return data
+
+    token = json.dumps(dict(user='origin-test', password='origin-loopback-only',
+                            bitrate=128000)).encode()
+    conn.sendall(len(token).to_bytes(2, 'big') + token)
+    assert exact(int.from_bytes(exact(2), 'big')) == b'OK'
+    assert exact(int.from_bytes(exact(2), 'big')) == b'\x10\x02\x20\x03'
+
+
+def receive_direct(port, certificate):
+    ctx = ssl.create_default_context(cafile=certificate)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    with socket.create_connection(('127.0.0.1', port), timeout=5) as raw:
+        with ctx.wrap_socket(raw, server_hostname='127.0.0.1') as tls:
+            verify_frames(tls)
 
 
 def pin(path):
@@ -58,6 +71,11 @@ async def run(exe):
             process = await asyncio.create_subprocess_exec(str(exe), origin_id['certificate'],
                         origin_id['private_key'], str(port), bridge_pin,
                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            line = await asyncio.wait_for(process.stdout.readline(), 5)
+            if not line.strip().isdigit():
+                out, err = await process.communicate()
+                raise RuntimeError(f'origin did not announce a port: {line!r} {out!r} {err!r}')
+            origin_port = int(line)
             communicate = asyncio.create_task(process.communicate())
             receiver_task = None
             try:
@@ -69,7 +87,10 @@ async def run(exe):
                             await asyncio.to_thread(receive, port, bridge_pin, origin_pin, stop)
                     finally:
                         stop.set()
-                receiver_task = asyncio.create_task(receiver())
+                async def combined():
+                    await asyncio.gather(receiver(), asyncio.to_thread(receive_direct,
+                                          origin_port, origin_id['certificate']))
+                receiver_task = asyncio.create_task(combined())
                 await asyncio.wait((receiver_task, communicate), return_when=asyncio.FIRST_COMPLETED)
                 if communicate.done() and process.returncode:
                     out, err = communicate.result()
@@ -79,6 +100,7 @@ async def run(exe):
                 if process.returncode:
                     raise RuntimeError(f'native sender exited {process.returncode}: {out!r} {err!r}')
                 print('Double TLS loopback: bridge pin, origin pin, origin auth and binary audio frame OK')
+                print('Direct origin TLS loopback: certificate, auth, binary frame and shutdown OK')
             except Exception:
                 print(f'Bridge diagnostic: pending={len(relay.pending)} paired={len(relay.active)} forwarded={relay.total_bytes}')
                 if process.returncode is None:

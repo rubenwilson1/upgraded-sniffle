@@ -9,6 +9,7 @@ extern "C" {
 void* srb_ds_create(int (*)(const char*, const char*, int, void*), void*);
 int srb_ds_listen(void*, const char*, int, const char*, const char*);
 void srb_ds_destroy(void*);
+int srb_ds_port(void*);
 int srb_ds_publish(void*, int, const unsigned char*, int);
 int srb_ds_serve_carrier(void*, void*, int (*)(void*, char*, std::size_t),
                         int (*)(void*, const char*, std::size_t), void (*)(void*), bool (*)(void*));
@@ -30,6 +31,7 @@ int main(int argc, char** argv) {
         std::cerr << "Could not start origin TLS listener\n";
         return 4;
     }
+    std::cout << srb_ds_port(server) << std::endl;
     srb_bridge_sender::Config cfg;
     cfg.host = QStringLiteral("127.0.0.1");
     cfg.port = std::atoi(argv[3]);
@@ -46,7 +48,7 @@ int main(int argc, char** argv) {
         while (timer.elapsed() < 15000) {
             if (srb_ds_publish(server, 128000, packet, sizeof(packet)) > 0) {
                 published = true;
-                if (timer.elapsed() > 2000) break;
+                if (timer.elapsed() > 6000) break;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }

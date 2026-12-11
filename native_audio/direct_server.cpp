@@ -575,8 +575,23 @@ void ds_client_run(DirectServer* srv, DirectServer::Client* client) {
 
 void ds_listen_run(DirectServer* srv) {
     while (!srv->stopping) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(srv->listener, &readable);
+        timeval timeout = {0, 200000};
+        const int ready = select(0, &readable, nullptr, nullptr, &timeout);
+        if (ready < 0) break;
+        if (!ready || srv->stopping.load()) continue;
         SOCKET raw = accept(srv->listener, nullptr, nullptr);
-        if (raw == INVALID_SOCKET) break;
+        if (raw == INVALID_SOCKET) {
+            if (WSAGetLastError() == WSAEWOULDBLOCK) continue;
+            break;
+        }
+        u_long blocking = 0;
+        if (ioctlsocket(raw, FIONBIO, &blocking) != 0) {
+            closesocket(raw);
+            continue;
+        }
         auto client = std::make_unique<DirectServer::Client>();
         client->tls.s = raw;
 #ifdef SRB_ORIGIN_MEMORY_TLS
@@ -665,9 +680,17 @@ extern "C" SRB_EXPORT int srb_ds_listen(void* h, const char* host, int port,
         srv->listener = INVALID_SOCKET;
         return 0;
     }
+    u_long nonblocking = 1;
+    int bound_size = sizeof(addr);
+    if (ioctlsocket(srv->listener, FIONBIO, &nonblocking) != 0 ||
+        getsockname(srv->listener, reinterpret_cast<sockaddr*>(&addr), &bound_size) != 0) {
+        closesocket(srv->listener);
+        srv->listener = INVALID_SOCKET;
+        return 0;
+    }
     srv->stopping = false;
     srv->running = true;
-    srv->port = port;
+    srv->port = ntohs(addr.sin_port);
     srv->listener_thread = std::thread(ds_listen_run, srv);
     return 1;
 #else
@@ -837,11 +860,11 @@ extern "C" SRB_EXPORT void srb_ds_stop(void* h) {
     auto* srv = static_cast<DirectServer*>(h);
     if (!srv || srv->stopping.exchange(true)) return;
 #ifdef _WIN32
+    if (srv->listener_thread.joinable()) srv->listener_thread.join();
     if (srv->listener != INVALID_SOCKET) {
         closesocket(srv->listener);
         srv->listener = INVALID_SOCKET;
     }
-    if (srv->listener_thread.joinable()) srv->listener_thread.join();
     {
         std::unique_lock<std::mutex> lock(srv->mutex);
         for (auto& c : srv->clients) ds_client_close(c.get());
