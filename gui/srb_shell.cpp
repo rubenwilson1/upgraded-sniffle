@@ -15855,6 +15855,15 @@ public:
     // actual: segundo 55 de los minutos 29 y 59 según media hora/hora, con
     // exclusiones. La nueva interfaz aún no tiene fundidos ni bloqueo de
     // eventos: suenan con su volumen configurado y sin fundido previo.
+    // Deck de un evento superpuesto: suena encima del programa, como
+    // _overlay_decks de la app actual.
+    struct OverlayDeck {
+        void* player = nullptr;
+        QProcess* decode = nullptr;
+        QTimer* timeout = nullptr;
+        bool rec_owner = false;  // la grabación del evento termina con él
+    };
+
     // Fin de la grabación iniciada por un evento: se detiene cuando ya no
     // queda ningún dueño vivo (evento en Principal o superpuestos), como
     // _check_event_recording de la app actual.
@@ -17254,14 +17263,6 @@ public:
     void* pisador_player_ = nullptr;
     void* toks_player_ = nullptr;       // toks en superposición (player_toks)
     void* hora_player_ = nullptr;       // locución en segundo plano (tecla H)
-    // Eventos superpuestos: decks propios que suenan encima del programa,
-    // como _overlay_decks de la app actual.
-    struct OverlayDeck {
-        void* player = nullptr;
-        QProcess* decode = nullptr;
-        QTimer* timeout = nullptr;
-        bool rec_owner = false;  // la grabación del evento termina con él
-    };
     QList<OverlayDeck*> overlay_decks_;
     QProcess* hora_decode_ = nullptr;
     QTimer* hora_timeout_ = nullptr;
