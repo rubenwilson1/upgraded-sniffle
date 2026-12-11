@@ -50,6 +50,7 @@ from hide_shortcut import FIXED_HIDE_SHORTCUT, GlobalHotkey, show_server_name
 import native_json
 import presentador
 from timelist import parse_two_digit_list, cartesian_pairs
+from monitor_effects import MONITORS, EFFECT_RETURN_PREFIX, routes_for_output, needs_effect_return, effect_return_id, input_mode_flags
 try:
     import native_audio_io as _native_audio_io
 except Exception:
@@ -806,6 +807,7 @@ class AudioDevicesConfig:
         for name in ('principal', 'monitor', 'master2', 'monitor2'):
             setattr(self, name + '_enabled', False)
         self.output_routes = {name: {f'{kind}_{i}': True for kind in ('mic', 'line') for i in range(1, INPUT_COUNT + 1)} for name in ('principal', 'master2', 'monitor', 'monitor2')}
+        self.monitor_effect_only = {name: {} for name in MONITORS}
         self.output_processed = {name: True for name in self.output_routes}
         self.output_volumes = {name: 100 for name in (*self.output_routes, "preview")}
         self.mute_on_mic = {"principal": False, "master2": False}
@@ -1649,8 +1651,7 @@ class BroadcastMasterBus:
                 nbus.submit("wet", source_id, wet)
                 nbus.submit("dry", source_id, flat)
                 for key, value in (variants or {}).items():
-                    if key in ("delay", "reverb"):
-                        nbus.submit(key, source_id, convert_once(value))
+                    nbus.submit(key, source_id, convert_once(value))
             except Exception:
                 logging.getLogger(__name__).exception("Bus nativo: error al recibir audio; vuelvo a Python")
                 self._nbus = None
@@ -2095,7 +2096,7 @@ class BroadcastMasterBus:
             vmode = 1 if not processed else (0 if key == "both" else {"delay": 2, "reverb": 3, "none": 4}[key])
             hook = (self.vst_outputs[name].process
                     if (self.vst_enabled and effects.get("vst", False) and device != -2) else None)
-            routes = audio_config.output_routes[name]
+            routes = routes_for_output(audio_config, name)
             out_conf.append((name, audio_config.output_volumes[name] / 100.0,
                              audio_config.mute_on_mic.get(name, False),
                              name.startswith("monitor"), vmode, device == -2, routes, hook))
@@ -2428,7 +2429,7 @@ class BroadcastMasterBus:
             drv.receiver_config(i, rcv, [d for d in rcv.monitor_destinations if d in drv._dests])
             drv.receiver_stopping(i, i in getattr(self, "remote_fading_out", set()))
         drv.server_config(self.remote_audio.server_enabled,
-                          [k for k in self.remote_audio.send_sources if not k.startswith("remote:")],
+                          [k for k in self.remote_audio.send_sources if not k.startswith(("remote:", EFFECT_RETURN_PREFIX))],
                           [int(k.split(":")[1]) - 1 for k in self.remote_audio.send_sources
                            if k.startswith("remote:")])
 
@@ -2739,6 +2740,8 @@ class BroadcastMasterBus:
                         scalar_duck = np.isscalar(duck_gain)
                         unity_duck = scalar_duck and duck_gain == 1.0
                         for sid, block in wet.items():
+                            if sid.startswith(EFFECT_RETURN_PREFIX):
+                                continue
                             # El pad del pisador tambien vale para la emision:
                             # antes solo lo llevaban las salidas y el publico
                             # oia la musica entera bajo el presentador.
@@ -2853,7 +2856,7 @@ class BroadcastMasterBus:
                         engine_outputs.append((name, audio_config.output_volumes[name] / 100.0,
                                                audio_config.mute_on_mic.get(name, False),
                                                name.startswith("monitor"), vmode, device == -2,
-                                               audio_config.output_routes[name], hook))
+                                               routes_for_output(audio_config, name), hook))
                     engine_out = neng.cycle(
                         wet, dry, encoder_routes,
                         duck_sources=duck_sources, toks_music_sources=self.toks_music_sources,
@@ -2907,7 +2910,7 @@ class BroadcastMasterBus:
                         self._queue_physical_output(name, native_out)
                         continue
                     # Enforce input exclusions before any output processing, including DSP variants.
-                    routes = audio_config.output_routes[name]
+                    routes = routes_for_output(audio_config, name)
                     # mix_sources enforces explicit hardware input permissions.
                     output = mix_sources(blocks, routes, name.startswith("monitor"), name)
                     event_deck = getattr(self, "scheduled_event_deck", None)
@@ -3050,6 +3053,7 @@ class RealtimeHardwarePassThrough:
         self.use_dsp = False
         self.dsp_processor = None
         self._fx_chain = None
+        self._monitor_returns = {}
         self._in_sr = 44100
         self._out_sr = 44100
         self.in_dev_id = -1
@@ -3131,12 +3135,34 @@ class RealtimeHardwarePassThrough:
                         print(f"Efectos de canal: {exc}")
 
                 if self.engine and self.engine.master_bus:
-                    self.engine.master_bus.submit_audio(self.source_id, audio, self._in_sr, dry=flat, variants=variants)
+                    bus = self.engine.master_bus
+                    bus.submit_audio(self.source_id, audio, self._in_sr, dry=flat, variants=variants)
+                    self._submit_monitor_returns(bus, variants["none"], dsp_active)
+
 
                 if self.out_dev_id != -2 and not (self.engine and self.engine.master_bus):
                     monitor_audio = resample_stereo(audio, self._in_sr, self._out_sr) if self._in_sr != self._out_sr else audio
                     with self._buf_lock:
                         self._out_queue.append(monitor_audio)
+
+    def _submit_monitor_returns(self, bus, base, dsp_active):
+        for key, attr, cls, params in (
+                ("delay", "stereo_delay", StereoDelayEffect, ("delay_left_ms", "delay_right_ms", "feedback", "mix")),
+                ("reverb", "stereo_reverb", StereoReverbEffect, ("predelay_ms", "decay_time", "damping", "width", "mix"))):
+            sid = effect_return_id(self.source_id, key)
+            original = getattr(self.dsp_processor, attr) if dsp_active else None
+            if (original is None or not original.enabled
+                    or not needs_effect_return(audio_config, self.source_id, key)):
+                if self._monitor_returns.pop(key, None) is not None:
+                    bus.clear_source(sid)
+                continue
+            effect = self._monitor_returns.get(key)
+            if effect is None or effect.sample_rate != self._in_sr:
+                effect = self._monitor_returns[key] = cls(self._in_sr)
+                effect.enabled = True
+            for param in params:
+                setattr(effect, param, getattr(original, param))
+            bus.submit_audio(sid, effect.process(base, wet_only=True), self._in_sr)
 
     def start(self, in_dev_id, out_dev_id, volume_pct=100, use_dsp=False, dsp_processor=None):
         self.stop()
@@ -3330,6 +3356,9 @@ class RealtimeHardwarePassThrough:
                 self._out_queue.clear()
             if self.engine and self.engine.master_bus:
                 self.engine.master_bus.clear_source(self.source_id)
+                for key in self._monitor_returns:
+                    self.engine.master_bus.clear_source(effect_return_id(self.source_id, key))
+            self._monitor_returns.clear()
 
 
 # -------------------------------------------------------------
@@ -3648,6 +3677,7 @@ class ConfigManager:
                 "preview_device_id": audio_config.preview_device_id,
                 "preview_enabled": audio_config.preview_enabled,
                 "output_routes": audio_config.output_routes,
+                "monitor_effect_only": audio_config.monitor_effect_only,
                 "output_processed": audio_config.output_processed,
                 "output_volumes": audio_config.output_volumes,
                 "mute_on_mic": audio_config.mute_on_mic,
@@ -3828,6 +3858,14 @@ class ConfigManager:
                 audio_config.output_routes[name][sid] = value.strip().lower() in ("true", "1", "yes") if isinstance(value, str) else bool(value)
             audio_config.output_processed[name] = True
             audio_config.output_effects[name].update(audio.get("output_effects", {}).get(name, {}))
+        saved_effect_only = audio.get("monitor_effect_only", {})
+        if not isinstance(saved_effect_only, dict):
+            saved_effect_only = {}
+        for name in MONITORS:
+            selected = saved_effect_only.get(name, {})
+            audio_config.monitor_effect_only[name] = {
+                sid: True for sid in audio_config.output_routes[name]
+                if isinstance(selected, dict) and input_mode_flags(selected.get(sid))}
         audio_config.principal_volume = 100
         audio_config.sintonias_volume = 100
         audio_config.auxiliar_volume = 100
@@ -5670,10 +5708,13 @@ class AudioSettingsDialog(QDialog):
         route_layout.addWidget(route_tabs)
         self.route_checks = {}
         self.effect_checks = {}
+        self.monitor_effect_only_checks = {}
         for name, label in (("principal", "Master 1"), ("master2", "Master 2"), ("monitor", "Monitor 1"), ("monitor2", "Monitor 2")):
             group = QGroupBox(label)
             form = QFormLayout(group)
             self.route_checks[name] = {}
+            if name in MONITORS:
+                self.monitor_effect_only_checks[name] = {}
             for kind, title in (("mic", "Micrófono"), ("line", "Línea de entrada")):
                 for i in range(1, INPUT_COUNT + 1):
                     sid = f"{kind}_{i}"
@@ -5681,13 +5722,27 @@ class AudioSettingsDialog(QDialog):
                     check.setChecked(audio_config.output_routes[name][sid])
                     self.route_checks[name][sid] = check
                     form.addRow(check)
+                    if name in MONITORS:
+                        only = QCheckBox(f"Solo efectos de {title.lower()} {i} en {label}")
+                        only.setAccessibleDescription("Quita la señal directa de esta entrada de este monitor. "
+                                                      "Respeta las casillas Incluir Delay e Incluir Reverb.")
+                        only.setChecked(audio_config.monitor_effect_only[name].get(sid, False))
+                        self.monitor_effect_only_checks[name][sid] = only
+                        form.addRow(only)
             self.effect_checks[name] = {}
             for effect, title in (("delay", "Delay"), ("reverb", "Reverb"), ("vst", "VST")):
                 fx = QCheckBox(f"Incluir {title} en {label}")
                 fx.setChecked(audio_config.output_effects[name][effect])
                 self.effect_checks[name][effect] = fx
                 form.addRow(fx)
-            route_tabs.addTab(group, label)
+            if name in MONITORS:
+                scroll = QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setFocusPolicy(Qt.NoFocus)
+                scroll.setWidget(group)
+                route_tabs.addTab(scroll, label)
+            else:
+                route_tabs.addTab(group, label)
         output_tabs.addTab(routing, "Enrrutado")
 
         # 3. Micrófonos
@@ -7456,6 +7511,8 @@ class AudioSettingsDialog(QDialog):
             audio_config.output_routes[name] = {sid: check.isChecked() for sid, check in checks.items()}
             audio_config.output_processed[name] = True
             audio_config.output_effects[name] = {effect: check.isChecked() for effect, check in self.effect_checks[name].items()}
+        audio_config.monitor_effect_only = {name: {sid: True for sid, check in checks.items() if check.isChecked()}
+                                            for name, checks in self.monitor_effect_only_checks.items()}
         audio_config.master2_device_id = self.combo_master2_device_id.currentData()
         audio_config.monitor2_device_id = self.combo_monitor2_device_id.currentData()
         audio_config.preview_device_id = self.preview_device.currentData()

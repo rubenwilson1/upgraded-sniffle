@@ -226,7 +226,7 @@ class StereoReverbEffect:
         self.out_ap_r1.reset()
         self.out_ap_r2.reset()
 
-    def _process_chunk(self, stereo_chunk, fb, damp, comb_norm, p_samples, w1, w2, mix):
+    def _process_chunk(self, stereo_chunk, fb, damp, comb_norm, p_samples, w1, w2, mix, *, wet_only=False):
         m = len(stereo_chunk)
         if len(self._diff_work[0]) < m:
             self._diff_work = [np.empty(m, dtype=np.float32) for _ in range(2)]
@@ -234,7 +234,7 @@ class StereoReverbEffect:
             self._acc_l = np.empty(m, dtype=np.float32)
             self._acc_r = np.empty(m, dtype=np.float32)
         # Mezcla equilibrada para conservar la voz directa y hacer audible la cola.
-        dry_gain = np.float32(1.0 - (mix * 0.35))
+        dry_gain = np.float32(0.0 if wet_only else 1.0 - (mix * 0.35))
         wet_gain = np.float32(mix * 1.45)
         native = process_reverb(stereo_chunk, self, p_samples, fb, damp, comb_norm,
                                 w1, w2, dry_gain, wet_gain)
@@ -298,13 +298,13 @@ class StereoReverbEffect:
         out[:, 1] = (stereo_chunk[:, 1] * dry_gain) + (wet_r * wet_gain)
         return out
 
-    def process(self, data):
+    def process(self, data, *, wet_only=False):
         if data is None or len(data) == 0:
             return data
 
         if not self.enabled:
             self._was_enabled = False
-            return data
+            return np.zeros_like(data) if wet_only else data
 
         if not self._filters_ready:
             self._build_filters(self.sample_rate)
@@ -345,14 +345,14 @@ class StereoReverbEffect:
 
         if n_samples <= max_chunk:
             out_stereo = self._process_chunk(
-                stereo, fb, damp, comb_norm, p_samples, w1, w2, mix
+                stereo, fb, damp, comb_norm, p_samples, w1, w2, mix, wet_only=wet_only
             )
         else:
             out_stereo = np.empty((n_samples, 2), dtype=np.float32)
             for start in range(0, n_samples, max_chunk):
                 end = min(start + max_chunk, n_samples)
                 out_stereo[start:end] = self._process_chunk(
-                    stereo[start:end], fb, damp, comb_norm, p_samples, w1, w2, mix
+                    stereo[start:end], fb, damp, comb_norm, p_samples, w1, w2, mix, wet_only=wet_only
                 )
 
         np.clip(out_stereo, -1.0, 1.0, out=out_stereo)

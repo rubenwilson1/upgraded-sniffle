@@ -32,11 +32,11 @@ class StereoDelayEffect:
             self.pos = 0
 
     @staticmethod
-    def _proc_ch(in_ch, buf, pos, d, fb, mix, out=None):
+    def _proc_ch(in_ch, buf, pos, d, fb, mix, out=None, *, wet_only=False):
         n, M = len(in_ch), len(buf)
         if out is None:
             out = np.empty(n, dtype=np.float32)
-        dry, wet, fb = np.float32(1.0 - mix), np.float32(mix), np.float32(fb)
+        dry, wet, fb = np.float32(0.0 if wet_only else 1.0 - mix), np.float32(mix), np.float32(fb)
         p, w = 0, pos
         while p < n:
             k = min(d, n - p)
@@ -53,9 +53,11 @@ class StereoDelayEffect:
             w, p = (w + k) % M, p + k
         return out
 
-    def process(self, data):
-        if not self.enabled or data is None or len(data) == 0:
+    def process(self, data, *, wet_only=False):
+        if data is None or len(data) == 0:
             return data
+        if not self.enabled:
+            return np.zeros_like(data) if wet_only else data
         arr = np.ascontiguousarray(data, dtype=np.float32)
         if arr.ndim == 1:
             arr = np.column_stack((arr, arr))
@@ -68,9 +70,9 @@ class StereoDelayEffect:
         dl, dr = min(dl, self.max_samples - 1), min(dr, self.max_samples - 1)
         fb, mix = float(np.clip(self.feedback, 0.0, 0.95)), float(np.clip(self.mix, 0.0, 1.0))
         out = np.empty((n, 2), dtype=np.float32)
-        if not stereo_delay_into(out, arr, self.buf_l, self.buf_r, self.pos, dl, dr, fb, mix):
-            self._proc_ch(arr[:, 0], self.buf_l, self.pos, dl, fb, mix, out[:, 0])
-            self._proc_ch(arr[:, 1], self.buf_r, self.pos, dr, fb, mix, out[:, 1])
+        if not stereo_delay_into(out, arr, self.buf_l, self.buf_r, self.pos, dl, dr, fb, mix, wet_only=wet_only):
+            self._proc_ch(arr[:, 0], self.buf_l, self.pos, dl, fb, mix, out[:, 0], wet_only=wet_only)
+            self._proc_ch(arr[:, 1], self.buf_r, self.pos, dr, fb, mix, out[:, 1], wet_only=wet_only)
         self.pos = (self.pos + n) % self.max_samples
         return out
 
