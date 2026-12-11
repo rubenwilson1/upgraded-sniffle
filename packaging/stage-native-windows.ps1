@@ -63,8 +63,8 @@ Get-ChildItem -LiteralPath $dst -File -Recurse | Sort-Object FullName | ForEach-
 } | Set-Content -Encoding utf8 (Join-Path $dst 'native-manifest.sha256')
 
 # Verify the launch guard without creating a session or touching a real profile.
-function Assert-ProfileGuard([string]$Detail, [string]$Args, [int]$ExitCode) {
-  $p = Start-Process -FilePath (Join-Path $dst 'srb_shell.exe') -ArgumentList $Args -WorkingDirectory $dst -Wait -PassThru -NoNewWindow
+function Assert-ProfileGuard([string]$Detail, [string]$Arguments, [int]$ExitCode) {
+  $p = Start-Process -FilePath (Join-Path $dst 'srb_shell.exe') -ArgumentList $Arguments -WorkingDirectory $dst -Wait -PassThru -NoNewWindow
   if ($p.ExitCode -ne $ExitCode) { throw "Native profile guard: $Detail, exit $($p.ExitCode), expected $ExitCode" }
 }
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('srb trial guard ' + [Guid]::NewGuid())
@@ -76,6 +76,7 @@ try {
   Assert-ProfileGuard 'unmarked folder' $guard 2
   Set-Content -Encoding ascii -LiteralPath (Join-Path $fixture 'trial-profile.marker') -Value 'Synthetic CI profile'
   Assert-ProfileGuard 'isolated folder with spaces' $guard 0
+  Assert-ProfileGuard 'marked folder plus named profile' ($guard + ' --profile NeverOpen') 2
   if (@(Get-ChildItem -LiteralPath $fixture -Force).Count -ne 1) { throw 'Native profile guard wrote data' }
   Write-Host 'Native profile guard: no profile, named profile, unmarked folder, and marked trial folder OK'
 } finally {
