@@ -58,6 +58,8 @@ async def run(exe):
             process = await asyncio.create_subprocess_exec(str(exe), origin_id['certificate'],
                         origin_id['private_key'], str(port), bridge_pin,
                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            communicate = asyncio.create_task(process.communicate())
+            receiver_task = None
             try:
                 # A finite timeout even if no sender joins the test room.
                 async def receiver():
@@ -67,15 +69,31 @@ async def run(exe):
                             await asyncio.to_thread(receive, port, bridge_pin, origin_pin, stop)
                     finally:
                         stop.set()
-                await receiver()
-                out, err = await asyncio.wait_for(process.communicate(), 10)
+                receiver_task = asyncio.create_task(receiver())
+                await asyncio.wait((receiver_task, communicate), return_when=asyncio.FIRST_COMPLETED)
+                if communicate.done() and process.returncode:
+                    out, err = communicate.result()
+                    raise RuntimeError(f'native sender exited {process.returncode}: {out!r} {err!r}; bridge pending={len(relay.pending)} paired={len(relay.active)}')
+                await receiver_task
+                out, err = await asyncio.wait_for(asyncio.shield(communicate), 10)
                 if process.returncode:
                     raise RuntimeError(f'native sender exited {process.returncode}: {out!r} {err!r}')
                 print('Double TLS loopback: bridge pin, origin pin, origin auth and binary audio frame OK')
-            finally:
+            except Exception:
+                print(f'Bridge diagnostic: pending={len(relay.pending)} paired={len(relay.active)} forwarded={relay.total_bytes}')
                 if process.returncode is None:
                     process.kill()
-                    await process.wait()
+                out, err = await communicate
+                print(f'Native sender diagnostic: exit={process.returncode}, stdout={out!r}, stderr={err!r}')
+                raise
+            finally:
+                if receiver_task is not None and not receiver_task.done():
+                    receiver_task.cancel()
+                    await asyncio.gather(receiver_task, return_exceptions=True)
+                if process.returncode is None:
+                    process.kill()
+                    await communicate
+
 
 
 if __name__ == '__main__':

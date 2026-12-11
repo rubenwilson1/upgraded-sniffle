@@ -249,6 +249,8 @@ struct TlsSocket {
         const DWORD flags = ASC_REQ_STREAM | ASC_REQ_SEQUENCE_DETECT |
                             ASC_REQ_REPLAY_DETECT | ASC_REQ_CONFIDENTIALITY |
                             ASC_REQ_ALLOCATE_MEMORY;
+        // The server awaits ClientHello before the first SSPI call.
+        if (enc.empty() && !recv_encrypted()) return false;
         for (;;) {
             SecBuffer in_bufs[2] = {
                 {static_cast<ULONG>(enc.size()), SECBUFFER_TOKEN, enc.data()},
@@ -263,7 +265,7 @@ struct TlsSocket {
                 cred, have_ctx ? &ctx : nullptr, &in_desc, flags,
                 SECURITY_NATIVE_DREP, have_ctx ? nullptr : &ctx, &out_desc,
                 &attrs, &expiry);
-            have_ctx = true;
+            if (st == SEC_E_OK || st == SEC_I_CONTINUE_NEEDED) have_ctx = true;
             if (in_bufs[1].BufferType == SECBUFFER_EXTRA) {
                 enc.erase(enc.begin(),
                           enc.end() - static_cast<long>(in_bufs[1].cbBuffer));
