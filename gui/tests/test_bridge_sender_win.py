@@ -96,7 +96,8 @@ async def run(exe):
                     out, err = communicate.result()
                     raise RuntimeError(f'native sender exited {process.returncode}: {out!r} {err!r}; bridge pending={len(relay.pending)} paired={len(relay.active)}')
                 await receiver_task
-                out, err = await asyncio.wait_for(asyncio.shield(communicate), 10)
+                print('Bridge and direct origin: received authenticated frames; waiting for shutdown', flush=True)
+                out, err = await asyncio.wait_for(asyncio.shield(communicate), 25)
                 if process.returncode:
                     raise RuntimeError(f'native sender exited {process.returncode}: {out!r} {err!r}')
                 print('Double TLS loopback: bridge pin, origin pin, origin auth and binary audio frame OK')

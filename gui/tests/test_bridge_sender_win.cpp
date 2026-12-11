@@ -53,7 +53,10 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
         if (!published) std::cerr << "No authenticated origin subscriber\n";
+        std::cerr << "Bridge sender: stopping\n";
     }
+    std::cerr << "Origin server: stopping\n";
     srb_ds_destroy(server);
+    std::cerr << "Origin server: stopped\n";
     return published ? 0 : 5;
 }
