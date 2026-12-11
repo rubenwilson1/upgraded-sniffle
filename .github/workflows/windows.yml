@@ -125,7 +125,7 @@ jobs:
           cmake --build native-audio-build --config Release
           if ($LASTEXITCODE -ne 0) { throw 'Compilación audio' }
           $env:PATH = "$qtDir\bin;$env:PATH"
-          ctest --test-dir native-audio-build -C Release -R '^srb_(podcast|deck_fade|deck_stream_buffer)_test$' --output-on-failure --no-tests=error
+          ctest --test-dir native-audio-build -C Release -R '^srb_(podcast|deck_fade|deck_stream_buffer|direct_server)_test$' --output-on-failure --no-tests=error
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas RSS' }
           Copy-Item native-audio-build/Release/srb_audio.dll .
           python -m unittest discover -s native_audio -p "test_*.py" -v
@@ -248,6 +248,18 @@ jobs:
             if (!(Test-Path "$dist\$dll")) { throw "Falta $dll junto a srb_shell.exe" }
           }
           if ((Get-Item "$dist/srb_shell.exe").Length -lt 5KB) { throw "srb_shell.exe sospechoso" }
+      - name: Probar puente de emisión con dos capas TLS
+        shell: pwsh
+        run: |
+          $dist = "dist/ServiciosRadioBroadcaster"
+          $testExe = "$dist/srb_bridge_sender_test.exe"
+          Copy-Item native-audio-build/Release/srb_bridge_sender_test.exe $testExe
+          try {
+            python gui/tests/test_bridge_sender_win.py $testExe
+            if ($LASTEXITCODE -ne 0) { throw 'Prueba del puente TLS' }
+          } finally {
+            Remove-Item $testExe
+          }
       - name: Probar esqueleto C++ (offscreen)
         shell: pwsh
         run: |
