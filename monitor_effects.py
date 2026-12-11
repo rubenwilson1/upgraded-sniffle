@@ -2,6 +2,7 @@
 
 MONITORS = ('monitor', 'monitor2')
 EFFECT_RETURN_PREFIX = 'monitor_fx:'
+MONITOR_RETURNS = ('delay', 'reverb', 'chorus', 'flanger')
 
 
 def effect_return_id(source, effect):
@@ -21,15 +22,15 @@ def routes_for_output(config, destination):
         if not enabled or source not in routes:
             continue
         result[source] = False
-        for effect in ('delay', 'reverb'):
-            result[effect_return_id(source, effect)] = bool(effects[effect])
+        for effect in MONITOR_RETURNS:
+            result[effect_return_id(source, effect)] = bool(effects.get(effect, False))
     return result
 
 
 def needs_effect_return(config, source, effect):
     selected = getattr(config, 'monitor_effect_only', {})
     return any(selected.get(destination, {}).get(source, False)
-               and config.output_effects[destination][effect]
+               and config.output_effects[destination].get(effect, False)
                and config.output_device(destination) != -2 for destination in MONITORS)
 
 

@@ -812,6 +812,8 @@ class AudioDevicesConfig:
         self.output_volumes = {name: 100 for name in (*self.output_routes, "preview")}
         self.mute_on_mic = {"principal": False, "master2": False}
         self.output_effects = {name: {"delay": True, "reverb": True, "vst": False} for name in self.output_routes}
+        for name in MONITORS:
+            self.output_effects[name].update(chorus=False, flanger=False)
 
 
         self.principal_volume = 100
@@ -3054,6 +3056,7 @@ class RealtimeHardwarePassThrough:
         self.dsp_processor = None
         self._fx_chain = None
         self._monitor_returns = {}
+        self._monitor_return_gate = None
         self._in_sr = 44100
         self._out_sr = 44100
         self.in_dev_id = -1
@@ -3137,7 +3140,7 @@ class RealtimeHardwarePassThrough:
                 if self.engine and self.engine.master_bus:
                     bus = self.engine.master_bus
                     bus.submit_audio(self.source_id, audio, self._in_sr, dry=flat, variants=variants)
-                    self._submit_monitor_returns(bus, variants["none"], dsp_active)
+                    self._submit_monitor_returns(bus, flat, dsp_active)
 
 
                 if self.out_dev_id != -2 and not (self.engine and self.engine.master_bus):
@@ -3145,24 +3148,53 @@ class RealtimeHardwarePassThrough:
                     with self._buf_lock:
                         self._out_queue.append(monitor_audio)
 
-    def _submit_monitor_returns(self, bus, base, dsp_active):
-        for key, attr, cls, params in (
-                ("delay", "stereo_delay", StereoDelayEffect, ("delay_left_ms", "delay_right_ms", "feedback", "mix")),
-                ("reverb", "stereo_reverb", StereoReverbEffect, ("predelay_ms", "decay_time", "damping", "width", "mix"))):
+    def _submit_monitor_returns(self, bus, direct, dsp_active):
+        specs = (
+            ("delay", StereoDelayEffect, ("delay_left_ms", "delay_right_ms", "feedback", "mix")),
+            ("reverb", StereoReverbEffect, ("predelay_ms", "decay_time", "damping", "width", "mix")),
+            ("chorus", StereoChorusEffect, ("rate", "depth", "delay", "width")),
+            ("flanger", StereoFlangerEffect, ("rate", "depth", "delay", "width")),
+        )
+        selected = []
+        for key, cls, params in specs:
             sid = effect_return_id(self.source_id, key)
-            original = getattr(self.dsp_processor, attr) if dsp_active else None
+            original = getattr(self.dsp_processor, "stereo_" + key) if dsp_active else None
             if (original is None or not original.enabled
                     or not needs_effect_return(audio_config, self.source_id, key)):
                 if self._monitor_returns.pop(key, None) is not None:
                     bus.clear_source(sid)
                 continue
+            selected.append((key, cls, params, sid, original))
+
+        if not selected or not self.dsp_processor.noise_gate.enabled:
+            self._monitor_return_gate = None
+        if not selected:
+            return
+        # Parallel returns receive the same gated input, not each other's tail.
+        # The programme/normal-monitor channel chain is not touched.
+        base = direct
+        original_gate = self.dsp_processor.noise_gate
+        if original_gate.enabled:
+            gate = self._monitor_return_gate
+            if gate is None or gate.sample_rate != self._in_sr:
+                gate = self._monitor_return_gate = NoiseGateEffect(self._in_sr)
+            for param in ("threshold_db", "attack_ms", "hold_ms", "release_ms", "reduction_db"):
+                setattr(gate, param, getattr(original_gate, param))
+            base = gate.process(direct)
+        for key, cls, params, sid, original in selected:
             effect = self._monitor_returns.get(key)
             if effect is None or effect.sample_rate != self._in_sr:
                 effect = self._monitor_returns[key] = cls(self._in_sr)
                 effect.enabled = True
             for param in params:
                 setattr(effect, param, getattr(original, param))
-            bus.submit_audio(sid, effect.process(base, wet_only=True), self._in_sr)
+            if key in ("chorus", "flanger"):
+                # Render just the modulated delay, then apply the configured wet gain.
+                effect.mix = 100.0
+                wet = scale_audio(effect.process(base), original.mix / 100.0)
+            else:
+                wet = effect.process(base, wet_only=True)
+            bus.submit_audio(sid, wet, self._in_sr)
 
     def start(self, in_dev_id, out_dev_id, volume_pct=100, use_dsp=False, dsp_processor=None):
         self.stop()
@@ -3359,6 +3391,7 @@ class RealtimeHardwarePassThrough:
                 for key in self._monitor_returns:
                     self.engine.master_bus.clear_source(effect_return_id(self.source_id, key))
             self._monitor_returns.clear()
+            self._monitor_return_gate = None
 
 
 # -------------------------------------------------------------
@@ -5725,12 +5758,15 @@ class AudioSettingsDialog(QDialog):
                     if name in MONITORS:
                         only = QCheckBox(f"Solo efectos de {title.lower()} {i} en {label}")
                         only.setAccessibleDescription("Quita la señal directa de esta entrada de este monitor. "
-                                                      "Respeta las casillas Incluir Delay e Incluir Reverb.")
+                                                      "Respeta los efectos seleccionados en este monitor.")
                         only.setChecked(audio_config.monitor_effect_only[name].get(sid, False))
                         self.monitor_effect_only_checks[name][sid] = only
                         form.addRow(only)
             self.effect_checks[name] = {}
-            for effect, title in (("delay", "Delay"), ("reverb", "Reverb"), ("vst", "VST")):
+            effects = [("delay", "Delay"), ("reverb", "Reverb"), ("vst", "VST")]
+            if name in MONITORS:
+                effects.extend((("chorus", "Chorus en Solo efectos"), ("flanger", "Flanger en Solo efectos")))
+            for effect, title in effects:
                 fx = QCheckBox(f"Incluir {title} en {label}")
                 fx.setChecked(audio_config.output_effects[name][effect])
                 self.effect_checks[name][effect] = fx
