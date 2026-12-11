@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16456759658'
-          run-id: '48645542688'
+          artifact-ids: '16470835125'
+          run-id: '48674412887'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -27,4 +27,4 @@ jobs:
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
           sha256sum "$file"
-          gh release create v1.70.395-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.395-dev" --notes "Sincronizador de hora: el gestor de servidores NTP ya no tiene tope y permite editar un servidor sin borrarlo (Escape cancela la edición); el respaldo sigue recorriendo solo los servidores de tu lista. Incluye todo lo de la 394-dev (gestor NTP, menú Herramientas simplificado, cadena de reloj remoto y prioridad oculta en inmediatos)." --prerelease --latest=false
+          gh release create v1.70.396-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.396-dev" --notes "Planificador de eventos: los fundidos de salida (las pistas que salen al entrar un evento, la parada manual con fundido y el cambio dentro de Sintonías) usan ahora la curva configurada en los fundidos globales, igual que un cambio normal de canción. Al entrar un evento de audio programado sobre una retransmisión en directo, la retransmisión baja con el fundido global de salida en vez de cortarse en seco, y vuelve como antes al terminar el evento. Los eventos inmediatos siguen cortándolo todo al momento. Incluye todo lo de la 395-dev." --prerelease --latest=false
