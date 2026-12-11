@@ -11,6 +11,7 @@
 // plataforma offscreen, vuelca un resumen en srb_shell_selftest_result.txt
 // (junto al directorio de trabajo) y sale con código 0. Lo usa el CI para
 // verificar el esqueleto sin pantalla ni Windows interactivo.
+#include "srb_bridge_sender.h"
 #include "srb_podcast_fetch.h"
 #include "srb_podcast_input.h"
 
@@ -327,6 +328,8 @@ void srb_virtual_tone(float*, size_t, size_t, size_t, size_t, const double*,
 // para el servidor remoto nativo del shell (hito 4b).
 typedef int (*SrbDsAuthFn)(const char*, const char*, int, void*);
 void* srb_ds_create(SrbDsAuthFn, void*);
+int srb_ds_serve_carrier(void*, void*, int (*)(void*, char*, std::size_t),
+                         int (*)(void*, const char*, std::size_t), void (*)(void*), bool (*)(void*));
 int srb_ds_listen(void*, const char*, int, const char*, const char*);
 int srb_ds_active(void*, int*, int);
 int srb_ds_publish(void*, int, const unsigned char*, int);
@@ -3476,6 +3479,12 @@ struct RemoteServerRuntime {
     std::atomic<bool> stop{false};
     int port = 0;
     QString users_path;
+    struct BridgeRuntime {
+        QByteArray key;
+        QJsonObject config;
+        std::unique_ptr<srb_bridge_sender::Sender> sender;
+    };
+    std::vector<BridgeRuntime> bridges;
 
     QLibrary opus_lib, swr_lib, avutil_lib;
     OpusCreateFn opus_create = nullptr;
@@ -3631,8 +3640,11 @@ struct RemoteServerRuntime {
     void shutdown() {
         stop.store(true);
         if (queue) srb_bus_queue_close(queue);
+        // Native origin disconnect wakes bridge carriers before destruction.
+        if (server) srb_ds_stop(server);
+        bridges.clear();
         if (encode_thread.joinable()) encode_thread.join();
-        if (server) { srb_ds_stop(server); srb_ds_destroy(server); server = nullptr; }
+        if (server) { srb_ds_destroy(server); server = nullptr; }
         if (queue) { srb_bus_queue_destroy(queue); queue = nullptr; }
         {
             std::lock_guard<std::mutex> lock(codecs_mutex);
@@ -6151,6 +6163,7 @@ public:
             encoders_wake_reconnect();
             QString rt_error;
             remote_server_runtime_reload(&rt_error, true);
+            refresh_bridge_senders();
             receivers_autostart();
         }
         // Shift+1..0: monitor remoto de las recepciones 1 a 10 (el dígito
@@ -11481,6 +11494,10 @@ private:
         connect(server_cfg_action, &QAction::triggered, this,
                 [this] { configure_remote_server(); });
         menu_tools->addAction(server_cfg_action);
+        auto* bridge_sender_action = new QAction(tr("Puentes de emisión remota..."), this);
+        connect(bridge_sender_action, &QAction::triggered, this,
+                [this] { manage_bridge_senders(); });
+        menu_tools->addAction(bridge_sender_action);
         auto* pisadores_action =
             new QAction(tr("Gestor de pisadores..."), this);
         pisadores_action->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
@@ -11613,6 +11630,7 @@ private:
         reg_menu_action(m_tools, tr("Datos del servidor de audio remoto..."), QString(), [this] { show_remote_server_identity(); });
         reg_menu_action(m_tools, tr("Gestionar usuarios de audio remoto..."), QString(), [this] { manage_remote_users(); });
         reg_menu_action(m_tools, tr("Configurar servidor de audio remoto..."), QString(), [this] { configure_remote_server(); });
+        reg_menu_action(m_tools, tr("Puentes de emisión remota..."), QString(), [this] { manage_bridge_senders(); });
         reg_menu_action(m_tools, tr("Gestor de pisadores..."), QStringLiteral("Ctrl+K"), [this] { manage_pisadores(); });
         reg_menu_action(m_tools, tr("Generador de tonos DTMF y MF..."), QString(), [this] { manage_tone_generator(); });
         AppendMenuW(bar, MF_POPUP, (UINT_PTR)m_tools,
@@ -15541,6 +15559,188 @@ public:
         return QStringLiteral("ok");
     }
 
+    static QByteArray bridge_sender_key(const QJsonObject& item) {
+        return QJsonDocument(QJsonArray{item.value(QStringLiteral("host")),
+            item.value(QStringLiteral("port")), item.value(QStringLiteral("room"))})
+            .toJson(QJsonDocument::Compact);
+    }
+
+    QJsonArray bridge_sender_entries() const {
+        return config_object().value(QStringLiteral("system")).toObject()
+            .value(QStringLiteral("remote_bridge_senders")).toArray();
+    }
+
+    bool save_bridge_senders(const QJsonArray& entries) {
+        QJsonObject system = config_object().value(QStringLiteral("system")).toObject();
+        system[QStringLiteral("remote_bridge_senders")] = entries;
+        QString error;
+        return save_sections(QJsonObject{{QStringLiteral("system"), system}}, &error);
+    }
+
+    void bridge_sender_trust(const QByteArray& key, const QJsonObject& snapshot,
+                             const QString& pin) {
+        if (bridge_trust_open_ || !remote_server_) return;
+        auto entries = bridge_sender_entries();
+        qsizetype index = -1;
+        for (qsizetype i = 0; i < entries.size(); ++i) {
+            if (entries.at(i).toObject() == snapshot) { index = i; break; }
+        }
+        if (index < 0 || !snapshot.value(QStringLiteral("fingerprint")).toString().isEmpty() ||
+            !std::any_of(remote_server_->bridges.begin(), remote_server_->bridges.end(),
+                         [&key, &snapshot](const auto& rt) { return rt.key == key && rt.config == snapshot; })) return;
+        bridge_trust_open_ = true;
+        const auto answer = QMessageBox::question(this, tr("Confianza del puente de emisión"),
+            tr("Puente %1:%2. Comprueba la huella con el administrador:\n%3\n¿Confiar permanentemente?")
+                .arg(snapshot.value(QStringLiteral("host")).toString())
+                .arg(snapshot.value(QStringLiteral("port")).toInt()).arg(pin),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        bridge_trust_open_ = false;
+        if (answer != QMessageBox::Yes || !remote_server_ || entries != bridge_sender_entries()) return;
+        QJsonObject accepted = snapshot;
+        accepted[QStringLiteral("fingerprint")] = pin;
+        entries.replace(index, accepted);
+        if (save_bridge_senders(entries)) {
+            refresh_bridge_senders();
+        } else {
+            QMessageBox::warning(this, tr("Puente"), tr("No se pudo guardar la confianza."));
+        }
+    }
+
+    void refresh_bridge_senders() {
+        if (!remote_server_ || !remote_server_->server) return;
+        const auto entries = bridge_sender_entries();
+        auto& active = remote_server_->bridges;
+        active.erase(std::remove_if(active.begin(), active.end(), [&entries](const auto& rt) {
+            return std::none_of(entries.begin(), entries.end(), [&](const QJsonValue& item) {
+                return item.toObject() == rt.config;
+            });
+        }), active.end());
+        static const QRegularExpression room_pattern(QStringLiteral("^[A-Za-z0-9_-]{16,128}$"));
+        for (const QJsonValue& entry : entries) {
+            const auto item = entry.toObject();
+            const auto key = bridge_sender_key(item);
+            if (std::any_of(active.begin(), active.end(), [&key](const auto& rt) { return rt.key == key; })) continue;
+            srb_bridge_sender::Config conf;
+            conf.host = item.value(QStringLiteral("host")).toString().trimmed();
+            conf.port = item.value(QStringLiteral("port")).toInt(8766);
+            conf.room = item.value(QStringLiteral("room")).toString();
+            conf.username = item.value(QStringLiteral("username")).toString();
+            conf.password = item.value(QStringLiteral("password")).toString();
+            if (conf.host.isEmpty() || conf.port < 1 || conf.port > 65535 ||
+                conf.username.isEmpty() || conf.password.isEmpty() ||
+                !room_pattern.match(conf.room).hasMatch() ||
+                !receiver_normalize_fingerprint(item.value(QStringLiteral("fingerprint")).toString(),
+                                                &conf.fingerprint)) continue;
+            QPointer<ShellWindow> guard(this);
+            try {
+                auto sender = std::make_unique<srb_bridge_sender::Sender>(remote_server_->server,
+                    srb_ds_serve_carrier, std::move(conf), [guard, key, item](const QString& pin) {
+                        if (!guard) return;
+                        QMetaObject::invokeMethod(guard.data(), [guard, key, item, pin] {
+                            if (guard) guard->bridge_sender_trust(key, item, pin);
+                        }, Qt::QueuedConnection);
+                    });
+                active.push_back({key, item, std::move(sender)});
+            } catch (...) {
+                announce(tr("No se pudo iniciar un puente de emisión remota"));
+            }
+        }
+    }
+
+    void manage_bridge_senders() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Puentes de emisión remota"));
+        auto* layout = new QVBoxLayout(&dialog);
+        auto* list = new QListWidget(&dialog);
+        list->setAccessibleName(tr("Túneles de emisión configurados"));
+        layout->addWidget(list);
+        QJsonArray drafts = bridge_sender_entries();
+        const auto refresh = [&] {
+            list->clear();
+            for (const QJsonValue& item : drafts) {
+                const auto d = item.toObject();
+                list->addItem(tr("%1:%2, %3").arg(d.value(QStringLiteral("host")).toString())
+                    .arg(d.value(QStringLiteral("port")).toInt(8766))
+                    .arg(d.value(QStringLiteral("room")).toString()));
+            }
+        };
+        const auto edit = [&](int row) {
+            const QJsonObject old = row >= 0 ? drafts.at(row).toObject() : QJsonObject();
+            QDialog editor(&dialog);
+            editor.setWindowTitle(tr("Configurar túnel de emisión"));
+            auto* form = new QFormLayout(&editor);
+            const auto line = [&](const QString& key, const QString& label) {
+                auto* field = new QLineEdit(old.value(key).toString(), &editor);
+                field->setAccessibleName(label);
+                form->addRow(label, field);
+                return field;
+            };
+            auto* host = line(QStringLiteral("host"), tr("IP o nombre DNS del puente"));
+            auto* port = new QSpinBox(&editor);
+            port->setRange(1, 65535);
+            port->setValue(old.value(QStringLiteral("port")).toInt(8766));
+            port->setAccessibleName(tr("Puerto del puente"));
+            form->addRow(tr("Puerto"), port);
+            auto* user = line(QStringLiteral("username"), tr("Usuario del puente"));
+            auto* password = line(QStringLiteral("password"), tr("Contraseña del puente"));
+            password->setEchoMode(QLineEdit::Password);
+            auto* room = line(QStringLiteral("room"), tr("Identificador de conexión"));
+            auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &editor);
+            form->addRow(buttons);
+            connect(buttons, &QDialogButtonBox::rejected, &editor, &QDialog::reject);
+            connect(buttons, &QDialogButtonBox::accepted, &editor, [&] {
+                static const QRegularExpression pattern(QStringLiteral("^[A-Za-z0-9_-]{16,128}$"));
+                if (host->text().trimmed().isEmpty() || user->text().trimmed().isEmpty() ||
+                    password->text().isEmpty() || !pattern.match(room->text().trimmed()).hasMatch()) {
+                    QMessageBox::warning(&editor, tr("Puente"), tr("Completa dirección y credenciales. El identificador necesita 16 a 128 letras, cifras, guiones o subrayados."));
+                    return;
+                }
+                QJsonObject d = old;
+                d.remove(QStringLiteral("token"));
+                d[QStringLiteral("host")] = host->text().trimmed();
+                d[QStringLiteral("port")] = port->value();
+                d[QStringLiteral("username")] = user->text().trimmed();
+                d[QStringLiteral("password")] = password->text();
+                d[QStringLiteral("room")] = room->text().trimmed();
+                if (d.value(QStringLiteral("host")) != old.value(QStringLiteral("host")) ||
+                    d.value(QStringLiteral("port")) != old.value(QStringLiteral("port"))) {
+                    d[QStringLiteral("fingerprint")] = QString();
+                }
+                for (qsizetype i = 0; i < drafts.size(); ++i) {
+                    if (i != row && bridge_sender_key(drafts.at(i).toObject()) == bridge_sender_key(d)) {
+                        QMessageBox::warning(&editor, tr("Puente"), tr("El túnel ya está configurado."));
+                        return;
+                    }
+                }
+                if (row < 0) drafts.append(d); else drafts.replace(row, d);
+                editor.accept();
+            });
+            if (editor.exec() == QDialog::Accepted) refresh();
+        };
+        auto* add = new QPushButton(tr("Añadir túnel"), &dialog);
+        auto* change = new QPushButton(tr("Editar túnel"), &dialog);
+        auto* remove = new QPushButton(tr("Eliminar túnel"), &dialog);
+        layout->addWidget(add);
+        layout->addWidget(change);
+        layout->addWidget(remove);
+        connect(add, &QPushButton::clicked, &dialog, [&] { edit(-1); });
+        connect(change, &QPushButton::clicked, &dialog, [&] { if (list->currentRow() >= 0) edit(list->currentRow()); });
+        connect(remove, &QPushButton::clicked, &dialog, [&] {
+            if (list->currentRow() >= 0) { drafts.removeAt(list->currentRow()); refresh(); }
+        });
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        refresh();
+        if (dialog.exec() != QDialog::Accepted) return;
+        if (!save_bridge_senders(drafts)) {
+            QMessageBox::warning(this, tr("Puentes de emisión remota"), tr("No se pudieron guardar los túneles."));
+            return;
+        }
+        refresh_bridge_senders();
+    }
+
     void configure_remote_server() {
         const QJsonObject cfg = config_object();
         QJsonObject rs = cfg.value(QStringLiteral("remote_server")).toObject();
@@ -15578,6 +15778,7 @@ public:
         }
         QString rt_error;
         remote_server_runtime_reload(&rt_error, false);
+        refresh_bridge_senders();
         if (!rt_error.isEmpty())
             announce(tr("Servidor remoto: %1").arg(rt_error));
         else
@@ -19287,6 +19488,7 @@ public:
     qint64 rec_split_frames_limit_ = 0;  // frames por archivo (0 = sin corte)
     void* rec_queue_ = nullptr;
     std::unique_ptr<RemoteServerRuntime> remote_server_;
+    bool bridge_trust_open_ = false;
     // Recepciones remotas (cliente): una por ranura 1..0 y los monitores
     // activados con Shift+1..0, como _toggle_remote_monitor de la app.
     ReceiverCodecs receiver_codecs_;

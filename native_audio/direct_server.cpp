@@ -8,12 +8,16 @@
 // (el servidor real solo corre en Windows). La validación de credenciales
 // vive fuera: AuthFn decide usuario, contraseña y bitrate.
 
+#include "direct_byte_transport.h"
+
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -221,22 +225,24 @@ struct TlsSocket {
     std::size_t plain_pos = 0;
     std::vector<char> enc;
 
+    static int socket_read(void* owner, char* data, std::size_t size) {
+        auto& self = *static_cast<TlsSocket*>(owner);
+        return recv(self.s, data, static_cast<int>(size), 0);
+    }
+
+    static int socket_write(void* owner, const char* data, std::size_t size) {
+        auto& self = *static_cast<TlsSocket*>(owner);
+        return send(self.s, data, static_cast<int>(size), 0);
+    }
+
+    srb_direct::ByteTransport transport{this, socket_read, socket_write};
+
     bool send_all(const char* data, std::size_t len) {
-        while (len) {
-            const int n = send(s, data, static_cast<int>(len), 0);
-            if (n <= 0) return false;
-            data += n;
-            len -= n;
-        }
-        return true;
+        return transport.write_all(data, len);
     }
 
     bool recv_encrypted() {
-        char buf[16384];
-        const int n = recv(s, buf, sizeof(buf), 0);
-        if (n <= 0) return false;
-        enc.insert(enc.end(), buf, buf + n);
-        return true;
+        return transport.read_more(enc);
     }
 
     bool handshake() {
@@ -367,6 +373,8 @@ struct TlsSocket {
                send_plain(static_cast<const char*>(packet), len);
     }
 
+    ~TlsSocket() { close(); }
+
     void close() {
         if (s != INVALID_SOCKET) {
             shutdown(s, SD_BOTH);
@@ -400,7 +408,11 @@ struct DirectServer {
     PCCERT_CONTEXT cert = nullptr;
     struct Client {
         TlsSocket tls;
-        int rate = 0;
+        using Cancel = void (*)(void*);
+        Cancel cancel_carrier = nullptr;
+        bool (*carrier_stopping)(void*) = nullptr;
+        bool external = false;
+        std::atomic<int> rate{0};
         std::string name;
         bool clock_capable = false;
         std::thread thread;
@@ -410,6 +422,8 @@ struct DirectServer {
         std::atomic<bool> closed{false};
     };
     std::vector<std::unique_ptr<Client>> clients;
+    std::condition_variable external_finished;
+    std::size_t active_external = 0;
 
     ~DirectServer();
 #endif
@@ -419,18 +433,21 @@ struct DirectServer {
 void ds_client_close(DirectServer::Client* c) {
     {
         std::lock_guard<std::mutex> lock(c->mutex);
-        c->closed = true;
+        if (c->closed.exchange(true)) return;
+        if (c->cancel_carrier) c->cancel_carrier(c->tls.transport.carrier);
+        if (c->tls.s != INVALID_SOCKET) shutdown(c->tls.s, SD_BOTH);
     }
     c->cv.notify_all();
-    if (c->tls.s != INVALID_SOCKET) shutdown(c->tls.s, SD_BOTH);
 }
 
 // Hilo por cliente: handshake TLS, autenticación y envío de paquetes.
 void ds_client_run(DirectServer* srv, DirectServer::Client* client) {
     TlsSocket& tls = client->tls;
-    int one = 1;
-    setsockopt(tls.s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char*>(&one),
-               sizeof(one));
+    if (tls.s != INVALID_SOCKET) {
+        int one = 1;
+        setsockopt(tls.s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char*>(&one),
+                   sizeof(one));
+    }
     if (tls.handshake()) {
         char hdr[2];
         if (tls.read_exact(hdr, 2)) {
@@ -449,12 +466,13 @@ void ds_client_run(DirectServer* srv, DirectServer::Client* client) {
                     srv->auth(user.c_str(), password.c_str(), rate,
                               srv->auth_user);
                 if (pass) {
-                    client->rate = rate;
-                    client->name = user;
-                    bool wants_clock = false;
-                    client->clock_capable =
-                        ds_json_bool(doc, "srb_clock_v1", &wants_clock) &&
-                        wants_clock;
+                    {
+                        std::lock_guard<std::mutex> lock(client->mutex);
+                        client->name = user;
+                        bool wants_clock = false;
+                        client->clock_capable = ds_json_bool(doc, "srb_clock_v1", &wants_clock) && wants_clock;
+                        client->rate.store(rate);
+                    }
                     if (tls.write_packet("OK", 2)) {
                         // Bucle de envío hasta cierre o fin del servidor
                         // (_send_pending de remote_transport.py): la hora
@@ -470,7 +488,8 @@ void ds_client_run(DirectServer* srv, DirectServer::Client* client) {
                                     return client->closed ||
                                            !client->pending.empty();
                                 });
-                                if (client->closed) break;
+                                if (client->closed || (client->carrier_stopping &&
+                                    client->carrier_stopping(tls.transport.carrier))) break;
                                 if (!client->pending.empty()) {
                                     packet.swap(client->pending.front());
                                     client->pending.pop_front();
@@ -519,8 +538,8 @@ void ds_listen_run(DirectServer* srv) {
         {
             std::lock_guard<std::mutex> lock(srv->mutex);
             srv->clients.push_back(std::move(client));
+            ptr->thread = std::thread(ds_client_run, srv, ptr);
         }
-        ptr->thread = std::thread(ds_client_run, srv, ptr);
     }
     srv->running = false;
 }
@@ -599,6 +618,48 @@ extern "C" SRB_EXPORT int srb_ds_listen(void* h, const char* host, int port,
 #endif
 }
 
+// Serve the same authenticated origin protocol over an established carrier.
+// This runs on the caller's worker; cancel must be thread-safe and unblock
+// read/write. The caller keeps the carrier alive until this call returns.
+extern "C" SRB_EXPORT int srb_ds_serve_carrier(
+    void* h, void* carrier, srb_direct::ByteTransport::Read read,
+    srb_direct::ByteTransport::Write write, void (*cancel)(void*),
+    bool (*stopping)(void*)) {
+    auto* srv = static_cast<DirectServer*>(h);
+    if (!srv || !carrier || !read || !write || !cancel || !stopping) return 0;
+#ifdef _WIN32
+    DirectServer::Client* ptr = nullptr;
+    try {
+        auto client = std::make_unique<DirectServer::Client>();
+        client->tls.transport = {carrier, read, write};
+        client->cancel_carrier = cancel;
+        client->carrier_stopping = stopping;
+        client->external = true;
+        ptr = client.get();
+        {
+            std::lock_guard<std::mutex> lock(srv->mutex);
+            if (!srv->running.load() || srv->stopping.load()) return 0;
+            ptr->tls.cred = &srv->cred;
+            srv->clients.push_back(std::move(client));
+            ++srv->active_external;
+        }
+    } catch (...) { return 0; }
+    try { ds_client_run(srv, ptr); }
+    catch (...) { ds_client_close(ptr); }
+    {
+        std::lock_guard<std::mutex> lock(srv->mutex);
+        const auto it = std::find_if(srv->clients.begin(), srv->clients.end(),
+            [ptr](const auto& client) { return client.get() == ptr; });
+        if (it != srv->clients.end()) srv->clients.erase(it);
+        --srv->active_external;
+        srv->external_finished.notify_all();
+    }
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 extern "C" SRB_EXPORT int srb_ds_port(void* h) {
     auto* srv = static_cast<DirectServer*>(h);
     return srv ? srv->port : 0;
@@ -616,8 +677,8 @@ extern "C" SRB_EXPORT int srb_ds_publish(void* h, int rate,
     // Limpieza perezosa de clientes cerrados.
     for (auto it = srv->clients.begin(); it != srv->clients.end();) {
         DirectServer::Client* c = it->get();
-        if (c->closed && c->thread.joinable()) c->thread.join();
-        if (c->closed)
+        if (!c->external && c->closed && c->thread.joinable()) c->thread.join();
+        if (!c->external && c->closed)
             it = srv->clients.erase(it);
         else
             ++it;
@@ -666,6 +727,7 @@ extern "C" SRB_EXPORT int64_t srb_ds_clients_json(void* h, char* out,
     std::lock_guard<std::mutex> lock(srv->mutex);
     bool first = true;
     for (auto& c : srv->clients) {
+        std::lock_guard<std::mutex> client_lock(c->mutex);
         if (!c->rate || c->closed) continue;
         if (!first) doc.push_back(',');
         first = false;
@@ -695,8 +757,11 @@ extern "C" SRB_EXPORT int srb_ds_disconnect(void* h, const char* name,
 #ifdef _WIN32
     std::lock_guard<std::mutex> lock(srv->mutex);
     for (auto& c : srv->clients) {
-        if (c->closed || c->name != name) continue;
-        if (maximum > 0 && c->rate <= maximum) continue;
+        {
+            std::lock_guard<std::mutex> client_lock(c->mutex);
+            if (c->closed || c->name != name) continue;
+            if (maximum > 0 && c->rate <= maximum) continue;
+        }
         ds_client_close(c.get());
         ++count;
     }
@@ -716,9 +781,10 @@ extern "C" SRB_EXPORT void srb_ds_stop(void* h) {
     }
     if (srv->listener_thread.joinable()) srv->listener_thread.join();
     {
-        std::lock_guard<std::mutex> lock(srv->mutex);
+        std::unique_lock<std::mutex> lock(srv->mutex);
+        for (auto& c : srv->clients) ds_client_close(c.get());
+        srv->external_finished.wait(lock, [srv] { return !srv->active_external; });
         for (auto& c : srv->clients) {
-            ds_client_close(c.get());
             if (c->thread.joinable()) c->thread.join();
         }
         srv->clients.clear();
