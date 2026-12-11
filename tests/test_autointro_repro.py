@@ -98,6 +98,7 @@ def make_app(music_dir, intro_dir, rules, enabled=True, delay=0.0):
     app = SimpleNamespace(
         audio_engine=engine,
         relay_live=False,
+        _hidden_event_active=lambda: False,
         _intro_timer=FakeTimer(),
         _intro_owner=None,
         _intro_path=None,

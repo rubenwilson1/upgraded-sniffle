@@ -9060,7 +9060,8 @@ class RadioAutomationMainWindow(QMainWindow):
             if other is not deck and other.is_playing and getattr(other, "current_track", None) == track:
                 logging.getLogger("programme").warning("Música duplicada: %s suena a la vez en deck %s y deck %s", track, getattr(other, "deck_num", "?"), getattr(deck, "deck_num", "?"))
         if deck is self.audio_engine.player_principal and deck._play_token == token and deck.is_playing and not self.relay_live:
-            self._maybe_swap_slot_music()
+            if not self._hidden_event_active():
+                self._maybe_swap_slot_music()
             if self._presenter_intro(track, deck, token):
                 return
             self._schedule_intro(track, deck, token)
@@ -11557,6 +11558,16 @@ class RadioAutomationMainWindow(QMainWindow):
             self._event_lock = (owner, None if owner == "relay" else owner._play_token, deadline)
             accessibility.speak_player("Bloqueo de eventos activado", interrupt=False)
 
+    def _event_m3u_started_marks(self, marks, deck, path):
+        """Envuelve la marca de inicio de un evento M3U para que cada pista de
+        la lista pase por el Presentador y las AutoIntros, igual que cuando
+        suena desde la Lista Principal (Rubén, dic 2026)."""
+        prev_mark = marks["started"]
+        def started(prev_mark=prev_mark, deck=deck, path=path):
+            prev_mark()
+            self.intro_music_started.emit(deck, path, deck._play_token)
+        marks["started"] = started
+
     def _event_track_fades(self, path):
         e = self.audio_engine
         fades = e.fades_for(path)
@@ -11578,7 +11589,9 @@ class RadioAutomationMainWindow(QMainWindow):
             if crossfade:
                 self.audio_engine.player_principal = next(d for d in self.audio_engine.principal_decks if d is not previous)
             deck = self.audio_engine.player_principal
-            deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, **self._event_track_fades(path))
+            deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
+                            on_started=lambda deck=deck, path=path: self.intro_music_started.emit(deck, path, deck._play_token),
+                            **self._event_track_fades(path))
             self._mark_hidden_event()
             if "principal" in getattr(self, "_event_recording_owners", {}):
                 self._event_recording_owners["principal"] = self._hidden_event_playback
@@ -11793,6 +11806,8 @@ class RadioAutomationMainWindow(QMainWindow):
                             ev_name, round((time.monotonic() - t0) * 1000))
                         prev_mark()
                     marks["started"] = started_mark_with_gap
+                if param.lower().endswith(".m3u"):
+                    self._event_m3u_started_marks(marks, self.audio_engine.player_principal, resolved_path)
                 marks["called"]()
                 self.audio_engine.player_principal.play_track(
                     resolved_path, -2, audio_config.principal_volume,
