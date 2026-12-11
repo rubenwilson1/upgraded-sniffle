@@ -5381,17 +5381,39 @@ class AudioSettingsDialog(QDialog):
             enabled = QCheckBox("Activar regla")
             enabled.setChecked(old.get("enabled", True))
             form.addRow(enabled)
-            day_checks = []
-            day_group = QWidget()
-            day_layout = QVBoxLayout(day_group)
-            for i, caption in enumerate(days):
-                check = QCheckBox(caption)
-                check.setChecked(i in old.get("days", []))
-                day_layout.addWidget(check)
-                day_checks.append(check)
-            form.addRow("Días de la semana:", day_group)
+            selected_days = set(old.get("days", []))
+
+            def add_day_checks(form_layout, selected, *, shortcuts=False):
+                day_group = QGroupBox("Días de la semana") if shortcuts else QWidget()
+                day_layout = QVBoxLayout(day_group)
+                checks = []
+                if shortcuts:
+                    hint = QLabel("Estos días se aplican a todos los horarios de esta regla.")
+                    hint.setWordWrap(True)
+                    day_layout.addWidget(hint)
+                    for label, checked in (("Marcar todos los días de la semana", True),
+                                           ("Desmarcar todos los días de la semana", False)):
+                        button = QPushButton(label)
+                        button.setAutoDefault(False)
+                        button.clicked.connect(lambda _=False, value=checked: [c.setChecked(value) for c in checks])
+                        day_layout.addWidget(button)
+                for i, caption in enumerate(days):
+                    check = QCheckBox(caption)
+                    if shortcuts:
+                        check.setAccessibleName(caption + ", día de la regla")
+                    check.setChecked(i in selected)
+                    day_layout.addWidget(check)
+                    checks.append(check)
+                if shortcuts:
+                    form_layout.addRow(day_group)
+                else:
+                    form_layout.addRow("Días de la semana:", day_group)
+                return checks
+
+            day_checks = add_day_checks(form, selected_days) if toks else []
             available = ([29, 59] if toks else sorted(set(self.auto_minutes)))  # toks: siempre :29 y :59, no dependen de casillas ocultas
             schedules = sorted({(int(h), int(m)) for h, m in old.get("schedules", [(h, m) for h in old.get("hours", []) for m in old.get("minutes", [29, 59] if toks else range(60))])})
+            original_schedules = list(schedules)
             def manage_schedules():
                 dlg = QDialog(editor)
                 dlg.setWindowTitle("Gestionar horarios de la regla")
@@ -5400,6 +5422,11 @@ class AudioSettingsDialog(QDialog):
                 items.setAccessibleName("Horarios de la regla")
                 items.setSelectionMode(QListWidget.ExtendedSelection)
                 lay.addWidget(items)
+                schedule_days = []
+                if not toks:
+                    day_form = QFormLayout()
+                    schedule_days = add_day_checks(day_form, selected_days, shortcuts=True)
+                    lay.addLayout(day_form)
                 working_times = list(schedules)
                 def refresh_times():
                     row = items.currentRow()
@@ -5477,6 +5504,9 @@ class AudioSettingsDialog(QDialog):
                 refresh_times()
                 if dlg.exec() == QDialog.Accepted:
                     schedules[:] = working_times
+                    if not toks:
+                        selected_days.clear()
+                        selected_days.update(i for i, check in enumerate(schedule_days) if check.isChecked())
             schedule_button = QPushButton("Gestionar horarios")
             schedule_button.clicked.connect(manage_schedules)
             form.addRow(schedule_button)
@@ -5490,7 +5520,12 @@ class AudioSettingsDialog(QDialog):
             buttons.rejected.connect(editor.reject)
             form.addRow(buttons)
             if editor.exec() == QDialog.Accepted:
-                rule = {"name": name.text().strip() or "Exclusión", "enabled": enabled.isChecked(), "days": [i for i,c in enumerate(day_checks) if c.isChecked()], "schedules": [list(pair) for pair in schedules]}
+                wanted_days = [i for i, c in enumerate(day_checks) if c.isChecked()] if toks else sorted(selected_days)
+                rule = {**({} if toks else old), "name": name.text().strip() or "Exclusión",
+                        "enabled": enabled.isChecked(), "days": wanted_days}
+                # Keep legacy hours/minutes and their original defaults unless times were actually edited.
+                if toks or not old or schedules != original_schedules:
+                    rule["schedules"] = [list(pair) for pair in schedules]
                 if toks:
                     rule["mode"] = mode.currentText()
                 if index >= 0:
