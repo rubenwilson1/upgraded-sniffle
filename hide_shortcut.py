@@ -110,6 +110,20 @@ def show_server_name(data_dir):
         str(data_dir).encode("utf-8", "surrogateescape")).hexdigest()[:12]
 
 
+def request_show_existing(data_dir):
+    """Ask the profile's already-running window to show itself."""
+    from PySide6.QtNetwork import QLocalSocket
+
+    sock = QLocalSocket()
+    sock.connectToServer(show_server_name(data_dir))
+    if not sock.waitForConnected(800):
+        return False
+    if sock.write(b"show") != 4:
+        return False
+    sock.flush()
+    return not sock.bytesToWrite() or sock.waitForBytesWritten(800)
+
+
 if _QT:
 
     class _POINT(ctypes.Structure):
@@ -120,6 +134,22 @@ if _QT:
         _fields_ = [("hwnd", wintypes.HWND), ("message", wintypes.UINT),
                     ("wParam", wintypes.WPARAM), ("lParam", wintypes.LPARAM),
                     ("time", wintypes.DWORD), ("pt", _POINT)]
+
+
+def windows_alt_f4(message):
+    """Decode plain Alt+F4 headed to this window before Windows closes it.
+
+    Return (matches, repeated). Windows sends Alt+F4 as WM_SYSKEYDOWN and
+    Qt deliberately passes it to the system, unlike Ctrl+Alt+F4.
+    """
+    msg = ctypes.cast(int(message), ctypes.POINTER(_MSG)).contents
+    if msg.message != 0x0104 or msg.wParam != 0x73 or not msg.lParam & (1 << 29):
+        return False, False
+    key_down = ctypes.windll.user32.GetKeyState
+    # Leave Ctrl+Alt+F4 and other modifier combinations to their own handlers.
+    if any(key_down(key) & 0x8000 for key in (0x10, 0x11, 0x5B, 0x5C)):
+        return False, False
+    return True, bool(msg.lParam & (1 << 30))
 
 
 if _QT:

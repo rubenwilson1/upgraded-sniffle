@@ -1,0 +1,144 @@
+"""Real Qt actions and same-profile IPC without opening any audio devices."""
+import ast
+import ctypes
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+if sys.platform != "win32":
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+from PySide6 import QtCore, QtGui, QtTest, QtWidgets
+from hide_shortcut import _MSG, request_show_existing, show_server_name, windows_alt_f4
+
+
+class WindowCommandsTests(unittest.TestCase):
+    def setUp(self):
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        self.addCleanup(self.app.setQuitOnLastWindowClosed, True)
+        profile = tempfile.TemporaryDirectory()
+        self.addCleanup(profile.cleanup)
+        source = Path(__file__).resolve().parents[1] / "main_app.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
+                   and node.name == "RadioAutomationMainWindow")
+        names = {"_setup_window_actions", "_hide_main_window", "_show_from_hide",
+                 "_setup_show_server", "_serve_show_requests", "_exit_application", "nativeEvent"}
+        cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef)
+                    and node.name in names]
+        env = {name: getattr(module, name) for module in (QtCore, QtGui, QtWidgets)
+               for name in dir(module) if name.startswith("Q") or name == "Qt"}
+        env.update(DATA_DIR=profile.name, show_server_name=show_server_name, sys=sys,
+                   windows_alt_f4=windows_alt_f4,
+                   accessibility=SimpleNamespace(speak_player=lambda *a, **k: None))
+        exec(compile(ast.Module(body=[cls], type_ignores=[]), str(source), "exec"), env)
+        self.closed = []
+        self.frames = []
+
+        class Window(env["RadioAutomationMainWindow"]):
+            def closeEvent(inner, event):
+                self.closed.append(True)
+                super().closeEvent(event)
+
+            def _focus_principal_list(inner):
+                pass
+
+        self.window = Window()
+        self.addCleanup(self.window.deleteLater)
+        self.window._setup_show_server()
+        self.addCleanup(self.window._show_server.close)
+        self.profile = profile.name
+        menu = self.window.menuBar().addMenu("Lista")
+        self.window._setup_window_actions(menu)
+        self.hide_action, self.exit_action = menu.actions()
+        self.timer = QtCore.QTimer(self.window)
+        self.timer.timeout.connect(lambda: self.frames.append(1))
+        self.timer.start(5)
+        self.show_active(self.window)
+
+    def show_active(self, widget):
+        widget.show()
+        widget.activateWindow()
+        # The test runner can lack a desktop window manager, or be in the background.
+        # Select the fixture explicitly at the Qt layer after requesting native focus.
+        self.app.setActiveWindow(widget)
+        self.app.processEvents()
+        self.assertIs(self.app.activeWindow(), widget)
+
+    def test_hide_restore_and_deliberate_close_are_distinct(self):
+        QtTest.QTest.keyClick(self.window, QtCore.Qt.Key_F4, QtCore.Qt.AltModifier)
+        self.assertFalse(self.window.isVisible())
+        self.assertEqual(self.closed, [])
+        n = len(self.frames)
+        QtTest.QTest.qWait(40)
+        self.assertGreater(len(self.frames), n)
+        self.assertTrue(request_show_existing(self.profile))
+        for _ in range(20):
+            if self.window.isVisible():
+                break
+            QtTest.QTest.qWait(10)
+        self.assertTrue(self.window.isVisible())
+        self.assertEqual(self.closed, [])
+        self.show_active(self.window)
+        QtTest.QTest.keyClick(self.window, QtCore.Qt.Key_F4,
+                              QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier)
+        self.assertEqual(self.closed, [True])
+        self.assertFalse(self.window.isVisible())
+
+    def test_shortcuts_do_not_act_from_a_settings_dialog(self):
+        dialog = QtWidgets.QDialog(self.window)
+        self.addCleanup(dialog.close)
+        dialog.setModal(True)
+        self.show_active(dialog)
+        for modifiers in (QtCore.Qt.AltModifier, QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier):
+            QtTest.QTest.keyClick(dialog, QtCore.Qt.Key_F4, modifiers)
+            self.assertTrue(self.window.isVisible())
+            self.assertEqual(self.closed, [])
+
+    def test_shortcuts_do_not_act_from_another_top_level_window(self):
+        other = QtWidgets.QWidget()
+        self.addCleanup(other.close)
+        self.show_active(other)
+        for modifiers in (QtCore.Qt.AltModifier, QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier,
+                          QtCore.Qt.ControlModifier | QtCore.Qt.ShiftModifier):
+            key = QtCore.Qt.Key_H if modifiers & QtCore.Qt.ShiftModifier else QtCore.Qt.Key_F4
+            QtTest.QTest.keyClick(other, key, modifiers)
+            self.assertTrue(self.window.isVisible())
+            self.assertEqual(self.closed, [])
+
+    def test_refuses_to_hide_without_listening_recovery_channel(self):
+        self.window._show_server.close()
+        self.hide_action.trigger()
+        self.assertTrue(self.window.isVisible())
+        self.assertEqual(self.closed, [])
+
+    def test_windows_classifies_only_exact_alt_f4_and_swallows_repeat(self):
+        msg = _MSG()
+        msg.message = 0x0104
+        msg.wParam = 0x73
+        msg.lParam = 1 << 29
+        with patch.object(ctypes, "windll", SimpleNamespace(user32=SimpleNamespace(
+                GetKeyState=lambda key: 0)), create=True):
+            self.assertEqual(windows_alt_f4(ctypes.addressof(msg)), (True, False))
+            msg.lParam |= 1 << 30
+            self.assertEqual(windows_alt_f4(ctypes.addressof(msg)), (True, True))
+            msg.lParam = 0
+            self.assertEqual(windows_alt_f4(ctypes.addressof(msg)), (False, False))
+        msg.lParam = 1 << 29
+        for modifier in (0x10, 0x11, 0x5B, 0x5C):
+            with patch.object(ctypes, "windll", SimpleNamespace(user32=SimpleNamespace(
+                    GetKeyState=lambda key: 0x8000 if key == modifier else 0)), create=True):
+                self.assertEqual(windows_alt_f4(ctypes.addressof(msg)), (False, False))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows native dispatch")
+    def test_windows_syskeydown_reaches_actual_qt_native_handler(self):
+        from ctypes import wintypes
+        send = ctypes.windll.user32.SendMessageW
+        send.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        send.restype = ctypes.c_ssize_t
+        send(int(self.window.winId()), 0x0104, 0x73, (1 << 29) | 1)
+        self.assertFalse(self.window.isVisible())
+        self.assertEqual(self.closed, [])
