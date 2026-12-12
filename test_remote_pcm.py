@@ -23,11 +23,11 @@ class PCMFormatsTest(unittest.TestCase):
             self.assertIn(code, BITRATES)
             self.assertEqual(migrate_opus_bitrate(code), 512000)
             self.assertEqual(wire_bitrate(code), rate*channels*16)
-            self.assertLessEqual(((rate+49)//50)*channels*2, MAX_PACKET)
+            self.assertLessEqual(((rate+199)//200)*channels*2, MAX_PACKET)
             self.assertIn(str(rate), pcm_label(code))
             phase = total = 0
-            for _ in range(50):
-                frames, phase = divmod(rate+phase, 50)
+            for _ in range(200):
+                frames, phase = divmod(rate+phase, 200)
                 total += frames
             self.assertEqual(total, rate)
 

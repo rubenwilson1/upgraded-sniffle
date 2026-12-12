@@ -169,7 +169,7 @@ class RemoteAudioController:
                                     resampler, buffered, phase = pcm_states[selected]
                                     buffered.append(resampler.convert(frame))
                                     while True:
-                                        frames, next_phase = divmod(sample_rate + phase, 50)
+                                        frames, next_phase = divmod(sample_rate + phase, 200)
                                         if buffered.frames < frames:
                                             break
                                         pcm = buffered.read_reusable(frames)
@@ -227,7 +227,7 @@ class RemoteAudioController:
         with self.lock:
             self.stop_receiver(index)
             source_rate, channels = PCM_FORMATS[bitrate]
-            valid_packet_sizes = (source_rate // 50 * channels * 2, (source_rate + 49) // 50 * channels * 2)
+            valid_packet_sizes = (source_rate // 200 * channels * 2, (source_rate + 199) // 200 * channels * 2)
             converter = StreamingResampler(source_rate, self.bus.sample_rate)
             def receive(packet):
                 if receiver.stop_event.is_set():

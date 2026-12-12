@@ -58,10 +58,25 @@ class PcmLoopback(unittest.TestCase):
                             username='fixture',bitrate=code,
                             on_state=lambda state: connected.set() if state=='conectada' else None)
                         self.assertTrue(connected.wait(4))
+                        # Descartar bloques aún en tránsito del modo anterior.
+                        while not received.empty(): received.get_nowait()
                         block = np.tile([.5, .25], (960,1)).astype(np.float32)
                         for _ in range(8): src.remote_send_queue.put(block)
-                        i, pcm, sr = received.get(timeout=5)
-                        self.assertEqual((i,sr,pcm.shape[1]), (0,48000,2))
+                        blocks = [received.get(timeout=5)]
+                        deadline = time.monotonic() + 1.5
+                        while len(blocks) < 8 and time.monotonic() < deadline:
+                            try: blocks.append(received.get(timeout=.2))
+                            except queue.Empty: break
+                        self.assertGreaterEqual(len(blocks), 4)
+                        for i, pcm, sr in blocks:
+                            self.assertEqual((i,sr,pcm.shape[1]), (0,48000,2))
+                        # Paquetes de 5 ms: ~240 muestras por bloque a 48 kHz tras
+                        # el remuestreo, nunca un bloque de 20 ms (~960). El primer
+                        # bloque puede ser más corto por el arranque del remuestreador.
+                        for i, pcm, sr in blocks[1:]:
+                            self.assertGreaterEqual(pcm.shape[0], 100)
+                            self.assertLessEqual(pcm.shape[0], 300)
+                        pcm = blocks[-1][1]
                         self.assertGreater(np.max(np.abs(pcm)), .15)
                         self.assertEqual(wire_bitrate(code), rate*channels*16)
                         if channels == 1:
