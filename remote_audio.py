@@ -7,7 +7,7 @@ from native_mixer import mix_add, remote_fade, peak_level, scale_audio, sanitize
 
 RECEIVER_COUNT = 10
 REMOTE_BUFFER_MIN_MS = 25
-REMOTE_BUFFER_DEFAULT_MS = 25
+REMOTE_BUFFER_DEFAULT_MS = 100
 
 
 def normalize_remote_buffer_ms(value):

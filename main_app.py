@@ -1753,7 +1753,7 @@ class BroadcastMasterBus:
 
     def _pop_remote_frames(self, sid, buf):
         available = buf.frames if isinstance(buf, (AudioChunkBuffer, NativeAudioQueue)) else sum(len(chunk) for chunk in buf)
-        # Objetivo de arranque de la recepción remota compartida (25 ms por perfil).
+        # Objetivo de arranque de la recepción remota compartida (100 ms por perfil).
         try:
             buffer_ms = int(getattr(self, "remote_audio").receivers[int(str(sid).split(":", 1)[1]) - 1].buffer_ms)
         except (IndexError, ValueError, AttributeError, TypeError):
