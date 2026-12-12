@@ -12,7 +12,7 @@ from unittest.mock import patch
 if sys.platform != "win32":
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
-from hide_shortcut import _MSG, request_show_existing, show_server_name, windows_alt_f4
+from hide_shortcut import _MSG, show_server_name, windows_alt_f4
 
 
 class WindowCommandsTests(unittest.TestCase):
@@ -75,11 +75,19 @@ class WindowCommandsTests(unittest.TestCase):
         n = len(self.frames)
         QtTest.QTest.qWait(40)
         self.assertGreater(len(self.frames), n)
-        self.assertTrue(request_show_existing(self.profile))
-        for _ in range(20):
-            if self.window.isVisible():
+        # A second process behaves like launching the desktop shortcut. Let
+        # the main event loop accept the named pipe while the client connects.
+        client = QtCore.QProcess()
+        client.setWorkingDirectory(str(Path(__file__).resolve().parents[1]))
+        client.start(sys.executable, ["-c", "import sys; from PySide6.QtCore import QCoreApplication; "
+                      "from hide_shortcut import request_show_existing; app = QCoreApplication([]); "
+                      "sys.exit(0 if request_show_existing(sys.argv[1]) else 1)", self.profile])
+        for _ in range(200):
+            if self.window.isVisible() and client.state() == QtCore.QProcess.NotRunning:
                 break
-            QtTest.QTest.qWait(10)
+            QtTest.QTest.qWait(20)
+        self.assertEqual(client.state(), QtCore.QProcess.NotRunning)
+        self.assertEqual(client.exitCode(), 0, bytes(client.readAllStandardError()))
         self.assertTrue(self.window.isVisible())
         self.assertEqual(self.closed, [])
         self.show_active(self.window)
