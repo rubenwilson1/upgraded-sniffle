@@ -724,6 +724,37 @@ def _probe_remote_mp3_duration(url):
         return None
 
 
+def _supports_event_m3u_principal(action, path, kind):
+    path = path.strip()
+    if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
+        path = path[1:-1].strip()
+    return (action == "Reproducir Archivo de Audio..." and
+            kind != "Superpuesto" and path.lower().endswith(".m3u"))
+
+
+def _event_m3u_waits_for_end(ev):
+    return (ev.get("m3u_principal") is True and not ev.get("immediate") and
+            _supports_event_m3u_principal(ev.get("action"), ev.get("param", ""), ev.get("kind")))
+
+
+def _bind_event_m3u_principal(form, action, path, kind, checked):
+    option = QCheckBox("Cargar la lista M3U en el reproductor Principal")
+    option.setAccessibleDescription(
+        "Al arrancar el evento, sustituye la lista Principal. Sin marcar, el evento deja esa lista como está.")
+    option.setChecked(checked is True)
+    form.addRow(option)
+
+    def refresh(*_):
+        form.setRowVisible(option, _supports_event_m3u_principal(
+            action.currentText(), path.text(), kind.currentText()))
+
+    action.currentTextChanged.connect(refresh)
+    path.textChanged.connect(refresh)
+    kind.currentTextChanged.connect(refresh)
+    refresh()
+    return option
+
+
 def play_instead_of_insert(ev):
     """Los eventos no tocan la lista Principal: las acciones antiguas de insertar pista suenan por
     la via de eventos, como "Reproducir Archivo". Carpeta (aleatoria) o .rot (con su modo
@@ -4917,6 +4948,8 @@ class RadioScheduler(QDialog):
         connection_enabled.toggled.connect(refresh_action)
         silence_enabled.toggled.connect(refresh_action)
         dtmf_enabled.toggled.connect(refresh_action)
+        m3u_principal = _bind_event_m3u_principal(
+            action_form, combo_action, txt_file, kind, old.get("m3u_principal"))
         combo_action.currentTextChanged.connect(refresh_action)
         refresh_action()
 
@@ -5028,6 +5061,8 @@ class RadioScheduler(QDialog):
             if act in ("Activar recepción remota", "Desactivar recepción remota"):
                 p = remote_slot.currentData()
             event = {"id": event_id, "time": t, "name": n, "action": act, "param": p}
+            if m3u_principal.isChecked() and _supports_event_m3u_principal(act, p, kind.currentText()):
+                event["m3u_principal"] = True
             if act in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
                 event.update({key: field.value() for key, field in remote_event_fades.items()})
             event["category"] = category.currentText().strip()
@@ -8754,6 +8789,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 and not self.relay_live):
             self._continue_event_m3u(crossfade=True)
             return
+        pending = getattr(self, "_pending_scheduled_events", ())
+        if (pending and pending[0].get("m3u_principal") is True and
+                _event_m3u_waits_for_end(pending[0])):
+            # No overlap with the outgoing track for this opt-in event.
+            return
         self._prune_priority_queue()
         hourly = getattr(self, "_time_fade_token", None) == (e.player_principal, e.player_principal._play_token)
         if (hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
@@ -9307,6 +9347,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     return
             self._finish_event_recording("principal")
             self._event_m3u_remaining = deque()
+            self._event_m3u_principal_source = None
             self._hidden_event_playback = None
             if interrupted_programme:
                 self.audio_engine.master_bus.scheduled_event_deck = None
@@ -11210,12 +11251,17 @@ class RadioAutomationMainWindow(QMainWindow):
                 if not entries:
                     accessibility.speak_player("Evento inmediato: lista M3U vacía o inaccesible", interrupt=True)
                     return
+                load_principal = ev.get("m3u_principal") is True and _supports_event_m3u_principal(
+                    ev.get("action"), ev["param"], ev.get("kind"))
+                visible_entries = list(entries) if load_principal else None
                 while entries:
                     raw = entries.popleft()
                     path, _, error = self._resolve_playable_path(raw)
                     if not error and path and (os.path.isfile(path) or virtual_spec(path) is not None):
                         ev["_prepared_m3u_first"] = path
                         ev["_prepared_m3u"] = list(entries)
+                        if visible_entries is not None:
+                            ev["_prepared_m3u_visible"] = visible_entries
                         break
                 else:
                     accessibility.speak_player("Evento inmediato: ninguna pista M3U accesible", interrupt=True)
@@ -11276,7 +11322,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._dtmf_events.clear()
                     self.relay.stop_stream()
                     self.audio_engine.master_bus.clear_source("relay")
-                if "_prepared_m3u_first" not in ev:
+                if "_prepared_m3u_first" not in ev or ev.get("_prepared_m3u_visible"):
                     self.audio_engine.stop_principal()
                     self.audio_engine.player_sintonias.stop()
                     self.audio_engine.player_hora.stop()
@@ -11457,6 +11503,15 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._download_podcast_event(dict(ev))
             return
         overlay = ev.get("kind") == "Superpuesto"
+        if (ev.get("m3u_principal") is True and _event_m3u_waits_for_end(ev) and
+                not ev.get("_manual_dispatch") and
+                (self._programme_track_busy() or self._automatic_time_is_playing() or
+                 self._automatic_remote_busy() or getattr(self, "relay_live", False))):
+            wait = dict(ev)
+            for key in ("_wait_for_tracks", "_queue_dispatch", "_crossfade_dispatch"):
+                wait.pop(key, None)
+            self._queue_pending_events([wait], front=True)
+            return
         # All delayed non-overlay events must respect active programme playback.
         if (not overlay and not ev.get("immediate") and not ev.get("_manual_dispatch") and not ev.get("_crossfade_dispatch")
                 and ((self._programme_track_busy() and not ev.get("_queue_dispatch")) or self._automatic_remote_busy() or ev.get("_wait_for_tracks"))):
@@ -11599,12 +11654,31 @@ class RadioAutomationMainWindow(QMainWindow):
                     trim_silence=e.should_trim_silence(path),
                     silence_db=e.fade_settings.get("silence_db", -50))
 
+    def _replace_principal_for_event_m3u(self, entries, source, first_row):
+        self._playlist_replace(entries, source, self.deck_principal_list, announce=False)
+        self._event_m3u_principal_source = source
+        self._programme_deck = 1
+        self._playing_row = first_row
+        self.list_tracks.setCurrentRow(first_row)
+
+    def _track_principal_event_m3u_row(self, raw):
+        source = getattr(self, "_event_m3u_principal_source", None)
+        if not source or self._playlist_file != source:
+            return
+        for row in range(self._playing_row + 1, self.list_tracks.count()):
+            if self.list_tracks.get_item_path(self.list_tracks.item(row)) == raw:
+                self._playing_row = row
+                self.list_tracks.setCurrentRow(row)
+                break
+
     def _continue_event_m3u(self, crossfade=False):
         while self._event_m3u_remaining:
             raw = self._event_m3u_remaining.popleft()
             path, _, error = self._resolve_playable_path(raw)
             if error or not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
                 continue
+            if getattr(self, "_event_m3u_principal_source", None):
+                self._track_principal_event_m3u_row(raw)
             previous = self.audio_engine.player_principal
             if crossfade:
                 self.audio_engine.player_principal = next(d for d in self.audio_engine.principal_decks if d is not previous)
@@ -11756,17 +11830,25 @@ class RadioAutomationMainWindow(QMainWindow):
 
         if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:
             self._event_m3u_remaining = deque()
+            self._event_m3u_principal_source = None
             if param.lower().endswith(".m3u"):
+                load_principal = (ev.get("m3u_principal") is True and
+                                  _supports_event_m3u_principal(action, param, ev.get("kind")))
                 prepared = ev.get("_prepared_m3u")
                 entries = deque(prepared if prepared is not None else self._expand_m3u_files([param]))
                 if ev.get("_prepared_m3u_first"):
                     entries.appendleft(ev["_prepared_m3u_first"])
+                visible_entries = ev.get("_prepared_m3u_visible", list(entries)) if load_principal else None
+                first_row = len(visible_entries) - len(entries) if visible_entries is not None else 0
                 while entries:
                     raw_entry = entries.popleft()
                     resolved_path, is_random, err_msg = self._resolve_playable_path(raw_entry)
                     if not err_msg and resolved_path and (os.path.isfile(resolved_path) or virtual_spec(resolved_path) is not None):
                         self._event_m3u_remaining = entries
+                        if visible_entries is not None:
+                            self._replace_principal_for_event_m3u(visible_entries, param, first_row)
                         break
+                    first_row += 1
                 else:
                     resolved_path, is_random, err_msg = None, False, "Lista vacía o inaccesible"
             else:
@@ -13663,7 +13745,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return self._playlist_save(target)
         return answer == QMessageBox.Discard
 
-    def _playlist_replace(self, entries, path, target):
+    def _playlist_replace(self, entries, path, target, *, announce=True):
         if target is not self.deck_principal_list:
             if not hasattr(self, "_secondary_playing_rows"):
                 self._secondary_playing_rows = {}
@@ -13687,10 +13769,11 @@ class RadioAutomationMainWindow(QMainWindow):
             target.set_tracks([(entry, self._secondary_track_label(entry)) for entry in entries])
             target._saved_entries = tuple(entries)
             target._playlist_path = path
-            if not getattr(self, "_restoring_session", False):
+            if announce and not getattr(self, "_restoring_session", False):
                 target.setFocus()
                 accessibility.speak_player(f"{target.deck_title}, {len(entries)} pistas", interrupt=True)
             return
+        self._event_m3u_principal_source = None
         self._playing_row = -1
         if not self.audio_engine.player_principal.is_playing:
             self._playing_start_dt = None
@@ -13703,7 +13786,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._playlist_file = path
         self._playlist_saved = tuple(entries)
         self._refresh_playlist_schedule()
-        if not getattr(self, "_restoring_session", False):
+        if announce and not getattr(self, "_restoring_session", False):
             self.deck_principal_list.setFocus()
             accessibility.speak_player(f"Lista {os.path.basename(path) if path else 'nueva'}, {len(entries)} pistas", interrupt=True)
 
