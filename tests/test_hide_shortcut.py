@@ -60,32 +60,25 @@ class RegisterGuardTests(unittest.TestCase):
         self.assertFalse(hotkey.configure(1234, "Ctrl+Shift+H"))
 
 
-class ToggleLogicTests(unittest.TestCase):
-    """El mismo atajo oculta cuando Broadcaster está al frente y lo muestra
-    con foco en cualquier otro caso."""
-
-    def _obj(self, visible, minimized, active):
-        calls = []
-        obj = SimpleNamespace(
-            isVisible=lambda: visible, isMinimized=lambda: minimized,
-            isActiveWindow=lambda: active,
-            hide=lambda: calls.append("hide"),
-            _show_from_hide=lambda: calls.append("show"))
-        g = {"accessibility": SimpleNamespace(speak_player=lambda *a, **k: None)}
-        exec(extract("_toggle_hidden_mode"), g)
-        return obj, calls, g["_toggle_hidden_mode"]
-
-    def test_al_frente_oculta_sin_cerrar(self):
-        obj, calls, fn = self._obj(visible=True, minimized=False, active=True)
-        fn(obj)
-        self.assertEqual(calls, ["hide"])
-
-    def test_oculto_minimizado_o_sin_foco_muestra(self):
-        for visible, minimized, active in ((False, False, False), (True, True, False),
-                                           (True, False, False)):
-            obj, calls, fn = self._obj(visible, minimized, active)
-            fn(obj)
-            self.assertEqual(calls, ["show"], (visible, minimized, active))
+class HideLogicTests(unittest.TestCase):
+    def test_hide_only_with_foreground_and_recovery(self):
+        for visible, minimized, active, recovery in (
+                (True, False, True, True), (False, False, False, True),
+                (True, True, False, True), (True, False, False, True),
+                (True, False, True, False)):
+            calls = []
+            obj = SimpleNamespace(
+                isVisible=lambda: visible, isMinimized=lambda: minimized,
+                isActiveWindow=lambda: active,
+                hide=lambda: calls.append("hide"),
+                _show_server=SimpleNamespace(isListening=lambda: recovery))
+            app = SimpleNamespace(setQuitOnLastWindowClosed=lambda v: calls.append(v))
+            g = {"accessibility": SimpleNamespace(speak_player=lambda *a, **k: None),
+                 "QApplication": SimpleNamespace(instance=lambda: app)}
+            exec(extract("_hide_main_window"), g)
+            g["_hide_main_window"](obj)
+            expected = [False, "hide"] if visible and not minimized and active and recovery else []
+            self.assertEqual(calls, expected)
 
     def test_mostrar_reusa_la_restauracion_con_foco(self):
         calls = []
@@ -111,31 +104,19 @@ class WiringTests(unittest.TestCase):
         self.assertIsNotNone(match, name)
         return match.group(1)
 
-    def test_atajo_fijo_ignora_perfiles_antiguos(self):
-        self.assertEqual(hide_shortcut.FIXED_HIDE_SHORTCUT, "Ctrl+Shift+H")
+    def test_local_shortcuts_are_separate_and_old_global_is_not_registered(self):
+        body = self._method("_setup_window_actions")
+        self.assertIn('"Alt+F4", self._hide_main_window', body)
+        self.assertIn('"Ctrl+Alt+F4", self._exit_application', body)
+        self.assertIn("Qt.WindowShortcut", body)
+        self.assertIn("setAutoRepeat(False)", body)
+        self.assertNotIn("GlobalHotkey", SRC)
         self.assertNotIn("system_hide_shortcut", SRC)
         self.assertIn('("hide_shortcut", "start_minimized", "tray", "tray_on_close")', SRC)
-        calls = []
-        obj = SimpleNamespace(_global_hotkey=SimpleNamespace(
-            receiver_handle=lambda: 1234,
-            configure=lambda hwnd, shortcut: calls.append((hwnd, shortcut)) or True),
-            audio_engine=SimpleNamespace(system_settings={"hide_shortcut": ""}))
-        g = {"FIXED_HIDE_SHORTCUT": hide_shortcut.FIXED_HIDE_SHORTCUT,
-             "sys": SimpleNamespace(platform="win32")}
-        exec(extract("_refresh_hide_shortcut"), g)
-        g["_refresh_hide_shortcut"](obj)
-        self.assertEqual(calls, [(1234, "Ctrl+Shift+H")])
-
-    def test_registro_al_arrancar(self):
-        self.assertIn("self._setup_hide_shortcut()", SRC)
-        self.assertIn("app.aboutToQuit.connect(self._global_hotkey.shutdown)", SRC)
 
     def test_recuperacion_al_abrir_el_icono(self):
-        main_idx = SRC.index('if __name__ == "__main__":')
-        main_block = SRC[main_idx:]
-        self.assertIn("QLocalSocket", main_block)
-        self.assertIn("show_server_name(DATA_DIR)", main_block)
-        # El aviso de perfil en uso sigue como respaldo.
+        main_block = SRC[SRC.index('if __name__ == "__main__":'):]
+        self.assertIn("request_show_existing(DATA_DIR)", main_block)
         self.assertIn("Perfil en uso", main_block)
 
     def test_minimizado_antiguo_eliminado(self):
@@ -145,9 +126,8 @@ class WiringTests(unittest.TestCase):
         self.assertIn("setWindowFlag(Qt.WindowMinimizeButtonHint, False)", SRC)
         self.assertIn("Iniciar automáticamente con Windows", SRC)
 
-    def test_inicio_oculto_solo_si_las_dos_formas_de_volver_estan_listas(self):
-        for preference, hotkey, recovery in ((True, True, True), (True, False, True),
-                (True, True, False), (False, True, True)):
+    def test_inicio_oculto_solo_si_el_acceso_directo_puede_restaurar(self):
+        for preference, recovery in ((True, True), (True, False), (False, True)):
             calls = []
             app = SimpleNamespace(setQuitOnLastWindowClosed=lambda v: calls.append(("quit", v)))
             g = {"QApplication": SimpleNamespace(instance=lambda: app),
@@ -155,11 +135,11 @@ class WiringTests(unittest.TestCase):
             exec(extract("_show_at_startup"), g)
             obj = SimpleNamespace(audio_engine=SimpleNamespace(system_settings={
                 "start_hidden": preference, "start_minimized": True}),
-                _hide_shortcut_ready=hotkey, _show_server=object() if recovery else None,
+                _show_server=object() if recovery else None,
                 show=lambda: calls.append("show"), activateWindow=lambda: calls.append("activate"),
                 deck_principal_list=SimpleNamespace(setFocus=lambda reason: calls.append("focus")))
             g["_show_at_startup"](obj)
-            expected = [("quit", False)] if preference and hotkey and recovery else ["show", "activate", "focus"]
+            expected = [("quit", False)] if preference and recovery else ["show", "activate", "focus"]
             self.assertEqual(calls, expected)
 
     def test_cierre_guarda_y_conserva_salida_real(self):

@@ -46,7 +46,7 @@ except Exception:
 import native_fx
 import native_scheduler
 import native_clock
-from hide_shortcut import FIXED_HIDE_SHORTCUT, GlobalHotkey, show_server_name
+from hide_shortcut import request_show_existing, show_server_name, windows_alt_f4
 import native_json
 import presentador
 from timelist import parse_two_digit_list, cartesian_pairs
@@ -6344,7 +6344,7 @@ class AudioSettingsDialog(QDialog):
         system_form.addRow(self.system_autostart)
         self.system_start_hidden = QCheckBox("Iniciar el programa oculto")
         self.system_start_hidden.setAccessibleDescription(
-            "Usa Control, Mayúsculas y H o abre el mismo acceso directo para mostrarlo.")
+            "Abre el mismo acceso directo desde el escritorio para mostrarlo.")
         self.system_start_hidden.setChecked(self.engine.system_settings.get("start_hidden", False))
         self.system_start_hidden.setEnabled(sys.platform == "win32")
         system_form.addRow(self.system_start_hidden)
@@ -7902,7 +7902,6 @@ class RadioAutomationMainWindow(QMainWindow):
         self._dtmf_active = False
         self._load_pisadores()
         self._create_menu_bar()
-        self._setup_hide_shortcut()
         self._setup_show_server()
         self._tone_input = []
         self._tone_messages = queue.Queue(maxsize=32)
@@ -13422,11 +13421,7 @@ class RadioAutomationMainWindow(QMainWindow):
         for label, callback, shortcut in (("Nuevo", self._playlist_new, "Ctrl+Shift+N"), ("Abrir...", self._playlist_open, "Ctrl+Shift+O"), ("Guardar", self._playlist_save, "Ctrl+S"), ("Guardar como...", self._playlist_save_as, "Ctrl+Shift+S")):
             files_menu.addAction(QAction(label, self, shortcut=QKeySequence(shortcut), shortcutContext=Qt.WindowShortcut, triggered=callback))
         menu_lista.addSeparator()
-        exit_action = QAction("Cerrar el programa", self, triggered=self._exit_application)
-        exit_action.setShortcut(QKeySequence("Ctrl+Alt+F4"))
-        exit_action.setShortcutContext(Qt.ApplicationShortcut)
-        exit_action.setAutoRepeat(False)
-        menu_lista.addAction(exit_action)
+        self._setup_window_actions(menu_lista)
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("O"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_files)))
         menu_lista.addAction(QAction("Abrir URL de audio...", self, shortcut=QKeySequence("Ctrl+U"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_audio_url)))
@@ -14340,47 +14335,48 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         QTimer.singleShot(0, self._focus_principal_list)
         QTimer.singleShot(250, self._focus_principal_list)
 
-    def _setup_hide_shortcut(self):
-        """Atajo global fijo (Ctrl+Mayús+H) para ocultar o mostrar el
-        programa desde cualquier ventana."""
-        self._global_hotkey = GlobalHotkey(self)
-        self._global_hotkey.triggered.connect(self._toggle_hidden_mode)
-        if sys.platform == "win32":
-            app = QApplication.instance()
-            app.aboutToQuit.connect(self._global_hotkey.shutdown)
-        self._hide_shortcut_ready = self._refresh_hide_shortcut()
+    def _setup_window_actions(self, menu):
+        for label, shortcut, callback in (
+            ("Ocultar la ventana", "Alt+F4", self._hide_main_window),
+            ("Cerrar el programa", "Ctrl+Alt+F4", self._exit_application),
+        ):
+            action = QAction(label, self, triggered=callback)
+            action.setShortcut(QKeySequence(shortcut))
+            action.setShortcutContext(Qt.WindowShortcut)
+            action.setAutoRepeat(False)
+            menu.addAction(action)
 
-    def _refresh_hide_shortcut(self):
-        hotkey = getattr(self, "_global_hotkey", None)
-        if hotkey is None:
-            return
-        shortcut = FIXED_HIDE_SHORTCUT
-        if sys.platform != "win32":
-            return False
-        handle = hotkey.receiver_handle()
-        if not handle or not hotkey.configure(handle, shortcut):
-            logging.getLogger(__name__).warning("Atajo global de ocultar no disponible: %s", shortcut)
-            accessibility.speak_player(
-                "El atajo global para ocultar o mostrar el programa no está disponible", interrupt=False)
-            return False
-        return True
+    def nativeEvent(self, event_type, message):
+        if (sys.platform == "win32" and bytes(event_type) == b"windows_generic_MSG"
+                and self.isActiveWindow() and QApplication.activeModalWidget() is None):
+            matches, repeated = windows_alt_f4(message)
+            if matches:
+                if not repeated:
+                    self._hide_main_window()
+                return True, 0
+        return super().nativeEvent(event_type, message)
 
     def _show_at_startup(self):
         if (self.audio_engine.system_settings.get("start_hidden", False)
-                and self._hide_shortcut_ready and self._show_server is not None):
+                and self._show_server is not None):
             QApplication.instance().setQuitOnLastWindowClosed(False)
             return
         self.show()
         self.activateWindow()
         self.deck_principal_list.setFocus(Qt.OtherFocusReason)
 
-    def _toggle_hidden_mode(self):
-        # Ocultar no cierra la sesión ni interrumpe la emisión.
-        if self.isVisible() and not self.isMinimized() and self.isActiveWindow():
-            self.hide()
-            accessibility.speak_player("Broadcaster oculto; el atajo vuelve a mostrarlo", interrupt=True)
-        else:
-            self._show_from_hide()
+    def _hide_main_window(self):
+        if not self.isVisible() or self.isMinimized() or not self.isActiveWindow():
+            return
+        if self._show_server is None or not self._show_server.isListening():
+            accessibility.speak_player(
+                "No se puede ocultar: no está disponible la recuperación desde el escritorio", interrupt=True)
+            return
+        # No close event, audio shutdown, session save or change of profile.
+        QApplication.instance().setQuitOnLastWindowClosed(False)
+        self.hide()
+        accessibility.speak_player(
+            "Broadcaster oculto. Abre el mismo acceso directo para mostrarlo", interrupt=True)
 
     def _show_from_hide(self):
         self.showNormal()
@@ -14520,13 +14516,7 @@ if __name__ == "__main__":
         # (recuperación accesible si el atajo global no funciona) en vez de
         # solo avisar; si el canal no responde, se mantiene el aviso.
         try:
-            from PySide6.QtNetwork import QLocalSocket
-            _sock = QLocalSocket()
-            _sock.connectToServer(show_server_name(DATA_DIR))
-            if _sock.waitForConnected(800):
-                _sock.write(b"show")
-                _sock.flush()
-                _sock.waitForBytesWritten(800)
+            if request_show_existing(DATA_DIR):
                 sys.exit(0)
         except Exception:
             pass
