@@ -6,7 +6,8 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if sys.platform != "win32":
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
@@ -54,7 +55,9 @@ class TimeAnnouncementSearchTests(unittest.TestCase):
 
     def test_mayusculas(self):
         path = self._create("H11M30.MP3")
-        self.assertEqual(self._find(datetime.datetime(2026, 12, 9, 11, 30)), path)
+        found = self._find(datetime.datetime(2026, 12, 9, 11, 30))
+        self.assertTrue(found)
+        self.assertTrue(os.path.samefile(found, path))
 
     def test_otra_extension(self):
         path = self._create("h11m30.wav")
