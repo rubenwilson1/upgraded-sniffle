@@ -184,31 +184,42 @@ void finalize(Engine& e, Dest& d, int encoder_mode) {
     const std::size_t samples = e.frames * 2;
     if (d.device_minus2) {
         // Salida solo-monitor: sin base, sin remoto automatico, sin VST.
+        // El monitor manda con el volumen propio del receptor; el volumen
+        // general de la salida ya no lo atenua (pedido de Ruben, dic 2026).
         d.acc.assign(samples, 0.0f);
         d.has_block = d.monitor != nullptr;
         if (d.monitor) std::memcpy(d.acc.data(), d.monitor, samples * sizeof(float));
-        if (d.has_block) gain_clip(d.acc.data(), samples, d.volume);
+        if (d.has_block) gain_clip(d.acc.data(), samples, 1.0f);  // solo recorte
         return;
     }
     compute_base(e, d);
     // Remoto por destino + monitor manual: el remoto cede durante el evento, el monitor no.
     // El maestro nunca recibe sumas remotas (el bucle solo mezcla la base).
+    const float gain = d.kind == kDestPhysical
+        ? ((e.mic_open && d.mute_on_mic) ? 0.0f : d.volume)
+        : 1.0f;
+    // Silenciar-con-micro tambien cierra el monitor: es retorno por altavoz.
+    const bool monitor_muted = d.kind == kDestPhysical && e.mic_open && d.mute_on_mic;
     if (d.kind == kDestEncoder && encoder_mode == 1) {
         // Modo B: cadena maestra antes de sumar el remoto.
         if (d.hook) d.hook(d.hook_user, d.acc.data(), e.frames);
         if (d.remote && !e.event_active) mix_add_scalar(d.acc.data(), d.remote, samples, 1.0f);
-        if (d.monitor) mix_add_scalar(d.acc.data(), d.monitor, samples, 1.0f);
+        gain_clip(d.acc.data(), samples, gain);
+        if (d.monitor && !monitor_muted) mix_add_scalar(d.acc.data(), d.monitor, samples, 1.0f);
+        if (d.monitor && !monitor_muted) gain_clip(d.acc.data(), samples, 1.0f);  // solo recorte
     } else {
         if (d.kind != kDestMaster) {
             if (d.remote && !e.event_active) mix_add_scalar(d.acc.data(), d.remote, samples, 1.0f);
-            if (d.monitor) mix_add_scalar(d.acc.data(), d.monitor, samples, 1.0f);
         }
         if (d.hook) d.hook(d.hook_user, d.acc.data(), e.frames);
+        gain_clip(d.acc.data(), samples, gain);
+        // El monitor manual se suma despues del volumen general: lo gobierna
+        // el volumen propio del receptor, no el de la salida.
+        if (d.kind != kDestMaster) {
+            if (d.monitor && !monitor_muted) mix_add_scalar(d.acc.data(), d.monitor, samples, 1.0f);
+            if (d.monitor && !monitor_muted) gain_clip(d.acc.data(), samples, 1.0f);  // solo recorte
+        }
     }
-    const float gain = d.kind == kDestPhysical
-        ? ((e.mic_open && d.mute_on_mic) ? 0.0f : d.volume)
-        : 1.0f;
-    gain_clip(d.acc.data(), samples, gain);
 }
 
 Engine* eng(void* h) { return static_cast<Engine*>(h); }

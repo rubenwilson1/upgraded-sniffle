@@ -2920,8 +2920,9 @@ class BroadcastMasterBus:
                     continue
                 if audio_config.output_device(name) == -2:
                     if name in monitor_remote_outputs:
+                        # El monitor remoto manda con el volumen propio del
+                        # receptor; el volumen general de la salida no se aplica.
                         output = monitor_remote_outputs[name].copy()
-                        gain_clip_inplace(output, audio_config.output_volumes[name] / 100.0)
                         self._queue_physical_output(name, output)
                         continue
                     if name in self._outputs:
@@ -2946,13 +2947,17 @@ class BroadcastMasterBus:
                     if name in remote_outputs and not event_active:
                         if not native_mix_add(output, remote_outputs[name], 1.0):
                             output += remote_outputs[name]
-                    if name in monitor_remote_outputs:
-                        if not native_mix_add(output, monitor_remote_outputs[name], 1.0):
-                            output += monitor_remote_outputs[name]
+                    monitor_muted = mic_open and audio_config.mute_on_mic.get(name, False)
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = clip_audio(self.vst_outputs[name].process(output))
-                    gain = 0.0 if mic_open and audio_config.mute_on_mic.get(name, False) else audio_config.output_volumes[name] / 100.0
+                    gain = 0.0 if monitor_muted else audio_config.output_volumes[name] / 100.0
                     gain_clip_inplace(output, gain)
+                    # El monitor remoto se suma despues del volumen general:
+                    # lo gobierna el volumen propio del receptor. Con micro
+                    # abierto y silenciar-con-micro queda cerrado igualmente.
+                    if name in monitor_remote_outputs and not monitor_muted:
+                        if not native_mix_add(output, monitor_remote_outputs[name], 1.0):
+                            output += monitor_remote_outputs[name]
                     self._queue_physical_output(name, output)
                 except Exception as exc:
                     logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)

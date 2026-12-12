@@ -154,17 +154,23 @@ class EngineParity(unittest.TestCase):
                         remote_here = name in remote_out if kind != 1 else bool(remote_out)
                         r = None if name == "recording" else routes[name]
                         if name in minus2:
-                            exp[name] = clip(monitor_out[name].astype(np.float64), vol[name]) if name in monitor_out else None
+                            # Solo-monitor: el volumen general ya no atenua el
+                            # monitor remoto; solo recorte final.
+                            exp[name] = clip(monitor_out[name].astype(np.float64), 1.0) if name in monitor_out else None
                             continue
                         base = ref.base(views[variant[name]], r, gains, tok_active,
                                         bool(preview_out.get(name, 0)), remote_here, event_sid)
                         if kind in (0, 2, 3):
                             if name in remote_out and not event_active:
                                 base = base + remote_out[name]
-                            if name in monitor_out:
-                                base = base + monitor_out[name]
                         g = (0.0 if (mic_open and mute_on_mic[name]) else vol[name]) if kind == 0 else 1.0
                         exp[name] = clip(base, g)
+                        # El monitor remoto se suma despues del volumen general
+                        # (lo gobierna el volumen propio del receptor); con micro
+                        # abierto y silenciar-con-micro queda cerrado.
+                        if kind in (0, 2, 3) and name in monitor_out:
+                            if not (kind == 0 and mic_open and mute_on_mic[name]):
+                                exp[name] = clip(exp[name] + monitor_out[name], 1.0)
 
                     LIB.srb_eng_begin(eng, int(tok_active), int(event_active), int(bool(remote_out)),
                                       int(mic_open), slots.get(event_sid, -1), pisador, previous, toks,

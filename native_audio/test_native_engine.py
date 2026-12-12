@@ -20,7 +20,8 @@ def python_reference(wet, dry, encoder_routes, duck_sources, toks_music, toks_in
     for name, volume, mute, preview, vmode, minus2, routes, hook in outputs:
         if minus2:
             if name in monitor_out:
-                out[name] = clip(monitor_out[name].astype(np.float64), volume)
+                # Solo-monitor: sin volumen general, solo recorte.
+                out[name] = clip(monitor_out[name].astype(np.float64), 1.0)
             continue
         if vmode == 1:
             view = dry
@@ -32,12 +33,13 @@ def python_reference(wet, dry, encoder_routes, duck_sources, toks_music, toks_in
         b = ref.base(view, routes, gains, tok_active, preview, name in remote_out, event_source)
         if name in remote_out and not event_active:
             b = b + remote_out[name]
-        if name in monitor_out:
-            b = b + monitor_out[name]
         if hook is not None:
             b = np.asarray(hook(b.copy()))
         g = 0.0 if (mic_open and mute) else volume
         out[name] = clip(b, g)
+        # Monitor remoto tras el volumen general; cerrado con silenciar-con-micro.
+        if name in monitor_out and not (mic_open and mute):
+            out[name] = clip(out[name] + monitor_out[name], 1.0)
     base = ref.base(wet, encoder_routes, gains, tok_active, False, bool(remote_out), event_source)
     if master_hook is not None:
         base = np.asarray(master_hook(base.copy()))
@@ -48,29 +50,33 @@ def python_reference(wet, dry, encoder_routes, duck_sources, toks_music, toks_in
         rec = ref.base(wet, None, gains, tok_active, False, "recording" in remote_out, event_source)
         if "recording" in remote_out and not event_active:
             rec = rec + remote_out["recording"]
-        if "recording" in monitor_out:
-            rec = rec + monitor_out["recording"]
         if record_hook is not None:
             rec = np.asarray(record_hook(rec.copy()))
-        out["recording"] = clip(rec)
+        rec = clip(rec)
+        if "recording" in monitor_out:
+            rec = clip(rec + monitor_out["recording"], 1.0)
+        out["recording"] = rec
     for name, processed, mode, hook in encoders:
         view = wet if processed else dry
         b = ref.base(view, encoder_routes, gains, tok_active, False, name in remote_out, event_source)
         remote = None if event_active else remote_out.get(name)
         manual = monitor_out.get(name)
-        if manual is not None:
-            remote = remote + manual if remote is not None else manual
         if mode == 0:
             if remote is not None:
                 b = b + remote
             if hook is not None:
                 b = np.asarray(hook(b.copy()))
+            b = clip(b)
         else:
             if hook is not None:
                 b = np.asarray(hook(b.copy()))
             if remote is not None:
                 b = b + remote
-        out[name] = clip(b)
+            b = clip(b)
+        # El monitor manual se suma tras la cadena, sin volumen general.
+        if manual is not None:
+            b = clip(b + manual, 1.0)
+        out[name] = b
     return out
 
 

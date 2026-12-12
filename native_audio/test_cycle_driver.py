@@ -691,3 +691,42 @@ class CycleDriverTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MonitorVolumenPropioTest(unittest.TestCase):
+    """El monitor del receptor lo gobierna el volumen propio del receptor,
+    no el volumen general de la salida (pedido de Ruben, dic 2026);
+    silenciar-con-micro sigue cerrandolo."""
+
+    def _pico(self, vol_receptor, vol_salida, mic_open=False, mute_on_mic=True):
+        d = NativeCycleDriver.open(FRAMES, RATE)
+        d.add_dest("monitor", KIND_PHYSICAL, volume=vol_salida, mute_on_mic=mute_on_mic)
+        r = RemoteAudioRouter().receivers[0]
+        r.buffer_ms = 50
+        r.enabled = True
+        r.muted = False
+        r.automatic_active = False
+        r.volume = vol_receptor
+        r.monitor_destinations = {"monitor"}
+        d.receiver_config(0, r, ["monitor"])
+        bloque = np.full((FRAMES, 2), 0.4, dtype=np.float32)
+        pico = 0.0
+        for _ in range(30):
+            d.receiver_receive(0, bloque)
+            out = d.run(auto_mask=0, slot_order=(0,), mic_open=mic_open)
+            pico = max(pico, float(np.abs(out["monitor"]).max()))
+        d.close()
+        return pico
+
+    def test_volumen_propio_sin_volumen_general(self):
+        # 0.4 x 0.5 = 0.20: sin el 0.6 del volumen general.
+        self.assertAlmostEqual(self._pico(0.5, 0.6), 0.20, places=4)
+
+    def test_volumen_general_cero_no_cierra_el_monitor(self):
+        self.assertAlmostEqual(self._pico(0.5, 0.0), 0.20, places=4)
+
+    def test_silenciar_con_micro_cierra_el_monitor(self):
+        self.assertLess(self._pico(0.5, 0.6, mic_open=True, mute_on_mic=True), 1e-6)
+
+    def test_sin_silenciar_con_micro_el_monitor_sigue(self):
+        self.assertAlmostEqual(self._pico(0.5, 0.6, mic_open=True, mute_on_mic=False), 0.20, places=4)
