@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16617850261'
-          run-id: '48973962990'
+          artifact-ids: '16622075896'
+          run-id: '48984056628'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,5 +26,5 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          printf '%s  %s\n' bda813d9b70b8e553568a8bdb5b341f97d232dc63e8e8f5a2c260b5f117ab1d2 "$file" | sha256sum -c
-          gh release create v1.70.448-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.448-dev" --notes "Alt+F4 oculta la ventana principal sin cerrar Broadcaster. Para volver a mostrarla, abre el mismo acceso directo desde el escritorio. Ctrl+Alt+F4 sigue el cierre normal con guardado. Se mantiene la casilla M3U de la 447-dev." --prerelease --latest=false
+          printf '%s  %s\n' 47d39e72e841e366cb5a544230976f72f4b638840f1c624c32615866c205787e "$file" | sha256sum -c
+          gh release create v1.70.449-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.449-dev" --notes 'El volumen propio de cada recepción remota gobierna ahora su monitor manual (Shift+1 a 0): el volumen general de la salida ya no lo atenúa. La opción de silenciar el monitor al abrir el micro sigue cerrándolo. No cambia la mezcla de antena ni el maestro. Incluye la 448-dev (Alt+F4 oculta la ventana) y la casilla M3U de la 447-dev.' --prerelease --latest=false
