@@ -1912,8 +1912,7 @@ class BroadcastMasterBus:
             # con la cola nativa el bucle llama con mix=None y antes la cerraba cada 0,1 s.
             device = getattr(audio_config, name + '_device_id', -2)
         existing = self._outputs.get(name)
-        is_monitor = name in ("monitor", "monitor2")
-        buffer_ms = 0 if is_monitor else audio_config.audio_buffer_ms
+        buffer_ms = audio_config.audio_buffer_ms
         if existing and (existing[0] != device or device == -2 or self._output_buffer_settings.get(name) != buffer_ms):
             pipe = self._output_pipes.pop(name, None)
             if pipe:
@@ -1936,7 +1935,7 @@ class BroadcastMasterBus:
             if time.monotonic() < self._output_retry.get((name, device), 0):
                 return
             reserve_ms = max(25, buffer_ms)
-            reserve_blocks = 0 if is_monitor else max(2, int(np.ceil(reserve_ms * self.sample_rate / (1000 * self.block_size))))
+            reserve_blocks = max(2, int(np.ceil(reserve_ms * self.sample_rate / (1000 * self.block_size))))
             capacity = reserve_blocks * 2 + 4
             try:
                 q = NativePlaybackQueue(capacity)
