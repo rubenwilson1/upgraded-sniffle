@@ -4,6 +4,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -105,12 +106,74 @@ class TimeAnnouncementSearchTests(unittest.TestCase):
             self._find(datetime.datetime(2026, 12, 9, 11, 30),
                        24, os.path.join(self.folder, "no-existe")), "")
 
-    def test_las_rutas_de_reproduccion_buscan_en_ambas_carpetas(self):
-        src = open("main_app.py", encoding="utf-8").read()
-        action = src.index("def _play_time_announcement_action")
-        overlay = src.index("def _play_overlay_event")
-        self.assertIn("manual_time_folder", src[action:action + 3000])
-        self.assertIn("manual_time_folder", src[overlay:overlay + 3000])
+    def test_disparadores_separan_carpetas_incluso_si_falta_el_archivo(self):
+        cls = main_app.RadioAutomationMainWindow
+        stamp = datetime.datetime(2026, 12, 9, 23, 30)
+        with tempfile.TemporaryDirectory() as manual_dir:
+            automatic_path = self._create("h23m30.mp3")
+            manual_path = os.path.join(manual_dir, "h11m30.mp3")
+            with open(manual_path, "wb") as out:
+                out.write(b"manual fixture")
+            for mode in ("H", "automatic", "playlist", "normal_event", "overlay"):
+                for missing in (False, True):
+                    with self.subTest(mode=mode, missing=missing):
+                        w = _window(12)
+                        e = w.audio_engine
+                        e.time_announcement_folder = self.folder
+                        e.manual_time_folder = manual_dir
+                        if missing:
+                            if mode == "H":
+                                e.manual_time_folder = os.path.join(manual_dir, "missing")
+                            else:
+                                e.time_announcement_folder = os.path.join(self.folder, "missing")
+                        for name in ("_play_time_announcement_action", "_time_announcement_filename",
+                                     "_start_automatic_hourly_announcement"):
+                            setattr(w, name, types.MethodType(getattr(cls, name), w))
+                        w._time_fade_args = lambda: {}
+                        w._get_cached_duration = Mock(return_value=1.0)
+                        w._set_deck_status = Mock()
+                        w._mark_hidden_event = Mock()
+                        w._drop_hourly_fade_out_for_events = Mock()
+                        w._pending_scheduled_events = []
+                        w._send_event_metadata = Mock()
+                        w._protect_event = Mock()
+                        w.list_tracks = Mock()
+                        w.list_tracks.count.return_value = 0
+                        w._consecutive_auto_failures = 0
+                        w._crossfading = False
+                        w._overlay_serial = 0
+                        w._overlay_decks = []
+                        w._resolve_playable_path = lambda param, *args: (param, None, None)
+                        e.player_hora = Mock()
+                        e.master_bus = types.SimpleNamespace()
+                        e.player_principal = Mock(_play_token=7)
+                        e.player_sintonias = Mock(is_playing=False)
+                        e.stop_principal = Mock()
+                        e.time_fades = {}
+                        expected = manual_path if mode == "H" else automatic_path
+                        with (patch.object(main_app.native_clock, "now", return_value=stamp),
+                              patch.object(main_app.accessibility, "speak_player"),
+                              patch.object(main_app, "AudioPlayerDeck") as deck):
+                            if mode == "H":
+                                cls._play_hour_background(w)
+                                player = e.player_hora
+                            elif mode == "automatic":
+                                w._start_automatic_hourly_announcement(stamp)
+                                player = e.player_principal
+                            elif mode == "playlist":
+                                w._play_time_announcement_action(advance_playlist=True, from_playlist=True)
+                                player = e.player_principal
+                            elif mode == "normal_event":
+                                cls._execute_event_action(w, {"action": "Insertar / Reproducir Locución Horaria"})
+                                player = e.player_principal
+                            else:
+                                cls._play_overlay_event(w, {"action": "Insertar / Reproducir Locución Horaria"})
+                                player = deck.return_value
+                            if missing:
+                                player.play_track.assert_not_called()
+                            else:
+                                player.play_track.assert_called_once()
+                                self.assertEqual(player.play_track.call_args.args[0], expected)
 
 
 if __name__ == "__main__":
