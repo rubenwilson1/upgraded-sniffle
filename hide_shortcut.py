@@ -116,12 +116,9 @@ def request_show_existing(data_dir):
 
     sock = QLocalSocket()
     sock.connectToServer(show_server_name(data_dir))
-    if not sock.waitForConnected(800):
-        return False
-    if sock.write(b"show") != 4:
-        return False
-    sock.flush()
-    return not sock.bytesToWrite() or sock.waitForBytesWritten(800)
+    # The server restores on newConnection; it does not read a payload.
+    # Waiting for a write races the server closing the accepted socket.
+    return sock.waitForConnected(800)
 
 
 if _QT:
