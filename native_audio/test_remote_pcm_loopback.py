@@ -1,4 +1,5 @@
 import queue
+import json
 import logging
 import hashlib
 from unittest.mock import patch
@@ -70,12 +71,11 @@ class PcmLoopback(unittest.TestCase):
                         self.assertGreaterEqual(len(blocks), 4)
                         for i, pcm, sr in blocks:
                             self.assertEqual((i,sr,pcm.shape[1]), (0,48000,2))
-                        # Paquetes de 5 ms: ~240 muestras por bloque a 48 kHz tras
-                        # el remuestreo, nunca un bloque de 20 ms (~960). El primer
-                        # bloque puede ser más corto por el arranque del remuestreador.
+                        # Paquetes nuevos de 25 ms: ~1200 muestras por bloque a 48 kHz
+                        # tras el remuestreo. El primer bloque puede ser más corto.
                         for i, pcm, sr in blocks[1:]:
-                            self.assertGreaterEqual(pcm.shape[0], 100)
-                            self.assertLessEqual(pcm.shape[0], 300)
+                            self.assertGreaterEqual(pcm.shape[0], 1000)
+                            self.assertLessEqual(pcm.shape[0], 1300)
                         pcm = blocks[-1][1]
                         self.assertGreater(np.max(np.abs(pcm)), .15)
                         self.assertEqual(wire_bitrate(code), rate*channels*16)
@@ -104,6 +104,7 @@ class PcmLoopback(unittest.TestCase):
                         self.assertEqual(read_packet(client),expected)
                 with self.assertRaisesRegex(RemoteFormatError,'no aceptó PCM'):
                     check_origin_reply(b'OK')
+
                 with self.assertRaisesRegex(ValueError,'no se convierten'):
                     receiver.start_receiver(0,'127.0.0.1',port,'test-only',username='fixture',bitrate=128000)
                 self.assertEqual(store.read()['limited']['maximum'],256000)
@@ -135,6 +136,54 @@ class PcmLoopback(unittest.TestCase):
                 finally:
                     tx.close()
                     rx.close()
+            finally:
+                receiver.close()
+                origin.close()
+
+    def test_new_server_keeps_5ms_packets_for_an_old_client(self):
+        with tempfile.TemporaryDirectory() as temp:
+            key, crt = Path(temp,'key.pem'), Path(temp,'crt.pem')
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes', '-days','1',
+                            '-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1',
+                            '-keyout',str(key),'-out',str(crt)], check=True, capture_output=True)
+            srv_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            srv_context.load_cert_chain(str(crt), str(key))
+            cli_context = ssl.create_default_context(cafile=str(crt))
+            store = RemoteUsers(str(Path(temp,'users.json')))
+            store.put('fixture','test-only', maximum=1536000,create=True)
+            src = SimpleNamespace(sample_rate=48000, remote_send_queue=queue.Queue(), remote_audio=RemoteAudioRouter())
+            received = queue.Queue()
+            dst = SimpleNamespace(sample_rate=48000, remote_audio=RemoteAudioRouter(),
+                set_remote_receiver=lambda index, value: None,
+                submit_remote_audio=lambda i, block, sr, detect: received.put((i,block.copy(),sr)))
+            origin, receiver = RemoteAudioController(src), RemoteAudioController(dst)
+            try:
+                origin.start_server('127.0.0.1', 0, srv_context, store)
+                deadline = time.monotonic() + 5
+                while origin.server.listener is None and time.monotonic() < deadline:
+                    time.sleep(.01)
+                port = origin.server.listener.getsockname()[1]
+                old_token = {'user': 'fixture', 'password': 'test-only', 'bitrate': 1536000}
+                with cli_context.wrap_socket(socket.create_connection(('127.0.0.1',port),timeout=3),
+                                             server_hostname='localhost') as client:
+                    write_packet(client, json.dumps(old_token).encode())
+                    self.assertEqual(read_packet(client), b'OK_PCM16')
+                    connected = threading.Event()
+                    receiver.start_receiver(0,'127.0.0.1',port,'test-only',context=cli_context,
+                        username='fixture',bitrate=1536000,
+                        on_state=lambda state: connected.set() if state=='conectada' else None)
+                    self.assertTrue(connected.wait(4))
+                    block = np.tile([.5, .25], (960,1)).astype(np.float32)
+                    for _ in range(8): src.remote_send_queue.put(block)
+                    packet = read_packet(client)
+                    self.assertEqual(len(packet), 240 * 2 * 2)  # cliente antiguo: 5 ms a 48 kHz estéreo
+                    _, pcm, sr = received.get(timeout=5)
+                    self.assertEqual(sr, 48000)
+                    self.assertGreaterEqual(pcm.shape[0], 1000)  # cliente nuevo: 25 ms
+                    self.assertLessEqual(pcm.shape[0], 1300)
+                    link, worker = receiver.receivers[0]
+                    receiver.stop_receiver(0)
+                    worker.join(4)
             finally:
                 receiver.close()
                 origin.close()

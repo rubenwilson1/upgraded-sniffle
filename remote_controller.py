@@ -7,7 +7,7 @@ from collections import deque
 import numpy as np
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
-from remote_pcm import PCM_FORMATS
+from remote_pcm import PCM_FORMATS, PCM_PACKET_MS_OPTIONS
 from native_mixer import decode_remote_pcm16le, encode_remote_pcm16le, NativeAudioQueue, NativeRemoteResampler
 
 RATE = 48000
@@ -99,6 +99,21 @@ class RemoteFrameBuffer:
         return block
 
 
+def pcm_packet_sizes(source_rate, channels, packet_ms):
+    divisor = 1000 // packet_ms
+    return tuple(sorted({
+        (source_rate // divisor) * channels * 2,
+        ((source_rate + divisor - 1) // divisor) * channels * 2,
+    }))
+
+
+def pcm_accepted_packet_sizes(source_rate, channels):
+    return tuple(sorted({
+        size for packet_ms in PCM_PACKET_MS_OPTIONS
+        for size in pcm_packet_sizes(source_rate, channels, packet_ms)
+    }))
+
+
 class RemoteAudioController:
     def __init__(self, bus):
         self.bus = bus
@@ -158,24 +173,25 @@ class RemoteAudioController:
                         pending.append(block)
                         while pending.frames >= FRAME:
                             frame = pending.read_reusable(FRAME)
-                            active = server.active_bitrates()
+                            active = server.active_streams()
                             for unused in set(pcm_states) - active:
                                 del pcm_states[unused]
-                            for selected in active:
+                            for selected, packet_ms in active:
                                 if selected in PCM_FORMATS:
                                     sample_rate, channels = PCM_FORMATS[selected]
-                                    if selected not in pcm_states:
-                                        pcm_states[selected] = (StreamingResampler(RATE, sample_rate), RemoteFrameBuffer(), 0)
-                                    resampler, buffered, phase = pcm_states[selected]
+                                    key = (selected, packet_ms)
+                                    if key not in pcm_states:
+                                        pcm_states[key] = (StreamingResampler(RATE, sample_rate), RemoteFrameBuffer(), 0)
+                                    resampler, buffered, phase = pcm_states[key]
                                     buffered.append(resampler.convert(frame))
                                     while True:
-                                        frames, next_phase = divmod(sample_rate + phase, 200)
+                                        frames, next_phase = divmod(sample_rate + phase, 1000 // packet_ms)
                                         if buffered.frames < frames:
                                             break
                                         pcm = buffered.read_reusable(frames)
                                         phase = next_phase
-                                        server.publish(encode_remote_pcm16le(pcm, channels), selected)
-                                    pcm_states[selected] = (resampler, buffered, phase)
+                                        server.publish(encode_remote_pcm16le(pcm, channels), selected, packet_ms)
+                                    pcm_states[key] = (resampler, buffered, phase)
                                     continue
                 except Exception:
                     LOG.exception("Error de codificación remota")
@@ -227,7 +243,7 @@ class RemoteAudioController:
         with self.lock:
             self.stop_receiver(index)
             source_rate, channels = PCM_FORMATS[bitrate]
-            valid_packet_sizes = (source_rate // 200 * channels * 2, (source_rate + 199) // 200 * channels * 2)
+            valid_packet_sizes = pcm_accepted_packet_sizes(source_rate, channels)
             converter = StreamingResampler(source_rate, self.bus.sample_rate)
             def receive(packet):
                 if receiver.stop_event.is_set():

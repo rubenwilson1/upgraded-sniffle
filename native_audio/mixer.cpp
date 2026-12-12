@@ -164,7 +164,7 @@ SRB_EXPORT void srb_remote_retry_run(void* p, unsigned initial_ms, unsigned maxi
 
 }
 
-constexpr std::size_t remote_packet_limit = 4000;
+constexpr std::size_t remote_packet_limit = 8192;
 using RemotePacket = std::vector<unsigned char>;
 
 struct RemoteSubscriber {

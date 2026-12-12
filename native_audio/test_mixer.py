@@ -166,9 +166,30 @@ class NativeMixerTests(unittest.TestCase):
         self.assertTrue(fast.send_next(sink(fast_wire), 0))
         self.assertEqual(fast_wire[-1], b"\x00\x09remaining")
 
+    def test_remote_packet_hub_separates_pcm_packet_durations(self):
+        from types import SimpleNamespace
+        from remote_transport import DirectAudioServer
+
+        hub = native_mixer.NativeRemotePacketHub(native_mixer._lib)
+        legacy = hub.subscribe(DirectAudioServer._hub_key(1536000, 5))
+        new = hub.subscribe(DirectAudioServer._hub_key(1536000, 25))
+        legacy_wire, new_wire = [], []
+        sink = lambda wire: SimpleNamespace(sendall=lambda block: wire.append(bytes(block)))
+        packet25 = bytes(4800)
+        hub.publish(DirectAudioServer._hub_key(1536000, 25), packet25)
+        self.assertTrue(new.send_next(sink(new_wire), 0))
+        legacy.send_next(sink(legacy_wire), 0)
+        self.assertEqual(legacy_wire, [])
+        self.assertEqual(new_wire, [b"\x12\xc0" + packet25])
+        hub.publish(DirectAudioServer._hub_key(1536000, 5), bytes(960))
+        self.assertTrue(legacy.send_next(sink(legacy_wire), 0))
+        new.send_next(sink(new_wire), 1)
+        self.assertEqual(new_wire, [b"\x12\xc0" + packet25])
+        self.assertEqual(legacy_wire, [b"\x03\xc0" + bytes(960)])
+
     def test_native_remote_packet_reader_handles_fragmentation_and_limits(self):
         fn = native_mixer._lib.srb_remote_read_packet
-        data = bytearray(b"\x00\x04abc\x00\x00\x01x\x0f\xa1")
+        data = bytearray(b"\x00\x04abc\x00\x00\x01x\x20\x01")
 
         def receive(view):
             if not data:

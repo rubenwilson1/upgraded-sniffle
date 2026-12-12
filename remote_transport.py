@@ -12,7 +12,8 @@ import queue
 from native_mixer import NativeRemotePacketHub, NativeRemotePacketReader, RemoteRetryLoop
 
 LOG = logging.getLogger(__name__)
-MAX_PACKET = 4000
+from remote_pcm import PCM_MAX_PACKET, PCM_PACKET_FIELD, PCM_PACKET_MS, PCM_PACKET_MS_OPTIONS
+MAX_PACKET = PCM_MAX_PACKET
 from remote_pcm import PCM_FORMATS
 BITRATES = tuple(PCM_FORMATS)
 
@@ -46,10 +47,15 @@ def authenticate(sock, users, default):
     except (ValueError, KeyError, TypeError):
         write_packet(sock, b"ERR")
         raise ValueError("Autenticación rechazada") from None
-    return rate, name, data.get("srb_clock_v1") is True
+    packet_ms = data.get(PCM_PACKET_FIELD, PCM_PACKET_MS_OPTIONS[0])
+    if packet_ms not in PCM_PACKET_MS_OPTIONS:
+        write_packet(sock, b"ERR")
+        raise ValueError("Duración de paquete PCM no admitida")
+    return rate, name, data.get("srb_clock_v1") is True, packet_ms
 
 def request_token(password, bitrate, username, clock_index=None):
-    data = {"user": username, "password": password, "bitrate": bitrate}
+    data = {"user": username, "password": password, "bitrate": bitrate,
+            PCM_PACKET_FIELD: PCM_PACKET_MS}
     if clock_index is not None and native_clock.CHAIN_AVAILABLE:
         data["srb_clock_v1"] = True
     return json.dumps(data).encode()
@@ -119,17 +125,24 @@ class DirectAudioServer:
                     raise
                 threading.Thread(target=self._client, args=(sock,), daemon=True).start()
 
-    def _register_client(self, connection, rate, name):
+    @staticmethod
+    def _hub_key(rate, packet_ms):
+        # El concentrador nativo reparte por una clave entera opaca; la duración
+        # permite convivir clientes antiguos (5 ms) y nuevos (25 ms).
+        return int(rate) * 1000 + int(packet_ms)
+
+    def _register_client(self, connection, rate, name, packet_ms):
         with self.lock:
-            pending = self.packet_hub.subscribe(rate) if self.packet_hub is not None else queue.Queue(maxsize=8)
-            self.clients[connection] = (rate, pending, name)
+            pending = (self.packet_hub.subscribe(self._hub_key(rate, packet_ms))
+                       if self.packet_hub is not None else queue.Queue(maxsize=8))
+            self.clients[connection] = (rate, packet_ms, pending, name)
             return pending
 
     def _unregister_client(self, connection):
         with self.lock:
             client = self.clients.pop(connection, None)
             if client is not None and self.packet_hub is not None:
-                client[1].close()
+                client[2].close()
 
     def _send_pending(self, connection, pending, stopped, clock_capable=False):
         next_clock = 0.0
@@ -161,8 +174,8 @@ class DirectAudioServer:
                 raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 raw.settimeout(5)
                 with self.context.wrap_socket(raw, server_side=True) as sock:
-                    rate, name, clock_capable = authenticate(sock, self.users, self.bitrate)
-                    pending = self._register_client(sock, rate, name)
+                    rate, name, clock_capable, packet_ms = authenticate(sock, self.users, self.bitrate)
+                    pending = self._register_client(sock, rate, name, packet_ms)
                     write_packet(sock, PCM_ORIGIN_OK)
                     self._send_pending(sock, pending, self.stop_event, clock_capable)
         except RemoteFormatError:
@@ -176,10 +189,10 @@ class DirectAudioServer:
     def disconnect_user(self, name, maximum=None):
         from remote_pcm import wire_bitrate
         with self.lock:
-            sockets = [sock for sock, (rate, _, user) in self.clients.items()
+            sockets = [sock for sock, (rate, _packet_ms, _pending, user) in self.clients.items()
                        if user == name and (maximum is None or wire_bitrate(rate) > wire_bitrate(maximum))]
             for sock in sockets:
-                _, pending, _ = self.clients.pop(sock)
+                _, _, pending, _ = self.clients.pop(sock)
                 if self.packet_hub is not None:
                     pending.close()
         for sock in sockets:
@@ -190,17 +203,21 @@ class DirectAudioServer:
 
     def active_bitrates(self):
         with self.lock:
-            return {rate for rate, _, _ in self.clients.values()}
+            return {rate for rate, _packet_ms, _pending, _name in self.clients.values()}
 
-    def publish(self, packet, bitrate):
+    def active_streams(self):
+        with self.lock:
+            return {(rate, packet_ms) for rate, packet_ms, _pending, _name in self.clients.values()}
+
+    def publish(self, packet, bitrate, packet_ms):
         if not 0 < len(packet) <= MAX_PACKET:
             raise ValueError("Paquete PCM inválido")
         if self.packet_hub is not None:
-            self.packet_hub.publish(bitrate, packet)
+            self.packet_hub.publish(self._hub_key(bitrate, packet_ms), packet)
             return
         with self.lock:
-            for rate, pending, _ in self.clients.values():
-                if rate != bitrate:
+            for rate, client_packet_ms, pending, _name in self.clients.values():
+                if (rate, client_packet_ms) != (bitrate, packet_ms):
                     continue
                 try:
                     pending.put_nowait(packet)
@@ -216,7 +233,7 @@ class DirectAudioServer:
         if self.listener:
             self.listener.close()
         with self.lock:
-            for sock, (_, pending, _) in self.clients.items():
+            for sock, (_rate, _packet_ms, pending, _name) in self.clients.items():
                 if self.packet_hub is not None:
                     pending.close()
                 try:
@@ -393,8 +410,8 @@ class BridgeAudioSender:
                 if self.stop_event.is_set() or self.server.stop_event.is_set():
                     return RemoteRetryLoop.STOP
                 stream = InnerTLS(tunnel, self.server.context, server_side=True)
-                rate, name, clock_capable = authenticate(stream, self.server.users, self.server.bitrate)
-                pending = self.server._register_client(stream, rate, name)
+                rate, name, clock_capable, packet_ms = authenticate(stream, self.server.users, self.server.bitrate)
+                pending = self.server._register_client(stream, rate, name, packet_ms)
                 write_packet(stream, PCM_ORIGIN_OK)
                 result = RemoteRetryLoop.CONNECTED
                 self.server._send_pending(stream, pending, self.stop_event, clock_capable)

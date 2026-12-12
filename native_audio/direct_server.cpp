@@ -1,6 +1,6 @@
 // Servidor TLS directo de audio remoto (puerto de DirectAudioServer de
 // remote_transport.py). Protocolo: paquetes con prefijo de longitud de 2
-// bytes big-endian (máx. 4000). El cliente envía un paquete JSON
+// bytes big-endian (máx. 8192). El cliente envía un paquete JSON
 // {"user","password","bitrate"}; el servidor responde "OK" o "ERR" y, si la
 // autenticación pasa, envía los paquetes Opus publicados para ese bitrate.
 //
@@ -63,7 +63,7 @@ extern "C" int srb_chain_clock_packet(uint8_t* out, int cap);
 
 namespace {
 
-constexpr std::size_t kMaxPacket = 4000;
+constexpr std::size_t kMaxPacket = 8192;
 // Intervalo entre mensajes de hora, como remote_transport.py (5 s).
 constexpr unsigned long long kClockIntervalMs = 5000;
 constexpr std::size_t kMaxPending = 8;  // como queue.Queue(maxsize=8)

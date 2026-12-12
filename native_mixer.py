@@ -547,7 +547,7 @@ class NativeRemotePacketReader:
             fn.restype = ctypes.c_int
             fn._srb_signature_ready = True
         self._read = fn
-        self._payload = ctypes.create_string_buffer(4000)
+        self._payload = ctypes.create_string_buffer(8192)
         errors = self._errors = []
 
         @_RemoteReceive
@@ -696,7 +696,7 @@ class NativeRemotePacketHub:
 class _NativeRemoteSubscription:
     def __init__(self, hub, bitrate):
         self.hub = hub
-        self.buffer = ctypes.create_string_buffer(4002)
+        self.buffer = ctypes.create_string_buffer(8194)
         self.handle = hub.lib.srb_remote_hub_subscribe(hub.handle, bitrate)
         if not self.handle:
             raise MemoryError("Native remote subscription")
