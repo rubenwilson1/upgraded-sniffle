@@ -125,7 +125,8 @@ class RemoteReceptionDialog(QDialog):
             "username": self.username.text().strip(),
             "fingerprint": self.fingerprint.text().strip(),
             "mode": self.mode.currentData(),
-            "bitrate": self.bitrate.currentData(),
+            "bitrate": (self.bitrate.currentData() if self.bitrate.currentIndex() >= 0
+                        else previous.get("bitrate", 128000)),
             "monitor_destinations": [key for key, check in self.monitor_checks.items() if check.isChecked()],
             **{key: field.value() for key, field in self.fade_fields.items()},
             "buffer_ms": self.buffer_ms.value(),
@@ -153,14 +154,9 @@ class RemoteReceptionDialog(QDialog):
         self.fingerprint.setText(data.get("fingerprint", ""))
         self.fingerprint.hide()
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
-        while self.bitrate.count() > len(PCM_FORMATS):
-            self.bitrate.removeItem(self.bitrate.count() - 1)
-        stored = data.get("bitrate", 128000)
-        index = self.bitrate.findData(stored)
-        if index < 0:
-            self.bitrate.addItem("Formato anterior, sin conexión hasta seleccionar PCM", stored)
-            index = self.bitrate.count() - 1
-        self.bitrate.setCurrentIndex(index)
+        # Solo mostrar formatos PCM. Una recepción antigua queda sin
+        # selección hasta que se elija PCM, sin alterar el perfil al abrirlo.
+        self.bitrate.setCurrentIndex(self.bitrate.findData(data.get("bitrate", 128000)))
         for key, check in self.monitor_checks.items():
             check.setChecked(key in data.get("monitor_destinations", []))
         self.update_mode()
