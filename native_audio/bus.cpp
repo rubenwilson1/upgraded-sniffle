@@ -31,7 +31,7 @@ struct BusOutputParams {
     int clip_programme;     // recorta antes del volumen (cadena sin VST)
 };
 
-extern "C" SRB_EXPORT int srb_bus_abi() { return 1; }
+extern "C" SRB_EXPORT int srb_bus_abi() { return 2; }
 
 extern "C" SRB_EXPORT void srb_bus_mix_output(
     float* out, std::size_t frames, const BusSource* sources, std::size_t count,
@@ -65,7 +65,7 @@ extern "C" SRB_EXPORT void srb_bus_mix_output(
 
 // ---------------------------------------------------------------------------
 // H2: Bus con hilo propio. API plana; Python empuja audio y lee salidas (sin callbacks).
-// Capas de fuente: 0 mojada (wet), 1 seca (dry), 2 variante delay, 3 variante reverb.
+// Capas de fuente: 0 mojada (wet), 1 seca (dry), 2 variante delay, 3 variante reverb, 4 sin delay ni reverb.
 // ---------------------------------------------------------------------------
 #include <string>
 #include <vector>
@@ -96,7 +96,7 @@ struct BusOutput {
     bool preview_output = false;
     bool remote = false;
     bool processed = true;
-    int variant = 0;               // 0 ninguna, 1 delay, 2 reverb, 3 ambas
+    int variant = 0;               // 0 ambas, 1 solo delay, 2 solo reverb, 3 ninguna
     std::deque<std::vector<float>> queue;
     unsigned long long produced = 0, dropped = 0;
 };
@@ -121,7 +121,7 @@ struct Bus {
     std::size_t block;
     int rate;
     std::mutex mutex;
-    std::map<std::string, std::deque<float>> layers[4];
+    std::map<std::string, std::deque<float>> layers[5];
     std::vector<BusOutput> outputs;
     std::map<std::string, unsigned> extra_flags;
     BusOutputParams params{};
@@ -151,8 +151,8 @@ std::vector<float> pop_block(std::deque<float>& q, std::size_t block) {
 void bus_tick(Bus& b) {
     std::lock_guard<std::mutex> lock(b.mutex);
     const double now = now_s();
-    std::map<std::string, std::vector<float>> got[4];
-    for (int l = 0; l < 4; ++l)
+    std::map<std::string, std::vector<float>> got[5];
+    for (int l = 0; l < 5; ++l)
         for (auto& kv : b.layers[l]) got[l][kv.first] = pop_block(kv.second, b.block);
 
     // ducking: voz sobre las entradas secas configuradas
@@ -177,7 +177,7 @@ void bus_tick(Bus& b) {
         } else {
             std::map<std::string, const std::vector<float>*> pick;
             for (auto& kv : got[0]) pick[kv.first] = &kv.second;
-            if (out.variant == 1 || out.variant == 2)
+            if (out.variant >= 1 && out.variant <= 3)
                 for (auto& kv : got[out.variant + 1]) pick[kv.first] = &kv.second;
             for (auto& kv : pick) chosen.push_back(kv);
         }
@@ -253,7 +253,7 @@ extern "C" SRB_EXPORT void srb_bus_destroy(void* h) {
 
 extern "C" SRB_EXPORT void srb_bus_submit_layer(void* h, int layer, const char* id, const float* stereo, std::size_t frames) {
     auto* b = static_cast<Bus*>(h);
-    if (!b || !id || !stereo || layer < 0 || layer > 3) return;
+    if (!b || !id || !stereo || layer < 0 || layer > 4) return;
     std::lock_guard<std::mutex> lock(b->mutex);
     auto& q = b->layers[layer][id];
     q.insert(q.end(), stereo, stereo + frames * 2);

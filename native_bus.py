@@ -10,8 +10,8 @@ _F = ctypes.POINTER(ctypes.c_float)
 _SZ = ctypes.c_size_t
 _D = ctypes.c_double
 _I = ctypes.c_int
-LAYER = {"wet": 0, "dry": 1, "delay": 2, "reverb": 3}
-VARIANT = {"none": 0, "delay": 1, "reverb": 2}
+LAYER = {"wet": 0, "dry": 1, "delay": 2, "reverb": 3, "none": 4}
+VARIANT = {"none": 3, "delay": 1, "reverb": 2}
 _SIG = {
     "srb_bus_abi": (_I, []),
     "srb_bus_create": (ctypes.c_void_p, [_SZ, _I, _SZ]),
@@ -43,7 +43,7 @@ def _load():
             for fn, (res, args) in _SIG.items():
                 f = getattr(lib, fn)
                 f.restype, f.argtypes = res, args
-            if lib.srb_bus_abi() != 1:
+            if lib.srb_bus_abi() != 2:
                 continue
             return lib
         except (OSError, AttributeError):

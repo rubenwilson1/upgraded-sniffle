@@ -1680,8 +1680,7 @@ class BroadcastMasterBus:
                 nbus.submit("wet", source_id, wet)
                 nbus.submit("dry", source_id, flat)
                 for key, value in (variants or {}).items():
-                    if key in ("delay", "reverb"):
-                        nbus.submit(key, source_id, convert_once(value))
+                    nbus.submit(key, source_id, convert_once(value))
             except Exception:
                 logging.getLogger(__name__).exception("Bus nativo: error al recibir audio; vuelvo a Python")
                 self._nbus = None
