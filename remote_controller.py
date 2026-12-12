@@ -5,12 +5,13 @@ import queue
 import threading
 from collections import deque
 import numpy as np
-from remote_opus import RemoteOpusEncoder, RemoteOpusDecoder, RATE, FRAME
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
 from remote_pcm import PCM_FORMATS
 from native_mixer import decode_remote_pcm16le, encode_remote_pcm16le, NativeAudioQueue, NativeRemoteResampler
 
+RATE = 48000
+FRAME = RATE // 50
 LOG = logging.getLogger(__name__)
 
 class StreamingResampler:
@@ -126,7 +127,6 @@ class RemoteAudioController:
     def start_server(self, host, port, context, token, bitrate=128000):
         with self.lock:
             self.stop_server()
-            codecs = {}
             server = DirectAudioServer(host, port, context, token, bitrate)
             self.server = server
             while True:
@@ -159,8 +159,6 @@ class RemoteAudioController:
                         while pending.frames >= FRAME:
                             frame = pending.read_reusable(FRAME)
                             active = server.active_bitrates()
-                            for unused in set(codecs) - active:
-                                del codecs[unused]
                             for unused in set(pcm_states) - active:
                                 del pcm_states[unused]
                             for selected in active:
@@ -179,10 +177,6 @@ class RemoteAudioController:
                                         server.publish(encode_remote_pcm16le(pcm, channels), selected)
                                     pcm_states[selected] = (resampler, buffered, phase)
                                     continue
-                                if selected not in codecs:
-                                    codecs[selected] = RemoteOpusEncoder(selected)
-                                for packet in codecs[selected].encode(frame):
-                                    server.publish(packet, selected)
                 except Exception:
                     LOG.exception("Error de codificación remota")
                     server.stop()
@@ -228,21 +222,19 @@ class RemoteAudioController:
     def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None, bridge=None, automatic=False, bitrate=128000, username=""):
         if not 0 <= index < 10:
             raise IndexError("Recepción fuera de rango")
+        if bitrate not in PCM_FORMATS:
+            raise ValueError("Selecciona un formato PCM para esta recepción. Los ajustes Opus no se convierten automáticamente.")
         with self.lock:
             self.stop_receiver(index)
-            decoder = None if bitrate in PCM_FORMATS else RemoteOpusDecoder()
-            source_rate, channels = PCM_FORMATS.get(bitrate, (RATE, 2))
+            source_rate, channels = PCM_FORMATS[bitrate]
             valid_packet_sizes = (source_rate // 50 * channels * 2, (source_rate + 49) // 50 * channels * 2)
             converter = StreamingResampler(source_rate, self.bus.sample_rate)
             def receive(packet):
                 if receiver.stop_event.is_set():
                     return
-                if decoder is None:
-                    if len(packet) not in valid_packet_sizes:
-                        raise ValueError('Bloque PCM inválido')
-                    blocks = [decode_remote_pcm16le(packet, channels)]
-                else:
-                    blocks = decoder.decode(packet)
+                if len(packet) not in valid_packet_sizes:
+                    raise ValueError("Bloque PCM inválido para la frecuencia y canales solicitados")
+                blocks = [decode_remote_pcm16le(packet, channels)]
                 for block in blocks:
                     if not receiver.stop_event.is_set():
                         detector = getattr(self.bus, "remote_tone_callbacks", {}).get(index)

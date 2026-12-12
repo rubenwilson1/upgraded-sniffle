@@ -1,4 +1,4 @@
-"""Direct TLS transport for Opus packets. Bridge signaling is separate."""
+"""Direct TLS transport for remote PCM packets. Bridge signaling is separate."""
 import hmac
 import hashlib
 import logging
@@ -13,10 +13,24 @@ from native_mixer import NativeRemotePacketHub, NativeRemotePacketReader, Remote
 
 LOG = logging.getLogger(__name__)
 MAX_PACKET = 4000
-from remote_pcm import PCM_FORMATS, OPUS_FORMATS
-BITRATES = OPUS_FORMATS
+from remote_pcm import PCM_FORMATS
+BITRATES = tuple(PCM_FORMATS)
 
 import json
+
+PCM_ORIGIN_OK = b"OK_PCM16"
+
+
+class RemoteFormatError(RuntimeError):
+    pass
+
+
+def check_origin_reply(reply):
+    if reply == b"FORMAT_PCM_REQUIRED":
+        raise RemoteFormatError("El origen exige PCM. Selecciona un formato PCM compatible.")
+    if reply != PCM_ORIGIN_OK:
+        raise RemoteFormatError("El origen no aceptó PCM. Comprueba su versión, las credenciales y el límite de bitrate autorizado.")
+
 
 def authenticate(sock, users, default):
     try:
@@ -24,7 +38,10 @@ def authenticate(sock, users, default):
         name, password, rate = data["user"], data["password"], data["bitrate"]
         if not isinstance(name, str) or not isinstance(password, str) or type(rate) is not int:
             raise ValueError("Credenciales inválidas")
-        if rate not in BITRATES or not users.authorize(name, password, rate):
+        if rate not in BITRATES:
+            write_packet(sock, b"FORMAT_PCM_REQUIRED")
+            raise RemoteFormatError("El origen solo admite PCM")
+        if not users.authorize(name, password, rate):
             raise ValueError("Credenciales inválidas")
     except (ValueError, KeyError, TypeError):
         write_packet(sock, b"ERR")
@@ -146,8 +163,10 @@ class DirectAudioServer:
                 with self.context.wrap_socket(raw, server_side=True) as sock:
                     rate, name, clock_capable = authenticate(sock, self.users, self.bitrate)
                     pending = self._register_client(sock, rate, name)
-                    write_packet(sock, b"OK")
+                    write_packet(sock, PCM_ORIGIN_OK)
                     self._send_pending(sock, pending, self.stop_event, clock_capable)
+        except RemoteFormatError:
+            pass
         except (OSError, EOFError, ValueError, KeyError, TypeError):
             if not self.stop_event.is_set():
                 LOG.exception("Conexión de audio remoto cerrada")
@@ -175,7 +194,7 @@ class DirectAudioServer:
 
     def publish(self, packet, bitrate):
         if not 0 < len(packet) <= MAX_PACKET:
-            raise ValueError("Paquete Opus inválido")
+            raise ValueError("Paquete PCM inválido")
         if self.packet_hub is not None:
             self.packet_hub.publish(bitrate, packet)
             return
@@ -243,8 +262,7 @@ class DirectAudioReceiver:
                             if not hmac.compare_digest(actual, self.fingerprint):
                                 raise ssl.SSLError("La huella del certificado remoto no coincide")
                         write_packet(sock, self.token)
-                        if read_packet(sock) != b"OK":
-                            raise ValueError("Autenticación rechazada")
+                        check_origin_reply(read_packet(sock))
                         # Authentication has a deadline; idle audio reception does not.
                         sock.settimeout(None)
                         result = RemoteRetryLoop.CONNECTED
@@ -317,8 +335,7 @@ class BridgeAudioReceiver:
                     return RemoteRetryLoop.STOP
                 stream = InnerTLS(tunnel, None, fingerprint=self.fingerprint)
                 write_packet(stream, self.token)
-                if read_packet(stream) != b"OK":
-                    raise ValueError("Autenticación del origen rechazada")
+                check_origin_reply(read_packet(stream))
                 # Keep the authenticated tunnel alive during audio silence.
                 stream.settimeout(None)
                 result = RemoteRetryLoop.CONNECTED
@@ -328,6 +345,9 @@ class BridgeAudioReceiver:
                 if not self.stop_event.is_set():
                     self.on_state("certificado pendiente:" + exc.layer + ":" + exc.fingerprint)
                     result = RemoteRetryLoop.TRUST
+            except RemoteFormatError as exc:
+                if not self.stop_event.is_set():
+                    self.on_state("desconectada, " + str(exc) + ", reintentando")
             except Exception:
                 if not self.stop_event.is_set():
                     LOG.exception("Error de recepción mediante puente")
@@ -375,7 +395,7 @@ class BridgeAudioSender:
                 stream = InnerTLS(tunnel, self.server.context, server_side=True)
                 rate, name, clock_capable = authenticate(stream, self.server.users, self.server.bitrate)
                 pending = self.server._register_client(stream, rate, name)
-                write_packet(stream, b"OK")
+                write_packet(stream, PCM_ORIGIN_OK)
                 result = RemoteRetryLoop.CONNECTED
                 self.server._send_pending(stream, pending, self.stop_event, clock_capable)
             except CertificateTrustRequired as exc:

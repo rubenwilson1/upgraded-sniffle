@@ -13199,10 +13199,13 @@ class RadioAutomationMainWindow(QMainWindow):
             enabled.setChecked(entry.get("enabled", True))
             maximum = QComboBox()
             maximum.setAccessibleName("Bitrate máximo autorizado")
-            from remote_pcm import OPUS_FORMATS, migrate_opus_bitrate
-            for rate in OPUS_FORMATS:
-                maximum.addItem(f"Opus {rate // 1000} kbps", rate)
-            maximum.setCurrentIndex(maximum.findData(migrate_opus_bitrate(entry.get("maximum", 256000), 256000)))
+            from remote_pcm import PCM_FORMATS, pcm_label
+            for code in sorted(PCM_FORMATS, key=wire_bitrate):
+                maximum.addItem(pcm_label(code), code)
+            stored = entry.get("maximum", 256000)
+            if maximum.findData(stored) < 0:
+                maximum.addItem(f"Límite existente: {stored // 1000} kbps", stored)
+            maximum.setCurrentIndex(maximum.findData(stored))
             form.addRow("Usuario", user)
             form.addRow("Contraseña", password)
             form.addRow(enabled)

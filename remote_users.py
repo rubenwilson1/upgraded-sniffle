@@ -5,7 +5,7 @@ import hashlib
 import hmac
 import threading
 import secrets
-from remote_pcm import wire_bitrate, migrate_opus_bitrate
+from remote_pcm import wire_bitrate, PCM_FORMATS, OPUS_FORMATS
 
 class RemoteUsers:
     def __init__(self, path):
@@ -18,7 +18,9 @@ class RemoteUsers:
                 with open(self.path, encoding="utf-8") as f:
                     users = json.load(f)
                     for entry in users.values():
-                        entry['maximum'] = migrate_opus_bitrate(entry.get('maximum', 256000), 256000)
+                        entry['maximum'] = entry.get('maximum', 256000)
+                        if type(entry['maximum']) is not int or entry['maximum'] not in (*PCM_FORMATS, *OPUS_FORMATS):
+                            entry['maximum'] = 256000
                     return users
             except FileNotFoundError:
                 return {}
@@ -45,7 +47,9 @@ class RemoteUsers:
                 entry.update(salt=salt.hex(), digest=self.digest(password, salt).hex())
             if not entry.get("digest"):
                 raise ValueError("Se requiere contraseña")
-            entry.update(enabled=bool(enabled), maximum=migrate_opus_bitrate(int(maximum), 256000))
+            if type(maximum) is not int or maximum not in (*PCM_FORMATS, *OPUS_FORMATS):
+                raise ValueError("Límite de bitrate no válido")
+            entry.update(enabled=bool(enabled), maximum=maximum)
             users[name] = entry
             self.save(users)
 

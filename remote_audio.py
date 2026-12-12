@@ -250,8 +250,8 @@ class RemoteAudioRouter:
             except (TypeError, ValueError, OverflowError):
                 buffer_ms = 400
             bitrate = raw.get("bitrate", 128000)
-            from remote_pcm import migrate_opus_bitrate
-            bitrate = migrate_opus_bitrate(bitrate)
+            if type(bitrate) is not int:
+                bitrate = 128000
             destinations = raw.get("destinations", [])
             restored.append(ReceiverConfig(
                 name=str(raw.get("name") or f"Recepción remota {i+1}"),

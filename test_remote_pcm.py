@@ -5,12 +5,12 @@ from remote_transport import BITRATES, MAX_PACKET
 
 def test_opus_range_values():
     assert OPUS_FORMATS == tuple(range(6000, 512001, 1000))
-    assert all(rate in BITRATES for rate in OPUS_FORMATS)
+    assert not set(OPUS_FORMATS).intersection(BITRATES)
 
 
 class PCMFormatsTest(unittest.TestCase):
-    def test_opus_range(self):
-        self.assertEqual(BITRATES, tuple(range(6000, 512001, 1000)))
+    def test_pcm_only_wire_formats(self):
+        self.assertEqual(BITRATES, tuple(PCM_FORMATS))
         self.assertEqual(migrate_opus_bitrate(129000), 129000)
 
     def test_all_formats(self):
@@ -20,7 +20,7 @@ class PCMFormatsTest(unittest.TestCase):
         self.assertEqual(PCM_FORMATS[1411200], (44100,2))
         self.assertEqual(PCM_FORMATS[1536000], (48000,2))
         for code, (rate, channels) in PCM_FORMATS.items():
-            self.assertNotIn(code, BITRATES)
+            self.assertIn(code, BITRATES)
             self.assertEqual(migrate_opus_bitrate(code), 512000)
             self.assertEqual(wire_bitrate(code), rate*channels*16)
             self.assertLessEqual(((rate+49)//50)*channels*2, MAX_PACKET)
