@@ -36,3 +36,23 @@ class RemoteBufferMsTest(unittest.TestCase):
         cfg['receivers'][2]['buffer_ms'] = 99999
         router.load_config(cfg)
         self.assertEqual([r.buffer_ms for r in router.receivers[:3]], [50, 50, 3000])
+
+    def test_buffer_reset_preserves_legacy_format_untouched(self):
+        # Combinado PCM + 50 ms: el búfer se migra a 50, pero el formato
+        # Opus guardado NO se convierte ni se toca; la recepción sigue
+        # detenida hasta elegir PCM conscientemente.
+        router = RemoteAudioRouter()
+        cfg = router.export_config()
+        cfg.pop('receiver_buffer_policy_v1', None)
+        cfg['receivers'][0].update(name='Legada', buffer_ms=900, bitrate=128000,
+                                   address='fixture.invalid', username='u',
+                                   monitor_destinations=['monitor2'])
+        cfg['receivers'][1].update(name='PCM', buffer_ms=150, bitrate=1536000)
+        router.load_config(cfg)
+        actual = router.export_config()
+        self.assertEqual(actual['receivers'][0]['buffer_ms'], 50)
+        self.assertEqual(actual['receivers'][0]['bitrate'], 128000)
+        self.assertEqual(actual['receivers'][1]['buffer_ms'], 50)
+        self.assertEqual(actual['receivers'][1]['bitrate'], 1536000)
+        self.assertEqual(actual['previous_receiver_buffers'][:2], [900, 150])
+        self.assertFalse(any(x.enabled for x in router.receivers))
