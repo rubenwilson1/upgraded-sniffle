@@ -2,6 +2,7 @@ import ast
 import re
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import hide_shortcut
 
@@ -113,6 +114,14 @@ class WiringTests(unittest.TestCase):
         self.assertNotIn("GlobalHotkey", SRC)
         self.assertNotIn("system_hide_shortcut", SRC)
         self.assertIn('("hide_shortcut", "start_minimized", "tray", "tray_on_close")', SRC)
+
+    def test_identidad_del_canal_windows_no_depende_de_barras_y_mayusculas(self):
+        root = "C:/Users/Fixture/AppData/Local/ServiciosRadioBroadcaster"
+        with patch.object(hide_shortcut.sys, "platform", "win32"):
+            canonical = hide_shortcut.show_server_name(root + "/principal")
+            variant = hide_shortcut.show_server_name(root.swapcase().replace("/", chr(92)) + chr(92) + "PRINCIPAL/.")
+            self.assertEqual(canonical, variant)
+            self.assertNotEqual(canonical, hide_shortcut.show_server_name(root + "/perfiles/pruebas"))
 
     def test_recuperacion_al_abrir_el_icono(self):
         main_block = SRC[SRC.index('if __name__ == "__main__":'):]

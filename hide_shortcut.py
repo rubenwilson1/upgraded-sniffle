@@ -7,6 +7,7 @@ activa. Todo es inofensivo fuera de Windows: parsea pero no registra nada.
 import ctypes
 import hashlib
 import logging
+import ntpath
 import sys
 from ctypes import wintypes
 
@@ -106,8 +107,13 @@ def unregister_hotkey(hwnd, hotkey_id=1):
 def show_server_name(data_dir):
     """Nombre del canal local con el que una segunda copia pide mostrar la
     ventana en marcha (una por perfil, como el bloqueo de instancia)."""
+    path = str(data_dir)
+    if sys.platform == "win32":
+        # QLockFile usa el mismo archivo aunque cambien barras o mayúsculas.
+        # La identidad del canal debe seguir la misma regla en Windows.
+        path = ntpath.normcase(ntpath.abspath(path))
     return "srb-show-" + hashlib.sha1(
-        str(data_dir).encode("utf-8", "surrogateescape")).hexdigest()[:12]
+        path.encode("utf-8", "surrogateescape")).hexdigest()[:12]
 
 
 def request_show_existing(data_dir):
@@ -118,7 +124,11 @@ def request_show_existing(data_dir):
     sock.connectToServer(show_server_name(data_dir))
     # The server restores on newConnection; it does not read a payload.
     # Waiting for a write races the server closing the accepted socket.
-    return sock.waitForConnected(800)
+    if sock.waitForConnected(800):
+        return True
+    logging.getLogger("programme").warning(
+        "Recuperación de ventana: conexión local no disponible (%s)", sock.error().name)
+    return False
 
 
 if _QT:

@@ -14408,8 +14408,13 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             if server.listen(name):
                 server.newConnection.connect(self._serve_show_requests)
                 self._show_server = server
-        except Exception:
-            logging.getLogger(__name__).warning("Canal de mostrar ventana no disponible", exc_info=True)
+            else:
+                logging.getLogger("programme").warning(
+                    "Recuperación de ventana: canal local no disponible (%s)",
+                    server.serverError().name)
+        except Exception as exc:
+            logging.getLogger("programme").warning(
+                "Recuperación de ventana: no se pudo abrir el canal (%s)", type(exc).__name__)
 
     def _serve_show_requests(self):
         while self._show_server is not None and self._show_server.hasPendingConnections():
@@ -14528,8 +14533,9 @@ if __name__ == "__main__":
         try:
             if request_show_existing(DATA_DIR):
                 sys.exit(0)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger("programme").warning(
+                "Recuperación de ventana: falló la solicitud local (%s)", type(exc).__name__)
         QMessageBox.warning(None, "Perfil en uso", "Este perfil ya está abierto o no se puede bloquear.")
         sys.exit(1)
     # Marcas de arranque y cierre en el error.log (nivel WARNING): sin ellas no se ve si el programa se reinicio

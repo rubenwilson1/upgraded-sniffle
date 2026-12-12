@@ -1,6 +1,7 @@
 """Real Qt actions and same-profile IPC without opening any audio devices."""
 import ast
 import ctypes
+import logging
 import os
 from pathlib import Path
 import sys
@@ -32,7 +33,7 @@ class WindowCommandsTests(unittest.TestCase):
         env = {name: getattr(module, name) for module in (QtCore, QtGui, QtWidgets)
                for name in dir(module) if name.startswith("Q") or name == "Qt"}
         env.update(DATA_DIR=profile.name, show_server_name=show_server_name, sys=sys,
-                   windows_alt_f4=windows_alt_f4,
+                   windows_alt_f4=windows_alt_f4, logging=logging,
                    accessibility=SimpleNamespace(speak_player=lambda *a, **k: None))
         exec(compile(ast.Module(body=[cls], type_ignores=[]), str(source), "exec"), env)
         self.closed = []
@@ -79,9 +80,11 @@ class WindowCommandsTests(unittest.TestCase):
         # the main event loop accept the named pipe while the client connects.
         client = QtCore.QProcess()
         client.setWorkingDirectory(str(Path(__file__).resolve().parents[1]))
+        client_profile = (self.profile.swapcase().replace("\\", "/") + "/."
+                          if sys.platform == "win32" else self.profile)
         client.start(sys.executable, ["-c", "import sys; from PySide6.QtCore import QCoreApplication; "
                       "from hide_shortcut import request_show_existing; app = QCoreApplication([]); "
-                      "sys.exit(0 if request_show_existing(sys.argv[1]) else 1)", self.profile])
+                      "sys.exit(0 if request_show_existing(sys.argv[1]) else 1)", client_profile])
         for _ in range(200):
             if self.window.isVisible() and client.state() == QtCore.QProcess.NotRunning:
                 break
