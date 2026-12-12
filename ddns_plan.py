@@ -33,7 +33,7 @@ def _hostname(value):
     return name
 
 
-def _callback(value, ip):
+def _callback(value, ip, *, cpanel=False):
     if not isinstance(value, str) or not value or any(c.isspace() or ord(c) < 32 or c == "\\" for c in value):
         raise ValueError("URL de actualización no válida")
     try:
@@ -42,6 +42,10 @@ def _callback(value, ip):
             raise ValueError
         if "{ip}" in head.netloc or (head.port is not None and not 1 <= head.port <= 65535):
             raise ValueError
+        if cpanel:
+            if not re.fullmatch(r"/cpanelwebcall/[A-Za-z0-9_-]+/?", head.path) or head.query:
+                raise ValueError
+            return value
         return value.replace("{ip}", ip)
     except ValueError:
         raise ValueError("La URL de actualización debe ser HTTPS, sin credenciales de usuario ni fragmento") from None
@@ -70,7 +74,7 @@ def build_request(kind, ip, *, host="", username="", secret=""):
         authorization = "Basic " + base64.b64encode(f"{username}:{secret}".encode("utf-8")).decode("ascii")
         return UpdateRequest(DYNDNS_ENDPOINTS[kind] + "?" + urlencode(params), authorization)
     if kind in ("cpanel_url", "custom_url"):
-        return UpdateRequest(_callback(secret, address))
+        return UpdateRequest(_callback(secret, address, cpanel=kind == "cpanel_url"))
     raise ValueError("Tipo de proveedor no disponible")
 
 

@@ -9,7 +9,7 @@ binaries = [(str(root / name), ".") for name in ("ffmpeg.exe", "srb_audio.dll") 
 for name in ("libssl-3-x64.dll", "libcrypto-3-x64.dll"):
     if (root / name).is_file():
         binaries.append((str(root / name), "."))
-hiddenimports = ['accessible_output2', 'sounddevice', 'native_selfcheck', 'presentador', 'presentador_ui', 'soundfile', 'numpy', 'win32com.client', 'pythoncom']
+hiddenimports = ['accessible_output2', 'sounddevice', 'native_selfcheck', 'presentador', 'presentador_ui', 'soundfile', 'numpy', 'win32com.client', 'pythoncom', 'win32crypt']
 tmp_ret = collect_all('accessible_output2')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('sounddevice')

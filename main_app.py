@@ -56,6 +56,8 @@ except Exception:
     _native_audio_io = None
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, NativePipe, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter, REMOTE_BUFFER_DEFAULT_MS, normalize_remote_buffer_ms
+from ddns_service import DdnsService
+from ddns_ui import DdnsPage
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
 from remote_dialog import RemoteReceptionDialog
@@ -5943,13 +5945,9 @@ class AudioSettingsDialog(QDialog):
         red_tabs.setAccessibleName("Apartados de Red")
         self._encoder_placeholder = QWidget()
         red_tabs.addTab(self._encoder_placeholder, "Encoders")
-        dns_page = QWidget()
-        dns_layout = QVBoxLayout(dns_page)
-        dns_note = QLabel("DNS dinámico: el gestor de proveedores se añadirá en la próxima versión.")
-        dns_note.setWordWrap(True)
-        dns_layout.addWidget(dns_note)
-        dns_layout.addStretch(1)
-        red_tabs.addTab(dns_page, "DNS dinámico")
+        self._ddns_page = DdnsPage(self.engine.system_settings.get('ddns_providers', []) if self.engine else [],
+                                   parent._ddns_service.statuses if parent and hasattr(parent, '_ddns_service') else dict)
+        red_tabs.addTab(self._ddns_page, "DNS dinámico")
         self._ntp_page = self._build_ntp_page()
         red_tabs.addTab(self._ntp_page, "Sincronización de hora")
         self._red_tabs = red_tabs
@@ -7629,7 +7627,19 @@ class AudioSettingsDialog(QDialog):
             _half = _hour = True  # al activar, suenan en :29 y :59 como antes
         audio_engine.toks_settings = {"half": _half, "hour": _hour, "enabled": self.toks_enabled.isChecked(), "volume": self.toks_volume.value(), "generated": 1, "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked(), "previous_fade_duration": self.toks_previous_duration.value(), "fades": {k: v.value() for k, v in self.toks_fade_fields.items()}}
 
-        ConfigManager.save(audio_engine, playlist_items=playlist_items)
+        system = audio_engine.system_settings
+        old_ddns = system.get('ddns_providers')
+        system['ddns_providers'] = self._ddns_page.providers
+        if not ConfigManager.save(audio_engine, playlist_items=playlist_items):
+            if old_ddns is None:
+                system.pop('ddns_providers', None)
+            else:
+                system['ddns_providers'] = old_ddns
+            QMessageBox.warning(self, "Opciones", "No se pudieron guardar las opciones en el perfil.")
+            return
+        owner = self.parentWidget()
+        if owner is not None and hasattr(owner, '_ddns_service'):
+            owner._ddns_service.configure(system['ddns_providers'])
         accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
 
 
@@ -7886,6 +7896,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self._shortcuts = []
 
         saved_playlist = ConfigManager.load(self.audio_engine)
+        self._ddns_service = DdnsService()
+        self._ddns_service.configure(self.audio_engine.system_settings.get('ddns_providers', []) or [])
+        self._ddns_timer = QTimer(self)
+        self._ddns_timer.timeout.connect(self._ddns_service.tick)
+        self._ddns_timer.start(1000)
         clock_settings = self.audio_engine.system_settings.get("ntp")
         if isinstance(clock_settings, dict):
             if not native_clock.configure({**native_clock.DEFAULTS, **clock_settings}):
@@ -14461,6 +14476,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             QMessageBox.warning(self, "Error de guardado", "No se pudo guardar la configuración de los encoders. No se cerrará el programa.")
             event.ignore()
             return
+        self._ddns_timer.stop()
+        self._ddns_service.close()
         self._stop_pisador()
         self._tone_timer.stop()
         self.audio_engine.master_bus.remote_monitor_slots.clear()

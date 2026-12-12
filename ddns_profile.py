@@ -42,7 +42,7 @@ def make_provider(values, existing=None, *, protect=None):
     if not secret and not old_blob:
         raise ValueError("Indica la contraseña o la URL de actualización que pide el proveedor")
     # Validate visible fields even when reusing an existing encrypted value.
-    placeholder = "fixture" if kind in DYNDNS_ENDPOINTS else "https://fixture.invalid/"
+    placeholder = "fixture" if kind in DYNDNS_ENDPOINTS else "https://fixture.invalid/cpanelwebcall/fixture"
     build_request(kind, "198.51.100.1", host=out.get("host", ""),
                   username=out.get("username", ""), secret=secret or placeholder)
     if secret:
