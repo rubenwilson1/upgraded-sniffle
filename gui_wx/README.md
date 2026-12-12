@@ -1,15 +1,18 @@
 # Prueba wxWidgets: editor de eventos
 
-Prueba de concepto pedida el 10-12-2026 tras la recomendación de Jesús
-Loncón de usar wxWidgets para la interfaz en C++ de Broadcaster. No
-sustituye a la aplicación actual (Python) ni al prototipo Qt, que queda
-como referencia sin seguir ampliándose.
+wxWidgets es el toolkit acordado para la nueva interfaz C++ de Broadcaster
+(recomendación de Jesús Loncón del 10-12-2026, confirmada por Rubén el
+12-12-2026). Este editor de eventos es la primera pieza de esa interfaz.
+No sustituye a la aplicación actual (Python) ni al prototipo Qt, que queda
+solo como referencia sin seguir ampliándose.
 
-## Qué prueba
+## Criterio de aceptación
 
-Que el editor de eventos se puede usar completo con teclado y NVDA en
+Que el editor de eventos se pueda usar completo con teclado y NVDA en
 Windows: abrir, moverse con Tab entre campos, usar los mnemónicos
-(Alt+letra), cambiar combos y casillas, y guardar. wxWidgets usa los
+(Alt+letra), cambiar combos y casillas, y guardar. No es una comparativa
+entre toolkits: wxWidgets ya está decidido para la interfaz nueva y este
+pase es la condición para dar la pieza por buena. wxWidgets usa los
 controles nativos de Windows, así que la accesibilidad depende del propio
 control y de la etiqueta `wxStaticText` asociada, sin capas extra.
 
@@ -34,10 +37,7 @@ romper nada más.
   con código 0, para verificación sin pantalla.
 - Sin argumentos abre el diálogo de alta para la prueba manual con NVDA.
 
-## Qué falta para decidir
+## Qué falta para darla por buena
 
-1. Compilación en Windows y pase real con NVDA (esta prueba existe para
-   eso; el sandbox no tiene wxWidgets instalado, así que el código está
-   escrito pero no compilado aquí).
-2. Comparación con el mismo flujo en el prototipo Qt.
-3. Si pasa, estimar pantalla por pantalla qué más haría falta portar.
+1. Compilación en Windows y pase real con NVDA (criterio de aceptación).
+2. Estimar pantalla por pantalla qué piezas siguen tras el editor.
