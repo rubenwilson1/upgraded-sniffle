@@ -33,6 +33,9 @@
 
 namespace {
 
+wxString to_wx(const std::string& v) { return wxString::FromUTF8(v.c_str()); }
+std::string from_wx(const wxString& v) { return v.ToUTF8().data(); }
+
 struct EventData {
     std::string name;
     std::string category = "General";
@@ -71,18 +74,19 @@ public:
         auto* form = new wxFlexGridSizer(2, 8, 16);
         form->AddGrowableCol(1, 1);
 
-        name_ = new wxTextCtrl(this, wxID_ANY, ev.name);
+        name_ = new wxTextCtrl(this, wxID_ANY, to_wx(ev.name));
         add_row(form, "&Nombre:", name_);
 
         wxArrayString categories;
         categories.Add("General");
-        category_ = new wxComboBox(this, wxID_ANY, ev.category, categories);
+        category_ = new wxComboBox(this, wxID_ANY, to_wx(ev.category),
+                                   wxDefaultPosition, wxDefaultSize, categories);
         add_row(form, "&Categoría:", category_);
 
         wxArrayString actions;
         for (const auto& a : event_actions()) actions.Add(a);
-        action_ = new wxComboBox(this, wxID_ANY, ev.action, actions,
-                                 wxDefaultPosition, wxDefaultSize,
+        action_ = new wxComboBox(this, wxID_ANY, to_wx(ev.action),
+                                 wxDefaultPosition, wxDefaultSize, actions,
                                  wxCB_READONLY);
         if (action_->GetSelection() == wxNOT_FOUND && !ev.action.empty()) {
             // Acción desconocida (p. ej. rotaciones antiguas): se conserva.
@@ -93,7 +97,7 @@ public:
             action_->SetSelection(0);
         add_row(form, "&Acción:", action_);
 
-        param_ = new wxTextCtrl(this, wxID_ANY, ev.param);
+        param_ = new wxTextCtrl(this, wxID_ANY, to_wx(ev.param));
         add_row(form, "&Parámetro (archivo, carpeta o URL):", param_);
 
         podcast_download_ = new wxCheckBox(this, wxID_ANY,
@@ -105,8 +109,8 @@ public:
         wxArrayString kinds;
         kinds.Add("Normal");
         kinds.Add("Superpuesto");
-        kind_ = new wxComboBox(this, wxID_ANY, ev.kind, kinds,
-                               wxDefaultPosition, wxDefaultSize,
+        kind_ = new wxComboBox(this, wxID_ANY, to_wx(ev.kind),
+                               wxDefaultPosition, wxDefaultSize, kinds,
                                wxCB_READONLY);
         add_row(form, "&Tipo:", kind_);
 
@@ -126,7 +130,7 @@ public:
         priorities.Add("Baja");
         priorities.Add("Alta");
         priority_ = new wxComboBox(this, wxID_ANY, priorities[(size_t)ev.priority],
-                                   priorities, wxDefaultPosition, wxDefaultSize,
+                                   wxDefaultPosition, wxDefaultSize, priorities,
                                    wxCB_READONLY);
         priority_->SetSelection(ev.priority == 1 ? 1 : 0);
         form->Add(priority_label_);
@@ -145,18 +149,18 @@ public:
 
         action_->Bind(wxEVT_COMBOBOX, &EventEditorDialog::sync_podcast, this);
         immediate_->Bind(wxEVT_CHECKBOX, &EventEditorDialog::sync_priority, this);
-        sync_podcast();
-        sync_priority();
+        sync_podcast_now();
+        sync_priority_now();
         name_->SetFocus();
     }
 
     void apply() {
-        ev_.name = name_->GetValue().ToStdString();
-        ev_.category = category_->GetValue().ToStdString();
-        ev_.action = action_->GetValue().ToStdString();
-        ev_.param = param_->GetValue().ToStdString();
+        ev_.name = from_wx(name_->GetValue());
+        ev_.category = from_wx(category_->GetValue());
+        ev_.action = from_wx(action_->GetValue());
+        ev_.param = from_wx(param_->GetValue());
         ev_.podcast_download = podcast_download_->GetValue();
-        ev_.kind = kind_->GetValue().ToStdString();
+        ev_.kind = from_wx(kind_->GetValue());
         ev_.disabled = !enabled_->GetValue();
         ev_.immediate = immediate_->GetValue();
         ev_.priority = priority_->GetSelection() == 1 ? 1 : 0;
@@ -167,19 +171,19 @@ public:
     // usuario de teclado: orden de campos, estados y visibilidad.
     std::string describe() const {
         std::string out;
-        out += "titulo=" + GetTitle().ToStdString() + "\n";
-        out += "nombre=" + name_->GetValue().ToStdString() + "\n";
-        out += "categoria=" + category_->GetValue().ToStdString() + "\n";
-        out += "accion=" + action_->GetValue().ToStdString() + "\n";
+        out += "titulo=" + from_wx(GetTitle()) + "\n";
+        out += "nombre=" + from_wx(name_->GetValue()) + "\n";
+        out += "categoria=" + from_wx(category_->GetValue()) + "\n";
+        out += "accion=" + from_wx(action_->GetValue()) + "\n";
         out += std::string("podcast_descarga=") +
                (podcast_download_->IsEnabled() ? "habilitada" : "deshabilitada") +
                (podcast_download_->GetValue() ? "/marcada" : "/desmarcada") + "\n";
-        out += "tipo=" + kind_->GetValue().ToStdString() + "\n";
+        out += "tipo=" + from_wx(kind_->GetValue()) + "\n";
         out += std::string("activado=") + (enabled_->GetValue() ? "si" : "no") + "\n";
         out += std::string("inmediato=") + (immediate_->GetValue() ? "si" : "no") + "\n";
         out += std::string("prioridad=") +
                (priority_->IsShown() ? "visible/" : "oculta/") +
-               priority_->GetValue().ToStdString() + "\n";
+               from_wx(priority_->GetValue()) + "\n";
         out += std::string("grabar=") + (record_event_->GetValue() ? "si" : "no") + "\n";
         return out;
     }
@@ -193,11 +197,14 @@ private:
         form->Add(control, 1, wxEXPAND);
     }
 
-    void sync_podcast(wxCommandEvent& = wxCommandEvent(wxEVT_NULL)) {
+    void sync_podcast(wxCommandEvent&) { sync_podcast_now(); }
+    void sync_priority(wxCommandEvent&) { sync_priority_now(); }
+
+    void sync_podcast_now() {
         podcast_download_->Enable(action_->GetValue() == "Reproducir podcast (RSS)");
     }
 
-    void sync_priority(wxCommandEvent& = wxCommandEvent(wxEVT_NULL)) {
+    void sync_priority_now() {
         // Regla acordada: los inmediatos no llevan prioridad; se oculta.
         const bool show = !immediate_->GetValue();
         priority_label_->Show(show);
@@ -231,12 +238,20 @@ public:
         sample.immediate = false;
         sample.priority = 1;
         if (selftest_) {
-            EventEditorDialog dialog(nullptr, sample, false);
             FILE* f = std::fopen("srb_wx_event_editor_selftest.txt", "w");
-            if (!f) return false;
-            std::fputs(dialog.describe().c_str(), f);
+            if (!f) std::exit(1);
+            {
+                EventEditorDialog dialog(nullptr, sample, false);
+                std::fputs(dialog.describe().c_str(), f);
+            }
+            sample.immediate = true;
+            {
+                EventEditorDialog dialog(nullptr, sample, false);
+                std::fputs("---\n", f);
+                std::fputs(dialog.describe().c_str(), f);
+            }
             std::fclose(f);
-            return false;  // salir con código 0 sin bucle de eventos
+            std::exit(0);  // código 0 sin bucle de eventos
         }
         EventEditorDialog dialog(nullptr, sample, true);
         if (dialog.ShowModal() == wxID_OK) dialog.apply();
