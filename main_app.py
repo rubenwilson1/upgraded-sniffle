@@ -1754,7 +1754,7 @@ class BroadcastMasterBus:
 
     def _pop_remote_frames(self, sid, buf):
         available = buf.frames if isinstance(buf, (AudioChunkBuffer, NativeAudioQueue)) else sum(len(chunk) for chunk in buf)
-        # Objetivo de búfer del receptor: ajuste "Búfer del receptor" (ms), por defecto 400.
+        # Objetivo de arranque de la recepción remota compartida (25 ms por perfil).
         try:
             buffer_ms = int(getattr(self, "remote_audio").receivers[int(str(sid).split(":", 1)[1]) - 1].buffer_ms)
         except (IndexError, ValueError, AttributeError, TypeError):
@@ -13408,7 +13408,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver.volume = new["volume"]
                     receiver.fade_in = new.get("fade_in", 0.0)
                     receiver.fade_out = new.get("fade_out", 0.0)
-                    receiver.buffer_ms = normalize_remote_buffer_ms(new.get("buffer_ms", REMOTE_BUFFER_DEFAULT_MS))
+                    receiver.buffer_ms = REMOTE_BUFFER_DEFAULT_MS
                     detector_changed = any(previous["receivers"][index].get(k) != new.get(k)
                                            for k in ("silence_enabled", "silence_db", "silence_seconds"))
                     receiver.silence_enabled = new.get("silence_enabled", False)

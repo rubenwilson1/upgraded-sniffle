@@ -6,8 +6,8 @@ import numpy as np
 from native_mixer import mix_add, remote_fade, peak_level, scale_audio, sanitize_clip_inplace, receiver_state, mix_programme
 
 RECEIVER_COUNT = 10
-REMOTE_BUFFER_MIN_MS = 50
-REMOTE_BUFFER_DEFAULT_MS = 50
+REMOTE_BUFFER_MIN_MS = 25
+REMOTE_BUFFER_DEFAULT_MS = 25
 
 
 def normalize_remote_buffer_ms(value):
@@ -237,9 +237,8 @@ class RemoteAudioRouter:
         receivers = config.get("receivers", [])
         if not isinstance(receivers, list):
             raise ValueError("Lista de recepciones inválida")
-        migrated = config.get("receiver_buffer_policy_v1") is True
         previous = config.get("previous_receiver_buffers")
-        if not migrated and receivers:
+        if not isinstance(previous, list) and receivers:
             previous = [item.get("buffer_ms") if isinstance(item, dict) and
                         type(item.get("buffer_ms")) in (int, str) else None
                         for item in receivers[:RECEIVER_COUNT]]
@@ -265,8 +264,6 @@ class RemoteAudioRouter:
                 fade_out = max(0.0, min(30.0, float(raw.get("fade_out", 0))))
             except (TypeError, ValueError):
                 fade_in = fade_out = 0.0
-            buffer_ms = (normalize_remote_buffer_ms(raw.get("buffer_ms"))
-                         if migrated else REMOTE_BUFFER_DEFAULT_MS)
             bitrate = raw.get("bitrate", 128000)
             if type(bitrate) is not int:
                 bitrate = 128000
@@ -280,7 +277,7 @@ class RemoteAudioRouter:
                 bridge_password=str(raw.get("bridge_password", "")),
                 bridge_fingerprint=str(raw.get("bridge_fingerprint", "")),
                 bridge_room=str(raw.get("bridge_room", "")),
-                fade_in=fade_in, fade_out=fade_out, buffer_ms=buffer_ms,
+                fade_in=fade_in, fade_out=fade_out, buffer_ms=REMOTE_BUFFER_DEFAULT_MS,
                 silence_enabled=bool(raw.get('silence_enabled', False)),
                 silence_db=silence_db, silence_seconds=silence_seconds,
                 volume=volume, destinations={x for x in destinations if isinstance(x, str)}

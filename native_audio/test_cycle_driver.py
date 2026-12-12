@@ -332,6 +332,31 @@ class CycleDriverTest(unittest.TestCase):
         self.assertLess(opt_in, corto)
         self.assertTrue(largo is None or largo > corto)
 
+    def test_receptores_de_perfil_arrancan_a_25_ms_en_ruta_automatica(self):
+        router = RemoteAudioRouter()
+        profile = router.export_config()
+        for row in profile["receivers"]:
+            row["buffer_ms"] = 500
+        router.load_config(profile)
+        drv = NativeCycleDriver.open(FRAMES, RATE)
+        self.addCleanup(drv.close)
+        drv.add_dest("principal", KIND_PHYSICAL)
+        for i, receiver in enumerate(router.receivers):
+            receiver.enabled = True
+            receiver.muted = False
+            receiver.automatic_active = True
+            self.assertEqual(receiver.buffer_ms, 25)
+            drv.receiver_config(i, receiver, [])
+        block = np.full((FRAMES, 2), 0.05, dtype=np.float32)
+        levels = []
+        for _ in range(4):
+            for i in range(len(router.receivers)):
+                drv.receiver_receive(i, block)
+            out = drv.run(auto_mask=drv.mask_of(["principal"]), slot_order=())
+            levels.append(float(np.abs(out["principal"]).max()))
+        self.assertEqual(levels[:2], [0.0, 0.0])
+        self.assertGreater(levels[2], 0.1)
+
     def test_salida_acoplada(self):
         """H11c: el destino con cola acoplada recibe el bloque y cuenta descartes."""
         from native_mixer import NativeBusQueue, _lib as mixer_lib

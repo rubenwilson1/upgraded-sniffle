@@ -20,6 +20,7 @@ class RemotePcmFormatPickerTests(unittest.TestCase):
         dialog = RemoteReceptionDialog(router, ())
         self.assertEqual([dialog.bitrate.itemData(i) for i in range(dialog.bitrate.count())],
                          list(PCM_FORMATS))
+        self.assertFalse(hasattr(dialog, "buffer_ms"))
         self.assertEqual(dialog.bitrate.currentIndex(), -1)
         dialog.slot.setCurrentIndex(1)
         self.assertEqual(dialog.drafts['receivers'][0]['bitrate'], 128000)
