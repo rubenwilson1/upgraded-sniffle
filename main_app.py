@@ -13204,8 +13204,6 @@ class RadioAutomationMainWindow(QMainWindow):
             for code in sorted(PCM_FORMATS, key=wire_bitrate):
                 maximum.addItem(pcm_label(code), code)
             stored = entry.get("maximum", 256000)
-            if maximum.findData(stored) < 0:
-                maximum.addItem(f"Límite existente: {stored // 1000} kbps", stored)
             maximum.setCurrentIndex(maximum.findData(stored))
             form.addRow("Usuario", user)
             form.addRow("Contraseña", password)
@@ -13217,12 +13215,17 @@ class RadioAutomationMainWindow(QMainWindow):
             form.addRow(buttons)
             if editor.exec() == QDialog.Accepted:
                 try:
-                    store.put(user.text(), password.text(), enabled.isChecked(), maximum.currentData(), create=create)
+                    selected_maximum = maximum.currentData()
+                    if selected_maximum is None:
+                        if create:
+                            raise ValueError("Selecciona un formato PCM.")
+                        selected_maximum = stored
+                    store.put(user.text(), password.text(), enabled.isChecked(), selected_maximum, create=create)
                     if not create:
                         if not enabled.isChecked() or password.text():
                             disconnect(name)
                         else:
-                            disconnect(name, maximum.currentData())
+                            disconnect(name, selected_maximum)
                     refresh()
                 except Exception as exc:
                     QMessageBox.warning(dialog, "Usuario", str(exc))
