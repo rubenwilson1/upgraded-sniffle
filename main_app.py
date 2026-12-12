@@ -24,7 +24,7 @@ import subprocess
 import shutil
 import zipfile
 from collections import deque
-from audio_buffer import AudioChunkBuffer, drain_frames
+from audio_buffer import AudioChunkBuffer, drain_frames, LOCAL_PLAYBACK_BUFFER_OPTIONS_MS
 
 import numpy as np
 try:
@@ -3876,7 +3876,7 @@ class ConfigManager:
         audio_config.audio_buffer_ms = audio.get("audio_buffer_ms", 100)
         if not audio.get("local_latency_v2", False) and audio_config.audio_buffer_ms == 500:
             audio_config.audio_buffer_ms = 100
-        if audio_config.audio_buffer_ms not in (25, 50, 75, 100, 150, 250, 500, 1000, 2000):
+        if audio_config.audio_buffer_ms not in LOCAL_PLAYBACK_BUFFER_OPTIONS_MS:
             audio_config.audio_buffer_ms = 100
         audio_config.audio_mmcss_enabled = bool(audio.get("audio_mmcss_enabled", True))
         audio_config.ducking_attenuation_pct = int(audio.get("ducking_attenuation_pct", 30))
@@ -5882,7 +5882,7 @@ class AudioSettingsDialog(QDialog):
         performance_layout = QFormLayout(tab_performance)
         self.combo_audio_buffer = QComboBox()
         self.combo_audio_buffer.setAccessibleName("Búfer de reproducción local")
-        for ms in (25, 50, 75, 100, 150, 250, 500, 1000, 2000):
+        for ms in LOCAL_PLAYBACK_BUFFER_OPTIONS_MS:
             self.combo_audio_buffer.addItem(f"{ms} milisegundos", ms)
         self.combo_audio_buffer.setCurrentIndex(max(0, self.combo_audio_buffer.findData(audio_config.audio_buffer_ms)))
         self.combo_performance_profile = QComboBox()

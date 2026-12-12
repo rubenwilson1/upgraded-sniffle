@@ -1,5 +1,15 @@
 from collections import deque
 
+LOCAL_PLAYBACK_BUFFER_OPTIONS_MS = (25, 50, 75, 100, 150, 250, 500, 1000, 2000)
+
+
+def normalize_local_playback_buffer_ms(value, fallback=500):
+    try:
+        ms = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+    return ms if ms in LOCAL_PLAYBACK_BUFFER_OPTIONS_MS else fallback
+
 class AudioChunkBuffer:
     """Chunk queue with constant-time frame accounting; caller owns locking."""
     def __init__(self):

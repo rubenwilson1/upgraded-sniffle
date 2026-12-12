@@ -31,6 +31,7 @@ def _enter_audio_mmcss():
 
 import numpy as np
 from native_mixer import peak_level, audible_window, resample_track_into, resample_track_window, process_deck_audio, virtual_tone, time_pips, decode_pcm16le, NativeBlockingOutput, NativeTrackReader, NativeHipTrack, DeckTimeline, stop_ffmpeg
+from audio_buffer import normalize_local_playback_buffer_ms
 import media_probe_native
 import native_audio_io
 import sounddevice as sd
@@ -939,12 +940,7 @@ class AudioPlayerDeck:
 
                 channels = min(2, max(1, max_ch))
 
-                try:
-                    buffer_ms = int(getattr(config, 'audio_buffer_ms', 500))
-                except (TypeError, ValueError):
-                    buffer_ms = 500
-                if buffer_ms not in (25, 100, 250, 500, 1000, 2000):
-                    buffer_ms = 500
+                buffer_ms = normalize_local_playback_buffer_ms(getattr(config, 'audio_buffer_ms', 500))
                 local_stream = None
                 if device_id != -2 and native_audio_io.HAS_NATIVE:
                     # Salida nativa sobre PortAudio; sounddevice queda de respaldo
