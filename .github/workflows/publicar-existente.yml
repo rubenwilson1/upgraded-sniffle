@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16617850261'
-          run-id: '48973962990'
+          artifact-ids: '16629800711'
+          run-id: '49002761520'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,5 +26,5 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          printf '%s  %s\n' bda813d9b70b8e553568a8bdb5b341f97d232dc63e8e8f5a2c260b5f117ab1d2 "$file" | sha256sum -c
-          gh release create v1.70.448-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.448-dev" --notes "Alt+F4 oculta la ventana principal sin cerrar Broadcaster. Para volver a mostrarla, abre el mismo acceso directo desde el escritorio. Ctrl+Alt+F4 sigue el cierre normal con guardado. Se mantiene la casilla M3U de la 447-dev." --prerelease --latest=false
+          printf '%s  %s\n' ae5fd35e9bd547df1ad2d137789158bd898fb7c41c03af6ba373bac6362208a4 "$file" | sha256sum -c
+          gh release create v1.70.453-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.453-dev" --notes "Recepciones de audio remoto: búfer fijo de 25 ms y selectores con solo formatos PCM. Se conservan las selecciones PCM guardadas y los límites existentes. Si una recepción aún tenía Opus guardado, elige un formato PCM. Prueba fuera de antena. Si notas cortes, puedes volver a la 450-dev." --prerelease --latest=false
