@@ -13,7 +13,7 @@ from unittest.mock import patch
 if sys.platform != "win32":
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
-from hide_shortcut import _MSG, show_server_name, windows_alt_f4
+from hide_shortcut import _MSG, request_show_existing, show_server_name, windows_alt_f4
 
 
 class WindowCommandsTests(unittest.TestCase):
@@ -98,6 +98,14 @@ class WindowCommandsTests(unittest.TestCase):
                               QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier)
         self.assertEqual(self.closed, [True])
         self.assertFalse(self.window.isVisible())
+
+    def test_missing_show_server_logs_only_error_category(self):
+        unused = self.profile + "-no-server"
+        with self.assertLogs("programme", level="WARNING") as logs:
+            self.assertFalse(request_show_existing(unused))
+        self.assertIn("conexión local no disponible", logs.output[0])
+        self.assertNotIn(unused, logs.output[0])
+        self.assertNotIn(show_server_name(unused), logs.output[0])
 
     def test_shortcuts_do_not_act_from_a_settings_dialog(self):
         dialog = QtWidgets.QDialog(self.window)
