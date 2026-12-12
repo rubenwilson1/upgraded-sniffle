@@ -395,6 +395,15 @@ class Encoder:
                 finally:
                     self._op_lock.release()
 
+    def _new_pcm_queue(self):
+        capacity = 72 if self.server_type == "Servidor Integrado" else 64
+        if sys.platform == "win32":
+            try:
+                return NativeEncoderQueue(capacity)
+            except (RuntimeError, AttributeError, MemoryError):
+                pass
+        return queue.Queue(maxsize=capacity)
+
     def connect(self, *, automatic=False):
         with self._op_lock:
             if automatic and self._manual_disconnect:
@@ -433,13 +442,7 @@ class Encoder:
 
                 if self._socket is not None:
                     self._socket.settimeout(10.0)
-                pending = None
-                if sys.platform == "win32":
-                    try:
-                        pending = NativeEncoderQueue(64)
-                    except (RuntimeError, AttributeError, MemoryError):
-                        pass
-                self._pcm_queue = pending if pending is not None else queue.Queue(maxsize=64)
+                self._pcm_queue = self._new_pcm_queue()
                 self._stop_event.clear()
 
                 self.is_connected = True
