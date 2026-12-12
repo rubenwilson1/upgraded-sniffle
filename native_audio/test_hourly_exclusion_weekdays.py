@@ -56,37 +56,34 @@ class HourlyExclusionWeekdayTests(unittest.TestCase):
                 return QtWidgets.QDialog.Accepted
             if title == 'Editar exclusión':
                 checks = dialog.findChildren(QtWidgets.QCheckBox)
-                self.assertEqual(len(checks), 8 if toks else 1)
+                self.assertEqual(len(checks), 1)
                 _, _, accept_rule = next(statuses)
                 self.button(dialog, 'Gestionar horarios').click()
                 return QtWidgets.QDialog.Accepted if accept_rule else QtWidgets.QDialog.Rejected
             if title == 'Gestionar horarios de la regla':
                 _, action, _ = next(it for it in plan if it[0] == selected)
                 checks = dialog.findChildren(QtWidgets.QCheckBox)
-                if toks:
-                    self.assertEqual(checks, [])
-                else:
-                    self.assertEqual([c.isChecked() for c in checks], [i in initial[selected]['days'] for i in range(7)])
-                    self.assertEqual(len(checks), 7)
-                    self.assertTrue(all(c.accessibleName() for c in checks))
-                    dialog.show()
-                    self.app.processEvents()
-                    all_days = self.button(dialog, 'Marcar todos los días de la semana')
-                    no_days = self.button(dialog, 'Desmarcar todos los días de la semana')
-                    all_days.setFocus()
-                    QtTest.QTest.keyClick(all_days, QtCore.Qt.Key_Tab)
-                    self.assertIs(dialog.focusWidget(), no_days)
-                    QtTest.QTest.keyClick(no_days, QtCore.Qt.Key_Tab)
-                    self.assertIs(dialog.focusWidget(), checks[0])
-                    if os.environ.get('SRB_HOURLY_WEEKDAYS_SCREENSHOT'):
-                        dialog.grab().save(os.environ['SRB_HOURLY_WEEKDAYS_SCREENSHOT'])
-                    if action in ('apply', 'cancel'):
-                        QtTest.QTest.keyClick(all_days, QtCore.Qt.Key_Space)
-                        self.assertTrue(all(c.isChecked() for c in checks))
-                        QtTest.QTest.keyClick(no_days, QtCore.Qt.Key_Space)
-                        self.assertFalse(any(c.isChecked() for c in checks))
-                        QtTest.QTest.keyClick(checks[4], QtCore.Qt.Key_Space)
-                        self.assertEqual([i for i,c in enumerate(checks) if c.isChecked()], [4])
+                self.assertEqual([c.isChecked() for c in checks], [i in initial[selected]['days'] for i in range(7)])
+                self.assertEqual(len(checks), 7)
+                self.assertTrue(all(c.accessibleName() for c in checks))
+                dialog.show()
+                self.app.processEvents()
+                all_days = self.button(dialog, 'Marcar todos los días de la semana')
+                no_days = self.button(dialog, 'Desmarcar todos los días de la semana')
+                all_days.setFocus()
+                QtTest.QTest.keyClick(all_days, QtCore.Qt.Key_Tab)
+                self.assertIs(dialog.focusWidget(), no_days)
+                QtTest.QTest.keyClick(no_days, QtCore.Qt.Key_Tab)
+                self.assertIs(dialog.focusWidget(), checks[0])
+                if os.environ.get('SRB_HOURLY_WEEKDAYS_SCREENSHOT'):
+                    dialog.grab().save(os.environ['SRB_HOURLY_WEEKDAYS_SCREENSHOT'])
+                if action in ('apply', 'cancel'):
+                    QtTest.QTest.keyClick(all_days, QtCore.Qt.Key_Space)
+                    self.assertTrue(all(c.isChecked() for c in checks))
+                    QtTest.QTest.keyClick(no_days, QtCore.Qt.Key_Space)
+                    self.assertFalse(any(c.isChecked() for c in checks))
+                    QtTest.QTest.keyClick(checks[4], QtCore.Qt.Key_Space)
+                    self.assertEqual([i for i,c in enumerate(checks) if c.isChecked()], [4])
                 return QtWidgets.QDialog.Rejected if action == 'cancel' else QtWidgets.QDialog.Accepted
             return original_exec(dialog)
 
@@ -110,8 +107,15 @@ class HourlyExclusionWeekdayTests(unittest.TestCase):
         self.assertEqual(self.rules[2], {**before[2], 'days':[4]})
         self.assertFalse(rules_match(self.rules,19,0,4,range(60)), 'disabled rule never takes effect')
 
-    def test_toks_keep_original_day_selector(self):
-        rules = [{'name':'Tok', 'enabled':True, 'days':[0], 'schedules':[[17,29]], 'mode':'Desactivar toks horarios'}]
+    def test_toks_days_are_in_manager_and_preserve_legacy_times_and_mode(self):
+        rules = [{'name':'Tok', 'enabled':True, 'days':[0], 'hours':[17], 'mode':'Desactivar toks horarios', 'extra':'keep'}]
         before = copy.deepcopy(rules)
-        self.edit(rules, [(0, 'keep', True)], toks=True)
-        self.assertEqual(rules,before)
+        self.edit(rules, [(0, 'cancel', True)], toks=True)
+        self.assertEqual(rules, before)
+        self.edit(rules, [(0, 'apply', False)], toks=True)
+        self.assertEqual(rules, before)
+        self.edit(rules, [(0, 'apply', True)], toks=True)
+        self.assertEqual(rules, [{**before[0], 'days':[4]}])
+        self.assertTrue(rules_match(rules,17,29,4,[29,59]))
+        self.assertTrue(rules_match(rules,17,59,4,[29,59]))
+        self.assertFalse(rules_match(rules,17,29,0,[29,59]))
