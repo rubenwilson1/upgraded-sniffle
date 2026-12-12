@@ -6,6 +6,15 @@ import numpy as np
 from native_mixer import mix_add, remote_fade, peak_level, scale_audio, sanitize_clip_inplace, receiver_state, mix_programme
 
 RECEIVER_COUNT = 10
+REMOTE_BUFFER_MIN_MS = 50
+REMOTE_BUFFER_DEFAULT_MS = 50
+
+
+def normalize_remote_buffer_ms(value):
+    try:
+        return max(REMOTE_BUFFER_MIN_MS, min(3000, int(float(value))))
+    except (TypeError, ValueError, OverflowError):
+        return REMOTE_BUFFER_DEFAULT_MS
 
 @dataclass
 class ReceiverConfig:
@@ -34,13 +43,15 @@ class ReceiverConfig:
     silence_seconds: float = 2.0
     fade_in: float = 0.0
     fade_out: float = 0.0
-    buffer_ms: int = 400
+    buffer_ms: int = REMOTE_BUFFER_DEFAULT_MS
 
 class RemoteAudioRouter:
     """Mix explicitly selected sources only; never enable automatic return."""
     def __init__(self):
         self.receivers = [ReceiverConfig(f"Recepción remota {i+1}")
                           for i in range(RECEIVER_COUNT)]
+        self._buffer_policy_v1 = True
+        self._previous_receiver_buffers = None
         self.server_enabled = False
         self.send_sources = set()
         self._lock = threading.RLock()
@@ -209,6 +220,9 @@ class RemoteAudioRouter:
         with self._lock:
             return {
                 "send_sources": sorted(self.send_sources),
+                "receiver_buffer_policy_v1": self._buffer_policy_v1,
+                **({"previous_receiver_buffers": self._previous_receiver_buffers}
+                   if self._previous_receiver_buffers is not None else {}),
                 "receivers": [
                     {"name": x.name, "address": x.address, "token": x.token, "username": x.username, "fingerprint": x.fingerprint, "mode": x.mode, "bitrate": x.bitrate, "monitor_destinations": sorted(x.monitor_destinations),
                      "bridge_host": x.bridge_host, "bridge_port": x.bridge_port, "bridge_username": x.bridge_username, "bridge_password": x.bridge_password, "bridge_fingerprint": x.bridge_fingerprint, "bridge_room": x.bridge_room, "fade_in": x.fade_in, "fade_out": x.fade_out, "buffer_ms": x.buffer_ms, "silence_enabled": x.silence_enabled, "silence_db": x.silence_db, "silence_seconds": x.silence_seconds, "volume": x.volume, "destinations": sorted(x.destinations)}
@@ -223,6 +237,12 @@ class RemoteAudioRouter:
         receivers = config.get("receivers", [])
         if not isinstance(receivers, list):
             raise ValueError("Lista de recepciones inválida")
+        migrated = config.get("receiver_buffer_policy_v1") is True
+        previous = config.get("previous_receiver_buffers")
+        if not migrated and receivers:
+            previous = [item.get("buffer_ms") if isinstance(item, dict) and
+                        type(item.get("buffer_ms")) in (int, str) else None
+                        for item in receivers[:RECEIVER_COUNT]]
         restored = []
         for i in range(RECEIVER_COUNT):
             raw = receivers[i] if i < len(receivers) else {}
@@ -245,10 +265,8 @@ class RemoteAudioRouter:
                 fade_out = max(0.0, min(30.0, float(raw.get("fade_out", 0))))
             except (TypeError, ValueError):
                 fade_in = fade_out = 0.0
-            try:
-                buffer_ms = int(max(150, min(3000, int(float(raw.get("buffer_ms", 400))))))
-            except (TypeError, ValueError, OverflowError):
-                buffer_ms = 400
+            buffer_ms = (normalize_remote_buffer_ms(raw.get("buffer_ms"))
+                         if migrated else REMOTE_BUFFER_DEFAULT_MS)
             bitrate = raw.get("bitrate", 128000)
             if type(bitrate) is not int:
                 bitrate = 128000
@@ -270,5 +288,6 @@ class RemoteAudioRouter:
         sources = config.get("send_sources", [])
         with self._lock:
             self.receivers = restored
+            self._previous_receiver_buffers = previous if isinstance(previous, list) else None
             self.send_sources = {x for x in sources if isinstance(x, str)} if isinstance(sources, list) else set()
             self.server_enabled = False

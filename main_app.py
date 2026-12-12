@@ -55,7 +55,7 @@ try:
 except Exception:
     _native_audio_io = None
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, NativePipe, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
-from remote_audio import RemoteAudioRouter
+from remote_audio import RemoteAudioRouter, REMOTE_BUFFER_DEFAULT_MS, normalize_remote_buffer_ms
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
 from remote_dialog import RemoteReceptionDialog
@@ -1706,7 +1706,7 @@ class BroadcastMasterBus:
                         buffer_ms = None
                     if buffer_ms is not None:
                         limit = max(limit + self.sample_rate // 10,
-                                    self.sample_rate * max(150, min(3000, buffer_ms)) // 1000 + self.sample_rate * 35 // 100)
+                                    self.sample_rate * normalize_remote_buffer_ms(buffer_ms) // 1000 + self.sample_rate * 35 // 100)
                     else:
                         limit += self.sample_rate // 10
                 if remote and buf.frames > limit:
@@ -1759,7 +1759,7 @@ class BroadcastMasterBus:
             buffer_ms = int(getattr(self, "remote_audio").receivers[int(str(sid).split(":", 1)[1]) - 1].buffer_ms)
         except (IndexError, ValueError, AttributeError, TypeError):
             buffer_ms = None
-        target = (self.sample_rate * max(150, min(3000, buffer_ms)) // 1000 if buffer_ms is not None
+        target = (self.sample_rate * normalize_remote_buffer_ms(buffer_ms) // 1000 if buffer_ms is not None
                   else self.block_size * 4 + self.sample_rate * 150 // 1000)
         status, count = remote_jitter_plan(available, target, self.block_size, sid in self._remote_primed)
         if status == 0:
@@ -1912,7 +1912,8 @@ class BroadcastMasterBus:
             # con la cola nativa el bucle llama con mix=None y antes la cerraba cada 0,1 s.
             device = getattr(audio_config, name + '_device_id', -2)
         existing = self._outputs.get(name)
-        buffer_ms = audio_config.audio_buffer_ms
+        is_monitor = name in ("monitor", "monitor2")
+        buffer_ms = 0 if is_monitor else audio_config.audio_buffer_ms
         if existing and (existing[0] != device or device == -2 or self._output_buffer_settings.get(name) != buffer_ms):
             pipe = self._output_pipes.pop(name, None)
             if pipe:
@@ -1935,7 +1936,7 @@ class BroadcastMasterBus:
             if time.monotonic() < self._output_retry.get((name, device), 0):
                 return
             reserve_ms = max(25, buffer_ms)
-            reserve_blocks = max(2, int(np.ceil(reserve_ms * self.sample_rate / (1000 * self.block_size))))
+            reserve_blocks = 0 if is_monitor else max(2, int(np.ceil(reserve_ms * self.sample_rate / (1000 * self.block_size))))
             capacity = reserve_blocks * 2 + 4
             try:
                 q = NativePlaybackQueue(capacity)
@@ -13404,7 +13405,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver.volume = new["volume"]
                     receiver.fade_in = new.get("fade_in", 0.0)
                     receiver.fade_out = new.get("fade_out", 0.0)
-                    receiver.buffer_ms = max(150, min(3000, int(new.get("buffer_ms", 400))))
+                    receiver.buffer_ms = normalize_remote_buffer_ms(new.get("buffer_ms", REMOTE_BUFFER_DEFAULT_MS))
                     detector_changed = any(previous["receivers"][index].get(k) != new.get(k)
                                            for k in ("silence_enabled", "silence_db", "silence_seconds"))
                     receiver.silence_enabled = new.get("silence_enabled", False)

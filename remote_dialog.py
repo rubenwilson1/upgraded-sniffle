@@ -2,6 +2,7 @@
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox,
     QLineEdit, QDoubleSpinBox, QSpinBox, QCheckBox, QDialogButtonBox, QLabel, QWidget)
 
+from remote_audio import REMOTE_BUFFER_DEFAULT_MS, REMOTE_BUFFER_MIN_MS
 from remote_pcm import PCM_FORMATS, pcm_label
 
 class RemoteReceptionDialog(QDialog):
@@ -78,7 +79,7 @@ class RemoteReceptionDialog(QDialog):
             form.addRow(label, field)
             self.fade_fields[key] = field
         self.buffer_ms = QSpinBox()
-        self.buffer_ms.setRange(150, 3000)
+        self.buffer_ms.setRange(REMOTE_BUFFER_MIN_MS, 3000)
         self.buffer_ms.setSingleStep(50)
         self.buffer_ms.setSuffix(" milisegundos")
         self.buffer_ms.setAccessibleName("Búfer del receptor")
@@ -166,7 +167,7 @@ class RemoteReceptionDialog(QDialog):
         self.volume.setValue(data["volume"]*100)
         for key, field in self.fade_fields.items():
             field.setValue(data.get(key, 0))
-        self.buffer_ms.setValue(int(data.get("buffer_ms", 400)))
+        self.buffer_ms.setValue(int(data.get("buffer_ms", REMOTE_BUFFER_DEFAULT_MS)))
         self.silence_enabled.setChecked(data.get("silence_enabled", False))
         self.silence_db.setValue(data.get("silence_db", -55))
         self.silence_seconds.setValue(data.get("silence_seconds", 2))

@@ -324,9 +324,12 @@ class CycleDriverTest(unittest.TestCase):
                     primero = n
             d.close()
             return primero
+        opt_in = primer_sonido(50)
         corto = primer_sonido(150)
         largo = primer_sonido(1500)
+        self.assertEqual(opt_in, (RATE * 50 // 1000 + FRAMES - 1) // FRAMES - 1)
         self.assertIsNotNone(corto)
+        self.assertLess(opt_in, corto)
         self.assertTrue(largo is None or largo > corto)
 
     def test_salida_acoplada(self):

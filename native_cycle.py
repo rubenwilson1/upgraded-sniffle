@@ -7,6 +7,7 @@ import os
 import sys
 from pathlib import Path
 import numpy as np
+from remote_audio import normalize_remote_buffer_ms
 
 _F = ctypes.POINTER(ctypes.c_float)
 _SZ = ctypes.c_size_t
@@ -315,7 +316,7 @@ class NativeCycleDriver:
     def receiver_config(self, i, receiver, monitor_names=()):
         buffer_ms = getattr(receiver, "buffer_ms", None)
         if buffer_ms is not None and self._rcv_buf_cache[i] != buffer_ms:
-            frames = int(self.rate * max(150, min(3000, int(buffer_ms))) // 1000)
+            frames = int(self.rate * normalize_remote_buffer_ms(buffer_ms) // 1000)
             self._l.srb_cyc_receiver_buffer(self._h, i, frames)
             self._rcv_buf_cache[i] = buffer_ms
         monitor_mask = self.mask_of(monitor_names)
