@@ -140,6 +140,60 @@ class PcmLoopback(unittest.TestCase):
                 receiver.close()
                 origin.close()
 
+    def test_new_receiver_accepts_an_old_servers_5ms_packets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            key, crt = Path(temp, 'key.pem'), Path(temp, 'crt.pem')
+            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                            '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
+                            '-keyout', str(key), '-out', str(crt)], check=True, capture_output=True)
+            server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            server_tls.load_cert_chain(str(crt), str(key))
+            client_tls = ssl.create_default_context(cafile=str(crt))
+            received, registration = queue.Queue(), queue.Queue()
+            stop = threading.Event()
+            dst = SimpleNamespace(sample_rate=48000, remote_audio=RemoteAudioRouter(),
+                set_remote_receiver=lambda i, enable: None,
+                submit_remote_audio=lambda i, pcm, sr, detect: received.put((i, pcm.copy(), sr)))
+            receiver = RemoteAudioController(dst)
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                listener.listen()
+                listener.settimeout(5)
+                port = listener.getsockname()[1]
+
+                def old_origin():
+                    try:
+                        conn, _ = listener.accept()
+                        with conn, server_tls.wrap_socket(conn, server_side=True) as client:
+                            client.settimeout(5)
+                            token = json.loads(read_packet(client))
+                            # 454 reads only these fields and optionally srb_clock_v1.
+                            registration.put((token.get('user'), token.get('bitrate')))
+                            write_packet(client, b'OK_PCM16')
+                            pcm = np.tile([16384, 8192], (240, 1)).astype('<i2').tobytes()
+                            for _ in range(8):
+                                write_packet(client, pcm)
+                            stop.wait(5)
+                    except Exception as exc:
+                        registration.put(exc)
+
+                worker = threading.Thread(target=old_origin, daemon=True)
+                worker.start()
+                try:
+                    receiver.start_receiver(0, '127.0.0.1', port, 'test-only', context=client_tls,
+                        username='fixture', bitrate=1536000)
+                    self.assertEqual(registration.get(timeout=5), ('fixture', 1536000))
+                    for _ in range(3):
+                        index, pcm, rate = received.get(timeout=5)
+                        self.assertEqual((index, pcm.shape, rate), (0, (240, 2), 48000))
+                        np.testing.assert_allclose(pcm.max(axis=0), [.5, .25])
+                finally:
+                    stop.set()
+                    receiver.close()
+                    worker.join(6)
+                self.assertFalse(worker.is_alive())
+                self.assertTrue(registration.empty())
+
     def test_new_server_keeps_5ms_packets_for_an_old_client(self):
         with tempfile.TemporaryDirectory() as temp:
             key, crt = Path(temp,'key.pem'), Path(temp,'crt.pem')
