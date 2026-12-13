@@ -7,12 +7,12 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
 # The inherited no-publication workflow also stages 466. This candidate's
-# upgrade/rollback baseline is the exact released 470, not that staged file.
-$Baseline = Join-Path $env:RUNNER_TEMP 'baseline470_cf8c2680.exe'
-$baselineUrl = 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.470-dev/ServiciosRadioBroadcaster_Setup_DEV.exe'
+# upgrade/rollback baseline is the exact released 472, not that staged file.
+$Baseline = Join-Path $env:RUNNER_TEMP 'baseline472_05a1b353.exe'
+$baselineUrl = 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.472-dev/ServiciosRadioBroadcaster_Setup_DEV.exe'
 Invoke-WebRequest -Uri $baselineUrl -OutFile $Baseline -TimeoutSec 180
-$baselineHash = 'cf8c2680a931d1d447f856690946453dc77865a21cc99ef5a32dafdffbe2c57b'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 470 installer bytes' }
+$baselineHash = '05a1b3535eaec7ed865b7870a2690916aaecc9f548dd79d017d61e65c18888e9'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 472 installer bytes' }
 $baseFile = (Resolve-Path -LiteralPath $Baseline).Path
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -66,7 +66,7 @@ $state = @{
     playlist = @('[SILENCIO: 7]');
     system = @{ playlist_autoplay = $false; development_updates = $false; seek_seconds = 17 };
     audio = @{
-        audio_buffer_ms = 25; local_latency_v2 = $true; performance_profile = "high";
+        audio_buffer_ms = 200; local_latency_v2 = $true; performance_profile = "low";
         monitor_effect_only = @{ monitor = @{ mic_1 = $true }; monitor2 = @{ mic_1 = $true } };
         output_routes = @{ monitor = @{ mic_1 = $false }; monitor2 = @{ mic_1 = $false } };
         output_effects = @{ monitor = @{ delay = $true }; monitor2 = @{ delay = $true } };
@@ -79,15 +79,15 @@ $exe = Join-Path $bin 'ServiciosRadioBroadcaster.exe'
 $rule = 'SRB disposable upgrade no network ' + [Guid]::NewGuid().ToString('N')
 New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
 try {
-    Install-Srb $baseFile '1.70.470-dev'
-    Start-VerifySrb '470 with disposable existing profile'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '470 changed synthetic profile before upgrade' }
+    Install-Srb $baseFile '1.70.472-dev'
+    Start-VerifySrb '472 with disposable existing profile'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '472 changed synthetic profile before upgrade' }
     Install-Srb $nextFile $CandidateVersion
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
     Start-VerifySrb 'Candidate after over-install'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
-    Install-Srb $baseFile '1.70.470-dev'
-    Start-VerifySrb '470 rollback after candidate'
+    Install-Srb $baseFile '1.70.472-dev'
+    Start-VerifySrb '472 rollback after candidate'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
     Write-Host 'Synthetic profile file preserved byte-for-byte across startup and upgrade.'
 } finally {
