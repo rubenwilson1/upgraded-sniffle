@@ -350,7 +350,8 @@ class PhysicalOutputMuteKeys(QObject):
         target = {
             (Qt.Key.Key_M, Qt.KeyboardModifier.ControlModifier): ("monitor", "Monitor 1"),
             (Qt.Key.Key_M, Qt.KeyboardModifier.ShiftModifier): ("monitor2", "Monitor 2"),
-            (Qt.Key.Key_U, Qt.KeyboardModifier.AltModifier): ("principal", "Master 1"),
+            (Qt.Key.Key_U, Qt.KeyboardModifier.ControlModifier): ("principal", "Master 1"),
+            (Qt.Key.Key_U, Qt.KeyboardModifier.NoModifier): (None, None),
             (Qt.Key.Key_U, Qt.KeyboardModifier.ShiftModifier): ("master2", "Master 2"),
         }.get((event.key(), event.modifiers()))
         window = self.parent()
@@ -361,6 +362,9 @@ class PhysicalOutputMuteKeys(QObject):
         event.accept()
         if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
             name, label = target
+            if name is None:
+                window._menu_add_audio_url()
+                return True
             muted = window.audio_engine.master_bus.toggle_temporary_output_mute(name)
             state = "silenciado" if muted else "activado"
             accessibility.speak_player(f"{label} {state}", interrupt=True)
@@ -13623,7 +13627,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._setup_window_actions(menu_lista)
 
         menu_lista.addAction(QAction("1. Añadir Archivos de Audio al Reproductor Seleccionado...", self, shortcut=QKeySequence("O"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_files)))
-        menu_lista.addAction(QAction("Abrir URL de audio...", self, shortcut=QKeySequence("Ctrl+U"), shortcutContext=Qt.WindowShortcut, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_audio_url)))
+        menu_lista.addAction(QAction("Abrir URL de audio...\tU", self, triggered=lambda: self._run_if_main_active_and_not_typing(self._menu_add_audio_url)))
         menu_lista.addAction(QAction("2. Insertar Locución Horaria", self, triggered=self._menu_insert_time_announcement))
         menu_lista.addAction(QAction("Insertar silencio...", self, shortcut=QKeySequence("F5"), shortcutContext=Qt.WindowShortcut, triggered=self._insert_silence))
         menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada", self, triggered=self._menu_remove_item))
@@ -14101,6 +14105,7 @@ Q y Mayús+Q gestionan la cola de prioridad de Principal y Sintonías.
 Listas
 Lista > Gestionar listas: Ctrl+Mayús+N crea una lista nueva.
 Ctrl+Mayús+O abre M3U.
+U abre una URL de audio desde la ventana principal.
 Ctrl+S guarda.
 Ctrl+Mayús+S guarda como.
 Las acciones afectan al reproductor enfocado y Nuevo y Abrir solicitan guardar cambios pendientes.
@@ -14116,7 +14121,7 @@ Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
 Ctrl+Mayús+1 a 4 activa o desactiva los micrófonos 1 a 4.
 Ctrl+Mayús+5 a 8 controla las líneas de entrada 1 a 4.
 M alterna la atenuación manual.
-En la ventana principal, Ctrl+M y Mayús+M silencian o reactivan el Monitor 1 y 2. Alt+U y Mayús+U hacen lo mismo con las salidas físicas Master 1 y 2, sin cortar los encoders de Broadcaster.
+En la ventana principal, Ctrl+M y Mayús+M silencian o reactivan el Monitor 1 y 2. Ctrl+U y Mayús+U hacen lo mismo con las salidas físicas Master 1 y 2, sin cortar los encoders de Broadcaster.
 
 4.
 Emisión y grabación
