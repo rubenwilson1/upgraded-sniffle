@@ -57,6 +57,7 @@ except Exception:
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, NativePipe, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter, REMOTE_BUFFER_DEFAULT_MS, normalize_remote_buffer_ms
 from ddns_service import DdnsService
+from autointro_duck import AutoIntroDuck, autointro_music_level
 from audio_diagnostics import AudioDiagnostics, native_drain
 from update_cleanup import UPDATE_PREFIX, cleanup_download, windows_update_script
 from ddns_ui import DdnsPage
@@ -1594,6 +1595,7 @@ class BroadcastMasterBus:
         self.pisador_source = None
         self.pisador_gain = 1.0
         self.pisador_duck = 1.0
+        self.autointro_duck = AutoIntroDuck()
         # (bajada, subida) en ms de la locución actual; None = valores generales
         # de Ducking (Presentador).
         self.pisador_ramp_ms = (None, None)
@@ -2073,6 +2075,10 @@ class BroadcastMasterBus:
             self.pisador_duck = target if t >= 1.0 else self._pisador_ramp_from + (target - self._pisador_ramp_from) * t
         return self.pisador_duck
 
+    def _programme_voice_pad(self):
+        duck = getattr(self, "autointro_duck", None)
+        return min(self.pisador_duck, duck.gain) if duck is not None else self.pisador_duck
+
     def _ducking_envelope(self, dry):
         cfg = audio_config
         now = time.monotonic()
@@ -2361,7 +2367,7 @@ class BroadcastMasterBus:
         transitions = getattr(self, "remote_event_envelopes", {})
         drv.set_params(tok_active=tok_excl_active, event_active=event_active,
                        event_source=event_source, mic_open=mic_open_now,
-                       pisador_duck=self.pisador_duck, previous_gain=previous_gain,
+                       pisador_duck=self._programme_voice_pad(), previous_gain=previous_gain,
                        toks_gain=toks_gain, auto_mask=drv.mask_of(automatic),
                        transitions={**transitions, "now": time.monotonic()},
                        slot_order=tuple(self.effective_remote_monitor_slots()))
@@ -2515,7 +2521,7 @@ class BroadcastMasterBus:
         transitions = getattr(self, "remote_event_envelopes", {})
         out = drv.run(tok_active=tok_excl_active, event_active=event_active,
                       event_source=event_source, mic_open=mic_open_now,
-                      pisador_duck=self.pisador_duck, previous_gain=previous_gain,
+                      pisador_duck=self._programme_voice_pad(), previous_gain=previous_gain,
                       toks_gain=toks_gain, duck_gain=duck_gain,
                       auto_mask=drv.mask_of(automatic),
                       transitions={**transitions, "now": time.monotonic()},
@@ -2671,6 +2677,7 @@ class BroadcastMasterBus:
             active = self.pisador_source
             target = self.pisador_gain if active and active.is_playing else 1.0
             self._pisador_ramp_step(target)
+            self.autointro_duck.step(time.monotonic())
             speaking = target < 1.0
             if speaking != getattr(self, "_pisador_duck_speaking", False):
                 self._pisador_duck_speaking = speaking
@@ -2809,7 +2816,7 @@ class BroadcastMasterBus:
                             # antes solo lo llevaban las salidas y el publico
                             # oia la musica entera bajo el presentador.
                             local_programme = sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías")
-                            pad = self.pisador_duck if local_programme else 1.0
+                            pad = self._programme_voice_pad() if local_programme else 1.0
                             if sid in duck_sources and not unity_duck:
                                 scaled = (scale_audio(block, duck_gain)
                                           if scalar_duck else scale_envelope(block, duck_gain))
@@ -2862,7 +2869,7 @@ class BroadcastMasterBus:
                 for sid in programme_routes(blocks, routes, tok_active, preview, remote_here, event_source):
                     if sid not in source_gains:
                         local_programme = sid in ("deck_1_Principal", "deck_5_Principal B", "deck_2_Sintonías")
-                        pad = self.pisador_duck if local_programme else 1.0
+                        pad = self._programme_voice_pad() if local_programme else 1.0
                         previous_factor = previous_gain if local_programme or sid == "relay" else 1.0
                         toks_factor = toks_gain if sid in self.toks_music_sources or sid == self.toks_intro_source or sid == "relay" else 1.0
                         source_gains[sid] = programme_gain(
@@ -2925,7 +2932,7 @@ class BroadcastMasterBus:
                         duck_sources=duck_sources, toks_music_sources=self.toks_music_sources,
                         toks_intro_source=self.toks_intro_source,
                         tok_active=tok_excl_active, event_active=event_active, event_source=event_source,
-                        pisador_duck=self.pisador_duck, previous_gain=previous_gain, toks_gain=toks_gain,
+                        pisador_duck=self._programme_voice_pad(), previous_gain=previous_gain, toks_gain=toks_gain,
                         duck_gain=duck_gain,
                         remote_outputs=remote_outputs, monitor_remote_outputs=monitor_remote_outputs,
                         record_active=bool(self.recorder and self.recorder.is_recording),
@@ -6888,11 +6895,14 @@ class AudioSettingsDialog(QDialog):
             recursive.setChecked(old.get("recursive", True))
             form.addRow(recursive)
             numbers = {}
-            for key, label, default, maximum in (("volume", "Volumen (%)", 80, 100), ("chance", "Probabilidad (%)", 100, 100), ("delay", "Retraso (segundos)", 0, 30)):
+            for key, label, default, maximum in (("volume", "Nivel de la música durante la Auto intro (%)", 80, 100), ("chance", "Probabilidad (%)", 100, 100), ("delay", "Retraso (segundos)", 0, 30)):
                 spin = QDoubleSpinBox() if key == "delay" else QSpinBox()
                 spin.setRange(0, maximum)
                 spin.setValue(old.get(key, default))
                 spin.setAccessibleName(label)
+                if key == "volume":
+                    spin.setSuffix(" %")
+                    spin.setAccessibleDescription("100 por ciento conserva el nivel de la música. 0 silencia la música. No cambia la voz de la intro.")
                 form.addRow(label, spin)
                 numbers[key] = spin
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -9177,11 +9187,25 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _start_intro(self):
         e = self.audio_engine
-        if not (getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live):
+        owner = getattr(self, "_intro_owner", None)
+        if owner != (e.player_principal, e.player_principal._play_token) or not e.player_principal.is_playing or self.relay_live:
             logging.getLogger("programme").warning("AutoIntro: descartada al empezar, la pista cambio o hay retransmision en directo")
-        if getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live:
-            e.player_intro.play_track(self._intro_path, -2, int(self._intro_volume), engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
-                                      on_error=lambda error: logging.getLogger("programme").error("AutoIntro: %s", error))
+            return
+        voice = e.player_intro
+        flags = {}
+        settings = getattr(self, "_intro_duck_settings", None)
+        if settings is not None:
+            gain = settings
+            ramps = (audio_config.ducking_presenter_down_ms, audio_config.ducking_presenter_up_ms)
+            token = voice._play_token + 1
+            duck = e.master_bus.autointro_duck
+
+            def started():
+                if voice.is_playing and voice._play_token == token and e.player_principal is owner[0] and owner[0]._play_token == owner[1] and not self.relay_live:
+                    duck.request = (voice, token, owner, gain, ramps)
+            flags["on_started"] = started
+        voice.play_track(self._intro_path, -2, 100, engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
+                         on_error=lambda error: logging.getLogger("programme").error("AutoIntro: %s", error), **flags)
 
     def _schedule_intro(self, track, deck, token):
         self._intro_timer.stop()
@@ -9243,10 +9267,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if not intro:
             log.error("AutoIntro: no se encontró audio en %s", folder)
             return
-        log.warning("AutoIntro: regla elegida para %s, intro %s (volumen %s, retardo %s s)", track, intro, rule.get("volume", 80), rule.get("delay", 0))
+        music_level = autointro_music_level(rule)
+        log.warning("AutoIntro: regla elegida para %s, intro %s (música al %s%%, retardo %s s)", track, intro, music_level, rule.get("delay", 0))
         self._intro_owner = (deck, token)
         self._intro_path = intro
-        self._intro_volume = rule.get("volume", 80)
+        self._intro_duck_settings = music_level / 100.0
         delay = max(0, int(float(rule.get("delay", 0)) * 1000))
         if delay == 0:
             self._start_intro()

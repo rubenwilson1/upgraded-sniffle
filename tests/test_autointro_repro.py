@@ -24,6 +24,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import presentador  # noqa: E402
+from autointro_duck import autointro_music_level
 
 SRC = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main_app.py"), encoding="utf-8").read()
 
@@ -56,6 +57,7 @@ class FakeTimer:
 class FakeIntroDeck:
     def __init__(self):
         self.deck_num = 6
+        self._play_token = 1
         self.is_playing = False
         self.played = []
         self.stopped = 0
@@ -80,6 +82,7 @@ class FakePrincipalDeck:
 class FakeBus:
     def __init__(self):
         self.cleared = []
+        self.autointro_duck = SimpleNamespace(request=None)
 
     def clear_source(self, source):
         self.cleared.append(source)
@@ -124,29 +127,22 @@ def bind(pack):
     app, _principal, _intro = pack
     calls = []
 
-    def _start_intro(self):
-        # Igual que la real pero registrando la llamada al reproductor.
-        e = self.audio_engine
-        if not (getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live):
-            logging.getLogger("programme").warning("AutoIntro: descartada al empezar, la pista cambio o hay retransmision en directo")
-        if getattr(self, "_intro_owner", None) == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing and not self.relay_live:
-            e.player_intro.play_track(self._intro_path, -2, int(self._intro_volume), engine=e, use_dsp=False, send_to_broadcast=True, config=None,
-                                      on_error=lambda error: None)
-
     ns = {
+        "autointro_music_level": autointro_music_level,
         "os": os,
         "random": random,
         "logging": logging,
         "presentador": presentador,
         "native_clock": SimpleNamespace(now=datetime.datetime.now),
         "pick_random_audio_from_folder": _pick_random_audio,
-        "audio_config": SimpleNamespace(emision_use_dsp=False),
+        "audio_config": SimpleNamespace(emision_use_dsp=False, ducking_presenter_down_ms=1000, ducking_presenter_up_ms=2000),
     }
+    exec(extract("_start_intro"), ns)
     exec(extract("_schedule_intro"), ns)
     exec(extract("_intro_on_music_started"), ns)
     app._schedule_intro = ns["_schedule_intro"].__get__(app)
     app._intro_on_music_started = ns["_intro_on_music_started"].__get__(app)
-    app._start_intro = _start_intro.__get__(app)
+    app._start_intro = ns["_start_intro"].__get__(app)
     app._maybe_swap_slot_music = lambda: None
     app._presenter_intro = lambda track, deck, token: False
     app._intro_calls = calls
@@ -182,7 +178,7 @@ class AutoIntroReproTests(unittest.TestCase):
         path, device, volume, broadcast = intro.played[0]
         self.assertEqual(path, INTRO)
         self.assertEqual(device, -2)
-        self.assertEqual(volume, 80)
+        self.assertEqual(volume, 100)
         self.assertTrue(broadcast, "la intro debe ir a la emisión")
 
     def test_sin_franjas_no_actua_nunca(self):
