@@ -3341,7 +3341,7 @@ R inicia o detiene la grabación local.
 Procesamiento
 Configura el DSP general y los efectos de entrada.
 En VST añade plugins compatibles y activa el procesamiento.
-Selecciona VST por salida en Salidas, Enrrutado.
+Selecciona VST por salida en Audio, Salidas, Enrrutado.
 Evita ganancias excesivas que produzcan saturación.
 
 6.
@@ -12576,7 +12576,6 @@ private:
             route_tabs->addTab(group, labels[i]);
         }
         outputs->addTab(routing, tr("Enrrutado"));
-        tabs->addTab(outputs, tr("Salidas"));
 
         auto* preview = new QWidget;
         auto* preview_form = new QFormLayout(preview);
@@ -12624,7 +12623,7 @@ private:
         preview_form->addRow(tr("Dispositivo de preescucha:"),
                              preview_device);
         preview_form->addRow(tr("Volumen (%):"), preview_volume);
-        tabs->addTab(preview, tr("Preescucha"));
+        outputs->addTab(preview, tr("Preescucha"));
 
         // Micrófonos y Líneas de entrada, como la app actual: cuatro
         // apartados cada una con dispositivo de entrada, ganancia, DSP,
@@ -12777,7 +12776,11 @@ private:
             entradas->addTab(tab, is_mic ? tr("Micrófonos")
                                          : tr("Líneas de Entrada"));
         }
-        tabs->addTab(entradas, tr("Entradas"));
+        auto* audio_tabs = new QTabWidget;
+        audio_tabs->setAccessibleName(tr("Apartados de Audio"));
+        audio_tabs->addTab(entradas, tr("Entradas"));
+        audio_tabs->addTab(outputs, tr("Salidas"));
+        tabs->addTab(audio_tabs, tr("Audio"));
 
         // Ducking, como la app actual (la casilla "Atenuación manual con M"
         // está oculta allí; aquí no se crea).
@@ -13874,7 +13877,7 @@ private:
         vst_form->addRow(tr("Ganancia de entrada VST"), vst_in);
         vst_form->addRow(tr("Ganancia de salida VST"), vst_out);
         auto* vst_note = new QLabel(tr(
-            "Los parámetros de cada plugin, el estado real y los medidores de picos se ven en la aplicación actual. Las salidas físicas tienen una casilla VST independiente en Salidas, Enrrutado."));
+            "Los parámetros de cada plugin, el estado real y los medidores de picos se ven en la aplicación actual. Las salidas físicas tienen una casilla VST independiente en Audio, Salidas, Enrrutado."));
         vst_note->setWordWrap(true);
         vst_form->addRow(vst_note);
         vst_tabs->addTab(vst_bridge, tr("Puente VST"));
