@@ -58,6 +58,7 @@ from native_mixer import mix_add as native_mix_add, resample_stereo as native_re
 from remote_audio import RemoteAudioRouter, REMOTE_BUFFER_DEFAULT_MS, normalize_remote_buffer_ms
 from ddns_service import DdnsService
 from audio_diagnostics import AudioDiagnostics, native_drain
+from update_cleanup import UPDATE_PREFIX, cleanup_download, windows_update_script
 from ddns_ui import DdnsPage
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -12138,7 +12139,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 url = asset["browser_download_url"]
                 if not url.startswith("https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/"):
                     raise ValueError("Origen de descarga inválido")
-                folder = tempfile.mkdtemp(prefix="RadioBroadcasterUpdate-")
+                folder = tempfile.mkdtemp(prefix=UPDATE_PREFIX)
                 path = os.path.join(folder, asset["name"])
                 digest = hashlib.sha256()
                 with urllib.request.urlopen(url, timeout=30) as response, open(path, "wb") as out:
@@ -12165,8 +12166,10 @@ class RadioAutomationMainWindow(QMainWindow):
             QMessageBox.warning(self, "Error de actualización", error)
             return
         # Aceptar la actualizacion ya es aceptar instalarla: sin segunda pregunta (pedido de Ruben).
+        handed_to_installer = False
         try:
-            ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
+            if not ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items()):
+                raise RuntimeError("No se pudo guardar el perfil. Actualización cancelada.")
             if not encoder_manager.save():
                 raise RuntimeError("No se pudo guardar la configuración de los encoders. Actualización cancelada.")
             shutil.copy2(ENCODERS_JSON_PATH, ENCODERS_JSON_PATH + ".preupdate.bak")
@@ -12177,14 +12180,15 @@ class RadioAutomationMainWindow(QMainWindow):
                 subprocess.Popen(["open", path])
             else:
                 # Instalacion desatendida: sin asistente ni cuadros; espera a que esta app termine de cerrar y relanza al acabar.
-                args = [path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS", "/RELANZAR", "/DIR=" + BASE_DIR]
-                quoted = ", ".join("'" + a.replace("'", "''") + "'" for a in args[1:])
-                script = f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Process -FilePath '{path.replace(chr(39), chr(39)*2)}' -ArgumentList {quoted}"
-                subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], cwd=os.path.dirname(path), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                script = windows_update_script(path, BASE_DIR, os.getpid())
+                subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], cwd=tempfile.gettempdir(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            handed_to_installer = True
             accessibility.speak_player("Reiniciando", interrupt=False)
             self._exit_application()
         except Exception as exc:
             logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+            if not handed_to_installer and sys.platform == "win32":
+                cleanup_download(path)
             QMessageBox.warning(self, "Error de instalación", str(exc))
 
     def _stop_tone_detector(self, preserve_events=False):
