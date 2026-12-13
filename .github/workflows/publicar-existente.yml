@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   publish:
+    if: github.ref_name == 'publicar-bufer-local-472'
     runs-on: ubuntu-latest
     steps:
       - name: Verificar token
@@ -16,8 +17,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16617850261'
-          run-id: '48973962990'
+          artifact-ids: '16691542211'
+          run-id: '49148141006'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,5 +27,6 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          printf '%s  %s\n' bda813d9b70b8e553568a8bdb5b341f97d232dc63e8e8f5a2c260b5f117ab1d2 "$file" | sha256sum -c
-          gh release create v1.70.448-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.448-dev" --notes "Alt+F4 oculta la ventana principal sin cerrar Broadcaster. Para volver a mostrarla, abre el mismo acceso directo desde el escritorio. Ctrl+Alt+F4 sigue el cierre normal con guardado. Se mantiene la casilla M3U de la 447-dev." --prerelease --latest=false
+          printf '%s  %s\n' 05a1b3535eaec7ed865b7870a2690916aaecc9f548dd79d017d61e65c18888e9 "$file" | sha256sum -c
+          test "$(basename "$file")" = 'ServiciosRadioBroadcaster_Setup_DEV.exe'
+          gh release create v1.70.472-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.472-dev" --notes "Búfer de reproducción local: Agresivo 50 ms, Alto consumo 100 ms, Equilibrado 150 ms, Bajo consumo 200 ms. El ajuste guardado de 25 ms pasa a 50 ms; se mantienen los demás valores personalizados. No cambia la recepción remota ni Solo delay. Arranque y vuelta a 470 probados en Windows con un perfil aislado." --prerelease --latest=false
