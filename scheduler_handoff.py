@@ -25,7 +25,7 @@ def add_handoff_settings(form, value):
     duration = QDoubleSpinBox()
     duration.setRange(0, MAX_HANDOFF_SECONDS)
     duration.setDecimals(2)
-    duration.setSingleStep(.05)
+    duration.setSingleStep(.01)
     duration.setValue(DEFAULT_EDITOR_SECONDS if selected is None else selected)
     duration.setAccessibleName('Fundido de salida de la música al entrar un evento inmediato, en segundos')
     duration.setAccessibleDescription('Solo para archivos programados en Inmediato sobre música. Cero desactiva este fundido.')
