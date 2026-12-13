@@ -63,10 +63,22 @@ class NativeOrchestratorTests(unittest.TestCase):
         np.testing.assert_allclose(bridge.process_block(block), block * 0.5, atol=1e-6)
 
     def test_cascada_y_ganancias_nativas(self):
-        chain = self._chain([self._bridge(), self._bridge()])
+        # Popen returns before the mock Python host is ready on a loaded runner.
+        # The handshake uses stderr, not an audio retry or a longer chain timeout.
+        ready_host = FAKE_HOST.replace("while True:\n    head", "print('FIXTURE_READY', file=sys.stderr, flush=True)\nwhile True:\n    head", 1)
+
+        def ready_bridge():
+            bridge = self._bridge(ready_host)
+            deadline = time.monotonic() + 5
+            while "FIXTURE_READY" not in bridge.stderr_tail and bridge.process.poll() is None and time.monotonic() < deadline:
+                time.sleep(.005)
+            self.assertIn("FIXTURE_READY", bridge.stderr_tail, "el host de prueba no arrancó")
+            return bridge
+
+        chain = self._chain([ready_bridge(), ready_bridge()])
         block = np.linspace(-0.1, 0.1, 256, dtype=np.float32).reshape(128, 2)
         np.testing.assert_allclose(chain.process(block), block * 0.25, atol=1e-6)
-        envolvente = self._chain([self._bridge()], input_db=6.0, output_db=-6.0)
+        envolvente = self._chain([ready_bridge()], input_db=6.0, output_db=-6.0)
         out = envolvente.process(block)
         np.testing.assert_allclose(out, block * 0.5, atol=1e-3)
 
