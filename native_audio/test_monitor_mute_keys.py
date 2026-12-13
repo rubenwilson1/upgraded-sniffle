@@ -11,7 +11,7 @@ from native_mixer import NativePlaybackQueue, _lib
 if sys.platform != 'win32':
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QObject, QEvent, Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QAction, QKeyEvent, QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QMainWindow, QWidget
 
@@ -20,7 +20,7 @@ class MonitorMuteTests(unittest.TestCase):
     def test_keys_toggle_two_monitors_only_from_main_not_typing(self):
         app = QApplication.instance() or QApplication([])
         tree = ast.parse(Path(__file__).resolve().parents[1].joinpath('main_app.py').read_text(encoding='utf-8'))
-        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'MonitorMuteKeys')
+        cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'PhysicalOutputMuteKeys')
         words, state = [], set()
         def toggle(key):
             if key in state: state.remove(key)
@@ -32,8 +32,8 @@ class MonitorMuteTests(unittest.TestCase):
         window = QMainWindow()
         editor = QLineEdit(window)
         window._is_typing_in_input = lambda: editor.hasFocus()
-        window.audio_engine = SimpleNamespace(master_bus=SimpleNamespace(toggle_temporary_monitor_mute=toggle))
-        filt = ns['MonitorMuteKeys'](window)
+        window.audio_engine = SimpleNamespace(master_bus=SimpleNamespace(toggle_temporary_output_mute=toggle))
+        filt = ns['PhysicalOutputMuteKeys'](window)
         app.installEventFilter(filt)
         try:
             window.show(); window.activateWindow(); app.processEvents(); window.setFocus(); app.processEvents()
@@ -48,9 +48,26 @@ class MonitorMuteTests(unittest.TestCase):
             self.assertEqual(state, {'monitor2'})
             editor.setFocus(); app.processEvents(); QTest.keyClicks(editor, 'M'); self.assertEqual(editor.text(), 'M')
             QTest.keyClick(editor, Qt.Key_M, Qt.ControlModifier); self.assertEqual(len(words), 3)
+            urls = []
+            menu = window.menuBar().addMenu('&Lista')
+            for key, name in [('Ctrl+U', 'URL'), ('Ctrl+Alt+U', 'Actualizar')]:
+                action = QAction(name, window)
+                action.setShortcut(QKeySequence(key))
+                action.triggered.connect(lambda checked=False, name=name: urls.append(name))
+                menu.addAction(action)
+            window.setFocus(); app.processEvents()
+            QTest.keyClick(window, Qt.Key_U, Qt.ControlModifier)
+            QTest.keyClick(window, Qt.Key_U, Qt.ControlModifier | Qt.AltModifier)
+            self.assertEqual(urls, ['URL', 'Actualizar'])
+            QTest.keyClick(window, Qt.Key_U, Qt.AltModifier)
+            QTest.keyClick(window, Qt.Key_U, Qt.ShiftModifier)
+            self.assertEqual(state, {'monitor2', 'principal', 'master2'})
+            self.assertFalse(menu.isVisible())
+            QTest.keyClick(window, Qt.Key_U, Qt.AltModifier)
+            self.assertEqual(state, {'monitor2', 'master2'})
             dialog = QDialog(window); dialog.setModal(True); dialog.show(); app.processEvents()
             QTest.keyClick(dialog, Qt.Key_M, Qt.ShiftModifier)
-            self.assertEqual(words, ['Monitor 1 silenciado', 'Monitor 2 silenciado', 'Monitor 1 activado'])
+            self.assertEqual(words, ['Monitor 1 silenciado', 'Monitor 2 silenciado', 'Monitor 1 activado', 'Master 1 silenciado', 'Master 2 silenciado', 'Master 1 activado'])
             dialog.close()
         finally:
             app.removeEventFilter(filt); window.close()
