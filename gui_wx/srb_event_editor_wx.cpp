@@ -25,13 +25,29 @@
 // con NVDA es en Windows.
 
 #include <wx/wx.h>
+#include <wx/ffile.h>
+#include <wx/file.h>
+#include <wx/filename.h>
+
+#include "json_internal.h"
+#include "scheduler_internal.h"
+
+#include <memory>
 
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+extern "C" {
+void* srb_session_create();
+void srb_session_destroy(void*);
+int srb_session_events_set_json(void*, const char*, size_t, char*, size_t);
+int32_t srb_session_events_due(void*, const void*, int32_t, int32_t*, int32_t);
+}
+
 namespace {
+using srbjson::JValue;
 
 wxString to_wx(const std::string& v) { return wxString::FromUTF8(v.c_str()); }
 std::string from_wx(const wxString& v) { return v.ToUTF8().data(); }
@@ -49,7 +65,86 @@ struct EventData {
     // Prioridad del evento: 0 = Baja (por defecto), 1 = Alta. Sin efecto en
     // eventos inmediatos y no se muestra entonces en el editor.
     int priority = 0;
+    std::string time = "08:30";
 };
+
+const JValue* field(const JValue& obj, const char* key) {
+    for (const auto& pair : obj.members) if (pair.first == key) return &pair.second;
+    return nullptr;
+}
+void put(JValue& obj, const char* key, JValue value) {
+    for (auto& pair : obj.members) if (pair.first == key) { pair.second = std::move(value); return; }
+    obj.members.emplace_back(key, std::move(value));
+}
+JValue str(const std::string& value) { JValue v; v.type = JValue::Str; v.s = value; return v; }
+JValue flag(bool value) { JValue v; v.type = JValue::Bool; v.b = value; return v; }
+std::string text(const JValue& obj, const char* key, std::string fallback = {}) {
+    const auto* v = field(obj, key); return v && v->type == JValue::Str ? v->s : fallback;
+}
+bool checked(const JValue& obj, const char* key) {
+    const auto* v = field(obj, key); return v && v->type == JValue::Bool && v->b;
+}
+EventData read_event(const JValue& obj) {
+    EventData e;
+    e.name = text(obj, "name"); e.category = text(obj, "category", e.category);
+    e.action = text(obj, "action"); e.param = text(obj, "param");
+    e.kind = text(obj, "kind", e.kind); e.time = text(obj, "time", e.time);
+    e.disabled = checked(obj, "disabled"); e.immediate = checked(obj, "immediate");
+    e.record_event = checked(obj, "record_event"); e.podcast_download = checked(obj, "podcast_download");
+    e.priority = text(obj, "priority") == "Alta" ? 1 : 0;
+    return e;
+}
+void store_event(JValue& obj, const EventData& e) {
+    put(obj, "name", str(e.name)); put(obj, "category", str(e.category));
+    put(obj, "action", str(e.action)); put(obj, "param", str(e.param));
+    put(obj, "kind", str(e.kind)); put(obj, "time", str(e.time));
+    put(obj, "disabled", flag(e.disabled)); put(obj, "immediate", flag(e.immediate));
+    put(obj, "record_event", flag(e.record_event)); put(obj, "podcast_download", flag(e.podcast_download));
+    put(obj, "priority", str(e.priority && !e.immediate ? "Alta" : "Baja"));
+}
+bool valid_time(const std::string& t) {
+    return t.size() == 5 && t[2] == ':' && t[0] >= '0' && t[0] <= '2' && t[1] >= '0' && t[1] <= '9'
+        && (t[0] != '2' || t[1] <= '3') && t[3] >= '0' && t[3] <= '5' && t[4] >= '0' && t[4] <= '9';
+}
+
+// Intentionally only an internally-created temporary file. No supplied profile,
+// arbitrary schedule path, timers, audio, network or action execution.
+class TrialSchedule {
+public:
+    TrialSchedule() : path_(wxFileName::CreateTempFileName("srb-wx-parrilla-")) {}
+    ~TrialSchedule() { if (!path_.empty()) wxRemoveFile(path_); }
+    bool save(const JValue& obj) const {
+        if (path_.empty()) return false;
+        JValue arr; arr.type = JValue::Arr; arr.items.push_back(obj);
+        std::string raw; srbjson::serialize_into(raw, arr, 2, 0);
+        wxTempFile file(path_);
+        return file.IsOpened() && file.Write(raw.data(), raw.size()) && file.Commit();
+    }
+    bool reopen(JValue& out, std::string& raw) const {
+        wxFFile file(path_, "rb");
+        wxString decoded;
+        if (!file.IsOpened() || !file.ReadAll(&decoded, wxConvUTF8)) return false;
+        raw = from_wx(decoded);
+        srbjson::Parser parser{raw.data(), raw.data()+raw.size(), raw.data(), {}};
+        JValue arr;
+        if (!parser.parse(arr) || arr.type != JValue::Arr || arr.items.size() != 1 || arr.items[0].type != JValue::Obj) return false;
+        parser.ws();
+        if (parser.p != parser.end) return false;
+        out = std::move(arr.items[0]);
+        return true;
+    }
+private:
+    wxString path_;
+};
+int due_at(const std::string& raw, int hour, int minute) {
+    std::unique_ptr<void, decltype(&srb_session_destroy)> session(srb_session_create(), srb_session_destroy);
+    char err[256]{};
+    if (!session || !srb_session_events_set_json(session.get(), raw.data(), raw.size(), err, sizeof(err))) return -1;
+    const srbsession::SrbStampC stamp{hour, minute, 0, 0, 20261214};
+    int32_t index = -1;
+    const int n = srb_session_events_due(session.get(), &stamp, 1, &index, 1);
+    return n == 1 && index != 0 ? -1 : n;
+}
 
 std::vector<std::string> event_actions() {
     return {"Reproducir Archivo de Audio...",
@@ -76,29 +171,31 @@ public:
 
         name_ = new wxTextCtrl(this, wxID_ANY, to_wx(ev.name));
         add_row(form, "&Nombre:", name_);
+        time_ = new wxTextCtrl(this, wxID_ANY, to_wx(ev.time));
+        add_row(form, wxString::FromUTF8("&Hora, HH:MM (todos los días en esta prueba):"), time_);
 
         wxArrayString categories;
         categories.Add("General");
         category_ = new wxComboBox(this, wxID_ANY, to_wx(ev.category),
                                    wxDefaultPosition, wxDefaultSize, categories);
-        add_row(form, "&Categoría:", category_);
+        add_row(form, wxString::FromUTF8("&Categoría:"), category_);
 
         wxArrayString actions;
-        for (const auto& a : event_actions()) actions.Add(a);
+        for (const auto& a : event_actions()) actions.Add(to_wx(a));
         action_ = new wxComboBox(this, wxID_ANY, to_wx(ev.action),
                                  wxDefaultPosition, wxDefaultSize, actions,
                                  wxCB_READONLY);
         if (action_->GetSelection() == wxNOT_FOUND && !ev.action.empty()) {
             // Acción desconocida (p. ej. rotaciones antiguas): se conserva.
-            action_->Append(ev.action);
-            action_->SetStringSelection(ev.action);
+            action_->Append(to_wx(ev.action));
+            action_->SetStringSelection(to_wx(ev.action));
         }
         if (action_->GetSelection() == wxNOT_FOUND)
             action_->SetSelection(0);
-        add_row(form, "&Acción:", action_);
+        add_row(form, wxString::FromUTF8("&Acción:"), action_);
 
         param_ = new wxTextCtrl(this, wxID_ANY, to_wx(ev.param));
-        add_row(form, "&Parámetro (archivo, carpeta o URL):", param_);
+        add_row(form, wxString::FromUTF8("&Parámetro (archivo, carpeta o URL):"), param_);
 
         podcast_download_ = new wxCheckBox(this, wxID_ANY,
             "Descargar el episodio en vez de escucharlo en streaming");
@@ -137,7 +234,7 @@ public:
         form->Add(priority_, 0, wxEXPAND);
 
         record_event_ = new wxCheckBox(this, wxID_ANY,
-            "Iniciar grabación al ejecutar el evento");
+            wxString::FromUTF8("Iniciar grabación al ejecutar el evento"));
         record_event_->SetValue(ev.record_event);
         form->AddSpacer(1);
         form->Add(record_event_, 0, wxEXPAND);
@@ -145,6 +242,8 @@ public:
         outer->Add(form, 1, wxALL | wxEXPAND, 16);
         outer->Add(CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0,
                    wxALL | wxEXPAND, 8);
+        if (auto* ok = FindWindow(wxID_OK)) ok->SetLabel("Guardar");
+        if (auto* cancel = FindWindow(wxID_CANCEL)) cancel->SetLabel("Cancelar");
         SetSizerAndFit(outer);
 
         action_->Bind(wxEVT_COMBOBOX, &EventEditorDialog::sync_podcast, this);
@@ -152,10 +251,18 @@ public:
         sync_podcast_now();
         sync_priority_now();
         name_->SetFocus();
+        Bind(wxEVT_BUTTON, [this](wxCommandEvent& e) {
+            if (name_->GetValue().Strip(wxString::both).empty() || !valid_time(from_wx(time_->GetValue()))) {
+                wxMessageBox(wxString::FromUTF8("Escribe un nombre y una hora válida en formato HH:MM."), "Evento", wxOK | wxICON_WARNING, this);
+                return;
+            }
+            e.Skip();
+        }, wxID_OK);
     }
 
     void apply() {
         ev_.name = from_wx(name_->GetValue());
+        ev_.time = from_wx(time_->GetValue());
         ev_.category = from_wx(category_->GetValue());
         ev_.action = from_wx(action_->GetValue());
         ev_.param = from_wx(param_->GetValue());
@@ -165,6 +272,10 @@ public:
         ev_.immediate = immediate_->GetValue();
         ev_.priority = priority_->GetSelection() == 1 ? 1 : 0;
         ev_.record_event = record_event_->GetValue();
+    }
+
+    void test_edit(const wxString& name, const wxString& time) {
+        name_->SetValue(name); time_->SetValue(time);
     }
 
     // Resumen legible para el modo --selftest y para revisar qué vería un
@@ -214,6 +325,7 @@ private:
 
     EventData& ev_;
     wxTextCtrl* name_ = nullptr;
+    wxTextCtrl* time_ = nullptr;
     wxComboBox* category_ = nullptr;
     wxComboBox* action_ = nullptr;
     wxTextCtrl* param_ = nullptr;
@@ -230,13 +342,18 @@ class EventEditorApp : public wxApp {
 public:
     bool OnInit() override {
         for (int i = 1; i < argc; ++i) {
-            if (std::strcmp(argv[i], "--selftest") == 0) selftest_ = true;
+            if (argv[i] == "--selftest") selftest_ = true;
+            if (argv[i] == "--roundtrip-test") roundtrip_ = true;
         }
         EventData sample;
         sample.name = "Boletín de prueba";
         sample.action = event_actions().front();
         sample.immediate = false;
         sample.priority = 1;
+        if (roundtrip_) {
+            const int rc = test_roundtrip();
+            std::exit(rc);
+        }
         if (selftest_) {
             FILE* f = std::fopen("srb_wx_event_editor_selftest.txt", "w");
             if (!f) std::exit(1);
@@ -253,13 +370,57 @@ public:
             std::fclose(f);
             std::exit(0);  // código 0 sin bucle de eventos
         }
-        EventEditorDialog dialog(nullptr, sample, true);
-        if (dialog.ShowModal() == wxID_OK) dialog.apply();
+        TrialSchedule schedule;
+        JValue event; event.type = JValue::Obj;
+        EventData entry;
+        entry.action = event_actions().front();
+        for (bool first = true;; first = false) {
+            EventEditorDialog dialog(nullptr, entry, first);
+            if (dialog.ShowModal() != wxID_OK) break;
+            dialog.apply();
+            store_event(event, entry);
+            std::string raw;
+            if (!schedule.save(event) || !schedule.reopen(event, raw)) {
+                wxMessageBox(wxString::FromUTF8("No se pudo guardar o volver a abrir la parrilla de prueba."), "Prueba", wxOK | wxICON_ERROR);
+                break;
+            }
+            entry = read_event(event);
+            const auto hour = std::stoi(entry.time.substr(0,2)), minute = std::stoi(entry.time.substr(3));
+            const int due = due_at(raw, hour, minute);
+            const auto summary = due == 1 ? "El planificador nativo reconoce el evento a la hora guardada." :
+                due == 0 ? "El planificador nativo no lo activa (comprueba la casilla Evento activado)." : "No se pudo consultar el planificador.";
+            wxMessageBox(wxString::FromUTF8(summary) + wxString::FromUTF8("\nSe abrirá de nuevo el evento de prueba. Cancelar cierra la prueba. No se reproduce audio."), "Parrilla de prueba", wxOK);
+        }
         return false;
     }
 
 private:
+    int test_roundtrip() {
+        TrialSchedule schedule;
+        EventData entry; entry.action = event_actions().front();
+        JValue obj; obj.type = JValue::Obj;
+        put(obj, "unknown_field", str("conservar"));
+        { EventEditorDialog dialog(nullptr, entry, true); dialog.test_edit(wxString::FromUTF8("Boletín de prueba"), "08:30"); dialog.apply(); }
+        store_event(obj, entry);
+        std::string raw;
+        if (!schedule.save(obj) || !schedule.reopen(obj, raw)) return 11;
+        entry = read_event(obj);
+        if (entry.name != "Boletín de prueba" || entry.time != "08:30" || due_at(raw, 8, 30) != 1 || due_at(raw, 8, 29) != 0) return 12;
+        { EventEditorDialog dialog(nullptr, entry, false); dialog.test_edit(wxString::FromUTF8("Edición guardada"), "14:25"); dialog.apply(); }
+        store_event(obj, entry);
+        if (!schedule.save(obj) || !schedule.reopen(obj, raw)) return 13;
+        entry = read_event(obj);
+        if (entry.name != "Edición guardada" || entry.time != "14:25" || text(obj, "unknown_field") != "conservar" || due_at(raw, 8, 30) != 0 || due_at(raw, 14, 25) != 1) return 14;
+        { EventEditorDialog dialog(nullptr, entry, false); dialog.test_edit("Cambio cancelado", "15:25"); }
+        if (!schedule.reopen(obj, raw) || read_event(obj).name != "Edición guardada" || due_at(raw, 15, 25) != 0) return 15;
+        entry.disabled = true;
+        store_event(obj, entry);
+        if (!schedule.save(obj) || !schedule.reopen(obj, raw) || due_at(raw, 14, 25) != 0) return 16;
+        std::puts("OK: wx create/save/reopen, edit/reschedule, cancel, unknown field, disabled; verified by native C++ scheduler.");
+        return 0;
+    }
     bool selftest_ = false;
+    bool roundtrip_ = false;
 };
 
 }  // namespace

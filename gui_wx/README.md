@@ -22,16 +22,14 @@ activado, inmediato, prioridad (Alta/Baja) y grabación. Regla ya acordada
 respetada: al marcar «Inmediato» la prioridad se oculta; los inmediatos no
 llevan prioridad.
 
-Fuera de alcance: horarios, bloqueo, tonos de conexión, fechas puntuales
+Fuera de alcance: varias reglas horarias, días concretos, bloqueo, tonos de conexión, fechas puntuales
 y el resto de campos avanzados del editor completo.
 
 ## Cómo construirla
 
-Requiere wxWidgets 3.2 o superior. Si no está, CMake omite la prueba sin
-romper nada más.
+En Windows usa wxWidgets de vcpkg; en Linux se ha probado con wxGTK 3.0.5. Se construye por separado de Broadcaster.
 
-- Windows: instalar wxWidgets (paquete oficial o `vcpkg install
-  wxwidgets`) y compilar `gui_wx/CMakeLists.txt`.
+- Windows: instalar wxWidgets (paquete oficial o `vcpkg install wxwidgets:x64-windows-static`) y compilar `gui_wx/CMakeLists.txt`.
 - `srb_wx_event_editor --selftest` genera
   `srb_wx_event_editor_selftest.txt` con el estado de cada campo y sale
   con código 0, para verificación sin pantalla.
@@ -41,3 +39,5 @@ romper nada más.
 
 1. Compilación en Windows y pase real con NVDA (criterio de aceptación).
 2. Estimar pantalla por pantalla qué piezas siguen tras el editor.
+
+El ensayo aislado añade una sola hora de prueba válida todos los días. Guardar escribe un archivo temporal, lo vuelve a abrir y pregunta al planificador C++ si vence a la hora guardada. No intenta ejecutar la acción. Cancelar sale y el archivo temporal se elimina. No lee perfiles de emisión ni toca la instalación. `--roundtrip-test` comprueba alta, cambio de hora, reapertura, cancelación y evento desactivado; no sustituye la prueba con NVDA.
