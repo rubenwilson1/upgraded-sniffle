@@ -340,6 +340,29 @@ def first_invalid_digits(fields):
     return next((f for f in fields if not f.is_valid()), None)
 
 
+class MonitorMuteKeys(QObject):
+    """Window-local only; do not consume capital M in text controls."""
+    def eventFilter(self, obj, event):
+        if event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            return False
+        if event.key() != Qt.Key.Key_M:
+            return False
+        monitor = {Qt.KeyboardModifier.ControlModifier: 1,
+                   Qt.KeyboardModifier.ShiftModifier: 2}.get(event.modifiers())
+        window = self.parent()
+        if (monitor is None or QApplication.activeWindow() is not window
+                or QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None
+                or window._is_typing_in_input()):
+            return False
+        event.accept()
+        if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
+            name = "monitor" if monitor == 1 else "monitor2"
+            muted = window.audio_engine.master_bus.toggle_temporary_monitor_mute(name)
+            state = "silenciado" if muted else "activado"
+            accessibility.speak_player(f"Monitor {monitor} {state}", interrupt=True)
+        return True
+
+
 class AccessibleForms(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Show and isinstance(obj, (QDialog, QMainWindow)):
@@ -1608,6 +1631,8 @@ class BroadcastMasterBus:
         self._dry = {}
         self._variants = {key: {} for key in ("none", "delay", "reverb")}
         self._outputs = {}
+        self._temporary_monitor_mutes = {"monitor": False, "monitor2": False}
+        self._temporary_monitor_lock = threading.Lock()
         self._output_retry = {}
         self._output_stats = {
             name: {'underflow': 0, 'overflow': 0, 'driver': 0, 'queue_drops': 0}
@@ -1920,6 +1945,15 @@ class BroadcastMasterBus:
             logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         return False
 
+    def toggle_temporary_monitor_mute(self, name):
+        with self._temporary_monitor_lock:
+            muted = not self._temporary_monitor_mutes[name]
+            self._temporary_monitor_mutes[name] = muted
+            output = self._outputs.get(name)
+            if output and isinstance(output[2], NativePlaybackQueue):
+                output[2].set_muted(muted)
+            return muted
+
     def _output(self, name, mix):
         device = audio_config.output_device(name)
         if device == -2 and name in audio_config.output_routes and (mix is not None or self._remote_monitor_uses_output(name)):
@@ -1954,6 +1988,8 @@ class BroadcastMasterBus:
             capacity = reserve_blocks * 2 + 4
             try:
                 q = NativePlaybackQueue(capacity)
+                if name in ("monitor", "monitor2"):
+                    q.set_muted(getattr(self, "_temporary_monitor_mutes", {}).get(name, False))
             except (RuntimeError, MemoryError, AttributeError):
                 q = queue.Queue(maxsize=capacity)
             stats = self._output_stats.setdefault(
@@ -1987,6 +2023,8 @@ class BroadcastMasterBus:
                     outdata[pos:pos+n] = pending[pending_pos:pending_pos+n]
                     pending_pos += n
                     pos += n
+                if getattr(self, "_temporary_monitor_mutes", {}).get(name, False):
+                    outdata.fill(0)
             def native_callback(outdata, frames, time_info, status):
                 if status.output_underflow:
                     stats['driver'] += 1
@@ -2014,7 +2052,12 @@ class BroadcastMasterBus:
                     stream = sd.OutputStream(callback=native_callback if native_queue else callback, **options)
                 stream.start()
                 existing = (device, stream, q)
-                self._outputs[name] = existing
+                if native_queue and name in ("monitor", "monitor2") and hasattr(self, "_temporary_monitor_lock"):
+                    with self._temporary_monitor_lock:
+                        self._outputs[name] = existing
+                        q.set_muted(self._temporary_monitor_mutes[name])
+                else:
+                    self._outputs[name] = existing
             except Exception as exc:
                 logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 if stream is not None:
@@ -8263,6 +8306,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
         self.setCentralWidget(central_widget)
         self._setup_global_actions()
+        self._monitor_mute_keys = MonitorMuteKeys(self)
+        QApplication.instance().installEventFilter(self._monitor_mute_keys)
         self._refresh_playlist_schedule()
 
         self._restore_playlist_session()
@@ -14068,6 +14113,7 @@ Cada micrófono y línea dispone de volumen y preamplificación manual en dB.
 Ctrl+Mayús+1 a 4 activa o desactiva los micrófonos 1 a 4.
 Ctrl+Mayús+5 a 8 controla las líneas de entrada 1 a 4.
 M alterna la atenuación manual.
+Ctrl+M silencia o reactiva Monitor 1; Mayús+M hace lo mismo con Monitor 2 en la ventana principal.
 
 4.
 Emisión y grabación
