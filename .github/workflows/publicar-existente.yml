@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   publish:
+    if: github.ref_name == 'publicar-solo-delay-470'
     runs-on: ubuntu-latest
     steps:
       - name: Verificar token
@@ -16,8 +17,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16617850261'
-          run-id: '48973962990'
+          artifact-ids: '16686397214'
+          run-id: '49135845061'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,5 +27,6 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          printf '%s  %s\n' bda813d9b70b8e553568a8bdb5b341f97d232dc63e8e8f5a2c260b5f117ab1d2 "$file" | sha256sum -c
-          gh release create v1.70.448-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.448-dev" --notes "Alt+F4 oculta la ventana principal sin cerrar Broadcaster. Para volver a mostrarla, abre el mismo acceso directo desde el escritorio. Ctrl+Alt+F4 sigue el cierre normal con guardado. Se mantiene la casilla M3U de la 447-dev." --prerelease --latest=false
+          printf '%s  %s\n' cf8c2680a931d1d447f856690946453dc77865a21cc99ef5a32dafdffbe2c57b "$file" | sha256sum -c
+          test "$(basename "$file")" = 'ServiciosRadioBroadcaster_Setup_DEV.exe'
+          gh release create v1.70.470-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.470-dev" --notes "Monitor 1 y Monitor 2: opción Solo delay por micrófono o línea, sin sumar la señal directa. Requiere Delay activo en la entrada y en el monitor. La opción está desactivada inicialmente y no cambia la mezcla de emisión. Instalación sobre 469 y vuelta a 469 verificadas en Windows con un perfil de prueba." --prerelease --latest=false
