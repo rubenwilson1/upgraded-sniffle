@@ -5765,7 +5765,6 @@ class AudioSettingsDialog(QDialog):
         output_tabs = QTabWidget()
         output_tabs.setAccessibleName("Apartados de salidas")
         output_tabs.addTab(tab_outputs, "Dispositivos")
-        self.tabs.addTab(output_tabs, "Salidas")
         preview_tab = QWidget()
         preview_form = QFormLayout(preview_tab)
         self.preview_enabled = QCheckBox("Activar dispositivo de preescucha")
@@ -5786,7 +5785,6 @@ class AudioSettingsDialog(QDialog):
         slider.setAccessibleName("Volumen de preescucha en porcentaje")
         self.output_volume_sliders["preview"] = slider
         preview_form.addRow("Volumen (%):", slider)
-        self.tabs.addTab(preview_tab, "Preescucha")
         routing = QWidget()
         route_layout = QVBoxLayout(routing)
         route_tabs = QTabWidget()
@@ -5830,6 +5828,7 @@ class AudioSettingsDialog(QDialog):
             else:
                 route_tabs.addTab(group, label)
         output_tabs.addTab(routing, "Enrrutado")
+        output_tabs.addTab(preview_tab, "Preescucha")
 
         # 3. Micrófonos
         tab_mics = QWidget()
@@ -5976,7 +5975,11 @@ class AudioSettingsDialog(QDialog):
         refresh_devices.clicked.connect(self._refresh_audio_devices)
         l_lines_main.addWidget(refresh_devices)
         entradas_tabs.addTab(tab_lines, "Líneas de Entrada")
-        self.tabs.addTab(entradas_tabs, "Entradas")
+        audio_tabs = QTabWidget()
+        audio_tabs.setAccessibleName("Apartados de Audio")
+        audio_tabs.addTab(entradas_tabs, "Entradas")
+        audio_tabs.addTab(output_tabs, "Salidas")
+        self.tabs.addTab(audio_tabs, "Audio")
 
         tab_performance = QWidget()
         performance_layout = QFormLayout(tab_performance)
