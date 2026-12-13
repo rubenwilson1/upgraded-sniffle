@@ -72,6 +72,38 @@ class PriorityDispatchTests(unittest.TestCase):
         self.now += seconds
         self.app._on_clock_tick()
 
+    def test_locucion_sin_tok_entra_en_el_primer_tick_del_minuto(self):
+        for minute_enabled, excluded, expected in [(True, False, True), (False, False, False), (True, True, False)]:
+            with self.subTest(minute_enabled=minute_enabled, excluded=excluded):
+                self.setUp()
+                self.wall = datetime.datetime(2026, 12, 10, 17, 59, 59)
+                self.app._last_clock_minute = '17:59'
+                self.app._refresh_playlist_schedule = _NO
+                self.engine.time_announcement_enabled = True
+                self.engine.automatic_time_minutes = [0] if minute_enabled else [30]
+                self.engine.automatic_time_exclusions = ([dict(name='Fixture', enabled=True, days=[3], schedules=[[18, 0]])]
+                                                         if excluded else [])
+                self.engine.scheduled_events = [event('Informativo', 'Alta')]
+
+                def start_hourly():
+                    self.calls.append(('locución', self.wall))
+                    self.deck._play_token += 1
+                    self.deck.is_playing = True
+                    self.app._automatic_time_playback = (self.deck, self.deck._play_token)
+                    return True
+
+                self.app._start_automatic_hourly_announcement = start_hourly
+                self.tick()
+                self.assertEqual(self.calls, [])
+                self.tick(1)
+                if expected:
+                    self.assertEqual(self.calls, [('locución', datetime.datetime(2026, 12, 10, 18))])
+                    self.assertEqual([e['name'] for e in self.app._pending_scheduled_events], ['Informativo'])
+                    self.tick()
+                    self.assertEqual(len(self.calls), 1)
+                else:
+                    self.assertEqual(self.calls, [('normal', 'Informativo')])
+
     def test_normal_alta_antes_de_baja_que_figura_primera(self):
         self.engine.scheduled_events = [event('Baja', 'Baja'), event('Alta', 'Alta')]
         self.tick()
