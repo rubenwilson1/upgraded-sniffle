@@ -1163,6 +1163,11 @@ class NativePlaybackQueue:
             self.lib.srb_portaudio_output_destroy(handle)
             self.handle = None
 
+    def set_muted(self, muted):
+        fn = self.lib.srb_portaudio_output_set_muted
+        fn.argtypes, fn.restype = [ctypes.c_void_p, ctypes.c_int], None
+        fn(self.handle, int(bool(muted)))
+
     def put_nowait(self, block):
         block = np.require(block, dtype=np.float32, requirements=["C", "A"])
         if block.ndim != 2 or block.shape[1] != 2:

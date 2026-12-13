@@ -1224,6 +1224,7 @@ struct PlaybackQueue {
     std::size_t underflow = 0;
     std::size_t driver_underflow = 0;
     SrbAudioDiagRing diag;
+    std::atomic<bool> muted{false};
 
     explicit PlaybackQueue(std::size_t capacity) : capacity(capacity) {}
 
@@ -1234,6 +1235,8 @@ struct PlaybackQueue {
             ++underflow;
             diag.push(1, copied, frames);
         }
+        if (muted.load(std::memory_order_relaxed))
+            std::memset(dst, 0, frames * 2 * sizeof(float));
         return copied;
     }
 };
@@ -1242,6 +1245,10 @@ extern "C" {
 SRB_EXPORT void* srb_portaudio_output_create(std::size_t capacity) {
     if (!capacity) return nullptr;
     try { return new PlaybackQueue(capacity); } catch (...) { return nullptr; }
+}
+
+SRB_EXPORT void srb_portaudio_output_set_muted(void* p, int muted) {
+    static_cast<PlaybackQueue*>(p)->muted.store(muted != 0, std::memory_order_relaxed);
 }
 
 SRB_EXPORT void srb_portaudio_output_destroy(void* p) { delete static_cast<PlaybackQueue*>(p); }
