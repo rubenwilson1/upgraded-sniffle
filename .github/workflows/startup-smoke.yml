@@ -1,0 +1,85 @@
+name: Prueba aislada de arranque 466 y 467
+on:
+  push:
+    branches: [diagnostico-arranque-466-467]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  startup:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '466'
+            run: 49101672517
+            sha: e35ea77a3afad74b23c5712871a33c13c8f7567f7ac10c8e0fadcdc420b01eed
+          - version: '467'
+            run: 49109164934
+            sha: 8cc82047f4181205e71bec924e000acd7fbf149e9cc138f332c7a91014483019
+    steps:
+      - name: Recuperar instalador original del mismo repositorio
+        uses: actions/download-artifact@v4
+        with:
+          name: ServiciosRadioBroadcaster-Setup
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/original-installer
+      - name: Verificar bytes y probar arranque sin datos del usuario
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ matrix.sha }}
+          EXPECTED_VERSION: ${{ matrix.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('srb_smoke_' + $env:EXPECTED_VERSION)
+          $bin = Join-Path $root 'app'
+          $local = Join-Path $root 'local'
+          $roaming = Join-Path $root 'roaming'
+          New-Item -ItemType Directory -Path $bin,$local,$roaming | Out-Null
+          $setup = Get-Item (Join-Path $env:RUNNER_TEMP 'original-installer/ServiciosRadioBroadcaster_Setup_DEV.exe')
+          $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup.FullName).Hash
+          if ($sha -ine $env:EXPECTED_SHA) { throw 'El instalador no coincide con los bytes verificados' }
+          Write-Host "Exact installer SHA256: $sha"
+          $install = Start-Process -FilePath $setup.FullName -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS',('/DIR="' + $bin + '"')) -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Inno Setup exit=$($install.ExitCode)" }
+          $exe = Join-Path $bin 'ServiciosRadioBroadcaster.exe'
+          $identity = Get-Content -Raw (Join-Path $bin 'build_info.json') | ConvertFrom-Json
+          if ($identity.version -ne ('1.70.' + $env:EXPECTED_VERSION + '-dev')) { throw 'Versión instalada incorrecta' }
+          Write-Host "Installed version $($identity.version), commit $($identity.commit)"
+          $rule = 'SRB disposable startup no network ' + $env:EXPECTED_VERSION
+          New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
+          $env:LOCALAPPDATA = $local
+          $env:APPDATA = $roaming
+          $env:QT_LOGGING_RULES = ''
+          $process = $null
+          try {
+            $process = Start-Process -FilePath $exe -WorkingDirectory $bin -PassThru
+            $ok = $false
+            $until = [DateTime]::UtcNow.AddSeconds(45)
+            while ([DateTime]::UtcNow -lt $until) {
+              Start-Sleep -Milliseconds 250
+              $process.Refresh()
+              if ($process.HasExited) { break }
+              $title = $process.MainWindowTitle
+              if ($title -match '^(Servicios (de )?Radio Broadcaster|Radio Broadcaster)(\s|$)' -and $process.Responding) {
+                $ok = $true
+                Write-Host "Responsive application window: $title"
+                break
+              }
+            }
+            $logs = Join-Path $local 'ServiciosRadioBroadcaster'
+            $log = Join-Path $logs 'error.log'
+            if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 60 }
+            $fatal = Join-Path $logs 'principal/error_inicio.txt'
+            if (Test-Path $fatal) { Get-Content -LiteralPath $fatal -Tail 45; throw 'Error de arranque registrado' }
+            if (-not $ok) {
+              if ($process.HasExited) { throw "La aplicación salió al arrancar: $($process.ExitCode)" }
+              throw "Ventana principal no verificada; último título: $($process.MainWindowTitle)"
+            }
+          } finally {
+            if ($null -ne $process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+            Remove-NetFirewallRule -DisplayName $rule
+          }
