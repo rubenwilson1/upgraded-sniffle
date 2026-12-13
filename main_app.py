@@ -3980,8 +3980,9 @@ class ConfigManager:
             audio_engine.recorder.output_dir = rec["output_dir"]
         audio_engine.recorder.format = rec.get("format", audio_engine.recorder.format)
         audio_engine.recorder.bitrate = int(rec.get("bitrate", audio_engine.recorder.bitrate))
-        audio_engine.recorder.use_vst = bool(rec.get("use_vst", True))
-        audio_engine.recorder.processed = bool(rec.get("processed", True))
+        # Modo de grabación único: conservar VST solo si estaba activo en ambos ajustes.
+        audio_engine.recorder.processed = audio_engine.recorder.use_vst = bool(
+            rec.get("processed", True) and rec.get("use_vst", True))
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
@@ -6036,16 +6037,13 @@ class AudioSettingsDialog(QDialog):
         l_rec.addRow(QLabel("Carpeta de Grabación:"), hb_dir)
         l_rec.addRow("Formato de Grabación:", self.combo_rec_format)
         l_rec.addRow("Calidad / Bitrate:", self.combo_rec_bitrate)
-        self.combo_rec_processed = QComboBox()
-        self.combo_rec_processed.setAccessibleName("Tipo de grabación")
-        self.combo_rec_processed.addItem("Procesada", True)
-        self.combo_rec_processed.addItem("Plana, sin efectos ni VST", False)
-        self.combo_rec_processed.setCurrentIndex(0 if getattr(rec, "processed", True) else 1)
-        l_rec.addRow("Tipo de grabación:", self.combo_rec_processed)
-        self.chk_rec_vst = QCheckBox("Procesar grabación mediante VST")
-        self.chk_rec_vst.setChecked(rec.use_vst if rec else True)
-        self.chk_rec_vst.setAccessibleName("Procesar grabación mediante VST")
+        self.chk_rec_vst = QCheckBox("Grabar con VST")
+        self.chk_rec_vst.setAccessibleDescription("Marcada: grabación procesada con VST. Desmarcada: grabación plana, sin efectos.")
+        self.chk_rec_vst.setChecked(bool(getattr(rec, "processed", True) and getattr(rec, "use_vst", True)))
         l_rec.addRow(self.chk_rec_vst)
+        rec_note = QLabel("Desmarcada: grabación plana, sin efectos. Para usar VST, activa el puente y configura la cadena de Grabación.")
+        rec_note.setWordWrap(True)
+        l_rec.addRow(rec_note)
         l_rec.addRow(self.chk_split)
         l_rec.addRow(QLabel("Intervalo de archivo:"), self.spin_split_mins)
         self.tabs.addTab(tab_rec, "Grabador Local")
@@ -6705,7 +6703,7 @@ class AudioSettingsDialog(QDialog):
         def vst_status():
             bus = self.engine.master_bus
             chains = [("Emisión", bus.vst_chain), ("Grabación", bus.vst_recording), *bus.vst_outputs.items()]
-            QMessageBox.information(self, "Estado VST", "\n".join(label + ": " + ("Activo" if bus.vst_enabled and chain.has_active() and (label != "Grabación" or self.engine.recorder.use_vst) else "Sin procesamiento VST") for label, chain in chains))
+            QMessageBox.information(self, "Estado VST", "\n".join(label + ": " + ("Activo" if bus.vst_enabled and chain.has_active() and (label != "Grabación" or (self.engine.recorder.processed and self.engine.recorder.use_vst)) else "Sin procesamiento VST") for label, chain in chains))
         status_button.clicked.connect(vst_status)
         form.addRow(status_button)
         self.vst32 = QCheckBox("Solicitar compatibilidad de 32 bits")
@@ -7593,8 +7591,7 @@ class AudioSettingsDialog(QDialog):
         audio_engine.recorder.format = self.combo_rec_format.currentText()
         if self.combo_rec_bitrate.currentData() is not None:
             audio_engine.recorder.bitrate = self.combo_rec_bitrate.currentData()
-        audio_engine.recorder.use_vst = self.chk_rec_vst.isChecked()
-        audio_engine.recorder.processed = bool(self.combo_rec_processed.currentData())
+        audio_engine.recorder.processed = audio_engine.recorder.use_vst = self.chk_rec_vst.isChecked()
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
