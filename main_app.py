@@ -47,6 +47,7 @@ except Exception:
     NativeCycleDriver = None
 import native_fx
 import native_scheduler
+from scheduler_handoff import add_handoff_settings, saved_handoff_seconds
 import native_clock
 from hide_shortcut import request_show_existing, show_server_name, windows_alt_f4
 import native_json
@@ -3530,6 +3531,7 @@ class MultiDeckAudioEngine:
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, INPUT_COUNT + 1)}
 
         self.scheduler_paused = False
+        self.immediate_music_handoff_seconds = None
         self.event_warning = {"enabled": False, "lead": 120, "interval": 30}
         self.ad_warnings = {"enabled": False, "count": 2, "starts": [0, 30, 15, 45], "durations": [4, 4, 4, 4], "prewarning": 60, "interval": 30}
         self.vst_settings = {"enabled": False, "plugins": [], "bridge32": True, "bridge64": True}
@@ -3950,6 +3952,8 @@ class ConfigManager:
             },
             "scheduler": {
                 "paused": audio_engine.scheduler_paused,
+                **({"immediate_music_handoff_seconds": audio_engine.immediate_music_handoff_seconds}
+                   if audio_engine.immediate_music_handoff_seconds is not None else {}),
                 "events": list(audio_engine.scheduled_events),
             },
         }
@@ -4147,6 +4151,7 @@ class ConfigManager:
 
         sched = data.get("scheduler", {})
         audio_engine.scheduler_paused = bool(sched.get("paused", False))
+        audio_engine.immediate_music_handoff_seconds = saved_handoff_seconds(sched.get("immediate_music_handoff_seconds"))
         if isinstance(sched.get("events"), list):
             audio_engine.scheduled_events = sched["events"]
 
@@ -6520,10 +6525,15 @@ class AudioSettingsDialog(QDialog):
         players_form = QFormLayout(players_tab)
         players_form.addRow(self.system_playlist_autoplay)
         players_form.addRow("Salto de adelantar y retroceder (Ctrl+AvPág / Ctrl+RePág):", self.system_seek_seconds)
+        scheduler_tab = QWidget()
+        scheduler_form = QFormLayout(scheduler_tab)
+        self.handoff_inherit, self.handoff_seconds = add_handoff_settings(
+            scheduler_form, self.engine.immediate_music_handoff_seconds)
         system_tabs = QTabWidget()
         system_tabs.setAccessibleName("Apartados de Sistema")
         system_tabs.addTab(system_tab, "Opciones de inicio y actualización")
         system_tabs.addTab(players_tab, "Reproductores")
+        system_tabs.addTab(scheduler_tab, "Planificador")
         system_tabs.addTab(tab_performance, "Rendimiento y estabilidad")
         self.tabs.addTab(system_tabs, "Sistema")
         self.tabs.setAccessibleName("Categorías de configuración")
@@ -7742,6 +7752,8 @@ class AudioSettingsDialog(QDialog):
         if self.system_start_hidden.isEnabled():
             audio_engine.system_settings["start_hidden"] = self.system_start_hidden.isChecked()
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
+        audio_engine.immediate_music_handoff_seconds = (
+            None if self.handoff_inherit.isChecked() else self.handoff_seconds.value())
         audio_engine.system_settings["seek_seconds"] = int(self.system_seek_seconds.currentData())
         audio_engine.system_settings["development_updates"] = self.system_development.isChecked()
         audio_engine.system_settings.pop("update_interval", None)
@@ -11092,6 +11104,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     logging.getLogger("programme").warning("Evento descartado: nombre=%s accion=%s motivo=coincide con el inmediato %s", ev.get("name"), ev.get("action"), winner.get("name"))
                     accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} descartado por coincidir con {winner.get('name', 'sin nombre')}", interrupt=False)
                 self._queue_pending_events(ev for ev in matching_events if ev is not winner and not ev.get("immediate"))
+                logging.getLogger("programme").warning(
+                    "Evento %s: detección del reloj +%d ms en el segundo procesado (%d segundos revisados)",
+                    winner.get("name"), now.microsecond // 1000, len(due_seconds))
                 self._execute_immediate_event(winner)
                 return True
             if matching_events and priority_active:
@@ -11473,45 +11488,52 @@ class RadioAutomationMainWindow(QMainWindow):
                     seconds = max(1.0, seconds)
                 decks = [(d, d._play_token, d.volume_pct) for d in
                          [*e.principal_decks, e.player_sintonias, e.player_intro] if d.is_playing]
+                # Only scheduled file events taking over ordinary music
+                # use the independent handoff. Other routes retain their rules.
+                configured = getattr(e, "immediate_music_handoff_seconds", None)
+                independent_handoff = (
+                    configured is not None and ev.get("immediate") and not ev.get("_manual_dispatch")
+                    and "Reproducir Archivo" in action
+                    and not self._hidden_event_active()
+                    and not any(state and state[0].is_playing and state[0]._play_token == state[1]
+                                for state in (getattr(self, "_automatic_time_playback", None),
+                                              getattr(self, "_hourly_tok_playback", None)))
+                    and not getattr(self, "_dtmf_active", False)
+                    and not getattr(self, "_overlay_decks", ())
+                )
+                if independent_handoff:
+                    seconds = configured
+                    if seconds == 0 and e.player_sintonias.is_playing:
+                        e.player_sintonias.stop()
+                        e.master_bus.clear_source(e.player_sintonias.source_id)
                 if seconds > 0 and decks:
-                    # A scheduled file interrupting music needs a brief soft handoff,
-                    # not the entire song-to-song fade. Leave other routes unchanged.
-                    short_music_handoff = (
-                        ev.get("immediate") and not ev.get("_manual_dispatch")
-                        and "Reproducir Archivo" in action
-                        and not self._hidden_event_active()
-                        and not any(state and state[0].is_playing and state[0]._play_token == state[1]
-                                    for state in (getattr(self, "_automatic_time_playback", None),
-                                                  getattr(self, "_hourly_tok_playback", None)))
-                        and not getattr(self, "_dtmf_active", False)
-                        and not getattr(self, "_overlay_decks", ())
-                    )
-                    if short_music_handoff:
-                        seconds = min(seconds, 0.12)
                     self._immediate_fade_active = True
                     self._intro_timer.stop()
                     start = time.monotonic()
 
                     def finish_handoff():
+                        logging.getLogger("programme").warning(
+                            "Evento %s: relevo de música previo a la apertura +%d ms (fundido configurado %d ms)",
+                            ev.get("name"), round((time.monotonic() - start) * 1000), round(seconds * 1000))
                         try:
                             e.stop_principal()
                             e.player_sintonias.stop()
-                            if short_music_handoff:
+                            if independent_handoff:
                                 e.master_bus.clear_source(e.player_sintonias.source_id)
                             e.player_hora.stop()
                             e.player_toks.stop()
                             self._stop_overlay_decks_for_immediate()
                         finally:
-                            if not short_music_handoff:
+                            if not independent_handoff:
                                 for deck, token, volume in decks:
                                     deck.volume_pct = volume
                             self._immediate_fade_active = False
                         self._execute_immediate_event(dict(ev, _immediate_faded=True))
 
-                    def wait_for_short_handoff():
-                        if (time.monotonic() - start < 0.5 and any(
+                    def wait_for_independent_handoff():
+                        if (time.monotonic() - start < seconds + 0.5 and any(
                                 not d.handoff_fade_finished(t) for d, t, _ in decks)):
-                            QTimer.singleShot(10, wait_for_short_handoff)
+                            QTimer.singleShot(10, wait_for_independent_handoff)
                             return
                         # The last block is already queued. Let the buffered fade
                         # reach the mixer before clearing the outgoing sources.
@@ -11522,10 +11544,10 @@ class RadioAutomationMainWindow(QMainWindow):
                         tail_seconds = min(0.5, queued / rate)
                         QTimer.singleShot(max(1, math.ceil(1000 * (tail_seconds + bus.block_size / rate))), finish_handoff)
 
-                    if short_music_handoff:
+                    if independent_handoff:
                         for deck, token, _ in decks:
                             deck.begin_handoff_fade(token, seconds)
-                        wait_for_short_handoff()
+                        wait_for_independent_handoff()
                         return
 
                     def fade_step():
@@ -12133,6 +12155,14 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._playing_duration_sec = 0.0
 
                 marks = event_start_marks(ev.get("name"), logging.getLogger("programme"))
+                if ev.get("immediate") and not ev.get("_manual_dispatch") and ev.get("_queued_at") is not None:
+                    after_first_submit = marks["started"]
+                    def record_first_submit():
+                        after_first_submit()
+                        logging.getLogger("programme").warning(
+                            "Evento %s: detección/cola -> primer audio enviado al mezclador +%d ms",
+                            ev.get("name"), round((time.monotonic() - ev["_queued_at"]) * 1000))
+                    marks["started"] = record_first_submit
                 finish_mono = ev.get("_finish_mono")
                 if finish_mono is not None:
                     prev_started_mark = marks["started"]

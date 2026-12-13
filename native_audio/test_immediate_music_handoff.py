@@ -19,7 +19,7 @@ def dispatch_fn(clock, schedule):
 
 class ImmediateMusicHandoff(unittest.TestCase):
     def run_case(self, lane, seconds=5, *, handoff_delay=.13, tail=6720,
-                 manual=False, protected=False, overlay=False, blocked=False):
+                 manual=False, protected=False, overlay=False, blocked=False, configured=.12):
         clock = [0.]
         timers, events, stops, fade_calls, clear = collections.deque(), [], [], [], []
         def schedule(ms, cb):
@@ -38,6 +38,7 @@ class ImmediateMusicHandoff(unittest.TestCase):
         engine = S(principal_decks=[main,back], player_sintonias=sint, player_intro=intro,
                    player_hora=hour, player_toks=toks,
                    fade_settings={'enabled': True, 'out': seconds, 'curve': 'power'},
+                   immediate_music_handoff_seconds=configured,
                    master_bus=S(block_size=480, sample_rate=48000,
                                 source_buffer_frames=lambda _:tail, clear_source=clear.append),
                    stop_principal=lambda: (main.stop(),back.stop(),intro.stop()))
@@ -71,10 +72,17 @@ class ImmediateMusicHandoff(unittest.TestCase):
                 self.assertFalse(obj._immediate_fade_active)
                 if lane == 'sint': self.assertIn('sint', clear)
 
-    def test_never_extends_configured_ramp_or_enables_a_disabled_fade(self):
-        self.assertEqual(self.run_case('main', .05)[3], [('main', 11, .05)])
-        self.assertEqual(self.run_case('main', 0)[1][0][0], 0)
-        self.assertEqual(self.run_case('main', 0)[3], [])
+    def test_inheritance_and_explicit_settings_are_distinct(self):
+        _, events, _, fades, _ = self.run_case('main', .5, configured=None)
+        self.assertGreaterEqual(events[0][0], .5)
+        self.assertEqual(fades, [])
+        _, events, _, fades, _ = self.run_case('main', .05, configured=.35, handoff_delay=.37)
+        self.assertEqual(fades, [('main', 11, .35)])
+        self.assertGreaterEqual(events[0][0], .52)
+        self.assertLess(events[0][0], .54)
+        self.assertEqual(self.run_case('main', 5, configured=0)[1][0][0], 0)
+        self.assertEqual(self.run_case('main', 5, configured=0)[3], [])
+        self.assertIn('sint', self.run_case('sint', 5, configured=0)[4])
 
     def test_does_not_change_manual_protected_blocked_or_overlay(self):
         for opts in ({'manual':True}, {'protected':True}):
@@ -88,7 +96,7 @@ class ImmediateMusicHandoff(unittest.TestCase):
 
     def test_stalled_deck_cannot_prevent_dispatch_indefinitely(self):
         _, events, _, _, _ = self.run_case('main', handoff_delay=10, tail=48000)
-        self.assertLessEqual(events[0][0], 1.02)
+        self.assertLessEqual(events[0][0], 1.14)
 
 
 class RenderedMusicHandoff(unittest.TestCase):

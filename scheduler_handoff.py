@@ -1,0 +1,38 @@
+"""Independent settings for scheduled immediate audio events."""
+import math
+
+DEFAULT_EDITOR_SECONDS = 0.12
+MAX_HANDOFF_SECONDS = 30.0
+
+
+def saved_handoff_seconds(value):
+    """None inherits the existing effective outgoing fade; zero is explicit."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    return round(max(0.0, min(MAX_HANDOFF_SECONDS, float(value))), 2)
+
+
+def add_handoff_settings(form, value):
+    from PySide6.QtWidgets import QCheckBox, QDoubleSpinBox, QLabel
+
+    selected = saved_handoff_seconds(value)
+    inherit = QCheckBox('Usar el fundido de salida de la música')
+    inherit.setAccessibleDescription('Desmarca para ajustar por separado los eventos programados en Inmediato.')
+    inherit.setChecked(selected is None)
+    form.addRow(inherit)
+    duration = QDoubleSpinBox()
+    duration.setRange(0, MAX_HANDOFF_SECONDS)
+    duration.setDecimals(2)
+    duration.setSingleStep(.05)
+    duration.setValue(DEFAULT_EDITOR_SECONDS if selected is None else selected)
+    duration.setAccessibleName('Fundido de salida de la música al entrar un evento inmediato, en segundos')
+    duration.setAccessibleDescription('Solo para archivos programados en Inmediato sobre música. Cero desactiva este fundido.')
+    duration.setEnabled(not inherit.isChecked())
+    inherit.toggled.connect(duration.setDisabled)
+    form.addRow('Fundido al entrar un evento inmediato (segundos):', duration)
+    note = QLabel('Este ajuste no cambia los fundidos entre canciones ni el fundido de entrada del propio archivo del evento.')
+    note.setWordWrap(True)
+    form.addRow(note)
+    return inherit, duration
