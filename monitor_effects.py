@@ -21,8 +21,7 @@ def routes_for_output(config, destination):
         if not enabled or source not in routes:
             continue
         result[source] = False
-        for effect in ('delay', 'reverb'):
-            result[effect_return_id(source, effect)] = bool(effects[effect])
+        result[effect_return_id(source, 'delay')] = bool(effects['delay'])
     return result
 
 

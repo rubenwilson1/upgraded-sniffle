@@ -1,6 +1,7 @@
 import unittest
 import numpy as np
 import native_mixer
+from monitor_effects import EFFECT_RETURN_PREFIX
 
 class NativeMixerTests(unittest.TestCase):
     def test_remote_audio_chunk_buffers_are_independent_under_load(self):
@@ -1466,7 +1467,7 @@ class NativeMixerTests(unittest.TestCase):
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
                    ("submit_audio", "_pop_frames", "clear_source")]
-        ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
+        ns = dict(np=np, os=os, logging=logging, EFFECT_RETURN_PREFIX=EFFECT_RETURN_PREFIX, NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x)
         exec(compile(ast.Module(body=methods, type_ignores=[]), "main_app.py", "exec"), ns)
         Bus = type("TestBus", (), {n.name:ns[n.name] for n in methods})
@@ -2124,7 +2125,7 @@ class NativeMixerTests(unittest.TestCase):
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
                    ("submit_audio", "_pop_remote_frames", "clear_source")]
-        ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
+        ns = dict(np=np, os=os, logging=logging, EFFECT_RETURN_PREFIX=EFFECT_RETURN_PREFIX, NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
                   native_resample_stereo=native_mixer.resample_stereo,
                   remote_jitter_plan=native_mixer.remote_jitter_plan,
@@ -2181,7 +2182,7 @@ class NativeMixerTests(unittest.TestCase):
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         names = ("submit_audio", "_pop_remote_frames", "clear_source", "_queue_physical_output")
         methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in names]
-        ns = dict(np=np, os=os, queue=queue, threading=threading, logging=logging,
+        ns = dict(np=np, os=os, queue=queue, threading=threading, logging=logging, EFFECT_RETURN_PREFIX=EFFECT_RETURN_PREFIX,
                   NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
                   native_resample_stereo=native_mixer.resample_stereo,
@@ -2242,7 +2243,7 @@ class NativeMixerTests(unittest.TestCase):
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "BroadcastMasterBus")
         methods = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in
                    ("submit_audio", "_pop_remote_frames", "clear_source")]
-        ns = dict(np=np, os=os, logging=logging, NativeAudioQueue=native_mixer.NativeAudioQueue,
+        ns = dict(np=np, os=os, logging=logging, EFFECT_RETURN_PREFIX=EFFECT_RETURN_PREFIX, NativeAudioQueue=native_mixer.NativeAudioQueue,
                   AudioChunkBuffer=AudioChunkBuffer, ensure_stereo_float32=lambda x:x,
                   native_resample_stereo=native_mixer.resample_stereo,
                   remote_jitter_plan=native_mixer.remote_jitter_plan,

@@ -1755,8 +1755,12 @@ class BroadcastMasterBus:
         with self._lock:
             self._remote_primed.discard(source_id)
             self._remote_last_sample.pop(source_id, None)
-            self._sources.pop(source_id, None)
-            self._dry.pop(source_id, None)
+            for store in (self._sources, self._dry):
+                queue = store.pop(source_id, None)
+                if source_id.startswith(EFFECT_RETURN_PREFIX) and isinstance(queue, NativeAudioQueue):
+                    # The running driver can still hold this queue after it leaves the store.
+                    while len(queue):
+                        queue.drop()
             for store in self._variants.values():
                 store.pop(source_id, None)
 
@@ -3226,23 +3230,30 @@ class RealtimeHardwarePassThrough:
                         self._out_queue.append(monitor_audio)
 
     def _submit_monitor_returns(self, bus, base, dsp_active):
-        for key, attr, cls, params in (
-                ("delay", "stereo_delay", StereoDelayEffect, ("delay_left_ms", "delay_right_ms", "feedback", "mix")),
-                ("reverb", "stereo_reverb", StereoReverbEffect, ("predelay_ms", "decay_time", "damping", "width", "mix"))):
-            sid = effect_return_id(self.source_id, key)
-            original = getattr(self.dsp_processor, attr) if dsp_active else None
+        key = "delay"
+        sid = effect_return_id(self.source_id, key)
+        original = self.dsp_processor.stereo_delay if dsp_active else None
+        try:
             if (original is None or not original.enabled
                     or not needs_effect_return(audio_config, self.source_id, key)):
                 if self._monitor_returns.pop(key, None) is not None:
                     bus.clear_source(sid)
-                continue
+                return
             effect = self._monitor_returns.get(key)
             if effect is None or effect.sample_rate != self._in_sr:
-                effect = self._monitor_returns[key] = cls(self._in_sr)
+                effect = self._monitor_returns[key] = StereoDelayEffect(self._in_sr)
                 effect.enabled = True
-            for param in params:
+            for param in ("delay_left_ms", "delay_right_ms", "feedback", "mix"):
                 setattr(effect, param, getattr(original, param))
             bus.submit_audio(sid, effect.process(base, wet_only=True), self._in_sr)
+        except Exception:
+            # A monitor return must never interrupt capture for the broadcast.
+            self._monitor_returns.pop(key, None)
+            logging.getLogger(__name__).exception("Retorno de delay de monitor desactivado por un error")
+            try:
+                bus.clear_source(sid)
+            except Exception:
+                logging.getLogger(__name__).exception("No se pudo vaciar el retorno de monitor")
 
     def start(self, in_dev_id, out_dev_id, volume_pct=100, use_dsp=False, dsp_processor=None):
         self.stop()
@@ -5798,9 +5809,9 @@ class AudioSettingsDialog(QDialog):
                     self.route_checks[name][sid] = check
                     form.addRow(check)
                     if name in MONITORS:
-                        only = QCheckBox(f"Solo efectos de {title.lower()} {i} en {label}")
+                        only = QCheckBox(f"Solo delay de {title.lower()} {i} en {label}")
                         only.setAccessibleDescription("Quita la señal directa de esta entrada de este monitor. "
-                                                      "Respeta las casillas Incluir Delay e Incluir Reverb.")
+                                                      "Respeta la casilla Incluir Delay de este monitor.")
                         only.setChecked(audio_config.monitor_effect_only[name].get(sid, False))
                         self.monitor_effect_only_checks[name][sid] = only
                         form.addRow(only)

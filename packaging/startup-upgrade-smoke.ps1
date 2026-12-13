@@ -6,8 +6,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
-$baselineHash = 'e35ea77a3afad74b23c5712871a33c13c8f7567f7ac10c8e0fadcdc420b01eed'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 466 installer bytes' }
+# The inherited no-publication workflow also stages 466. This candidate's
+# upgrade/rollback baseline is the exact released 469, not that staged file.
+$Baseline = Join-Path $env:RUNNER_TEMP 'baseline469_7e46f0d3.exe'
+$baselineUrl = 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v1.70.469-dev/ServiciosRadioBroadcaster_Setup_DEV.exe'
+Invoke-WebRequest -Uri $baselineUrl -OutFile $Baseline -TimeoutSec 180
+$baselineHash = '7e46f0d33a75c4dd74392d4dff17031765bd37b06332e13d57b2db6bf312a745'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 469 installer bytes' }
 $baseFile = (Resolve-Path -LiteralPath $Baseline).Path
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -60,6 +65,10 @@ $cfg = Join-Path $data 'radio_config.json'
 $state = @{
     playlist = @('[SILENCIO: 7]');
     system = @{ playlist_autoplay = $false; development_updates = $false; seek_seconds = 17 };
+    audio = @{
+        output_routes = @{ monitor = @{ mic_1 = $false }; monitor2 = @{ mic_1 = $false } };
+        output_effects = @{ monitor = @{ delay = $true }; monitor2 = @{ delay = $true } };
+    };
     scheduler = @{ events = @(@{ name = 'Disposable event'; disabled = $true; action = 'Reproducir Archivo de Audio...' }) }
 }
 $state | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
@@ -68,13 +77,16 @@ $exe = Join-Path $bin 'ServiciosRadioBroadcaster.exe'
 $rule = 'SRB disposable upgrade no network ' + [Guid]::NewGuid().ToString('N')
 New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
 try {
-    Install-Srb $baseFile '1.70.466-dev'
-    Start-VerifySrb '466 with disposable existing profile'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '466 changed synthetic profile before upgrade' }
+    Install-Srb $baseFile '1.70.469-dev'
+    Start-VerifySrb '469 with disposable existing profile'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '469 changed synthetic profile before upgrade' }
     Install-Srb $nextFile $CandidateVersion
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
     Start-VerifySrb 'Candidate after over-install'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
+    Install-Srb $baseFile '1.70.469-dev'
+    Start-VerifySrb '469 rollback after candidate'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
     Write-Host 'Synthetic profile file preserved byte-for-byte across startup and upgrade.'
 } finally {
     Remove-NetFirewallRule -DisplayName $rule

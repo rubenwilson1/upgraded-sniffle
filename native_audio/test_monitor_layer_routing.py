@@ -15,6 +15,7 @@ from native_bus import NativeBus
 from native_cycle import NativeCycleDriver, KIND_MASTER, KIND_RECORD, KIND_ENCODER, KIND_PHYSICAL
 from native_engine import NativeEngine
 from native_fx import NativeChannelChain
+from monitor_effects import routes_for_output
 
 RATE, FRAMES = 48000, 4800
 
@@ -38,7 +39,7 @@ def _app_methods(config):
                  encoder_manager=NS(encoders=[NS(id=1, processed=True, is_connected=True)]),
                  NativeCycleDriver=NativeCycleDriver, NativeBusQueue=NS(open=lambda *a: None),
                  KIND_MASTER=KIND_MASTER, KIND_RECORD=KIND_RECORD, KIND_ENCODER=KIND_ENCODER,
-                 KIND_PHYSICAL=KIND_PHYSICAL, logging=logging, os=os,
+                 KIND_PHYSICAL=KIND_PHYSICAL, logging=logging, os=os, routes_for_output=routes_for_output,
                  ensure_stereo_float32=lambda audio: np.ascontiguousarray(audio, dtype=np.float32),
                  NativeAudioQueue=NoNativeQueue, AudioChunkBuffer=LocalBuffer)
     exec(compile(ast.Module(body=methods, type_ignores=[]), str(src), 'exec'), scope)
