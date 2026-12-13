@@ -1,0 +1,141 @@
+import ast
+import collections
+import logging
+import math
+from pathlib import Path
+from types import SimpleNamespace as S
+import unittest
+
+
+def dispatch_fn(clock, schedule):
+    root = ast.parse(Path('main_app.py').read_text(encoding='utf-8'))
+    node = next(n for n in ast.walk(root) if isinstance(n, ast.FunctionDef) and n.name == '_execute_immediate_event')
+    ns = dict(logging=logging, math=math, deque=collections.deque, time=S(monotonic=lambda: clock[0]),
+              QTimer=S(singleShot=schedule), accessibility=S(speak_player=lambda *_a, **_kw: None),
+              play_instead_of_insert=lambda e: e, _REMOTE_RECEPTION_ACTIONS=set())
+    exec(compile(ast.Module(body=[node], type_ignores=[]), 'main_app.py', 'exec'), ns)
+    return ns['_execute_immediate_event']
+
+
+class ImmediateMusicHandoff(unittest.TestCase):
+    def run_case(self, lane, seconds=5, *, handoff_delay=.13, tail=6720,
+                 manual=False, protected=False, overlay=False, blocked=False):
+        clock = [0.]
+        timers, events, stops, fade_calls, clear = collections.deque(), [], [], [], []
+        def schedule(ms, cb):
+            timers.append((clock[0]+ms/1000, cb))
+        def make_deck(name):
+            d = S(source_id=name, is_playing=name==lane, volume_pct=100, _play_token=11)
+            def stop():
+                if d.is_playing:
+                    stops.append((clock[0], name, d.volume_pct))
+                d.is_playing = False
+            d.stop = stop
+            d.begin_handoff_fade = lambda token, sec: fade_calls.append((name, token, sec))
+            d.handoff_fade_finished = lambda token: clock[0] >= handoff_delay
+            return d
+        main, back, sint, intro, hour, toks = [make_deck(k) for k in ('main','back','sint','intro','hour','toks')]
+        engine = S(principal_decks=[main,back], player_sintonias=sint, player_intro=intro,
+                   player_hora=hour, player_toks=toks,
+                   fade_settings={'enabled': True, 'out': seconds, 'curve': 'power'},
+                   master_bus=S(block_size=480, sample_rate=48000,
+                                source_buffer_frames=lambda _:tail, clear_source=clear.append),
+                   stop_principal=lambda: (main.stop(),back.stop(),intro.stop()))
+        obj = S(audio_engine=engine, _pending_scheduled_events=collections.deque(), _blocked_events=[],
+                _event_lock=blocked, relay_live=False, relay=S(thread=None),
+                _event_wait_expired=lambda e: False, _hidden_event_active=lambda: protected,
+                _intro_timer=S(stop=lambda:None), _silence_timer=S(stop=lambda:None),
+                _stop_overlay_decks_for_immediate=lambda: None,
+                _execute_scheduled_event=lambda e: events.append((clock[0],e)))
+        fn = dispatch_fn(clock, schedule)
+        obj._execute_immediate_event = lambda e: fn(obj, e)
+        obj._execute_immediate_event({'action':'Reproducir Archivo de Audio...', 'param':'event.wav',
+            'immediate': True, 'kind':'Superpuesto' if overlay else 'Normal', '_manual_dispatch':manual})
+        self.assertEqual(engine.fade_settings['out'], seconds)
+        while timers:
+            clock[0], cb = timers.popleft()
+            cb()
+        return obj, events, stops, fade_calls, clear
+
+    def test_music_drains_before_scheduled_event_on_either_deck(self):
+        for lane in ('main','sint'):
+            with self.subTest(lane=lane):
+                obj, events, stops, fades, clear = self.run_case(lane)
+                self.assertEqual(fades, [(lane, 11, .12)])
+                self.assertEqual(len(stops), 1)
+                self.assertEqual(len(events), 1)
+                self.assertGreaterEqual(events[0][0], .28)
+                self.assertLess(events[0][0], .30)
+                self.assertEqual(events[0][0], stops[0][0])
+                self.assertTrue(events[0][1]['_immediate_faded'])
+                self.assertFalse(obj._immediate_fade_active)
+                if lane == 'sint': self.assertIn('sint', clear)
+
+    def test_never_extends_configured_ramp_or_enables_a_disabled_fade(self):
+        self.assertEqual(self.run_case('main', .05)[3], [('main', 11, .05)])
+        self.assertEqual(self.run_case('main', 0)[1][0][0], 0)
+        self.assertEqual(self.run_case('main', 0)[3], [])
+
+    def test_does_not_change_manual_protected_blocked_or_overlay(self):
+        for opts in ({'manual':True}, {'protected':True}):
+            _, events, _, fades, _ = self.run_case('main', **opts)
+            self.assertGreaterEqual(events[0][0], 5)
+            self.assertEqual(fades, [])
+        obj, events, _, fades, _ = self.run_case('main', blocked=True)
+        self.assertEqual((events,fades), ([],[]))
+        self.assertEqual(len(obj._blocked_events), 1)
+        self.assertEqual(self.run_case('main', overlay=True)[1][0][0], 0)
+
+    def test_stalled_deck_cannot_prevent_dispatch_indefinitely(self):
+        _, events, _, _, _ = self.run_case('main', handoff_delay=10, tail=48000)
+        self.assertLessEqual(events[0][0], 1.02)
+
+
+class RenderedMusicHandoff(unittest.TestCase):
+    def test_sample_ramp_reaches_zero_and_next_token_starts_at_full_gain(self):
+        import tempfile
+        import threading
+        import time
+        import numpy as np
+        import soundfile as sf
+        from player import AudioPlayerDeck
+
+        rate = 48_000
+        captured = []
+        lock = threading.Lock()
+        received = threading.Event()
+        def submit(_key, audio, sr, **_kwargs):
+            self.assertEqual(sr, rate)
+            with lock:
+                captured.append(audio[:, 0].copy())
+                received.set()
+        engine = S(master_bus=S(sample_rate=rate, submit_audio=submit, clear_source=lambda _: None),
+                   is_ducking_needed=lambda: False)
+        deck = AudioPlayerDeck('fixture')
+        self.addCleanup(deck.stop)
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / 'steady.wav')
+            sf.write(path, np.full((rate*2, 2), .25, dtype=np.float32), rate, subtype='FLOAT')
+            deck.play_track(path, -2, 100, engine=engine)
+            self.assertTrue(received.wait(2))
+            token = deck._play_token
+            self.assertTrue(deck.begin_handoff_fade(token, .12))
+            deadline = time.monotonic() + 2
+            while not deck.handoff_fade_finished(token) and time.monotonic() < deadline:
+                time.sleep(.005)
+            self.assertTrue(deck.handoff_fade_finished(token))
+            with lock:
+                waveform = np.concatenate(captured)
+            start = np.flatnonzero(waveform < .25)[0] - 1
+            np.testing.assert_allclose(waveform[start:start+5761], .25*np.maximum(0, 1-np.arange(5761)/5760), atol=1e-7)
+            self.assertEqual(float(waveform[-1]), 0.)
+            deck.stop()
+            self.assertFalse(deck.begin_handoff_fade(token, .12))
+            with lock:
+                captured.clear()
+                received.clear()
+            deck.play_track(path, -2, 100, engine=engine)
+            self.assertTrue(received.wait(2))
+            with lock:
+                self.assertEqual(float(captured[0][0]), .25)
+            deck.stop()

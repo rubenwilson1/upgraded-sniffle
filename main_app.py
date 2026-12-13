@@ -11474,9 +11474,60 @@ class RadioAutomationMainWindow(QMainWindow):
                 decks = [(d, d._play_token, d.volume_pct) for d in
                          [*e.principal_decks, e.player_sintonias, e.player_intro] if d.is_playing]
                 if seconds > 0 and decks:
+                    # A scheduled file interrupting music needs a brief soft handoff,
+                    # not the entire song-to-song fade. Leave other routes unchanged.
+                    short_music_handoff = (
+                        ev.get("immediate") and not ev.get("_manual_dispatch")
+                        and "Reproducir Archivo" in action
+                        and not self._hidden_event_active()
+                        and not any(state and state[0].is_playing and state[0]._play_token == state[1]
+                                    for state in (getattr(self, "_automatic_time_playback", None),
+                                                  getattr(self, "_hourly_tok_playback", None)))
+                        and not getattr(self, "_dtmf_active", False)
+                        and not getattr(self, "_overlay_decks", ())
+                    )
+                    if short_music_handoff:
+                        seconds = min(seconds, 0.12)
                     self._immediate_fade_active = True
                     self._intro_timer.stop()
                     start = time.monotonic()
+
+                    def finish_handoff():
+                        try:
+                            e.stop_principal()
+                            e.player_sintonias.stop()
+                            if short_music_handoff:
+                                e.master_bus.clear_source(e.player_sintonias.source_id)
+                            e.player_hora.stop()
+                            e.player_toks.stop()
+                            self._stop_overlay_decks_for_immediate()
+                        finally:
+                            if not short_music_handoff:
+                                for deck, token, volume in decks:
+                                    deck.volume_pct = volume
+                            self._immediate_fade_active = False
+                        self._execute_immediate_event(dict(ev, _immediate_faded=True))
+
+                    def wait_for_short_handoff():
+                        if (time.monotonic() - start < 0.5 and any(
+                                not d.handoff_fade_finished(t) for d, t, _ in decks)):
+                            QTimer.singleShot(10, wait_for_short_handoff)
+                            return
+                        # The last block is already queued. Let the buffered fade
+                        # reach the mixer before clearing the outgoing sources.
+                        bus = e.master_bus
+                        rate = max(1, bus.sample_rate)
+                        queued = max((bus.source_buffer_frames(d.source_id)
+                                      for d, t, _ in decks if d._play_token == t), default=0)
+                        tail_seconds = min(0.5, queued / rate)
+                        QTimer.singleShot(max(1, math.ceil(1000 * (tail_seconds + bus.block_size / rate))), finish_handoff)
+
+                    if short_music_handoff:
+                        for deck, token, _ in decks:
+                            deck.begin_handoff_fade(token, seconds)
+                        wait_for_short_handoff()
+                        return
+
                     def fade_step():
                         fraction = min(1.0, (time.monotonic() - start) / seconds)
                         for deck, token, volume in decks:
@@ -11485,17 +11536,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         if fraction < 1 and any(d.is_playing and d._play_token == t for d, t, v in decks):
                             QTimer.singleShot(20, fade_step)
                             return
-                        try:
-                            e.stop_principal()
-                            e.player_sintonias.stop()
-                            e.player_hora.stop()
-                            e.player_toks.stop()
-                            self._stop_overlay_decks_for_immediate()
-                        finally:
-                            for deck, token, volume in decks:
-                                deck.volume_pct = volume
-                            self._immediate_fade_active = False
-                        self._execute_immediate_event(dict(ev, _immediate_faded=True))
+                        finish_handoff()
                     fade_step()
                     return
             self._deferred_hourly_announcement = None

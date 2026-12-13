@@ -713,6 +713,20 @@ class AudioPlayerDeck:
         self.position_seconds = 0.0
         self.duration_seconds = 0.0
         self.fade_parameters = (0.0, 0.0, 0.0)
+        self._handoff_fade = None
+
+    def begin_handoff_fade(self, token, seconds):
+        """An independent, sample-wise fade to zero for this playback only."""
+        with self._stream_lock:
+            if self._play_token != token or not self.is_playing:
+                return False
+            self._handoff_fade = (seconds, 0)
+            return True
+
+    def handoff_fade_finished(self, token):
+        with self._stream_lock:
+            return (self._play_token != token or not self.is_playing
+                    or (self._handoff_fade is not None and self._handoff_fade[1] < 0))
 
     def seek_relative(self, seconds: float) -> bool:
         """Pide adelantar (+) o retroceder (-) dentro de la pista que suena. Lo aplica el bucle de audio."""
@@ -729,6 +743,7 @@ class AudioPlayerDeck:
         self.is_playing = False
         self.current_track = "Detenido"
         self._play_token += 1
+        self._handoff_fade = None
         if self._stream is not None:
             try:
                 self._stream.abort()
@@ -1045,6 +1060,19 @@ class AudioPlayerDeck:
                             pass
 
                     chunk = ensure_stereo_float32(chunk)
+                    handoff = self._handoff_fade
+                    if handoff is not None:
+                        seconds, sent = handoff
+                        frames = max(1, round(seconds * samplerate))
+                        if sent < 0:
+                            chunk.fill(0)
+                            if flat is not chunk:
+                                flat.fill(0)
+                        else:
+                            gain = np.maximum(0, 1 - (sent + np.arange(len(chunk))) / frames)
+                            chunk *= gain[:, np.newaxis]
+                            if flat is not chunk:
+                                flat *= gain[:, np.newaxis]
 
                     if my_token != self._play_token or stop_requested.is_set():
                         break
@@ -1062,6 +1090,8 @@ class AudioPlayerDeck:
                             break
                         if send_to_broadcast and engine and engine.master_bus:
                             engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
+                        if handoff is not None and self._handoff_fade is handoff and sent >= 0:
+                            self._handoff_fade = (seconds, -1 if sent + len(chunk) >= frames else sent + len(chunk))
 
                     if pos == 0 and on_started is not None:
                         on_started()
