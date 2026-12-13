@@ -1,0 +1,29 @@
+name: Ensayo del editor wxWidgets sin emisión
+on:
+  push:
+    branches: [ensayo-wx-editor]
+    paths: ['gui_wx/**', '.github/workflows/wx-editor-trial.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Instalar wxWidgets x64 con vcpkg
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install wxwidgets:x64-windows-static
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compilar el editor aislado
+        shell: pwsh
+        run: |
+          cmake -S gui_wx -B wx-build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build wx-build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Comprobar guardado, reapertura y vencimiento nativo (sin audio)
+        run: ctest --test-dir wx-build -C Release -V --no-tests=error
