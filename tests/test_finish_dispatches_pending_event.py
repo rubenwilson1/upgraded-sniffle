@@ -1,4 +1,5 @@
 import ast
+import datetime
 import logging
 import math
 import time
@@ -93,11 +94,59 @@ class FinishDispatchesPendingEventTests(unittest.TestCase):
 
     def setUp(self):
         self.cls = {}
-        for name in ("_on_deck_track_finished", "_pending_event_dispatch_blocker", "_hidden_event_active"):
+        for name in ("_on_deck_track_finished", "_pending_event_dispatch_blocker", "_hidden_event_active", "_finish_deferred_hourly_announcement"):
             exec(extract(name), dict(NS), self.cls)
         self.fn = self.cls["_on_deck_track_finished"]
         make_self.blocker_fn = self.cls["_pending_event_dispatch_blocker"]
         make_self.hidden_fn = self.cls["_hidden_event_active"]
+
+    def _tok_handoff(self, *, found, deferred=True, immediate=False):
+        obj, calls = make_self()
+        deck = obj.audio_engine.principal_decks[1]
+        obj.audio_engine.player_principal = deck
+        obj._automatic_time_playback = (deck, 20)
+        obj._pending_scheduled_events[0].update(name="informativo", immediate=immediate,
+                                                _wait_for_tracks=[(5, 20)])
+        stamp = datetime.datetime(2026, 12, 13, 0, 0)
+        if deferred:
+            obj._deferred_hourly_announcement = (deck, 20)
+            obj._deferred_hourly_time = stamp
+        obj._finish_deferred_hourly_announcement = lambda: self.cls["_finish_deferred_hourly_announcement"](obj)
+
+        def lookup(scheduled):
+            calls.append({"name": "buscar locución", "scheduled": scheduled})
+            if found:
+                deck._play_token += 1
+                deck.is_playing = True
+                obj._automatic_time_playback = (deck, deck._play_token)
+            return found
+
+        obj._start_automatic_hourly_announcement = lookup
+        return obj, deck, calls, stamp
+
+    def test_locucion_diferida_suena_antes_del_informativo_y_de_la_lista(self):
+        obj, deck, calls, stamp = self._tok_handoff(found=True)
+        self.fn(obj, 5, 20)
+        self.assertEqual(calls, [{"name": "buscar locución", "scheduled": stamp}])
+        self.assertEqual(obj._pending_event_dispatch_blocker(), "locución horaria o toks sonando")
+        deck.is_playing = False
+        self.fn(obj, 5, 21)
+        self.assertEqual([ev["name"] for ev in calls], ["buscar locución", "informativo"])
+
+    def test_locucion_diferida_no_encontrada_lanza_informativo_en_el_mismo_callback(self):
+        obj, _, calls, stamp = self._tok_handoff(found=False)
+        self.fn(obj, 5, 20)
+        self.assertEqual([ev["name"] for ev in calls], ["buscar locución", "informativo"])
+        self.assertEqual(calls[0]["scheduled"], stamp)
+        self.assertTrue(calls[1]["_queue_dispatch"])
+        self.assertIsNone(obj._deferred_hourly_announcement)
+
+    def test_inmediato_o_minuto_no_armado_no_buscan_el_archivo(self):
+        for deferred, immediate in [(False, False), (True, True)]:
+            with self.subTest(deferred=deferred, immediate=immediate):
+                obj, _, calls, _ = self._tok_handoff(found=True, deferred=deferred, immediate=immediate)
+                self.fn(obj, 5, 20)
+                self.assertEqual([ev["name"] for ev in calls], ["informativo"])
 
     def test_fin_en_otro_deck_lanza_el_evento(self):
         obj, calls = make_self()

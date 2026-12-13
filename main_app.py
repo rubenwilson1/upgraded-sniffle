@@ -9331,6 +9331,23 @@ class RadioAutomationMainWindow(QMainWindow):
         # el reloj y la ruta de fin de pista conserva la continuidad de la lista.
         if (self._pending_scheduled_events and self._pending_scheduled_events[0].get("kind") != "Superpuesto"
                 and self._pending_event_dispatch_blocker() is None):
+            # El informativo no puede sustituir el token del tok antes de que
+            # su locución diferida tenga una oportunidad. Un evento inmediato,
+            # un bloqueo o una parada explícita conservan su prioridad.
+            tok = getattr(self, "_deferred_hourly_announcement", None)
+            if (tok and tok[0].deck_num == deck_num
+                    and (play_token is None or tok[1] == play_token)
+                    and not any(ev.get("immediate") and not ev.get("disabled")
+                                for ev in self._pending_scheduled_events)
+                    and not getattr(self, "_immediate_fade_active", False)
+                    and not self._event_lock
+                    and not (self.relay_live and getattr(getattr(self, "relay", None), "detector", None) is not None)
+                    and not any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers)
+                    and (play_token is None or getattr(self, "_stop_after_track", None) != (deck_num, play_token))
+                    and self._finish_deferred_hourly_announcement()):
+                if self._pending_scheduled_events:
+                    logging.getLogger("programme").warning("Fin de pista: deck=%s token=%s inicia la locución horaria diferida (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
+                return
             logging.getLogger("programme").warning("Fin de pista: se lanza el evento en cola (deck=%s token=%s eventos=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True, _finish_mono=time.monotonic()))
             return
@@ -9363,7 +9380,8 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Parada automática ejecutada", interrupt=False)
             return
         tok = getattr(self, "_deferred_hourly_announcement", None)
-        if tok and tok[0].deck_num == deck_num and self._finish_deferred_hourly_announcement():
+        if (tok and tok[0].deck_num == deck_num and (play_token is None or tok[1] == play_token)
+                and self._finish_deferred_hourly_announcement()):
             if self._pending_scheduled_events:
                 logging.getLogger("programme").warning("Fin de pista: deck=%s token=%s inicia la locución horaria diferida (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             return
