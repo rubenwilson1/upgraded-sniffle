@@ -1555,7 +1555,7 @@ class NativeMixerTests(unittest.TestCase):
         factory = ast.FunctionDef(
             name="make_callback",
             args=ast.arguments(posonlyargs=[], args=[
-                ast.arg(arg="q"), ast.arg(arg="stats")
+                ast.arg(arg="q"), ast.arg(arg="stats"), ast.arg(arg="diag"), ast.arg(arg="name")
             ], kwonlyargs=[], kw_defaults=[], defaults=[]),
             body=[
                 ast.Assign(targets=[ast.Name(id="pending", ctx=ast.Store())],
@@ -1577,7 +1577,8 @@ class NativeMixerTests(unittest.TestCase):
         q.put(first)
         q.put(second)
         stats = {"driver": 0, "underflow": 0}
-        callback = ns["make_callback"](q, stats)
+        diagnostics = []
+        callback = ns["make_callback"](q, stats, SimpleNamespace(add=lambda *args: diagnostics.append(args)), "principal")
         status = SimpleNamespace(output_underflow=False)
 
         out1 = np.empty((3, 2), dtype=np.float32)
@@ -1603,6 +1604,10 @@ class NativeMixerTests(unittest.TestCase):
         np.testing.assert_array_equal(out4, recovery)
         self.assertEqual(stats["driver"], 1)
         self.assertEqual(stats["underflow"], 1)
+        self.assertEqual(diagnostics, [
+            ('playback_queue_empty', 'principal', 4, 6),
+            ('playback_driver_underflow', 'principal', 0, 2),
+        ])
 
     def test_native_playback_retains_partial_head_on_overflow(self):
         import queue
