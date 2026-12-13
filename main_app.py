@@ -10544,11 +10544,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 names.append(f"h{hour:02d}m{now.minute:02d}{ext}")
         return names
 
-    def _find_time_announcement(self, now, *folders):
+    def _find_time_announcement(self, now, *folders, diagnostic=False):
         """Busca la locucion en las carpetas dadas (la primera con el archivo gana).
         Tolera mayusculas/minusculas, espacios en el nombre, extensiones de audio
         habituales y nombres en formato 12 u 24 horas."""
         names = self._time_announcement_names(now)
+        issues = {}
         for folder in dict.fromkeys(f for f in folders if f):
             for name in names:
                 candidate = os.path.join(folder, name)
@@ -10559,12 +10560,18 @@ class RadioAutomationMainWindow(QMainWindow):
                 for entry in os.listdir(folder):
                     listing.setdefault(entry.lower(), entry)
                     listing.setdefault(entry.lower().replace(" ", ""), entry)
-            except OSError:
+            except OSError as exc:
+                if diagnostic:
+                    issues[folder] = (type(exc).__name__, getattr(exc, "winerror", None), exc.errno)
                 continue
             for name in names:
                 match = listing.get(name.lower()) or listing.get(name.replace(" ", "").lower())
                 if match:
                     return os.path.join(folder, match)
+        if diagnostic:
+            from hourly_lookup_diag import describe_lookup_failure
+            describe_lookup_failure(now, PROFILE_NAME or "Principal", names,
+                                    zip(("manual", "automática"), folders), issues)
         return ""
 
     def _play_hour_background(self):
@@ -10581,7 +10588,7 @@ class RadioAutomationMainWindow(QMainWindow):
         play_time_str = now.strftime("%H:%M:%S")
         if not hidden:
             accessibility.speak_player(f"Locución horaria: {now.hour:02d} horas {now.minute:02d} minutos", interrupt=True)
-        filepath = self._find_time_announcement(now, getattr(self.audio_engine, 'manual_time_folder', ''), getattr(self.audio_engine, 'time_announcement_folder', ''))
+        filepath = self._find_time_announcement(now, getattr(self.audio_engine, 'manual_time_folder', ''), getattr(self.audio_engine, 'time_announcement_folder', ''), diagnostic=hidden)
         if filepath:
             filename = os.path.basename(filepath)
             if self.audio_engine.player_sintonias.is_playing:
