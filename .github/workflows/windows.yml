@@ -1,13 +1,11 @@
 name: Compilar Windows x64
 on:
   workflow_dispatch:
-    inputs:
-      publish:
-        description: 'Publicar actualización oficial o de desarrollo'
-        type: boolean
-        default: false
+permissions:
+  actions: read
+  contents: read
 concurrency:
-  group: official-windows
+  group: isolated-autointro-upgrade
   cancel-in-progress: false
 jobs:
   programme-regression:
@@ -17,6 +15,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Verificar Auto intros
+        run: python -m unittest discover -s tests -p "test_autointro*.py" -v
       - name: Verificar reproducción y cola
         run: python -m unittest discover -s tests -p test_programme_routing.py -v
   bridges:
@@ -325,7 +325,7 @@ jobs:
       - name: Registrar versión
         shell: pwsh
         run: |
-          $version = '1.70.${{ github.run_number }}'
+          $version = '1.70.${{ github.run_number }}-dev'
           if ('${{ github.ref_name }}' -match '^desarrollo-(\d+\.\d+)$') { $version = "$($Matches[1]).${{ github.run_number }}-dev" }
           elseif ('${{ github.ref_name }}' -like 'desarrollo-*') { $version += '-dev' }
           Set-Content -Encoding ascii dist/ServiciosRadioBroadcaster/version.txt $version
@@ -366,35 +366,22 @@ jobs:
           if ($env:SRB_VERSION -like "*-dev") { $setupName += "_DEV" }
           & $iscc "/DAppVersion=$env:SRB_VERSION" "/DSetupName=$setupName" installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Error creando instalador' }
+      - name: Recuperar el instalador original 466
+        uses: actions/download-artifact@v4
+        with:
+          name: ServiciosRadioBroadcaster-Setup
+          run-id: 49101672517
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/baseline-466
+      - name: Probar actualización desde la 466 en Windows aislado
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'baseline-466/ServiciosRadioBroadcaster_Setup_DEV.exe'
+          $candidate = Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe'
+          ./packaging/startup-upgrade-smoke.ps1 -Baseline $baseline -Candidate $candidate.FullName -CandidateVersion $env:SRB_VERSION
       - uses: actions/upload-artifact@v4
         with:
           name: ServiciosRadioBroadcaster-Setup
           path: installer-output/*.exe
           retention-days: 7
           if-no-files-found: error
-      - name: Publicar instalador
-        if: inputs.publish && github.ref == 'refs/heads/main'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
-        run: |
-          $version = "v$env:SRB_VERSION"
-          $file = "installer-output/ServiciosRadioBroadcaster_Setup.exe"
-          gh release create $version $file --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster $version" --notes "Nueva compilación de Windows." --latest
-          if ($LASTEXITCODE -ne 0) { throw 'Error publicando actualización' }
-
-      - name: Publicar instalador de desarrollo
-        if: startsWith(github.ref, 'refs/heads/desarrollo-')
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
-        run: |
-          $version = "v$env:SRB_VERSION"
-          $file = "installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe"
-          gh release view $version --repo rubenwilson1/ServiciosRadioBroadcaster-Updates 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $version $file --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --clobber
-          } else {
-            gh release create $version $file --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster $version (experimental)" --notes "Versión experimental para usuarios avanzados." --prerelease --latest=false
-          }
-          if ($LASTEXITCODE -ne 0) { throw 'Error publicando actualización de desarrollo' }
