@@ -231,192 +231,6 @@ class ScheduleManagerWidget(QWidget):
             self._refresh()
 
 
-def slot_label(item):
-    folders = item.get("folders", [])
-    n = len(folders)
-    return f"{schedule_label(item)}: {n} carpeta{'s' if n != 1 else ''}"
-
-
-class _FolderSlotDialog(QDialog):
-    """Una franja con sus carpetas: días, inicio (admite varias horas por
-    coma, como las franjas del locutor), fin y la lista de carpetas."""
-
-    def __init__(self, parent, item):
-        super().__init__(parent)
-        self.setWindowTitle("Franja horaria con carpetas")
-        self.folders = list(item.get("folders", []))
-        form = QFormLayout(self)
-        self.days = []
-        for label, state in (("Marcar todos los días", True), ("Desmarcar todos los días", False)):
-            button = QPushButton(label, self)
-            button.clicked.connect(lambda checked=False, v=state: [b.setChecked(v) for b in self.days])
-            form.addRow(button)
-        for i, name in enumerate(DAY_NAMES):
-            box = QCheckBox(name, self)
-            box.setChecked(i in item.get("days", []))
-            form.addRow(box)
-            self.days.append(box)
-        self.start = QLineEdit(item.get("start", ""), self)
-        self.start.setAccessibleName("Hora de inicio, formato horas dos puntos minutos. Puede escribir varias separadas por coma, por ejemplo 06:00,12:00; todas tendrán la misma duración y las mismas carpetas")
-        self.end = QLineEdit(item.get("end", ""), self)
-        self.end.setAccessibleName("Hora de fin, formato horas dos puntos minutos")
-        form.addRow("Inicio (HH:MM):", self.start)
-        form.addRow("Fin (HH:MM):", self.end)
-        self.folder_list = MarkableList(self)
-        self.folder_list.setAccessibleName("Carpetas de la franja")
-        self.folder_list.delete_pressed.connect(self._del_folder)
-        form.addRow(self.folder_list)
-        row = QHBoxLayout()
-        add = QPushButton("Añadir carpeta...", self)
-        add.setAccessibleName("Añadir carpeta a la franja")
-        add.clicked.connect(self._add_folder)
-        delete = QPushButton("Eliminar carpeta", self)
-        delete.setAccessibleName("Eliminar las carpetas marcadas")
-        delete.clicked.connect(self._del_folder)
-        row.addWidget(add)
-        row.addWidget(delete)
-        form.addRow(row)
-        self._refresh_folders()
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
-        buttons.accepted.connect(self._accept)
-        buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
-
-    def _refresh_folders(self):
-        self.folder_list.clear()
-        for folder in self.folders:
-            self.folder_list.add_marked_item(folder)
-        if self.folders:
-            self.folder_list.setCurrentRow(0)
-
-    def _add_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "Carpeta de la franja", self.folders[-1] if self.folders else "")
-        if folder and folder not in self.folders:
-            self.folders.append(folder)
-            self._refresh_folders()
-
-    def _del_folder(self):
-        rows = sorted(self.folder_list.rows_to_act_on(), reverse=True)
-        for row in rows:
-            if 0 <= row < len(self.folders):
-                self.folders.pop(row)
-        if rows:
-            self._refresh_folders()
-
-    def _starts(self):
-        values = []
-        for part in self.start.text().replace(";", ",").split(","):
-            if not part.strip():
-                continue
-            v = presentador.parse_hhmm(part)
-            if v is None:
-                return None
-            if v not in values:
-                values.append(v)
-        return values or None
-
-    def _accept(self):
-        if not any(b.isChecked() for b in self.days):
-            QMessageBox.warning(self, "Franja horaria", "Marca al menos un día.")
-            return
-        if self._starts() is None or presentador.parse_hhmm(self.end.text()) is None:
-            QMessageBox.warning(self, "Franja horaria", "Escribe las horas como HH:MM, por ejemplo 08:30. En el inicio puedes escribir varias separadas por coma, por ejemplo 06:00,12:00.")
-            return
-        if self._starts()[0] == presentador.parse_hhmm(self.end.text()):
-            QMessageBox.warning(self, "Franja horaria", "El inicio y el fin no pueden ser iguales.")
-            return
-        if not self.folders:
-            QMessageBox.warning(self, "Franja horaria", "Añade al menos una carpeta.")
-            return
-        self.accept()
-
-    def values(self):
-        """Una franja por cada inicio; todas con la duración de la primera y
-        las mismas carpetas."""
-        starts = self._starts()
-        e = presentador.parse_hhmm(self.end.text())
-        duration = (e - starts[0]) % 1440
-        days = [i for i, b in enumerate(self.days) if b.isChecked()]
-        out = []
-        for s in starts:
-            end = (s + duration) % 1440
-            out.append({"days": list(days), "start": f"{s // 60:02d}:{s % 60:02d}",
-                        "end": f"{end // 60:02d}:{end % 60:02d}", "folders": list(self.folders)})
-        return out
-
-    def value(self):
-        return self.values()[0]
-
-
-class FolderSlotsDialog(QDialog):
-    """Gestor de franjas con carpetas de un apartado de mensajes: lista
-    marcable (Espacio marca, Suprimir elimina) y botones de teclado."""
-
-    def __init__(self, parent, slots, title):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.resize(560, 360)
-        self.slots = presentador.normalize_slots(slots)
-        layout = QVBoxLayout(self)
-        note = QLabel("Cuando el locutor actúa se usa la primera franja activa a esa hora y se elige un audio de sus carpetas. Si la franja no tiene audio, suena la carpeta principal del apartado.", self)
-        note.setWordWrap(True)
-        layout.addWidget(note)
-        self.slot_list = MarkableList(self)
-        self.slot_list.setSelectionMode(QListWidget.ExtendedSelection)
-        self.slot_list.delete_pressed.connect(self._del)
-        self.slot_list.setAccessibleName("Franjas horarias con carpetas")
-        layout.addWidget(self.slot_list)
-        row = QHBoxLayout()
-        for text, slot, name in (("Añadir franja...", self._add, "Añadir franja horaria con carpetas"),
-                                 ("Editar...", self._edit, "Editar franja horaria con carpetas"),
-                                 ("Eliminar", self._del, "Eliminar franja horaria con carpetas")):
-            b = QPushButton(text, self)
-            b.setAccessibleName(name)
-            b.clicked.connect(slot)
-            row.addWidget(b)
-        layout.addLayout(row)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self._refresh()
-
-    def value(self):
-        return [dict(i, folders=list(i.get("folders", []))) for i in self.slots]
-
-    def _refresh(self):
-        row = self.slot_list.currentRow()
-        self.slot_list.clear()
-        for item in self.slots:
-            self.slot_list.add_marked_item(slot_label(item))
-        if self.slots:
-            self.slot_list.setCurrentRow(max(0, min(row, len(self.slots) - 1)))
-
-    def _add(self):
-        dlg = _FolderSlotDialog(self, {"days": [0, 1, 2, 3, 4, 5, 6], "start": "06:00", "end": "12:00", "folders": []})
-        if dlg.exec() == QDialog.Accepted:
-            for item in dlg.values():
-                if item not in self.slots:
-                    self.slots.append(item)
-            self._refresh()
-
-    def _edit(self):
-        row = self.slot_list.currentRow()
-        if 0 <= row < len(self.slots):
-            dlg = _FolderSlotDialog(self, self.slots[row])
-            if dlg.exec() == QDialog.Accepted:
-                self.slots[row] = dlg.value()
-                self._refresh()
-
-    def _del(self):
-        rows = sorted(self.slot_list.rows_to_act_on(), reverse=True)
-        for row in rows:
-            if 0 <= row < len(self.slots):
-                self.slots.pop(row)
-        if rows:
-            self._refresh()
-
-
 class _FolderListPage(QWidget):
     """Una pestaña con una lista marcable de carpetas y sus botones."""
 
@@ -427,6 +241,7 @@ class _FolderListPage(QWidget):
         layout = QVBoxLayout(self)
         self.folder_list = MarkableList(self)
         self.folder_list.setAccessibleName(title)
+        self.folder_list.setAccessibleDescription("Flechas para recorrer. Espacio para marcar. Suprimir quita las rutas seleccionadas de esta lista, no los archivos.")
         self.folder_list.delete_pressed.connect(self._del)
         layout.addWidget(self.folder_list)
         row = QHBoxLayout()
@@ -464,62 +279,100 @@ class _FolderListPage(QWidget):
 
 
 class _SlotProfileDialog(QDialog):
-    """Perfil enlazado a una franja del locutor: para cada apartado de
-    mensajes puede tener sus propias carpetas (tienen prioridad sobre las
-    franjas del apartado), y carpetas de música para que ese tramo suene con
-    otra música. Vacío = se usa lo de siempre."""
+    """Todo el contenido del turno, o el contenido habitual del locutor."""
 
-    SECTION_TITLES = (("interactive", "Mensajes interactivos"), ("shift_intro", "Intro de turno"),
-                      ("pause_call", "Ida a pausa"), ("pause_return", "Vuelta de pausa"),
-                      ("farewell", "Despedida"))
+    SECTION_TITLES = (("songs", "Presentación de canciones"), ("interactive", "Mensajes interactivos"),
+                      ("shift_intro", "Intro de turno"), ("pause_call", "Ida a pausa"),
+                      ("pause_return", "Vuelta de pausa"), ("farewell", "Despedida"))
 
-    def __init__(self, parent, item):
+    def __init__(self, parent, rule, item=None):
         super().__init__(parent)
-        self.setWindowTitle("Perfil de la franja " + schedule_label(item))
-        self.resize(560, 420)
-        profile = presentador.normalize_slot_profile(item.get("profile"))
+        self.setWindowTitle("Contenido habitual del locutor" if item is None else "Contenido de la franja: " + schedule_label(item))
+        self.resize(775, 575)
+        profile = presentador.normalize_slot_profile(rule.get("content_defaults") if item is None else item.get("profile"))
         layout = QVBoxLayout(self)
-        note = QLabel("Lo que dejes vacío funciona como hasta ahora. Las carpetas de un apartado tienen prioridad sobre sus franjas propias; si tampoco tienen audio, suena la carpeta principal. Si la franja tiene carpetas de música, la Lista Principal cambia a esa música al empezar el siguiente tema.", self)
+        note = QLabel("Elige un apartado. Cada lista vacía hereda por separado. Marca Sin fondo para que suene solo la voz.", self)
         note.setWordWrap(True)
         layout.addWidget(note)
         self.tabs = QTabWidget(self)
-        self.tabs.setAccessibleName("Apartados del perfil de la franja")
+        self.tabs.setAccessibleName("Apartados del contenido " + ("habitual" if item is None else "de la franja"))
         layout.addWidget(self.tabs)
         self._pages = {}
         for kind, title in self.SECTION_TITLES:
-            folders = (profile["sections"].get(kind) or {}).get("folders", [])
-            page = _FolderListPage(self.tabs, "Carpetas de " + title.lower() + " de esta franja", folders)
+            content = profile["sections"].get(kind, {})
+            page = QWidget(self.tabs)
+            rows = QVBoxLayout(page)
+            purpose = (("own_folders", "Locuciones propias"), ("folders", "Locuciones del locutor"), ("backgrounds", "Fondos musicales")) if kind == "songs" else (("folders", "Locuciones"), ("backgrounds", "Fondos musicales"))
+            fields = {}
+            for field, label in purpose:
+                label_widget = QLabel(label, page)
+                rows.addWidget(label_widget)
+                selector = _FolderListPage(page, f"{label} de {title}", content.get(field, []))
+                label_widget.setBuddy(selector.folder_list)
+                rows.addWidget(selector)
+                fields[field] = selector
+            check = QCheckBox("Sin fondo", page)
+            check.setAccessibleName("Sin fondo para " + title)
+            check.setAccessibleDescription("Si se marca, no se usa ni se hereda un fondo. Se conservan las carpetas elegidas.")
+            check.setChecked(content.get("no_background", False))
+            check.toggled.connect(fields["backgrounds"].setDisabled)
+            fields["backgrounds"].setDisabled(check.isChecked())
+            fields["no_background"] = check
+            rows.addWidget(check)
             self.tabs.addTab(page, title)
-            self._pages[kind] = page
-        music_page = QWidget(self.tabs)
-        music_layout = QVBoxLayout(music_page)
-        self._music = _FolderListPage(music_page, "Carpetas de música de esta franja", profile["music_folders"])
-        music_layout.addWidget(self._music)
-        self._shuffle = QCheckBox("Reproducir la música de la franja al azar", music_page)
-        self._shuffle.setChecked(profile["music_shuffle"])
-        music_layout.addWidget(self._shuffle)
-        self.tabs.addTab(music_page, "Música")
+            self._pages[kind] = fields
+        if item is not None:
+            music_page = QWidget(self.tabs)
+            music_layout = QVBoxLayout(music_page)
+            self._music = _FolderListPage(music_page, "Carpetas de música de esta franja", profile["music_folders"])
+            music_layout.addWidget(self._music)
+            self._shuffle = QCheckBox("Reproducir la música de la franja al azar", music_page)
+            self._shuffle.setChecked(profile["music_shuffle"])
+            music_layout.addWidget(self._shuffle)
+            self.tabs.addTab(music_page, "Música")
+        else:
+            self._music = self._shuffle = None
+        legacy = [(title, override) for kind, title in self.SECTION_TITLES
+                  for override in presentador.legacy_slots_for(rule, kind, item)]
+        if legacy:
+            page = QWidget(self.tabs)
+            rows = QVBoxLayout(page)
+            help_text = QLabel("Estos horarios anteriores siguen funcionando. Se muestran aquí para revisarlos sin cambiar su horario ni sus carpetas.", page)
+            help_text.setWordWrap(True)
+            rows.addWidget(help_text)
+            self.legacy_list = QListWidget(page)
+            self.legacy_list.setAccessibleName("Horarios anteriores conservados, solo lectura")
+            for title, override in legacy:
+                for folder in override.get("folders", []) or ["Sin carpetas"]:
+                    self.legacy_list.addItem(f"{title}, {schedule_label(override)}: {folder}")
+            rows.addWidget(self.legacy_list)
+            self.tabs.addTab(page, "Horarios anteriores")
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
+        buttons.button(QDialogButtonBox.Ok).setText("Aceptar")
+        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self.tabs.tabBar().setAccessibleName("Pestañas de contenido")
+        self.tabs.tabBar().setFocus(Qt.OtherFocusReason)
 
     def value(self):
         sections = {}
-        for kind, title in self.SECTION_TITLES:
-            folders = list(self._pages[kind].folders)
-            if folders:
-                sections[kind] = {"folders": folders}
-        return {"sections": sections, "music_folders": list(self._music.folders),
-                "music_shuffle": self._shuffle.isChecked()}
+        for kind, fields in self._pages.items():
+            values = {f: (w.isChecked() if f == "no_background" else list(w.folders)) for f, w in fields.items()}
+            if any(values.values()):
+                sections[kind] = values
+        return presentador.normalize_slot_profile({"sections": sections,
+            "music_folders": list(self._music.folders) if self._music is not None else [],
+            "music_shuffle": self._shuffle.isChecked() if self._shuffle is not None else True})
 
 
 class PresenterRuleDialog(QDialog):
     def __init__(self, parent, rule):
         super().__init__(parent)
         self.setWindowTitle("Configurar locutor")
-        self.resize(560, 520)
-        self.rule = presentador.normalize_rule(copy.deepcopy(rule))
+        self.resize(700, 505)
+        self.rule = presentador.migrate_content_editor(rule)
         layout = QVBoxLayout(self)
         top = QFormLayout()
         self.name = QLineEdit(self.rule["name"], self)
@@ -532,14 +385,16 @@ class PresenterRuleDialog(QDialog):
         self.tabs = QTabWidget(self)
         self.tabs.setAccessibleName("Apartados del locutor")
         layout.addWidget(self.tabs)
-        self._build_songs()
         self._build_schedules()
+        self._build_songs()
         self._build_interactive()
         self._build_shift_intro()
         self._build_pause_call()
         self._build_pause_return()
         self._build_farewell()
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
+        buttons.button(QDialogButtonBox.Ok).setText("Aceptar")
+        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -550,22 +405,18 @@ class PresenterRuleDialog(QDialog):
         self.tabs.addTab(page, title)
         return page, form
 
-    def _edit_slots(self, attr, title):
-        dlg = FolderSlotsDialog(self, getattr(self, attr), "Carpetas por franja horaria: " + title)
-        if dlg.exec() == QDialog.Accepted:
-            setattr(self, attr, dlg.value())
-
-    def _slots_button(self, page, form, attr, title):
-        b = QPushButton("Carpetas por franja horaria...", page)
-        b.setAccessibleName("Gestionar carpetas por franja horaria de " + title)
-        b.clicked.connect(lambda checked=False, a=attr, t=title: self._edit_slots(a, t))
+    def _content_link(self, page, form):
+        b = QPushButton("Ir a Horarios y contenido", page)
+        b.clicked.connect(self._show_schedules)
         form.addRow(b)
+
+    def _show_schedules(self):
+        self.tabs.setCurrentWidget(self.schedule_page)
+        self.schedule_list.setFocus(Qt.OtherFocusReason)
 
     def _build_songs(self):
         page, form = self._page("Presentación de canciones")
         s = self.rule["songs"]
-        self.songs_folder = _folder_row(page, form, "Carpeta de locuciones del locutor:", "Carpeta de locuciones del locutor", s["folder"])
-        self.songs_own = _folder_row(page, form, "Carpeta de música:", "Carpeta de música", s["own_folder"])
         self.songs_level = _level_slider(page, form, "Nivel de la música mientras habla el locutor", s["level"])
         self.songs_down = QSpinBox(page)
         self.songs_down.setRange(0, 10000)
@@ -590,11 +441,13 @@ class PresenterRuleDialog(QDialog):
         note = QLabel("La locución debe llamarse igual que la canción. Si falta, suena la canción sola.", page)
         note.setWordWrap(True)
         form.addRow(note)
+        self._content_link(page, form)
 
     def _build_schedules(self):
         page = QWidget()
         layout = QVBoxLayout(page)
         self.tabs.addTab(page, "Horarios")
+        self.schedule_page = page
         self.schedules = [dict(i) for i in self.rule["schedules"]]
         self.schedule_list = MarkableList(page)
         self.schedule_list.setSelectionMode(QListWidget.ExtendedSelection)
@@ -604,14 +457,23 @@ class PresenterRuleDialog(QDialog):
         row = QHBoxLayout()
         for text, slot, name in (("Añadir franja...", self._add_schedule, "Añadir franja horaria"),
                                  ("Editar...", self._edit_schedule, "Editar franja horaria"),
-                                 ("Perfil de la franja...", self._profile_schedule, "Editar el perfil de la franja seleccionada: carpetas de mensajes y música propias"),
+                                 ("Contenido de la franja...", self._profile_schedule, "Editar contenido de la franja seleccionada: locuciones, fondos y música"),
                                  ("Eliminar", self._del_schedule, "Eliminar franja horaria")):
             b = QPushButton(text, page)
             b.setAccessibleName(name)
             b.clicked.connect(slot)
             row.addWidget(b)
         layout.addLayout(row)
+        defaults = QPushButton("Contenido habitual...", page)
+        defaults.setAccessibleName("Editar contenido habitual: locuciones y fondos por defecto")
+        defaults.clicked.connect(self._default_content)
+        layout.addWidget(defaults)
         self._refresh_schedules()
+
+    def _default_content(self):
+        dlg = _SlotProfileDialog(self, self.rule)
+        if dlg.exec() == QDialog.Accepted:
+            self.rule["content_defaults"] = dlg.value()
 
     def _refresh_schedules(self):
         row = self.schedule_list.currentRow()
@@ -634,13 +496,13 @@ class PresenterRuleDialog(QDialog):
         if 0 <= row < len(self.schedules):
             dlg = _ScheduleDialog(self, self.schedules[row])
             if dlg.exec() == QDialog.Accepted:
-                self.schedules[row] = dlg.value()
+                self.schedules[row].update(dlg.value())
                 self._refresh_schedules()
 
     def _profile_schedule(self):
         row = self.schedule_list.currentRow()
         if 0 <= row < len(self.schedules):
-            dlg = _SlotProfileDialog(self, self.schedules[row])
+            dlg = _SlotProfileDialog(self, self.rule, self.schedules[row])
             if dlg.exec() == QDialog.Accepted:
                 self.schedules[row]["profile"] = dlg.value()
                 self._refresh_schedules()
@@ -656,8 +518,6 @@ class PresenterRuleDialog(QDialog):
     def _build_interactive(self):
         page, form = self._page("Mensajes interactivos")
         s = self.rule["interactive"]
-        self.int_folder = _folder_row(page, form, "Carpeta de mensajes del locutor:", "Carpeta de mensajes interactivos", s["folder"])
-        self.int_back = _folder_row(page, form, "Carpeta de fondos musicales:", "Carpeta de fondos musicales de los mensajes", s["backgrounds"])
         self.int_every = QSpinBox(page)
         self.int_every.setRange(1, 100)
         self.int_every.setValue(int(s["every"]))
@@ -667,20 +527,16 @@ class PresenterRuleDialog(QDialog):
         self.int_random.setChecked(bool(s["random"]))
         form.addRow(self.int_random)
         self.int_level = _level_slider(page, form, "Nivel de la música durante el mensaje", s["level"])
-        self.int_slots = presentador.normalize_slots(s.get("slots", []))
-        self._slots_button(page, form, "int_slots", "los mensajes interactivos")
+        self._content_link(page, form)
 
     def _build_shift_intro(self):
         page, form = self._page("Intro de turno")
         s = self.rule["shift_intro"]
-        self.shift_folder = _folder_row(page, form, "Carpeta de saludos:", "Carpeta de saludos de intro de turno", s["folder"])
-        self.shift_back = _folder_row(page, form, "Carpeta de fondos musicales:", "Carpeta de fondos musicales de la intro de turno", s["backgrounds"])
-        self.shift_random = QCheckBox("Elegir el fondo al azar", page)
+        self.shift_random = QCheckBox("Elegir el saludo al azar", page)
         self.shift_random.setChecked(bool(s["random"]))
         form.addRow(self.shift_random)
         self.shift_level = _level_slider(page, form, "Nivel de la música durante la intro de turno", s["level"])
-        self.shift_slots = presentador.normalize_slots(s.get("slots", []))
-        self._slots_button(page, form, "shift_slots", "la intro de turno")
+        self._content_link(page, form)
 
     def _build_pause_call(self):
         page, form = self._page("Vamos a la pausa comercial")
@@ -690,20 +546,14 @@ class PresenterRuleDialog(QDialog):
         self.pause_minute.setValue(int(s["minute"]))
         self.pause_minute.setAccessibleName("Minuto de la pausa publicitaria. El aviso suena dos minutos antes")
         form.addRow("Minuto de la pausa (el aviso suena 2 minutos antes):", self.pause_minute)
-        self.pause_folder = _folder_row(page, form, "Carpeta de avisos:", "Carpeta de avisos de pausa comercial", s["folder"])
-        self.pause_back = _folder_row(page, form, "Carpeta de fondos musicales:", "Carpeta de fondos musicales del aviso de pausa", s["backgrounds"])
         self.pause_level = _level_slider(page, form, "Nivel de la música durante el aviso de pausa", s["level"])
-        self.pause_slots = presentador.normalize_slots(s.get("slots", []))
-        self._slots_button(page, form, "pause_slots", "los avisos de ida a pausa")
+        self._content_link(page, form)
 
     def _build_pause_return(self):
         page, form = self._page("Vuelta de la pausa")
         s = self.rule["pause_return"]
-        self.ret_folder = _folder_row(page, form, "Carpeta de mensajes de vuelta:", "Carpeta de mensajes de vuelta de la pausa", s["folder"])
-        self.ret_back = _folder_row(page, form, "Carpeta de fondos musicales:", "Carpeta de fondos musicales de la vuelta de la pausa", s["backgrounds"])
         self.ret_level = _level_slider(page, form, "Nivel de la música durante la vuelta de la pausa", s["level"])
-        self.ret_slots = presentador.normalize_slots(s.get("slots", []))
-        self._slots_button(page, form, "ret_slots", "los mensajes de vuelta de la pausa")
+        self._content_link(page, form)
         note = QLabel("Suena al inicio de cada media hora (:00 y :30) dentro del horario, salvo si es inicio de turno.", page)
         note.setWordWrap(True)
         form.addRow(note)
@@ -711,11 +561,8 @@ class PresenterRuleDialog(QDialog):
     def _build_farewell(self):
         page, form = self._page("Despedida")
         s = self.rule["farewell"]
-        self.bye_folder = _folder_row(page, form, "Carpeta de despedidas:", "Carpeta de despedidas", s["folder"])
-        self.bye_back = _folder_row(page, form, "Carpeta de fondos musicales:", "Carpeta de fondos musicales de la despedida", s["backgrounds"])
         self.bye_level = _level_slider(page, form, "Nivel de la música durante la despedida", s["level"])
-        self.bye_slots = presentador.normalize_slots(s.get("slots", []))
-        self._slots_button(page, form, "bye_slots", "las despedidas")
+        self._content_link(page, form)
         note = QLabel("Suena en la última pausa antes de desactivar al locutor.", page)
         note.setWordWrap(True)
         form.addRow(note)
@@ -731,23 +578,13 @@ class PresenterRuleDialog(QDialog):
         r["name"] = self.name.text().strip()
         r["enabled"] = self.enabled.isChecked()
         r["schedules"] = copy.deepcopy(self.schedules)
-        r["songs"] = {"folder": self.songs_folder.text().strip(), "own_folder": self.songs_own.text().strip(),
-                      "level": self.songs_level.value(), "exclude_music_events": self.songs_exclude.isChecked(),
-                      "every": self.songs_every.value(),
-                      "down_ms": self.songs_down.value(), "up_ms": self.songs_up.value()}
-        r["interactive"] = {"folder": self.int_folder.text().strip(), "backgrounds": self.int_back.text().strip(),
-                            "every": self.int_every.value(), "random": self.int_random.isChecked(),
-                            "level": self.int_level.value(), "slots": list(self.int_slots)}
-        r["shift_intro"] = {"folder": self.shift_folder.text().strip(), "backgrounds": self.shift_back.text().strip(),
-                            "random": self.shift_random.isChecked(), "level": self.shift_level.value(),
-                            "slots": list(self.shift_slots)}
-        r["pause_call"] = {"minute": self.pause_minute.value(), "folder": self.pause_folder.text().strip(),
-                           "backgrounds": self.pause_back.text().strip(), "level": self.pause_level.value(),
-                           "slots": list(self.pause_slots)}
-        r["pause_return"] = {"folder": self.ret_folder.text().strip(), "backgrounds": self.ret_back.text().strip(),
-                             "level": self.ret_level.value(), "slots": list(self.ret_slots)}
-        r["farewell"] = {"folder": self.bye_folder.text().strip(), "backgrounds": self.bye_back.text().strip(),
-                         "level": self.bye_level.value(), "slots": list(self.bye_slots)}
+        r["songs"].update(level=self.songs_level.value(), exclude_music_events=self.songs_exclude.isChecked(),
+                          every=self.songs_every.value(), down_ms=self.songs_down.value(), up_ms=self.songs_up.value())
+        r["interactive"].update(every=self.int_every.value(), random=self.int_random.isChecked(), level=self.int_level.value())
+        r["shift_intro"].update(random=self.shift_random.isChecked(), level=self.shift_level.value())
+        r["pause_call"].update(minute=self.pause_minute.value(), level=self.pause_level.value())
+        r["pause_return"].update(level=self.ret_level.value())
+        r["farewell"].update(level=self.bye_level.value())
         return r
 
 

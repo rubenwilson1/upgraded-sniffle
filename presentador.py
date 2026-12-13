@@ -6,6 +6,7 @@ interactivos al empezar una canción; intro de turno, aviso de pausa, vuelta de
 la pausa y despedida por reloj.
 """
 import copy
+from datetime import timedelta
 import os
 import random
 import re
@@ -80,6 +81,9 @@ def normalize_rule(raw):
                 rule[key]["level"] = max(0, min(100, int(level)))
             except (TypeError, ValueError):
                 rule[key]["level"] = DEFAULT_RULE[key]["level"]
+    rule["content_defaults"] = normalize_slot_profile(raw.get("content_defaults"))
+    if isinstance(raw.get("content_legacy_backup"), dict):
+        rule["content_legacy_backup"] = copy.deepcopy(raw["content_legacy_backup"])
     return rule
 
 
@@ -96,17 +100,21 @@ def normalize_slot_profile(raw):
         return profile
     sections = raw.get("sections", {})
     if isinstance(sections, dict):
-        for kind in MESSAGE_SECTIONS:
+        for kind in ("songs", *MESSAGE_SECTIONS):
             entry = sections.get(kind)
             if not isinstance(entry, dict):
                 continue
-            folders = []
-            for f in entry.get("folders", []) or []:
-                f = str(f).strip()
-                if f and f not in folders:
-                    folders.append(f)
-            if folders:
-                profile["sections"][kind] = {"folders": folders}
+            values = {}
+            for field in ("folders", "backgrounds", "own_folders"):
+                populated = entry.get(field)
+                if isinstance(populated, list):
+                    folders = list(dict.fromkeys(f.strip() for f in populated if isinstance(f, str) and f.strip()))
+                    if folders:
+                        values[field] = folders
+            if entry.get("no_background") is True:
+                values["no_background"] = True
+            if values:
+                profile["sections"][kind] = values
     music = []
     for f in raw.get("music_folders", []) or []:
         f = str(f).strip()
@@ -208,18 +216,21 @@ def _is_copy(candidate, track_path):
         return False
 
 
-def find_song_locution(rule, track_path):
-    """Locución para la canción: primero la carpeta propia del usuario, luego
-    la del locutor, por el mismo nombre de archivo (sin extensión)."""
+def find_song_locution(rule, track_path, weekday=None, minutes=None):
+    """Busca el mismo nombre, primero en locuciones propias y luego del locutor."""
     stem = os.path.splitext(os.path.basename(track_path))[0]
     songs = rule.get("songs", {})
     me = os.path.normcase(os.path.realpath(track_path))
-    for key in ("own_folder", "folder"):
-        found = _find_in_folder(songs.get(key, ""), stem)
-        # Si la carpeta contiene la propia canción (mismo archivo), no es una locución:
-        # sonaría la canción otra vez, con retraso.
-        if found and os.path.normcase(os.path.realpath(found)) != me and not _is_copy(found, track_path):
-            return found
+    layers = content_layers(rule, "songs", weekday, minutes)
+    for field, legacy in (("own_folders", "own_folder"), ("folders", "folder")):
+        candidates = [entry.get(field, []) for entry in layers]
+        if "content_legacy_backup" not in rule:
+            candidates.append([songs.get(legacy, "")])
+        for folders in candidates:
+            for folder in folders:
+                found = _find_in_folder(folder, stem)
+                if found and os.path.normcase(os.path.realpath(found)) != me and not _is_copy(found, track_path):
+                    return found
     return None
 
 
@@ -230,7 +241,7 @@ def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing
     for rule in active_rules(rules, weekday, minutes):
         if music_event_playing and rule.get("songs", {}).get("exclude_music_events", True):
             continue
-        path = find_song_locution(rule, track_path)
+        path = find_song_locution(rule, track_path, weekday, minutes)
         if path:
             if state is not None:
                 every = max(1, int(rule.get("songs", {}).get("every", 1) or 1))
@@ -328,22 +339,101 @@ def active_schedule_item(rule, weekday, minutes):
     return None
 
 
-def pick_rule_voice(rule, kind, state, key, weekday, minutes):
-    """Voz de un apartado de mensajes con la parrilla enlazada: primero las
-    carpetas del perfil de la franja del locutor activa (si las tiene para
-    este apartado); si no, las franjas propias del apartado; y si ninguna da
-    audio, la carpeta de siempre."""
-    section = rule.get(kind, {})
-    item = active_schedule_item(rule, weekday, minutes)
-    if item is not None:
-        profile = item.get("profile") or {}
-        folders = (profile.get("sections", {}) or {}).get(kind, {}).get("folders", [])
-        if folders:
-            choice = pick_from_folders(folders, state, key, section.get("random", True))
-            if choice:
-                return choice
-    return pick_section_voice(section, state, key, weekday, minutes)
+def content_layers(rule, kind, weekday, minutes):
+    item = active_schedule_item(rule, weekday, minutes) if weekday is not None and minutes is not None else None
+    return [((item or {}).get("profile") or {}).get("sections", {}).get(kind, {}),
+            (rule.get("content_defaults") or {}).get("sections", {}).get(kind, {})]
 
+
+def pick_rule_voice(rule, kind, state, key, weekday, minutes):
+    """Perfil de franja, excepciones heredadas, contenido habitual, carpeta antigua."""
+    section = rule.get(kind, {})
+    active, default = content_layers(rule, kind, weekday, minutes)
+    randomize = section.get("random", True)
+    for folders in (active.get("folders"), slot_folders(section, weekday, minutes),
+                    default.get("folders"), [] if "content_legacy_backup" in rule else [section.get("folder", "")]):
+        picked = pick_from_folders(folders, state, key, randomize)
+        if picked:
+            return picked
+    return None
+
+
+def pick_rule_background(rule, kind, state, key, weekday, minutes):
+    """El fondo se resuelve de forma independiente. Sin fondo detiene la herencia."""
+    for entry in content_layers(rule, kind, weekday, minutes):
+        if entry.get("no_background"):
+            return None
+        picked = pick_from_folders(entry.get("backgrounds"), state, key, True)
+        if picked:
+            return picked
+    if "content_legacy_backup" not in rule:
+        return pick_file(rule.get(kind, {}).get("backgrounds", ""), state, key, True)
+    return None
+
+
+def legacy_slots_for(rule, kind, schedule=None):
+    """Excepciones conservadas y visibles aunque no coincidan exactamente con un turno."""
+    slots = rule.get(kind, {}).get("slots", [])
+    if schedule is None:
+        return list(slots)
+    window = coverage(schedule)
+    return [slot for slot in slots if coverage(slot) & window]
+
+
+def coverage(item):
+    """Minutos de la semana que cubre la franja, incluyendo medianoche."""
+    start, end = parse_hhmm(item.get("start")), parse_hhmm(item.get("end"))
+    if end == 1439:
+        end = 1440
+    if start is None or end is None or start == end:
+        return frozenset()
+    duration = (end - start) % 1440
+    if duration == 0:
+        duration = 1440
+    return frozenset((day * 1440 + start + n) % 10080
+                     for day in item.get("days", []) for n in range(duration))
+
+
+def migrate_content_editor(rule):
+    """Migra una copia al abrir la edición; Cancelar no guarda ningún cambio."""
+    rule = normalize_rule(copy.deepcopy(rule))
+    if "content_legacy_backup" in rule:
+        return rule
+    keys = ("songs", *MESSAGE_SECTIONS)
+    rule["content_legacy_backup"] = {kind: {f: copy.deepcopy(v) for f, v in rule[kind].items()
+                                             if f in ("folder", "own_folder", "backgrounds", "slots")}
+                                     for kind in keys}
+    rule["content_legacy_backup"]["schedules"] = copy.deepcopy(rule["schedules"])
+    base = rule["content_defaults"]["sections"]
+    for kind in keys:
+        old = rule[kind]
+        for previous, new in (("folder", "folders"), ("own_folder", "own_folders"), ("backgrounds", "backgrounds")):
+            path = old.get(previous)
+            if path:
+                base.setdefault(kind, {}).setdefault(new, [path])
+    schedules = rule["schedules"]
+    windows = [coverage(slot) for slot in schedules]
+    for kind in MESSAGE_SECTIONS:
+        slots = rule[kind]["slots"]
+        old_windows = [coverage(slot) for slot in slots]
+        remain = []
+        for i, slot in enumerate(slots):
+            window = old_windows[i]
+            exact = [j for j, existing in enumerate(windows) if window and window == existing]
+            if (len(exact) != 1 or not slot["folders"]
+                    or any(other & window for j, other in enumerate(windows) if j != exact[0])
+                    or any(other & window for k, other in enumerate(old_windows) if k != i)):
+                remain.append(slot)
+                continue
+            shift = schedules[exact[0]]
+            entry = shift.setdefault("profile", normalize_slot_profile(None))["sections"].setdefault(kind, {})
+            if entry.get("folders"):
+                # Son dos escalones de prioridad diferentes; no mezclar sus ficheros.
+                remain.append(slot)
+                continue
+            entry["folders"] = list(slot["folders"])
+        rule[kind]["slots"] = remain
+    return rule
 
 def presenter_music_profile(rules, weekday, minutes):
     """(nombre del locutor, clave de franja, carpetas, al azar) de la música
@@ -411,12 +501,19 @@ def clock_events(rules, now, state):
     events = []
     for rule in rules:
         name = rule.get("name", "")
-        active = bool(rule.get("enabled", True)) and schedule_active(rule, weekday, minutes)
-        was = state["was_active"].get(name, False)
-        state["was_active"][name] = active
-        if not active:
+        item = active_schedule_item(rule, weekday, minutes) if rule.get("enabled", True) else None
+        key_slot = None
+        if item is not None:
+            start = parse_hhmm(item["start"])
+            date = now.date()
+            if minutes < start:  # parte de madrugada de la misma franja
+                date -= timedelta(days=1)
+            key_slot = (date, item["start"], item["end"], tuple(item["days"]))
+        was = state["was_active"].get(name)
+        state["was_active"][name] = key_slot
+        if not key_slot:
             continue
-        started_now = not was and not first
+        started_now = not first and key_slot != was and minutes == start
         if started_now:
             events.append((rule, "shift_intro"))
             state["fired"].add(f"shift:{name}:{day}:{minutes}")

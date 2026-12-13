@@ -9027,7 +9027,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if picked is not None:
             rule, path = picked
             level = int(rule["songs"].get("level", 30))
-            self._presenter_pending = {"owner": (deck, token), "path": path, "background": None, "level": level,
+            path, background = self._presenter_mix_bed(rule, "songs", path, now)
+            self._presenter_pending = {"owner": (deck, token), "path": path, "background": background, "level": level,
                                        "down_ms": rule["songs"].get("down_ms"), "up_ms": rule["songs"].get("up_ms")}
             log.info("Presentador %s: locución %s para %s (música al %d%%)", rule["name"], os.path.basename(path), os.path.basename(track), level)
             QTimer.singleShot(1000, self._start_presenter_voice)
@@ -9076,8 +9077,15 @@ class RadioAutomationMainWindow(QMainWindow):
         if not voice:
             log.warning("Presentador %s: %s sin audio en su carpeta", rule.get("name", ""), kind)
             return None
+        path, bg = self._presenter_mix_bed(rule, kind, voice, now)
+        return {"owner": None, "path": path, "background": bg, "level": int(section.get("level", 30)),
+                "down_ms": section.get("down_ms"), "up_ms": section.get("up_ms")}
+
+    def _presenter_mix_bed(self, rule, kind, voice, now):
+        log = logging.getLogger("programme")
         path = voice
-        bg = presentador.pick_file(section.get("backgrounds", ""), state, key + ":fondo", True)
+        bg = presentador.pick_rule_background(rule, kind, self._presenter_state,
+            f"{rule.get('name', '')}:{kind}:fondo", now.weekday(), now.hour * 60 + now.minute)
         if bg:
             out = os.path.join(tempfile.gettempdir(), f"srb_presentador_{kind}.wav")
             try:
@@ -9087,8 +9095,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     log.warning("Presentador %s: no se pudo leer el fondo %s, suena la voz sola", rule.get("name", ""), os.path.basename(bg))
             except Exception:
                 log.exception("Presentador: error al mezclar el fondo")
-        return {"owner": None, "path": path, "background": bg, "level": int(section.get("level", 30)),
-                "down_ms": section.get("down_ms"), "up_ms": section.get("up_ms")}
+        return path, bg if path != voice else None
 
     def _presenter_tick(self):
         """Eventos por reloj del Presentador: intro de turno, aviso de pausa,
