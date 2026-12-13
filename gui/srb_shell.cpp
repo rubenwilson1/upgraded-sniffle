@@ -13817,17 +13817,19 @@ private:
         auto* perf_form = new QFormLayout(sys_perf);
         auto* perf_buffer = new QComboBox;
         perf_buffer->setAccessibleName(tr("Búfer de reproducción local"));
-        for (int ms : {25, 50, 75, 100, 150, 250, 500, 1000, 2000}) {
+        for (int ms : {50, 75, 100, 150, 200, 250, 500, 1000, 2000}) {
             perf_buffer->addItem(tr("%1 milisegundos").arg(ms), ms);
         }
         {
-            const int at = perf_buffer->findData(audio0.value(QStringLiteral("audio_buffer_ms")).toInt(100));
-            perf_buffer->setCurrentIndex(at >= 0 ? at : 2);
+            const int saved_ms = audio0.value(QStringLiteral("audio_buffer_ms")).toInt(100);
+            const int at = perf_buffer->findData(saved_ms == 25 ? 50 : saved_ms);
+            perf_buffer->setCurrentIndex(at >= 0 ? at : perf_buffer->findData(100));
         }
         auto* perf_profile = new QComboBox;
         perf_profile->addItem(tr("Bajo consumo"), QStringLiteral("low"));
         perf_profile->addItem(tr("Equilibrado"), QStringLiteral("balanced"));
-        perf_profile->addItem(tr("Alto rendimiento"), QStringLiteral("high"));
+        perf_profile->addItem(tr("Alto consumo"), QStringLiteral("high"));
+        perf_profile->addItem(tr("Agresivo"), QStringLiteral("aggressive"));
         {
             const int at = perf_profile->findData(
                 audio0.value(QStringLiteral("performance_profile")).toString(QStringLiteral("balanced")));
@@ -13836,7 +13838,8 @@ private:
         QObject::connect(perf_profile, &QComboBox::currentIndexChanged, perf_buffer,
                          [perf_profile, perf_buffer](int) {
             const QString k = perf_profile->currentData().toString();
-            const int ms = k == QStringLiteral("low") ? 100 : k == QStringLiteral("high") ? 25 : 50;
+            const int ms = k == QStringLiteral("low") ? 200 : k == QStringLiteral("high") ? 100
+                          : k == QStringLiteral("aggressive") ? 50 : 150;
             perf_buffer->setCurrentIndex(perf_buffer->findData(ms));
         });
         perf_form->addRow(tr("Perfil de rendimiento:"), perf_profile);

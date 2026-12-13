@@ -39,6 +39,9 @@ class DevicePlaybackBufferTests(unittest.TestCase):
                     exec(fixture, scope)
                     self.assertEqual(values, [ms/1000])
 
+    def test_retired_25_uses_50_not_fallback(self):
+        self.assertEqual(normalize_local_playback_buffer_ms(25), 50)
+
     def test_invalid_direct_values_keep_previous_safe_fallback(self):
         for value in ('broken', None, 21, 123, float('inf')):
             self.assertEqual(normalize_local_playback_buffer_ms(value), 500)

@@ -24,7 +24,9 @@ import subprocess
 import shutil
 import zipfile
 from collections import deque
-from audio_buffer import AudioChunkBuffer, drain_frames, LOCAL_PLAYBACK_BUFFER_OPTIONS_MS
+from audio_buffer import (AudioChunkBuffer, drain_frames, LOCAL_PLAYBACK_BUFFER_OPTIONS_MS,
+                          LOCAL_PLAYBACK_BUFFER_PRESETS, LOCAL_PLAYBACK_BUFFER_BY_PROFILE,
+                          load_local_playback_buffer_ms)
 
 import numpy as np
 try:
@@ -3963,13 +3965,9 @@ class ConfigManager:
         audio_config.emision_use_dsp = False
         audio_config.ducking_active = bool(audio.get("ducking_active", True))
         audio_config.performance_profile = audio.get("performance_profile", "balanced")
-        if audio_config.performance_profile not in ("low", "balanced", "high"):
+        if audio_config.performance_profile not in tuple(LOCAL_PLAYBACK_BUFFER_BY_PROFILE):
             audio_config.performance_profile = "balanced"
-        audio_config.audio_buffer_ms = audio.get("audio_buffer_ms", 100)
-        if not audio.get("local_latency_v2", False) and audio_config.audio_buffer_ms == 500:
-            audio_config.audio_buffer_ms = 100
-        if audio_config.audio_buffer_ms not in LOCAL_PLAYBACK_BUFFER_OPTIONS_MS:
-            audio_config.audio_buffer_ms = 100
+        audio_config.audio_buffer_ms = load_local_playback_buffer_ms(audio)
         audio_config.audio_mmcss_enabled = bool(audio.get("audio_mmcss_enabled", True))
         audio_config.ducking_attenuation_pct = int(audio.get("ducking_attenuation_pct", 30))
         audio_config.ducking_manual_down_ms = max(0, min(10000, int(audio.get("ducking_manual_down_ms", 80))))
@@ -5986,10 +5984,10 @@ class AudioSettingsDialog(QDialog):
             self.combo_audio_buffer.addItem(f"{ms} milisegundos", ms)
         self.combo_audio_buffer.setCurrentIndex(max(0, self.combo_audio_buffer.findData(audio_config.audio_buffer_ms)))
         self.combo_performance_profile = QComboBox()
-        for label, key in (("Bajo consumo", "low"), ("Equilibrado", "balanced"), ("Alto rendimiento", "high")):
+        for label, key, _ms in LOCAL_PLAYBACK_BUFFER_PRESETS:
             self.combo_performance_profile.addItem(label, key)
         self.combo_performance_profile.setCurrentIndex(self.combo_performance_profile.findData(audio_config.performance_profile))
-        self.combo_performance_profile.currentIndexChanged.connect(lambda _: self.combo_audio_buffer.setCurrentIndex(self.combo_audio_buffer.findData({"low": 100, "balanced": 50, "high": 25}[self.combo_performance_profile.currentData()])))
+        self.combo_performance_profile.currentIndexChanged.connect(lambda _: self.combo_audio_buffer.setCurrentIndex(self.combo_audio_buffer.findData(LOCAL_PLAYBACK_BUFFER_BY_PROFILE[self.combo_performance_profile.currentData()])))
         performance_layout.addRow("Perfil de rendimiento:", self.combo_performance_profile)
         performance_layout.addRow("Búfer de reproducción local:", self.combo_audio_buffer)
         self.chk_audio_mmcss = QCheckBox("Activar prioridad multimedia en Windows")
@@ -8414,7 +8412,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._duration_cache[file_path] = dur
         self._duration_pending.discard(file_path)
         if not self._duration_refresh_timer.isActive():
-            self._duration_refresh_timer.start({"low": 500, "balanced": 250, "high": 100}[audio_config.performance_profile])
+            self._duration_refresh_timer.start({"low": 500, "balanced": 250, "high": 100, "aggressive": 100}[audio_config.performance_profile])
 
     def _get_cached_duration(self, file_path: str, sync: bool = True) -> float:
         if not file_path:
@@ -9777,7 +9775,7 @@ class RadioAutomationMainWindow(QMainWindow):
         else:
             next_path = None
         if next_path and not next_path.lower().endswith('.rot'):
-            threading.Thread(target=preload_audio_file, args=(next_path, {"low": 8, "balanced": 16, "high": 32}[audio_config.performance_profile]), daemon=True).start()
+            threading.Thread(target=preload_audio_file, args=(next_path, {"low": 8, "balanced": 16, "high": 32, "aggressive": 32}[audio_config.performance_profile]), daemon=True).start()
         if e.track_type(track_text) == "Música":
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
         self._refresh_playlist_schedule()

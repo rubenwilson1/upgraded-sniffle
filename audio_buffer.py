@@ -1,6 +1,21 @@
 from collections import deque
 
-LOCAL_PLAYBACK_BUFFER_OPTIONS_MS = (25, 50, 75, 100, 150, 250, 500, 1000, 2000)
+LOCAL_PLAYBACK_BUFFER_OPTIONS_MS = (50, 75, 100, 150, 200, 250, 500, 1000, 2000)
+# (visible name, persisted key, local buffer preset)
+LOCAL_PLAYBACK_BUFFER_PRESETS = (
+    ("Bajo consumo", "low", 200),
+    ("Equilibrado", "balanced", 150),
+    ("Alto consumo", "high", 100),
+    ("Agresivo", "aggressive", 50),
+)
+LOCAL_PLAYBACK_BUFFER_BY_PROFILE = {key: ms for _, key, ms in LOCAL_PLAYBACK_BUFFER_PRESETS}
+
+
+def load_local_playback_buffer_ms(audio):
+    value = audio.get("audio_buffer_ms", 100)
+    if not audio.get("local_latency_v2", False) and value == 500:
+        return 100
+    return normalize_local_playback_buffer_ms(value, fallback=100)
 
 
 def normalize_local_playback_buffer_ms(value, fallback=500):
@@ -8,6 +23,8 @@ def normalize_local_playback_buffer_ms(value, fallback=500):
         ms = int(value)
     except (TypeError, ValueError, OverflowError):
         return fallback
+    if ms == 25:
+        return 50
     return ms if ms in LOCAL_PLAYBACK_BUFFER_OPTIONS_MS else fallback
 
 class AudioChunkBuffer:
