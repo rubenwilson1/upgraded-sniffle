@@ -27,3 +27,51 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Comprobar guardado, reapertura y vencimiento nativo (sin audio)
         run: ctest --test-dir wx-build -C Release -V --no-tests=error
+      - name: Empaquetar y cifrar la prueba portátil
+        shell: pwsh
+        run: |
+          $exe = 'wx-build/Release/srb_wx_event_editor.exe'
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
+          Write-Host "Editor SHA-256: $hash"
+          Set-Content -LiteralPath editor.sha256 -Value "$hash  srb_wx_event_editor.exe" -Encoding ascii
+          Compress-Archive -LiteralPath $exe,editor.sha256 -DestinationPath wx-editor-win64.zip
+          $pem = @'
+          -----BEGIN CERTIFICATE-----
+          MIIEPTCCAqWgAwIBAgIUGU1JLKIXPkAJIUBAv6EhfCxwxlQwDQYJKoZIhvcNAQEL
+          BQAwLjEsMCoGA1UEAwwjVGVtcG9yYXJ5IEJyb2FkY2FzdGVyIFRlc3QgRGVsaXZl
+          cnkwHhcNMjYxMjEzMTAzNjM4WhcNMjYxMjE1MTAzNjM4WjAuMSwwKgYDVQQDDCNU
+          ZW1wb3JhcnkgQnJvYWRjYXN0ZXIgVGVzdCBEZWxpdmVyeTCCAaIwDQYJKoZIhvcN
+          AQEBBQADggGPADCCAYoCggGBALGHRa3mrQaNBjEZlGA3T6z8nUvDlM3PGiTol2HM
+          Qy6JXX98jHcPOeqsD+j9pvMwDvzxtkJfLjnuq1r/AG+iGQuxYazWxhllLg3n+Fub
+          diL7YhLDyhiVRh9cd/XGFWMrTAPy5RkZwlVanEImj0w7rO95NknP8R9CZ+41wbjW
+          yby7wuvxhi7z2fTaHrPHGs4RJat1SrorIIjWds9DVdZRLVni0pcnjuvf6JRJAGqM
+          rAc3o5DIhEmZBJnoY+OTzK68mdFsvsjz09wiDt/kGIOGBSIyO1usv6q5CJBViWPs
+          1Dw9HU8qNjSXm6FGwE348yXqCkqyyFlDoLw0DJguDlH9QmM4xO7kzMF1DTGmIqJ1
+          xNRztFaG7nuauQrgxTnqKxNJZc2x0RTeiiPsVdExO8JGj2SZI30RPRjDaTV0OMxU
+          y+cIJ3Cb3mUozhIEhWobPEsQSt4h6faINqhFb1btczILyK6Iu6XIBs7L/7U18j7q
+          DYWa2STFyScO/3XxDotwdlHeTwIDAQABo1MwUTAdBgNVHQ4EFgQUIq9Ksazl+iBv
+          O+QaSfB17TYj7AcwHwYDVR0jBBgwFoAUIq9Ksazl+iBvO+QaSfB17TYj7AcwDwYD
+          VR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAkNBxFdvCAqQ8OM4GRGWd
+          nedgHh8WgQHAgv8LYgD8d2So6GyKyuFg+ddWrqBbWYuJtoawesmqROIETlK6Bhly
+          wiXw+59ltGN9rinw+JFb4anufaPHZJT+cYObmAXML38ysyoXiR+6v28oKFN0jCJM
+          3jvyUPQF+54T7gyKDZzPpRPaqGtb6c1Z4k2cD2gZ87YVm7eZSx8rh0l42YUAyaa5
+          cYsfOFBPcalJb7AzZJdkJTYyJti96rNgO9sFtuOSOAsOeBRJiaBkGgbB0Wtjhgjd
+          GxmfXkNeQKYDG7ghwO2N5bajUPp5KjG+2PFUvWJHVs8QqwFFYnlKrqZpnrXx5lrs
+          Ss5OpZ5HQ3lUBmoMWBOTQpZXklEem8QcH9/X50UQE1wuafZTsaZJ/jZpGyTqP8du
+          EMcWkyKr7p+7D+mZovBVlYfCnVFkD+rZvITkOuFiqKWNsrelUy55c2FOSvTEYk40
+          4MrbU/7aJUSmPIbwdKtsjznvdejEsSzVdNIEelUXSZDV
+          -----END CERTIFICATE-----
+          '@
+          Set-Content -LiteralPath recipient.crt -Value $pem -Encoding ascii
+          $openssl = Join-Path (Split-Path (Split-Path (Get-Command git.exe).Source)) 'usr/bin/openssl.exe'
+          if (!(Test-Path -LiteralPath $openssl)) { throw 'OpenSSL de Git para Windows no disponible' }
+          & $openssl cms -encrypt -binary -aes-256-gcm -in wx-editor-win64.zip -outform DER -out wx-editor-win64.cms recipient.crt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath wx-editor-win64.zip
+      - name: Guardar solo el archivo cifrado
+        uses: actions/upload-artifact@v4
+        with:
+          name: wx-editor-win64-cifrado
+          path: wx-editor-win64.cms
+          if-no-files-found: error
+          retention-days: 1
