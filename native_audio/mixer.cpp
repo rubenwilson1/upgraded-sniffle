@@ -1,3 +1,4 @@
+#include "audio_diag_ring.h"
 #include <cstddef>
 #include <climits>
 #include <cmath>
@@ -1222,6 +1223,7 @@ struct PlaybackQueue {
     std::size_t capacity;
     std::size_t underflow = 0;
     std::size_t driver_underflow = 0;
+    SrbAudioDiagRing diag;
 
     explicit PlaybackQueue(std::size_t capacity) : capacity(capacity) {}
 
@@ -1230,6 +1232,7 @@ struct PlaybackQueue {
         if (copied < frames) {
             std::memset(dst + copied * 2, 0, (frames - copied) * 2 * sizeof(float));
             ++underflow;
+            diag.push(1, copied, frames);
         }
         return copied;
     }
@@ -1258,6 +1261,11 @@ SRB_EXPORT std::size_t srb_portaudio_output_render(void* p, float* dst, std::siz
     return q.render(dst, frames);
 }
 
+SRB_EXPORT std::size_t srb_portaudio_output_take_diag(void* p, SrbAudioDiagEvent* out,
+    std::size_t max, std::size_t* lost) {
+    return static_cast<PlaybackQueue*>(p)->diag.take(out, max, lost);
+}
+
 SRB_EXPORT void srb_portaudio_output_take_stats(void* p, std::size_t* underflow, std::size_t* driver) {
     auto& q = *static_cast<PlaybackQueue*>(p);
     const std::lock_guard<std::mutex> lock(q.mutex);
@@ -1274,7 +1282,10 @@ SRB_EXPORT int srb_portaudio_output_callback(const void*, void* output, unsigned
     constexpr unsigned long paOutputUnderflow = 0x00000004;
     auto& q = *static_cast<PlaybackQueue*>(p);
     const std::lock_guard<std::mutex> lock(q.mutex);
-    if (flags & paOutputUnderflow) ++q.driver_underflow;
+    if (flags & paOutputUnderflow) {
+        ++q.driver_underflow;
+        q.diag.push(2, 0, frames);
+    }
     q.render(static_cast<float*>(output), frames);
     return 0; // paContinue
 }

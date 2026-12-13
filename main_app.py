@@ -57,6 +57,7 @@ except Exception:
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, NativePipe, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
 from remote_audio import RemoteAudioRouter, REMOTE_BUFFER_DEFAULT_MS, normalize_remote_buffer_ms
 from ddns_service import DdnsService
+from audio_diagnostics import AudioDiagnostics, native_drain
 from ddns_ui import DdnsPage
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
@@ -1608,6 +1609,7 @@ class BroadcastMasterBus:
             for name in audio_config.output_routes
         }
         self._audio_diagnostics = deque(maxlen=128)
+        self.audio_diag = AudioDiagnostics(_log_dir)
         self._output_buffer_settings = {}
         self.vst_chain = VSTChain()
         self.vst_recording = VSTChain()
@@ -1769,6 +1771,9 @@ class BroadcastMasterBus:
             self._remote_primed.discard(sid)
             last = self._remote_last_sample.pop(sid, None)
             logging.getLogger(__name__).warning("Buffer remoto insuficiente %s: %s muestras", sid, available)
+            diag = getattr(self, "audio_diag", None)
+            if diag is not None:
+                diag.add("receive_buffer_empty", sid, available, count)
             if last is None:
                 return None
             out = np.zeros((self.block_size, 2), dtype=np.float32)
@@ -1950,10 +1955,13 @@ class BroadcastMasterBus:
                 q.put_nowait(np.zeros((self.block_size, 2), dtype=np.float32))
             pending = np.empty((0, 2), dtype=np.float32)
             pending_pos = 0
+            diag = getattr(self, "audio_diag", None)
             def callback(outdata, frames, time_info, status):
                 nonlocal pending, pending_pos
                 if status.output_underflow:
                     stats['driver'] += 1
+                    if diag is not None:
+                        diag.add('playback_driver_underflow', name, 0, frames)
                 pos = 0
                 while pos < frames:
                     if pending_pos >= len(pending):
@@ -1962,6 +1970,8 @@ class BroadcastMasterBus:
                             pending_pos = 0
                         except queue.Empty:
                             stats['underflow'] += 1
+                            if diag is not None:
+                                diag.add('playback_queue_empty', name, pos, frames)
                             outdata[pos:].fill(0)
                             break
                     n = min(frames-pos, len(pending)-pending_pos)
@@ -1971,6 +1981,8 @@ class BroadcastMasterBus:
             def native_callback(outdata, frames, time_info, status):
                 if status.output_underflow:
                     stats['driver'] += 1
+                    if diag is not None:
+                        diag.add('playback_driver_underflow', name, 0, frames)
                 q.render(outdata)
 
             stream = None
@@ -2007,6 +2019,16 @@ class BroadcastMasterBus:
                 return
         if isinstance(existing[2], NativePlaybackQueue):
             existing[2].update_stats(self._output_stats[name])
+            diag = getattr(self, 'audio_diag', None)
+            if diag is not None and time.monotonic() >= getattr(existing[2], 'diag_after', 0):
+                playback = existing[2]
+                playback.diag_after = time.monotonic() + .2
+                events, lost = native_drain(playback.lib, 'srb_portaudio_output_take_diag', playback.handle)
+                for event in events:
+                    diag.add('playback_queue_empty' if event.kind == 1 else 'playback_driver_underflow',
+                             name, event.first, event.second, epoch_us=event.epoch_us)
+                if lost:
+                    diag.add('diagnostic_records_dropped', name, lost)
         if mix is not None:
             try:
                 existing[2].put_nowait(mix)
@@ -2559,6 +2581,7 @@ class BroadcastMasterBus:
     def _mix_loop_impl(self):
         interval = self.block_size / self.sample_rate
         clock = self._mix_clock = BroadcastClock(interval, self._stop_event)
+        next_rx_diag = 0.0
         next_report = time.perf_counter() + 10
         reported = {}
         gain_scratch = np.empty((self.block_size, 2), dtype=np.float32)
@@ -2576,6 +2599,16 @@ class BroadcastMasterBus:
                         self._audio_diagnostics.append((name, snapshot))
                     reported[name] = snapshot
                 next_report = time.perf_counter() + 10
+            if time.perf_counter() >= next_rx_diag:
+                drv = getattr(self, '_ndriver', None)
+                if drv is not None and drv._h:
+                    events, lost = native_drain(drv._l, 'srb_cyc_take_rx_diag', drv._h)
+                    for event in events:
+                        self.audio_diag.add('receive_buffer_empty', event.kind, event.first,
+                                            event.second, epoch_us=event.epoch_us)
+                    if lost:
+                        self.audio_diag.add('diagnostic_records_dropped', 'remote', lost)
+                next_rx_diag = time.perf_counter() + .2
             if not clock.next():
                 break
             ndriver_active = getattr(self, "_ndriver", None) is not None
@@ -3045,6 +3078,7 @@ class BroadcastMasterBus:
         for worker in self._physical_threads:
             worker.join(timeout=2)
         self._native_pump_off()
+        self.audio_diag.close()
         for worker in self._ndriver_drain_threads.values():
             worker.join(timeout=2)
         for pending in self._ndriver_drain_queues.values():

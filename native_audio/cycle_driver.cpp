@@ -7,6 +7,7 @@
 // Python en el soak H6a. Los VST siguen fuera, como ganchos por destino.
 // Mezcla del servidor (srb_rm_server) y la E/S de dispositivos quedan para
 // fases siguientes.
+#include "audio_diag_ring.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -167,6 +168,7 @@ struct CycleDriver {
     std::deque<float> recv_buf[kReceivers];  // muestras L/R consecutivas (jitter, no bloques)
     void* raq[kReceivers] = {};              // cola nativa acoplada por receptor (H11b), prestada
     SrbRmSource rsrc[kReceivers] = {};
+    SrbAudioDiagRing rx_diag;
     std::size_t rbuf_frames[kReceivers] = {};  // objetivo de búfer por receptor (0 = 4 bloques + 150 ms)
     int stopping[kReceivers] = {};           // fundido de salida pedido por la UI
     std::vector<float> raw_in;               // borrador de lectura (hasta frames+16)*2
@@ -458,6 +460,11 @@ extern "C" SRB_EXPORT void srb_cyc_receiver_stopping(void* h, int i, int stoppin
 }
 
 // Estado de silencio/fundido del receptor (para los avisos de accesibilidad).
+extern "C" SRB_EXPORT std::size_t srb_cyc_take_rx_diag(void* h, SrbAudioDiagEvent* out,
+    std::size_t max, std::size_t* lost) {
+    return static_cast<CycleDriver*>(h)->rx_diag.take(out, max, lost);
+}
+
 extern "C" SRB_EXPORT void srb_cyc_receiver_state(void* h, int i, std::size_t* silence_frames,
                                                   int* silent, double* fade_gain) {
     auto* d = drv(h);
@@ -559,6 +566,7 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
         const int status = srb_rm_remote_plan(&d->rsrc[i], avail, target, frames, &count);
         const float* block = nullptr;
         if (status < 0) {
+            d->rx_diag.push(i + 1, avail, count);
             if (srb_rm_remote_gap(&d->rsrc[i], d->gap_buf.data(), frames, d->rate))
                 block = d->gap_buf.data();
         } else if (status > 0) {

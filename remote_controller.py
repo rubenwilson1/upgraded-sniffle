@@ -8,6 +8,7 @@ import numpy as np
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
 from remote_pcm import PCM_FORMATS
+from audio_diagnostics import PcmArrivalWatch
 from native_mixer import decode_remote_pcm16le, encode_remote_pcm16le, NativeAudioQueue, NativeRemoteResampler
 
 RATE = 48000
@@ -229,11 +230,17 @@ class RemoteAudioController:
             source_rate, channels = PCM_FORMATS[bitrate]
             valid_packet_sizes = (source_rate // 200 * channels * 2, (source_rate + 199) // 200 * channels * 2)
             converter = StreamingResampler(source_rate, self.bus.sample_rate)
+            diag = getattr(self.bus, "audio_diag", None)
+            watch = PcmArrivalWatch(diag.add, index + 1) if diag is not None else None
             def receive(packet):
                 if receiver.stop_event.is_set():
                     return
                 if len(packet) not in valid_packet_sizes:
+                    if diag is not None:
+                        diag.add("pcm_invalid_frame", index + 1, len(packet))
                     raise ValueError("Bloque PCM inválido para la frecuencia y canales solicitados")
+                if watch is not None:
+                    watch.observe()
                 blocks = [decode_remote_pcm16le(packet, channels)]
                 for block in blocks:
                     if not receiver.stop_event.is_set():
@@ -246,6 +253,8 @@ class RemoteAudioController:
                         self.bus.submit_remote_audio(index, converter.convert(block), self.bus.sample_rate, detect=False)
             def state_changed(state):
                 nonlocal converter
+                if watch is not None:
+                    watch.state(state)
                 if state.startswith('conectada'):
                     converter = StreamingResampler(source_rate, self.bus.sample_rate)
                 if on_state and not receiver.stop_event.is_set():
