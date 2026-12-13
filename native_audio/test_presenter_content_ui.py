@@ -2,9 +2,12 @@ import datetime as dt
 import os
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 
-os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+# On Windows keep the native plugin for the shared desktop-hotkey tests.
+if sys.platform != 'win32':
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
