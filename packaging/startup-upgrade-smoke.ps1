@@ -6,14 +6,15 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
-# The inherited no-publication workflow also stages 466. This candidate's
-# upgrade/rollback baseline is the exact released 485, not that staged file.
-$baselineVersion = '1.70.485-dev'
-$Baseline = Join-Path $env:RUNNER_TEMP 'baseline485_be17148c.exe'
+python -m unittest discover -s native_audio -p test_presenter_content_ui.py -v
+if ($LASTEXITCODE -ne 0) { throw "Presenter Windows tests failed" }
+# Comprobar exactamente el instalador dev que usan como punto de partida.
+$baselineVersion = '1.70.486-dev'
+$Baseline = Join-Path $env:RUNNER_TEMP 'baseline486_89ba9430.exe'
 $baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/ServiciosRadioBroadcaster_Setup_DEV.exe"
 Invoke-WebRequest -Uri $baselineUrl -OutFile $Baseline -TimeoutSec 180
-$baselineHash = 'be17148c678904a4df754728ed2d149462584c6c1478ce09e83ed7558363ce2d'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 485 installer bytes' }
+$baselineHash = '89ba9430130ffaa84e4d39da768144c41a670fc68cdb4b0186593cb28ea06ddd'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 486 installer bytes' }
 $baseFile = (Resolve-Path -LiteralPath $Baseline).Path
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -63,7 +64,14 @@ function Start-VerifySrb($label) {
 $env:LOCALAPPDATA = $local
 $env:APPDATA = $roaming
 $cfg = Join-Path $data 'radio_config.json'
+$backupPath = Join-Path $root 'previous voice'
+$localVoice = Join-Path $root 'local voice'
+New-Item -ItemType Directory -Path $backupPath,$localVoice | Out-Null
 $state = @{
+    presenters = @{ rules = @(@{ name = 'Voz de prueba'; enabled = $true;
+        schedules = @(@{ days = @(0,1,2,3,4,5,6); start = '00:00'; end = '23:59'; profile = @{
+            sections = @{songs = @{ own_folders = @($localVoice); no_background = $true }}
+        } }); content_defaults = @{ sections = @{ songs = @{ own_folders = @($backupPath) } } } }); pisadores = @() };
     playlist = @('[SILENCIO: 7]');
     system = @{ playlist_autoplay = $false; development_updates = $false; seek_seconds = 17 };
     audio = @{
@@ -81,14 +89,19 @@ $rule = 'SRB disposable upgrade no network ' + [Guid]::NewGuid().ToString('N')
 New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
 try {
     Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '485 with disposable existing profile'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '485 changed synthetic profile before upgrade' }
+    Start-VerifySrb '486 with disposable existing presenter profile'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '486 changed synthetic profile before upgrade' }
     Install-Srb $nextFile $CandidateVersion
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
     Start-VerifySrb 'Candidate after over-install'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
+    # Save the same edit-path used by the candidate Qt dialog against a copy
+    # after proving the installers themselves did not touch the original bytes.
+    python packaging/diagnostics/presenter-upgrade-profile.py $cfg
+    if ($LASTEXITCODE -ne 0) { throw 'Synthetic presenter save failed' }
+    $cfgHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
     Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '485 rollback after candidate'
+    Start-VerifySrb '486 rollback after candidate save'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
     Write-Host 'Synthetic profile file preserved byte-for-byte across startup and upgrade.'
 } finally {
