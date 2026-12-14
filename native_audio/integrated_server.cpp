@@ -49,7 +49,7 @@ constexpr srb_socket_t SRB_INVALID_SOCKET = -1;
 
 namespace srb_iserver {
 
-constexpr std::size_t kListenerQueue = 80;
+constexpr std::size_t kListenerQueue = 96;
 constexpr std::size_t kBurstChunks = 40;
 constexpr std::size_t kMetaInt = 8192;
 
