@@ -124,3 +124,14 @@ def preview_hidden_playlist(playlist, block, spots, now):
     """La vista previa sólo devuelve el orden interno. No escribe en la lista."""
     steps, unresolved = preview(block, spots, now)
     return {'visible_playlist': tuple(playlist), 'publicidad': steps, 'unresolved': unresolved}
+
+
+def hidden_event(schedule, block_file):
+    """Descriptor del Planificador; no inserta ni reemplaza la playlist."""
+    weekdays = schedule['days']
+    if isinstance(weekdays, str):
+        weekdays = [int(value)-1 for value in weekdays.split(',')]
+    return {'name': schedule['name'], 'action': 'Reproducir Archivo de Audio...',
+            'param': block_file, 'kind': 'Normal', 'm3u_principal': False,
+            'schedules': [{'days': weekdays, 'time': schedule['time']}],
+            'immediate': bool(schedule.get('immediate'))}

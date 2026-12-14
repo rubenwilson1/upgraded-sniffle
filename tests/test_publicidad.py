@@ -85,3 +85,13 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(result['visible_playlist'],tuple(original))
         self.assertEqual(original,['Canción que suena', 'Siguiente canción'])
         self.assertEqual([item[0] for item in result['publicidad']],['audio','audio','acción','audio'])
+
+    def test_hidden_block_descriptor_matches_scheduler(self):
+        import native_scheduler
+        when=dt.datetime(2026,12,14,12)
+        for mode in (True,False):
+            value=p.hidden_event(dict(name='Pausa',time='12:00:00',days='1',immediate=mode),'test.m3u')
+            self.assertEqual(native_scheduler.due_events([value],when),[value])
+            self.assertIs(value['immediate'],mode)
+            self.assertIs(value['m3u_principal'],False)
+            self.assertEqual(value['kind'],'Normal')
