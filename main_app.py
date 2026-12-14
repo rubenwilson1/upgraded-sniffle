@@ -9308,7 +9308,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._pause_return_due = None
             self._pause_return_waiting = False
             return False
-        if (self._pending_scheduled_events or self._crossfading or self._programme_track_busy()
+        if ((self._pending_scheduled_events and not e.scheduler_paused) or self._crossfading or self._programme_track_busy()
                 or self._hidden_event_active() or self._automatic_time_is_playing()
                 or getattr(self, "_remote_event_active", lambda: False)()
                 or any(d.is_playing for d in self._overlay_decks)
@@ -9552,7 +9552,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if deck_num == 6:
             if play_token is not None and play_token == getattr(self, "_pause_return_token", None):
                 self._pause_return_token = None
-                self._resume_programme_if_idle()
+                if self.audio_engine.scheduler_paused:
+                    self._next_track_deck(1, auto_advance=True)
+                else:
+                    self._resume_programme_if_idle()
             return
         if play_token is not None:
             logging.getLogger("programme").warning("Fin de pista: deck=%s token=%s eventos_en_cola=%d", deck_num, play_token, len(self._pending_scheduled_events))
@@ -11030,7 +11033,7 @@ class RadioAutomationMainWindow(QMainWindow):
         dispatched = self._check_event_lock()
         if not self._clock_due_events() and not dispatched:
             self._dispatch_pending_clock_event()
-        if (getattr(self, "_pause_return_waiting", False) and not self._pending_scheduled_events
+        if (getattr(self, "_pause_return_waiting", False) and (not self._pending_scheduled_events or self.audio_engine.scheduler_paused)
                 and not self.audio_engine.player_intro.is_playing
                 and not any(d.is_playing for d in self._overlay_decks)):
             self._resume_programme_if_idle()
