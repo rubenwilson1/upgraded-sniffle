@@ -4,6 +4,7 @@ faulthandler.dump_traceback_later(30)
 import datetime as dt
 from pathlib import Path
 import sys
+import os
 import tempfile
 import threading
 import time
@@ -15,6 +16,16 @@ from PySide6.QtWidgets import QApplication
 import struct
 import main_app as m
 from stream_encoder import encoder_manager
+
+if getattr(sys, 'frozen', False):
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or not m.PROFILE_NAME:
+        raise SystemExit('Disposable Windows CI profile required')
+    def no_external_services(*args, **kwargs):
+        pass
+    for name in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
+        setattr(m.RadioAutomationMainWindow, name, no_external_services)
+    assert m.native_clock.AVAILABLE and m.native_clock.CHAIN_AVAILABLE
+    print('Frozen Broadcaster modules, native clock and mixer loaded', flush=True)
 
 hour_format = int(sys.argv[sys.argv.index('--hour-format')+1]) if '--hour-format' in sys.argv else 24
 immediate = '--retardado' not in sys.argv

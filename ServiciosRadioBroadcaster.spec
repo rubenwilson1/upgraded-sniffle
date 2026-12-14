@@ -2,6 +2,7 @@
 from PyInstaller.utils.hooks import collect_all
 
 from pathlib import Path
+import os
 root = Path(SPECPATH)
 datas = []
 binaries = [(str(root / name), ".") for name in ("ffmpeg.exe", "srb_audio.dll") if (root / name).is_file()]
@@ -23,9 +24,13 @@ datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('av')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
+clock_fixture = os.environ.get("SRB_PACKAGED_CLOCK_TEST") == "1"
+entry = "packaging/diagnostics/system-zone-pcm.py" if clock_fixture else "main_app.py"
+app_name = "SrbPackagedClockDiagnostic" if clock_fixture else "ServiciosRadioBroadcaster"
+
 a = Analysis(
-    ['main_app.py'],
-    pathex=[],
+    [entry],
+    pathex=[str(root)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
@@ -43,12 +48,12 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='ServiciosRadioBroadcaster',
+    name=app_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=False,
+    console=clock_fixture,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
@@ -62,5 +67,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name='ServiciosRadioBroadcaster',
+    name=app_name,
 )
