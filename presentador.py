@@ -225,13 +225,16 @@ def _is_copy(candidate, track_path):
         return False
 
 
-def find_song_locution(rule, track_path, weekday=None, minutes=None):
+def find_song_locution(rule, track_path, weekday=None, minutes=None, *, single_voice=False):
     """Busca el mismo nombre, primero en locuciones propias y luego del locutor."""
     stem = os.path.splitext(os.path.basename(track_path))[0]
     songs = rule.get("songs", {})
     me = os.path.normcase(os.path.realpath(track_path))
     layers = content_layers(rule, "songs", weekday, minutes)
-    for field, legacy in (("own_folders", "own_folder"), ("folders", "folder")):
+    sources = (("own_folders", "own_folder"),)
+    if not single_voice:
+        sources += (("folders", "folder"),)
+    for field, legacy in sources:
         candidates = [entry.get(field, []) for entry in layers]
         if uses_original_folders(rule, weekday, minutes):
             candidates.append([songs.get(legacy, "")])
@@ -243,14 +246,17 @@ def find_song_locution(rule, track_path, weekday=None, minutes=None):
     return None
 
 
-def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing=False, state=None):
+def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing=False, state=None, *, single_voice=False):
     """Devuelve (regla, ruta de locución) del primer locutor activo que tenga
     locución para la canción, o None. Con state, cada locutor presenta solo una
     de cada N canciones con locución (songs.every; 1 = todas)."""
-    for rule in active_rules(rules, weekday, minutes):
+    eligible = active_rules(rules, weekday, minutes)
+    if single_voice and len(eligible) != 1:
+        return None
+    for rule in eligible:
         if music_event_playing and rule.get("songs", {}).get("exclude_music_events", True):
             continue
-        path = find_song_locution(rule, track_path, weekday, minutes)
+        path = find_song_locution(rule, track_path, weekday, minutes, single_voice=single_voice)
         if path:
             if state is not None:
                 every = max(1, int(rule.get("songs", {}).get("every", 1) or 1))
@@ -536,7 +542,7 @@ def new_state():
     return {"was_active": {}, "fired": set(), "songs_since": {}, "last": {}, "index": {}}
 
 
-def clock_events(rules, now, state):
+def clock_events(rules, now, state, *, single_voice=False):
     """Eventos por reloj que tocan ahora: lista de (regla, tipo) con tipo
     'shift_intro', 'pause_call', 'pause_return' o 'farewell'. Cada uno se
     dispara una sola vez. La primera pasada solo toma nota de quién está en
@@ -545,6 +551,7 @@ def clock_events(rules, now, state):
     day = now.strftime("%Y-%m-%d")
     first = not state["was_active"]
     events = []
+    ambiguous = single_voice and len(active_rules(rules, weekday, minutes)) > 1
     for rule in rules:
         name = rule.get("name", "")
         item = active_schedule_item(rule, weekday, minutes) if rule.get("enabled", True) else None
@@ -557,7 +564,7 @@ def clock_events(rules, now, state):
             key_slot = (date, item["start"], item["end"], tuple(item["days"]))
         was = state["was_active"].get(name)
         state["was_active"][name] = key_slot
-        if not key_slot:
+        if not key_slot or ambiguous:
             continue
         started_now = not first and key_slot != was and minutes == start
         if started_now:

@@ -130,6 +130,36 @@ class PresenterContentTests(unittest.TestCase):
             self.assertIsNotNone(p.pick_rule_background(migrated, 'shift_intro', p.new_state(), 'b', 0, 540))
             self.assertIsNone(p.pick_rule_background(migrated, 'shift_intro', p.new_state(), 'b', 0, 720))
 
+    def test_single_voice_never_uses_second_library_or_overlapping_presenter(self):
+        with tempfile.TemporaryDirectory() as root:
+            first = Path(root, 'primary')
+            second = Path(root, 'secondary')
+            first.mkdir(); second.mkdir()
+            (first / 'A.wav').write_bytes(b'primary')
+            (second / 'A.wav').write_bytes(b'secondary')
+            (second / 'B.wav').write_bytes(b'secondary')
+            base = p.new_rule('Primero')
+            base['schedules'] = [franja('22:00','02:00', profile={'sections': {'songs': {
+                'own_folders': [str(first)], 'folders': [str(second)]}}})]
+            alternate = p.new_rule('Segundo')
+            alternate['schedules'] = [dict(days=[1], start='00:30', end='01:30', profile={
+                'sections': {'songs': {'own_folders': [str(second)]}}})]
+            for r in (base, p.migrate_content_per_shift(base)):
+                for t in (0, 120):
+                    self.assertIsNone(p.pick_song_presenter([r, alternate], 'B.mp3', 1, t, single_voice=True))
+                self.assertEqual(p.pick_song_presenter([r, alternate], 'A.mp3', 1, 0, single_voice=True)[1], str(first / 'A.wav'))
+                for name in ('A', 'B'):
+                    self.assertIsNone(p.pick_song_presenter([r, alternate], name+'.mp3', 1, 30, single_voice=True))
+                self.assertIsNone(p.pick_song_presenter([alternate, r], 'A.mp3', 1, 30, single_voice=True))
+                state = p.new_state()
+                p.clock_events([r, alternate], dt.datetime(2026,12,7,23,59), state, single_voice=True)
+                self.assertEqual(p.clock_events([r, alternate], dt.datetime(2026,12,8,0,30), state, single_voice=True), [])
+                self.assertEqual(p.clock_events([r, alternate], dt.datetime(2026,12,8,1,0), state, single_voice=True), [])
+                events = p.clock_events([r, alternate], dt.datetime(2026,12,8,1,30), state, single_voice=True)
+                self.assertEqual([(x['name'], k) for x,k in events], [('Primero','pause_return')])
+            base['enabled'] = False
+            self.assertEqual(p.pick_song_presenter([base, alternate], 'B.mp3', 1, 30, single_voice=True)[1], str(second / 'B.wav'))
+
     def test_overlap_is_preserved(self):
         r = p.new_rule('Leda')
         r['schedules'] = [franja(), franja('11:00','15:00')]
@@ -173,6 +203,9 @@ class PresenterContentTests(unittest.TestCase):
         app.processEvents()
         bar = contents.tabs.tabBar()
         self.assertTrue(bar.hasFocus())
+        self.assertEqual(set(contents._pages['songs']), {'own_folders', 'backgrounds', 'no_background'})
+        if preview:
+            contents.grab().save(str(Path(preview) / 'presentador-locuciones-una-voz.png'))
         QTest.keyClick(bar, Qt.Key_Right)
         self.assertEqual(contents.tabs.tabText(contents.tabs.currentIndex()), 'Mensajes interactivos')
         panels = contents._pages['interactive']
@@ -194,21 +227,21 @@ class PresenterContentTests(unittest.TestCase):
         self.assertEqual(contents.value()['sections']['interactive']['backgrounds'], ['C:/fondos'])
         contents.close()
         with_backup = dict(dlg.schedules[0], profile={'sections': {}, 'compat_fallback': {
-            'songs': {'folders': ['C:/libreria anterior']}}})
+            'songs': {'own_folders': ['C:/libreria anterior'], 'folders': ['C:/segunda voz']}}})
         compat = _SlotProfileDialog(dlg, dlg.rule, with_backup)
         compat.show()
         app.processEvents()
         compat.tabs.setCurrentIndex(compat.tabs.count()-2)
         app.processEvents()
         self.assertEqual(compat.tabs.tabText(compat.tabs.currentIndex()), 'Respaldo: Presentación de canciones')
-        fallback = compat._fallback['songs']['folders']
+        fallback = compat._fallback['songs']['own_folders']
         self.assertEqual(QAccessible.queryAccessibleInterface(fallback.folder_list).text(QAccessible.Text.Name),
-                         'Locuciones de respaldo de Presentación de canciones')
-        self.assertEqual(compat.value()['compat_fallback']['songs']['folders'], ['C:/libreria anterior'])
+                         'Locuciones propias de respaldo de Presentación de canciones')
+        self.assertEqual(compat.value()['compat_fallback']['songs']['own_folders'], ['C:/libreria anterior'])
         if preview:
             compat.grab().save(str(Path(preview) / 'presentador-respaldo.png'))
         fallback.folder_list.setCurrentRow(0)
         QTest.keyClick(fallback.folder_list, Qt.Key_Delete)
-        self.assertNotIn('compat_fallback', compat.value())
+        self.assertEqual(compat.value()['compat_fallback']['songs'], {'folders': ['C:/segunda voz']})
         compat.close()
         dlg.close()

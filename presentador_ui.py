@@ -299,11 +299,15 @@ class _SlotProfileDialog(QDialog):
         layout.addWidget(self.tabs)
         self._pages, self._fallback = {}, {}
         self._compat_legacy = profile.get("compat_legacy", False)
+        # La segunda biblioteca queda en el perfil para regresar a una versión
+        # anterior, pero no se expone ni se usa para presentar canciones.
+        self._unused_song_folders = profile["sections"].get("songs", {}).get("folders")
+        self._unused_song_fallback = profile.get("compat_fallback", {}).get("songs", {}).get("folders")
         for kind, title in self.SECTION_TITLES:
             content = profile["sections"].get(kind, {})
             page = QWidget(self.tabs)
             rows = QVBoxLayout(page)
-            purpose = (("own_folders", "Locuciones propias"), ("folders", "Locuciones del locutor"), ("backgrounds", "Fondos musicales")) if kind == "songs" else (("folders", "Locuciones"), ("backgrounds", "Fondos musicales"))
+            purpose = (("own_folders", "Locuciones para las canciones"), ("backgrounds", "Fondos musicales")) if kind == "songs" else (("folders", "Locuciones"), ("backgrounds", "Fondos musicales"))
             fields = {}
             for field, label in purpose:
                 label_widget = QLabel(label, page)
@@ -323,7 +327,8 @@ class _SlotProfileDialog(QDialog):
             self.tabs.addTab(page, title)
             self._pages[kind] = fields
         for kind, title in self.SECTION_TITLES:
-            fallback = profile.get("compat_fallback", {}).get(kind, {})
+            fallback = {field: value for field, value in profile.get("compat_fallback", {}).get(kind, {}).items()
+                        if not (kind == "songs" and field == "folders")}
             if not fallback:
                 continue
             page = QWidget(self.tabs)
@@ -392,8 +397,12 @@ class _SlotProfileDialog(QDialog):
             values = {f: (w.isChecked() if f == "no_background" else list(w.folders)) for f, w in fields.items()}
             if any(values.values()):
                 sections[kind] = values
+        if self._unused_song_folders:
+            sections.setdefault("songs", {})["folders"] = self._unused_song_folders
         fallback = {kind: {field: (w.isChecked() if field == "no_background" else list(w.folders))
                            for field, w in fields.items()} for kind, fields in self._fallback.items()}
+        if self._unused_song_fallback:
+            fallback.setdefault("songs", {})["folders"] = self._unused_song_fallback
         return presentador.normalize_slot_profile({"sections": sections, "compat_fallback": fallback,
             "music_folders": list(self._music.folders), "music_shuffle": self._shuffle.isChecked(),
             "compat_legacy": self._compat_legacy})

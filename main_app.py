@@ -9168,9 +9168,13 @@ class RadioAutomationMainWindow(QMainWindow):
         now = native_clock.now()
         weekday, minutes = now.weekday(), now.hour * 60 + now.minute
         state = self._presenter_state
-        due = [r for r in presentador.active_rules(rules, weekday, minutes) if presentador.song_interactive_due(r, state)]
+        active = presentador.active_rules(rules, weekday, minutes)
+        if len(active) > 1:
+            log.warning("Presentador: franjas de distintos locutores solapadas; no se elige voz")
+            return False
+        due = [r for r in active if presentador.song_interactive_due(r, state)]
         picked = presentador.pick_song_presenter(rules, track, weekday, minutes,
-                                                 music_event_playing=self._hidden_event_active(), state=state)
+                                                 music_event_playing=self._hidden_event_active(), state=state, single_voice=True)
         if picked is not None:
             rule, path = picked
             level = int(rule["songs"].get("level", 30))
@@ -9253,7 +9257,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if not rules:
                 return
             log = logging.getLogger("programme")
-            for rule, kind in presentador.clock_events(rules, native_clock.now(), self._presenter_state):
+            for rule, kind in presentador.clock_events(rules, native_clock.now(), self._presenter_state, single_voice=True):
                 label = {"shift_intro": "intro de turno", "pause_call": "aviso de pausa",
                          "pause_return": "vuelta de la pausa", "farewell": "despedida"}[kind]
                 section = {"shift_intro": "shift_intro", "pause_call": "pause_call",
