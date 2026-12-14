@@ -158,7 +158,7 @@ class PublicidadDialog(QDialog):
             now=datetime.fromisoformat(self.preview_at.text())
             block=dict(self.draft['block'], **{k:w.text() for k,w in self.jingles.items()})
             if excluded(now,block.get('exclusions',{})):
-                self.output.addItem('Publicidad desactivada por exclusión para este día o fecha.');return
+                self.output.addItem('Publicidad desactivada por exclusión de día, fecha u hora.');return
             steps,pending=publicidad.preview(block,self.draft['spots'],now)
         except ValueError:
             self.output.addItem('La fecha y hora de la prueba no son válidas.');return

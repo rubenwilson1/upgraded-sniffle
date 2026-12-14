@@ -98,7 +98,8 @@ class Publicidad(unittest.TestCase):
 
     def test_excluded_weekdays_and_dates_do_not_play_any_ads(self):
         spot=dict(name='Cuña',path='cuña.wav',windows=[dict(days=list(range(7)),start='08:00',end='20:00')])
-        b=dict(opening='jingle.wav',exclusions=dict(days=[0],dates=['2026-12-17']))
+        b=dict(opening='jingle.wav',exclusions=dict(days=[0],dates=['2026-12-17'],hours=[13]))
+        self.assertEqual(p.preview(b,[spot],dt.datetime(2026,12,18,13,59)),([],[]))
         for day in (14,17):
             self.assertEqual(p.preview(b,[spot],dt.datetime(2026,12,day,12)),([],[]))
         self.assertEqual(len(p.preview(b,[spot],dt.datetime(2026,12,18,12))[0]),2)
