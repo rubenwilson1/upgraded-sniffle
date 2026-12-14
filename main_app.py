@@ -3542,7 +3542,7 @@ class MultiDeckAudioEngine:
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.presenter_settings = {"rules": [], "pisadores": []}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
-        self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6)
+        self.player_intro = AudioPlayerDeck("AutoIntro", deck_num=6, signal_bridge=self.signal_bridge)
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
         self.event_categories = []
@@ -8027,6 +8027,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._presenter_owner_path = os.path.join(_backup_data, "presenter-owner.json")
         self._presenter_owner_key = presentador.read_presenter_owner(self._presenter_owner_path)
         self._presenter_pending = None
+        self._pause_return_due = None
+        self._pause_return_token = None
+        self._pause_return_waiting = False
         self._presenter_timer = QTimer(self)
         self._presenter_timer.timeout.connect(self._presenter_tick)
         self._presenter_timer.start(5000)
@@ -9072,6 +9075,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if getattr(self, "_programme_deck", 1) != 1:
             return
+        if getattr(self, "_pause_return_due", None) and not getattr(self, "_priority_queue", []):
+            return  # La vuelta y la canción no se encadenan por solape.
         fades_now = getattr(self, "_current_track_fades", e.fade_settings)
         if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not fades_now["enabled"] or self.list_tracks.count() < 2:
             return
@@ -9277,6 +9282,9 @@ class RadioAutomationMainWindow(QMainWindow):
                          "pause_return": "vuelta de la pausa", "farewell": "despedida"}[kind]
                 section = {"shift_intro": "shift_intro", "pause_call": "pause_call",
                            "pause_return": "pause_return", "farewell": "farewell"}[kind]
+                if kind == "pause_return":
+                    self._pause_return_due = (owner[2], now.replace(second=0, microsecond=0))
+                    continue
                 if self.relay_live or self.audio_engine.player_intro.is_playing:
                     log.warning("Presentador %s: %s descartada, hay retransmisión en directo o ya habla otra locución", rule["name"], label)
                     continue
@@ -9287,6 +9295,38 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._start_presenter_voice()
         except Exception:
             logging.getLogger("programme").exception("Presentador: error en el reloj")
+
+    def _pause_return_before_playlist(self):
+        """Aplaza la vuelta de la pausa, sin usar ni reordenar la cola de eventos."""
+        due = getattr(self, "_pause_return_due", None)
+        if not due:
+            return False
+        e = self.audio_engine
+        now = native_clock.now()
+        turn = self._presenter_shift_owner(e.presenter_settings.get("rules", []), now)
+        if turn is None or turn[2] != due[0] or now < due[1] or (now - due[1]).total_seconds() >= 1800:
+            self._pause_return_due = None
+            self._pause_return_waiting = False
+            return False
+        if (self._pending_scheduled_events or self._crossfading or self._programme_track_busy()
+                or self._hidden_event_active() or self._automatic_time_is_playing()
+                or getattr(self, "_remote_event_active", lambda: False)()
+                or any(d.is_playing for d in self._overlay_decks)
+                or e.player_intro.is_playing):
+            self._pause_return_waiting = True
+            return True
+        self._pause_return_due = None
+        self._pause_return_waiting = False
+        clip = self._presenter_clip(turn[0], "pause_return", now=now, turn=turn)
+        if not clip:
+            return False
+        self._presenter_pending = clip
+        self._start_presenter_voice()
+        if e.player_intro.is_playing:
+            self._pause_return_token = e.player_intro._play_token
+            self._pause_return_waiting = True
+            return True
+        return False
 
     def _auto_pisadores_tick(self):
         """Pisadores automáticos: cada N minutos, dentro de las franjas del perfil,
@@ -9509,6 +9549,11 @@ class RadioAutomationMainWindow(QMainWindow):
         return None
 
     def _on_deck_track_finished(self, deck_num, play_token=None):
+        if deck_num == 6:
+            if play_token is not None and play_token == getattr(self, "_pause_return_token", None):
+                self._pause_return_token = None
+                self._resume_programme_if_idle()
+            return
         if play_token is not None:
             logging.getLogger("programme").warning("Fin de pista: deck=%s token=%s eventos_en_cola=%d", deck_num, play_token, len(self._pending_scheduled_events))
         if play_token is not None:
@@ -9941,6 +9986,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._overlay_decks.clear()
 
     def _stop_deck(self, deck_num):
+        self._pause_return_due = None
+        self._pause_return_token = None
+        self._pause_return_waiting = False
         self._cancel_manual_event_playback()
         self._finish_event_recording("principal")
         for deck in self._overlay_decks:
@@ -10020,6 +10068,10 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if not auto_advance and (self._hidden_event_active() or self._remote_event_active()):
             self._cancel_manual_event_playback()
+        if auto_advance and getattr(self, "_pause_return_token", None) is not None:
+            if self.audio_engine.player_intro.is_playing:
+                return
+            self._pause_return_token = None
         # No consumir la cola mientras una retransmisión impide reproducir Principal.
         if self.relay_live or self._hidden_event_active() or self._automatic_time_is_playing():
             return
@@ -10062,6 +10114,9 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if not count:
             return
+        if auto_advance and getattr(self, "_pause_return_due", None) and self._pause_return_before_playlist():
+            return
+        self._pause_return_waiting = False
         next_row = (curr_row + 1) % count if curr_row >= 0 else 0
         self.list_tracks.setCurrentRow(next_row)
         # Normal playlist wrap is always Principal, independent of UI focus.
@@ -10975,6 +11030,10 @@ class RadioAutomationMainWindow(QMainWindow):
         dispatched = self._check_event_lock()
         if not self._clock_due_events() and not dispatched:
             self._dispatch_pending_clock_event()
+        if (getattr(self, "_pause_return_waiting", False) and not self._pending_scheduled_events
+                and not self.audio_engine.player_intro.is_playing
+                and not any(d.is_playing for d in self._overlay_decks)):
+            self._resume_programme_if_idle()
 
     def _dispatch_pending_clock_event(self):
         blocker = self._pending_event_dispatch_blocker()
