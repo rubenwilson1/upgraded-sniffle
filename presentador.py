@@ -799,3 +799,7 @@ def auto_pisadores_due(profiles, now, state, now_ts):
             last[name] = now_ts
             due.append(profile)
     return due
+
+
+def excluded_by_ad_block(rule, slot, active):
+    return bool(active and effective_section(rule, 'songs', slot).get('exclude_music_events', True))

@@ -313,7 +313,7 @@ class _SlotProfileDialog(QDialog):
             labels = {"every": "Cada cuántas canciones" if kind == "interactive" else "Cada cuántas canciones presenta",
                       "level": "Nivel de la música mientras habla el locutor",
                       "down_ms": "Duración de la bajada de la música", "up_ms": "Duración de la subida de la música",
-                      "random": "Elegir al azar", "exclude_music_events": "No actuar cuando suena un evento con música"}
+                      "random": "Elegir al azar", "exclude_music_events": "No actuar durante eventos con música ni bloques de publicidad"}
             for field, bounds in presentador.SLOT_CONTROLS[kind].items():
                 label = labels[field]
                 if bounds is bool:

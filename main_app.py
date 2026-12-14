@@ -9173,6 +9173,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 logging.getLogger("programme").exception("Presentador: no se guardó el locutor del turno")
         return owner
 
+    def _publicidad_block_active(self):
+        runtime = getattr(self, "_publicidad_runtime", None)
+        return runtime is not None and runtime.state is not None
+
+    def _presenter_muted_for_ads(self, turn):
+        return bool(turn and presentador.excluded_by_ad_block(turn[0], turn[1], self._publicidad_block_active()))
+
     def _presenter_intro(self, track, deck, token):
         """Presentador automático al empezar una canción: presentación de la
         canción o, si toca, un mensaje interactivo. True si un locutor habla
@@ -9189,6 +9196,8 @@ class RadioAutomationMainWindow(QMainWindow):
         owner = self._presenter_shift_owner(rules, now)
         if owner is None:
             log.warning("Presentador: sin locutor de turno inequívoco")
+            return False
+        if self._presenter_muted_for_ads(owner):
             return False
         active = [owner[0]]
         due = [r for r in active if presentador.song_interactive_due(r, state, slot=owner[1])]
@@ -9279,6 +9288,8 @@ class RadioAutomationMainWindow(QMainWindow):
             now = native_clock.now()
             owner = self._presenter_shift_owner(rules, now)
             for rule, kind in presentador.clock_events(rules, now, self._presenter_state, single_voice=True, owner=owner):
+                if self._presenter_muted_for_ads(owner):
+                    continue
                 label = {"shift_intro": "intro de turno", "pause_call": "aviso de pausa",
                          "pause_return": "vuelta de la pausa", "farewell": "despedida"}[kind]
                 section = {"shift_intro": "shift_intro", "pause_call": "pause_call",
@@ -9357,7 +9368,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         owner = pending.get("owner")
         turn = self._presenter_shift_owner(e.presenter_settings.get("rules", []), native_clock.now())
-        if turn is None or turn[2] != pending.get("turn"):
+        if turn is None or turn[2] != pending.get("turn") or self._presenter_muted_for_ads(turn):
             self._presenter_pending = None
             return
         if self.relay_live or (owner is not None and not (owner == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing)):

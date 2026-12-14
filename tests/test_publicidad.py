@@ -201,3 +201,12 @@ class Publicidad(unittest.TestCase):
             rotation=json.loads(json.dumps(rotation))
         self.assertEqual(got,['c','b','a','c'])
         self.assertEqual([x['path'] for x in p.expand_spots(spots,now,list_tracks=lambda _:[])],['solo.wav'])
+
+    def test_presenter_checkbox_applies_through_whole_block_only_when_enabled(self):
+        import presentador as presenter
+        rule=presenter.new_rule('radio')
+        override_false={'profile':{'controls':{'songs':{'exclude_music_events':False}}}}
+        for kind in ('jingle','cuña','relleno','entre pistas','cierre'):
+            self.assertTrue(presenter.excluded_by_ad_block(rule,None,True),kind)
+            self.assertFalse(presenter.excluded_by_ad_block(rule,override_false,True),kind)
+        self.assertFalse(presenter.excluded_by_ad_block(rule,None,False))
