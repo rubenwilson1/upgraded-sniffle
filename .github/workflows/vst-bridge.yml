@@ -1,6 +1,8 @@
 name: Compilar puentes VST experimentales
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: windows-latest
@@ -31,3 +33,38 @@ jobs:
           path: bridge-output/
           retention-days: 1
           if-no-files-found: error
+  frozen-parent:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: x64
+      - run: python -m pip install "numpy>=1.24,<3" pyinstaller
+      - name: Compilar transporte nativo x64
+        run: |
+          cmake -S native_audio -B native-vst-ci -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'No se configuró el transporte' }
+          cmake --build native-vst-ci --target srb_audio --config Release --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'No se compiló el transporte' }
+      - name: Congelar el cliente VST real sin arrancar la aplicación
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --console --paths . --name VstFrozenParent --add-binary 'native-vst-ci/Release/srb_audio.dll:.' packaging/diagnostics/vst-frozen-parent.py
+          if ($LASTEXITCODE -ne 0) { throw 'No se empaquetó el cliente' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: VSTBridge32-experimental
+          path: dist/VstFrozenParent/
+      - name: Compilar el VST ficticio x86
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars32.bat"
+          if errorlevel 1 exit /b 1
+          cl.exe /nologo /LD /std:c11 /MT /O2 packaging\diagnostics\vst-x86-fixture.c /Fe:gain32.dll
+      - name: Comprobar inicio y ocho bloques PCM estéreo
+        run: |
+          & dist/VstFrozenParent/VstFrozenParent.exe (Resolve-Path gain32.dll).Path
+          if ($LASTEXITCODE -ne 0) { throw 'El puente x86 no procesó el VST ficticio' }
