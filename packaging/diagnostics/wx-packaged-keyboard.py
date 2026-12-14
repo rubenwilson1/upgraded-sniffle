@@ -1,5 +1,6 @@
 """Exercise both frozen processes with keyboard on a disposable Windows desktop."""
 import json
+import ctypes
 import os
 from pathlib import Path
 import subprocess
@@ -51,25 +52,25 @@ def main(folder):
                 found=titled('Editar nombre y categor')
                 return found if found and found.process_id()!=app.pid else None
             def only_existing_focus():
-                active=desk.get_active()
-                if active.handle!=planner.handle: return False
+                active=ctypes.windll.user32.GetForegroundWindow()
+                if active!=planner.handle: return False
                 controls=uia.window(handle=planner.handle).descendants()
                 return next((c for c in controls if c.element_info.name=='Eventos programados' and c.element_info.element.CurrentHasKeyboardFocus),None)
             raw=config.read_bytes()
             send_keys('%w',pause=.12)
             modal=until(wx,'Alt+W opens native editor')
-            assert desk.get_active().handle==modal.handle,'wx editor not foreground'
+            assert ctypes.windll.user32.GetForegroundWindow()==modal.handle,'wx editor not foreground'
             send_keys('{ESC}',pause=.10)
             until(only_existing_focus,'Escape returns actual keyboard focus to the event list')
             assert config.read_bytes()==raw,'Cancel changed profile'
             send_keys('%w',pause=.12)
             modal=until(wx,'Alt+W reopens editor')
-            assert desk.get_active().handle==modal.handle
+            assert ctypes.windll.user32.GetForegroundWindow()==modal.handle
             send_keys('^aEvento wx guardado{ENTER}',with_spaces=True,pause=.065)
             until(only_existing_focus,'Save returns actual keyboard focus to the event list')
             data=json.loads(config.read_text(encoding='utf-8'))
             assert data['scheduler']['events']==[dict(fixture,name='Evento wx guardado')],data['scheduler']['events']
-            print('PASS PACKAGED WX: F2, Alt+W, Nt wx foreground, Escape and Save return to focused Events list. Profile data preserved.',flush=True)
+            print('PASS PACKAGED WX: F2, Alt+W, native wx foreground, Escape and Save return to focused Events list. Profile data preserved.',flush=True)
         finally:
             app.terminate()
             app.wait(timeout=10)
