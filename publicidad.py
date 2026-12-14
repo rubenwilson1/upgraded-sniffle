@@ -148,3 +148,19 @@ def eligible_schedules(schedules, scheduled_at, exclusions):
     return [row for row in schedules if time.fromisoformat(row['time']) == scheduled_at.time()
             and scheduled_at.weekday() in (tuple(int(d)-1 for d in row['days'].split(','))
                                           if isinstance(row['days'],str) else row['days'])]
+
+
+PLAY_ADVERTISING = 'Reproducir publicidad'
+
+
+def detector_ad_request(action, pending_blocks, *, hourly_voice, now, exclusions):
+    """Simula solo el ruteo del detector, no toca colas ni la retransmisión."""
+    if action != PLAY_ADVERTISING:
+        return 'otra acción', None
+    if excluded(now, exclusions):
+        return 'publicidad excluida', None
+    if hourly_voice:
+        return 'locución horaria en curso', None
+    if not pending_blocks:
+        return 'sin bloque pendiente; política por confirmar', None
+    return 'bloque de publicidad pendiente', pending_blocks[0]

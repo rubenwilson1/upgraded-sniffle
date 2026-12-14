@@ -112,3 +112,13 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(queued,[])
         queued.extend(p.eligible_schedules(rows,second,{'hours':[13]}))
         self.assertEqual([x['name'] for x in queued],['Permitido'])
+
+    def test_detector_routes_only_advertising_and_leaves_pending_events_untouched(self):
+        when=dt.datetime(2026,12,14,12)
+        ads=[{'id':'ads1'}]; events=[{'id':'news1'}]; visible=['track1']
+        req=lambda action, active=False, cfg={}:p.detector_ad_request(action,ads,hourly_voice=active,now=when,exclusions=cfg)
+        self.assertEqual(req(p.PLAY_ADVERTISING),('bloque de publicidad pendiente',ads[0]))
+        self.assertEqual(req('Ejecutar eventos pendientes'),('otra acción',None))
+        self.assertEqual(req(p.PLAY_ADVERTISING,True),('locución horaria en curso',None))
+        self.assertEqual(req(p.PLAY_ADVERTISING,cfg={'hours':[12]}),('publicidad excluida',None))
+        self.assertEqual(events,[{'id':'news1'}]); self.assertEqual(visible,['track1']); self.assertEqual(len(ads),1)
