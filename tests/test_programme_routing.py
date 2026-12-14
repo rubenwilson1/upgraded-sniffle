@@ -122,6 +122,7 @@ class ProgrammeTests(unittest.TestCase):
                 player_auxiliar=SimpleNamespace(deck_num=3),
                 master_bus=SimpleNamespace(remote_audio=SimpleNamespace(receivers=[]))),
             _advance_secondary_playlist=Mock(), _next_track_deck=Mock())
+        obj._protected_hourly_in_progress = lambda: method("_protected_hourly_in_progress")(obj)
         obj._pending_event_dispatch_blocker = lambda: method("_pending_event_dispatch_blocker")(obj)
         method("_on_deck_track_finished")(obj, 1, 7)
         self.assertEqual(event["_wait_for_tracks"], [(2, 9)])
