@@ -110,7 +110,11 @@ try:
                         w._play_deck(1)
                     continue
                 ev=dict(name='fixture boundary',action='Reproducir Archivo de Audio...',kind='Normal',param=files[1],immediate='--immediate' in sys.argv)
-                (w._execute_immediate_event if ev['immediate'] else w._execute_scheduled_event)(ev)
+                if '--pending-button' in sys.argv:
+                    w._pending_scheduled_events.append(ev)
+                    w._run_first_pending(require_focus=False)
+                else:
+                    (w._execute_immediate_event if ev['immediate'] else w._execute_scheduled_event)(ev)
         assert marks==([] if cross_deck else ['fixture boundary']), marks
         with lock: x=np.concatenate(frames)
         n=round(fs*.01); t=np.arange(n)/fs
@@ -140,6 +144,6 @@ try:
         assert all(len(v) for v in indexes),[len(v) for v in indexes]
         starts=[v[0][0] for v in runs]; stops=[v[0][1]-1 for v in runs[:2]]
         assert starts[0]<starts[1]<starts[2],runs
-        print('mode', 'Inmediato' if '--immediate' in sys.argv else 'Esperar', 'configured fades',e.fade_settings['enabled'],'synthetic open delay ms',round(delay*1000),'injected-stall return removed', '--warm-return' in sys.argv, 'worker opens',openings,'PCM onset ms', [10*i for i in starts], 'boundary relative to outgoing last audible bin ms', [10*(starts[i+1]-stops[i]-1) for i in range(2)],flush=True)
+        print('mode', 'Pendiente explícito' if '--pending-button' in sys.argv else ('Inmediato' if '--immediate' in sys.argv else 'Esperar'), 'configured fades',e.fade_settings['enabled'],'synthetic open delay ms',round(delay*1000),'injected-stall return removed', '--warm-return' in sys.argv, 'worker opens',openings,'PCM onset ms', [10*i for i in starts], 'boundary relative to outgoing last audible bin ms', [10*(starts[i+1]-stops[i]-1) for i in range(2)],flush=True)
 finally:
     encoder_manager.encoders=[]; e.shutdown()
