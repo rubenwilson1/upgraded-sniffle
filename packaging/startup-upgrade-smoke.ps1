@@ -9,12 +9,12 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 python -m unittest discover -s native_audio -p test_presenter_content_ui.py -v
 if ($LASTEXITCODE -ne 0) { throw "Presenter Windows tests failed" }
 # Comprobar exactamente el instalador dev que usan como punto de partida.
-$baselineVersion = '1.70.486-dev'
-$Baseline = Join-Path $env:RUNNER_TEMP 'baseline486_89ba9430.exe'
+$baselineVersion = '1.70.487-dev'
+$Baseline = Join-Path $env:RUNNER_TEMP 'baseline487_d7f8804e.exe'
 $baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/ServiciosRadioBroadcaster_Setup_DEV.exe"
 Invoke-WebRequest -Uri $baselineUrl -OutFile $Baseline -TimeoutSec 180
-$baselineHash = '89ba9430130ffaa84e4d39da768144c41a670fc68cdb4b0186593cb28ea06ddd'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 486 installer bytes' }
+$baselineHash = 'd7f8804ea0efcaae9f80f6bc1d5755eca55799be0ad1b8bb9abf8bf9d4b95a57'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 487 installer bytes' }
 $baseFile = (Resolve-Path -LiteralPath $Baseline).Path
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -68,7 +68,7 @@ $backupPath = Join-Path $root 'previous voice'
 $localVoice = Join-Path $root 'local voice'
 New-Item -ItemType Directory -Path $backupPath,$localVoice | Out-Null
 $state = @{
-    presenters = @{ rules = @(@{ name = 'Voz de prueba'; enabled = $true;
+    presenters = @{ rules = @(@{ interactive = @{ every = 7; level = 24; random = $false }; pause_call = @{ minute = 30; level = 39 }; name = 'Voz de prueba'; enabled = $true;
         schedules = @(@{ days = @(0,1,2,3,4,5,6); start = '00:00'; end = '23:59'; profile = @{
             sections = @{songs = @{ own_folders = @($localVoice); no_background = $true }}
         } }); content_defaults = @{ sections = @{ songs = @{ own_folders = @($backupPath) } } } }); pisadores = @() };
@@ -88,9 +88,11 @@ $exe = Join-Path $bin 'ServiciosRadioBroadcaster.exe'
 $rule = 'SRB disposable upgrade no network ' + [Guid]::NewGuid().ToString('N')
 New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
 try {
+    python packaging/diagnostics/presenter-pause-return-pcm.py --profile test-midnight --midnight
+    if ($LASTEXITCODE -ne 0) { throw 'Midnight mix and programme queue check failed' }
     Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '486 with disposable existing presenter profile'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '486 changed synthetic profile before upgrade' }
+    Start-VerifySrb '487 with disposable existing presenter profile'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '487 changed synthetic profile before upgrade' }
     Install-Srb $nextFile $CandidateVersion
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
     Start-VerifySrb 'Candidate after over-install'
@@ -101,7 +103,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Synthetic presenter save failed' }
     $cfgHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
     Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '486 rollback after candidate save'
+    Start-VerifySrb '487 rollback after candidate save'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
     Write-Host 'Synthetic profile file preserved byte-for-byte across startup and upgrade.'
 } finally {
