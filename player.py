@@ -843,6 +843,7 @@ class AudioPlayerDeck:
                 total_frames = 0
                 cached_audio = (_take_preloaded_audio(file_path)
                                 if remote_temp is None and stream_url is None and os.path.isfile(file_path) else None)
+                small_file_audio = None
                 spec = virtual_spec(file_path)
                 virtual = VirtualAudio(spec, native_sr) if spec is not None else None
                 if virtual is not None and spec.get("zero", True):
@@ -911,7 +912,10 @@ class AudioPlayerDeck:
                             total_frames = stream_resampler.total
                             samplerate = native_sr
                     else:
-                        candidate.close()
+                        try:
+                            small_file_audio = candidate.read(dtype="float32"), candidate.samplerate
+                        finally:
+                            candidate.close()
                 except _VirtualTrackError:
                     pass
                 except Exception:
@@ -932,7 +936,8 @@ class AudioPlayerDeck:
                     hint = _stream_duration_hints.get(stream_url)
                     total_frames = int((hint if hint else 6 * 3600) * native_sr)
                 elif file_stream is None:
-                    data, samplerate = cached_audio if cached_audio is not None else read_audio_file(local_path)
+                    local_audio = cached_audio if cached_audio is not None else small_file_audio
+                    data, samplerate = local_audio if local_audio is not None else read_audio_file(local_path)
                     data = ensure_stereo_float32(data)
                     if not len(data):
                         raise RuntimeError('Archivo sin audio')
