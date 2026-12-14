@@ -18,7 +18,9 @@ from publicidad import PLAY_ADVERTISING
 from publicidad_runtime import AdvertisingRuntime
 from stream_encoder import encoder_manager
 
+print("Publicidad: creating QApplication", flush=True)
 app=QApplication([])
+print("Publicidad: creating radio window", flush=True)
 w=m.RadioAutomationMainWindow(); e=w.audio_engine
 m.accessibility.speak_player=lambda *a,**kw:None
 w._presenter_timer.stop()
@@ -79,6 +81,7 @@ def dial():
     assert rule['action']==PLAY_ADVERTISING
     return runtime.trigger(rule['action'],wall,hourly_voice=watch[0],exclusions={})
 
+print("Publicidad: synthetic remote detector fixture", flush=True)
 with tempfile.TemporaryDirectory() as tmp:
     root=pathlib.Path(tmp); folder=root/'filler';folder.mkdir()
     files=[root/'spot.wav',folder/'a.wav',folder/'b.wav',root/'closing.wav']
