@@ -456,6 +456,21 @@ class VirtualAudio:
         return np.repeat(out[:,None],2,axis=1)
 
 
+def _take_preloaded_audio(file_path):
+    global _preload_cache
+    try:
+        key = (os.path.abspath(file_path), os.stat(file_path).st_mtime_ns, os.path.getsize(file_path))
+        with _preload_lock:
+            if _preload_cache and _preload_cache[0] == key:
+                _, data, rate = _preload_cache
+                _preload_cache = None
+                return data, rate
+    except OSError:
+        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+        pass
+    return None
+
+
 def read_audio_file(file_path):
     """Use cached audio, libsndfile, then optional LAME HIP."""
     spec = virtual_spec(file_path)
@@ -480,17 +495,9 @@ def read_audio_file(file_path):
         if not len(data):
             raise RuntimeError("Archivo remoto sin audio")
         return data, 44100
-    global _preload_cache
-    try:
-        key = (os.path.abspath(file_path), os.stat(file_path).st_mtime_ns, os.path.getsize(file_path))
-        with _preload_lock:
-            if _preload_cache and _preload_cache[0] == key:
-                _, data, rate = _preload_cache
-                _preload_cache = None
-                return data, rate
-    except OSError:
-        logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
-        pass
+    cached = _take_preloaded_audio(file_path)
+    if cached is not None:
+        return cached
     try:
         return sf.read(file_path, dtype='float32')
     except Exception as original:
@@ -834,6 +841,8 @@ class AudioPlayerDeck:
                     local_path = file_path
                 # Stream native-rate long files without allocating the complete recording.
                 total_frames = 0
+                cached_audio = (_take_preloaded_audio(file_path)
+                                if remote_temp is None and stream_url is None and os.path.isfile(file_path) else None)
                 spec = virtual_spec(file_path)
                 virtual = VirtualAudio(spec, native_sr) if spec is not None else None
                 if virtual is not None and spec.get("zero", True):
@@ -842,7 +851,7 @@ class AudioPlayerDeck:
                             return
                         self.fade_parameters = (0.0, 0.0, 0.0)
                 try:
-                    if virtual is not None or stream_url is not None:
+                    if virtual is not None or stream_url is not None or cached_audio is not None:
                         raise _VirtualTrackError()
                     candidate = sf.SoundFile(local_path)
                     if candidate.frames * candidate.channels * 4 > 32 * 1024 * 1024:
@@ -923,7 +932,7 @@ class AudioPlayerDeck:
                     hint = _stream_duration_hints.get(stream_url)
                     total_frames = int((hint if hint else 6 * 3600) * native_sr)
                 elif file_stream is None:
-                    data, samplerate = read_audio_file(local_path)
+                    data, samplerate = cached_audio if cached_audio is not None else read_audio_file(local_path)
                     data = ensure_stereo_float32(data)
                     if not len(data):
                         raise RuntimeError('Archivo sin audio')
