@@ -5,10 +5,12 @@ from publicidad import detector_ad_request, filler_handoff
 
 
 class AdvertisingRuntime:
-    def __init__(self, play, interrupt, clock):
+    def __init__(self, play, interrupt, clock, *, prepare=None, hourly_active=None):
         self.play = play
         self.interrupt = interrupt
         self.clock = clock
+        self.prepare = prepare
+        self.hourly_active = hourly_active or (lambda: False)
         self.pending = deque()
         self.requested = False
         self.state = None
@@ -59,10 +61,19 @@ class AdvertisingRuntime:
         self._next(now)
 
     def _play(self, kind, filepath):
+        if self.prepare and kind != 'cierre' and self.state.get('actual_start') is not None:
+            from publicidad import closing_timer
+            room = closing_timer(self.state['close_at'], actual_start=self.state['actual_start'], monotonic_now=self.clock())
+            if room is not None:
+                if room <= 0:
+                    return
+                filepath = self.prepare(filepath, room)
         self.current = self.play(filepath), kind
 
     def timer(self, now):
-        if self.state and self.state['actual_start'] is not None and not self.state.get('closed'):
+        if self.state and self.state.get('closed') and self.current is None:
+            self._next(now)
+        elif self.state and not self.state.get('closed') and self.state['actual_start'] is not None:
             from publicidad import closing_timer
             if closing_timer(self.state['close_at'], actual_start=self.state['actual_start'], monotonic_now=self.clock()) == 0:
                 self._close(now)
@@ -78,6 +89,8 @@ class AdvertisingRuntime:
 
     def _next(self, now):
         if self.state.get('closed'):
+            if self.hourly_active():
+                return
             if self.actions:
                 self._play('cierre', self.actions.popleft())
             else:
