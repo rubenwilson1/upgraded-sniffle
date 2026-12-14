@@ -1,12 +1,41 @@
 name: Programme regression
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   routing:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: candidate
+            ref: '3b3c9ce28a32f84ab35927ffa5a40fddaea3cfa6'
+          - variant: original-488
+            ref: 'e7a2d428d77e9b9d6b7de1207e54d9dcb899135d'
     runs-on: windows-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/checkout@v4
+        with:
+          ref: '3b3c9ce28a32f84ab35927ffa5a40fddaea3cfa6'
+          path: diagnostic-source
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-      - run: python -m unittest discover -s tests -p test_programme_routing.py -v
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - name: Build local audio engine
+        run: |
+          cmake -S native_audio -B build-audio -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'cmake configure failed' }
+          cmake --build build-audio --config Release --target srb_audio
+          if ($LASTEXITCODE -ne 0) { throw 'cmake build failed' }
+          Copy-Item build-audio/Release/srb_audio.dll .
+      - name: Verify both restart paths with unchecked M3U and second track active
+        run: |
+          Copy-Item diagnostic-source/packaging/diagnostics/playlist-event-restart.py packaging/diagnostics/
+          python -u packaging/diagnostics/playlist-event-restart.py
+          if ($LASTEXITCODE -ne 0) { throw 'playlist state changed or diagnostic failed' }
