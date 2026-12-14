@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
 project(SRBVSTBridge VERSION 0.1.0 LANGUAGES C CXX)
+# The 32-bit host is launched from a 64-bit install directory. Do not let
+# the x86 loader select a same-named x64 C++ runtime shipped by the UI.
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 include(FetchContent)
 FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.6 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)

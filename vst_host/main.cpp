@@ -1,3 +1,4 @@
+#include <string_view>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_events/juce_events.h>
 #include <cstdio>
@@ -192,6 +193,10 @@ static int handleJuceParams(juce::AudioProcessor* plugin, uint32_t cmd, uint32_t
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--startup-selftest") {
+        std::fputs(sizeof(void*) == 4 ? "VST host ready (x86)\n" : "VST host ready (x64)\n", stdout);
+        return 0;
+    }
     if(argc != 3) return 2;
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
