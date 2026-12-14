@@ -1,0 +1,100 @@
+"""Measure both boundaries with synthetic audio through the actual programme mix."""
+from pathlib import Path
+import os, sys, tempfile, time, threading
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import numpy as np
+import soundfile as sf
+from PySide6.QtWidgets import QApplication
+import main_app as m
+import player
+from stream_encoder import encoder_manager
+
+app = QApplication([])
+for method in ('_startup_services','_start_configured_remote_server','_start_remote_services','_check_updates'):
+    setattr(m.RadioAutomationMainWindow, method, lambda *a, **k: None)
+m.accessibility.speak_player = lambda *a, **k: None
+w = m.RadioAutomationMainWindow()
+e = w.audio_engine
+for name in ('clock_timer','_presenter_timer','_tone_timer'):
+    getattr(w,name).stop()
+encoder_manager.stop_auto_connect()
+frames=[]; lock=threading.Lock()
+class Sink:
+    _op_lock=threading.RLock(); id='fixture'; is_connected=True; processed=True; volume=100; auto_connect=False; send_metadata=False
+    def send_audio(self,x,*a,**k):
+        with lock: frames.append(x[:,0].copy())
+    def disconnect(self,*a,**k): pass
+sink=Sink(); encoder_manager.encoders=[sink]; encoder_manager.send_audio=lambda wet,**k:sink.send_audio(wet)
+e.fade_settings.update(enabled='--fade' in sys.argv,curve='linear', **{'in':.25,'out':.25,'overlap':.25},trim_silence=False)
+e.time_announcement_enabled=False
+marks=[]
+orig=w._execute_event_action
+def execute(ev):
+    marks.append(ev.get('name')); return orig(ev)
+w._execute_event_action=execute
+fs=e.master_bus.sample_rate
+try:
+    with tempfile.TemporaryDirectory() as td:
+        root=Path(td); files=[]; frequencies=(317,1031,487)
+        for name,hz in zip(('initial','event','return'),frequencies):
+            p=root/(name+'.wav'); a=.27*np.sin(2*np.pi*hz*np.arange(2*fs)/fs); sf.write(p,np.column_stack((a,a)),fs); files.append(str(p))
+        delay=float(os.environ.get('SRB_FIXTURE_OPEN_DELAY', '0'))
+        original_sf=player.sf.SoundFile
+        def open_media(path,*args,**kwargs):
+            if delay and str(path) in files[1:] and '_run' in threading.current_thread().name:
+                time.sleep(delay)
+            return original_sf(path,*args,**kwargs)
+        player.sf.SoundFile=open_media
+        w._playlist_replace([files[0],files[2]], None, w.deck_principal_list, announce=False)
+        w.list_tracks.setCurrentRow(0); w.deck_principal_list.setCurrentRow(0)
+        cross_deck = '--p-to-s' in sys.argv or '--s-to-p' in sys.argv
+        if cross_deck:
+            outbound = '--p-to-s' in sys.argv
+            w.deck_sintonias_list.set_tracks([(files[1] if outbound else files[0], 'Synthetic Sintonías')])
+            w.deck_sintonias_list.setCurrentRow(0)
+            if outbound:
+                w._play_deck(1)
+            else:
+                w._play_sintonias(manual=True)
+        else:
+            w._play_deck(1)
+        start=time.monotonic(); fired=False
+        while time.monotonic()-start<(1.9 if cross_deck else 6.2):
+            app.processEvents(); time.sleep(.003)
+            if not fired and time.monotonic()-start>=.6:
+                fired=True
+                if cross_deck:
+                    if outbound:
+                        w._play_sintonias(manual=True)
+                    else:
+                        w.list_tracks.setCurrentRow(1)
+                        w.deck_principal_list.setCurrentRow(1)
+                        w._play_deck(1)
+                    continue
+                ev=dict(name='fixture boundary',action='Reproducir Archivo de Audio...',kind='Normal',param=files[1],immediate='--immediate' in sys.argv)
+                (w._execute_immediate_event if ev['immediate'] else w._execute_scheduled_event)(ev)
+        assert marks==([] if cross_deck else ['fixture boundary']), marks
+        with lock: x=np.concatenate(frames)
+        n=round(fs*.01); t=np.arange(n)/fs
+        basis=np.array([fn(2*np.pi*f*t) for f in frequencies for fn in (np.sin,np.cos)]).T
+        band=np.linalg.norm((x[:len(x)//n*n].reshape(-1,n)@np.linalg.pinv(basis).T).reshape(-1,3,2),axis=2)
+        def spans(x):
+            bound=np.flatnonzero(np.diff(np.r_[False, x, False])).reshape(-1,2)
+            return [(int(a),int(b)) for a,b in bound if b-a>=4]
+        if cross_deck:
+            paths=(0,1 if outbound else 2)
+            runs=[spans(band[:,i]>.045) for i in paths]
+            assert all(runs) and runs[1][0][0]>runs[0][0][0],runs
+            print('Principal → Sintonías' if outbound else 'Sintonías → Principal',
+                  'fade', e.fade_settings['enabled'],'open delay ms',round(delay*1000),
+                  'gap ms',10*(runs[1][0][0]-runs[0][0][1]),flush=True)
+            sys.exit(0)
+        runs=[spans(band[:,i]>.045) for i in range(3)]
+        assert all(runs),runs
+        indexes=[np.concatenate([np.arange(a,b) for a,b in spans]) for spans in runs]
+        assert all(len(v) for v in indexes),[len(v) for v in indexes]
+        starts=[v[0][0] for v in runs]; stops=[v[0][1]-1 for v in runs[:2]]
+        assert starts[0]<starts[1]<starts[2],runs
+        print('mode', 'Inmediato' if '--immediate' in sys.argv else 'Esperar', 'configured fades',e.fade_settings['enabled'],'synthetic open delay ms',round(delay*1000),'PCM onset ms', [10*i for i in starts], 'boundary relative to outgoing last audible bin ms', [10*(starts[i+1]-stops[i]-1) for i in range(2)],flush=True)
+finally:
+    encoder_manager.encoders=[]; e.shutdown()
