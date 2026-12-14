@@ -59,7 +59,7 @@ class PublicidadDialog(QDialog):
         self.draft = deepcopy(draft or {'spots': [], 'times': [], 'block': {'actions': []}})
         self.draft.setdefault('fillers', [])
         root = QVBoxLayout(self)
-        root.addWidget(QLabel('Prueba de configuración. No emite audio ni modifica el Planificador.', self))
+        root.addWidget(QLabel('Prueba de configuración. La publicidad no se añade a la playlist.', self))
         tabs = QTabWidget(self); tabs.setAccessibleName('Apartados de Publicidad'); root.addWidget(tabs)
         self.pages = {}
         for key,label in (('spots','Cuñas'),('times','Horarios de publicidad'),('actions','Acciones'),('fillers','Rellenos')):

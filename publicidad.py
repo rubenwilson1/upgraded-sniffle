@@ -52,8 +52,6 @@ def preview(block, spots, now):
 def first_action(schedule, *, hourly_voice=False, busy=False, playlist_playing=False):
     if hourly_voice:
         return 'Espera a que termine la locución horaria'
-    if playlist_playing and schedule.get('immediate'):
-        return 'No se superpone; pendiente de decidir corte o espera de la canción'
     if (busy or playlist_playing) and not schedule.get('immediate'):
         return 'Espera a que termine lo que está sonando'
     return 'Inicio inmediato' if schedule.get('immediate') else 'Inicio cuando quede libre'
@@ -120,3 +118,9 @@ def choose_filler(profiles, now, *, actual_start, monotonic_now, close_at,
         return None
     alternatives = [track for track in files if track != previous]
     return choose(alternatives or files), time_left
+
+
+def preview_hidden_playlist(playlist, block, spots, now):
+    """La vista previa sólo devuelve el orden interno. No escribe en la lista."""
+    steps, unresolved = preview(block, spots, now)
+    return {'visible_playlist': tuple(playlist), 'publicidad': steps, 'unresolved': unresolved}

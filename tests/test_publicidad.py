@@ -71,9 +71,17 @@ class Publicidad(unittest.TestCase):
         b={'actions':[dict(after='closing',time='02:00',kind='MF',value='1')]}
         self.assertTrue(p.clip_for_timed_close(b,actual_start=10,monotonic_now=130,active_kind='relleno',fired=set())[0])
 
-    def test_playlist_never_has_ad_audio_over_it(self):
-        self.assertIn('No se superpone',p.first_action({'immediate':True}, playlist_playing=True))
-        self.assertIn('pendiente',p.first_action({'immediate':True}, playlist_playing=True))
+    def test_publicidad_does_not_change_playlist_and_keeps_start_modes(self):
+        self.assertEqual(p.first_action({'immediate':True}, playlist_playing=True),'Inicio inmediato')
         self.assertEqual(p.first_action({}, playlist_playing=True),'Espera a que termine lo que está sonando')
         self.assertEqual(p.first_action({'immediate':True}, playlist_playing=True,hourly_voice=True),
                          'Espera a que termine la locución horaria')
+
+        original=['Canción que suena', 'Siguiente canción']
+        b={'opening':'cabecera.wav','opening2':'segundo.wav',
+           'actions':[{'kind':'DTMF','value':'4','after':1}]}
+        spots=[dict(name='Mi cuña',path='cuña.wav',windows=[dict(days=[0],start='08:00',end='20:00')])]
+        result=p.preview_hidden_playlist(original,b,spots,dt.datetime(2026,12,14,12))
+        self.assertEqual(result['visible_playlist'],tuple(original))
+        self.assertEqual(original,['Canción que suena', 'Siguiente canción'])
+        self.assertEqual([item[0] for item in result['publicidad']],['audio','audio','acción','audio'])
