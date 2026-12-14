@@ -5,6 +5,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import numpy as np
 import soundfile as sf
 from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject, Qt, Signal
 import main_app as m
 import player
 from stream_encoder import encoder_manager
@@ -40,14 +41,39 @@ try:
             p=root/(name+'.wav'); a=.27*np.sin(2*np.pi*hz*np.arange(2*fs)/fs); sf.write(p,np.column_stack((a,a)),fs); files.append(str(p))
         delay=float(os.environ.get('SRB_FIXTURE_OPEN_DELAY', '0'))
         original_sf=player.sf.SoundFile
+        openings=[]
         def open_media(path,*args,**kwargs):
             if delay and str(path) in files[1:] and '_run' in threading.current_thread().name:
-                time.sleep(delay)
+                target=Path(path).stem
+                openings.append(target)
+                if target!='return' or '--warm-return' not in sys.argv:
+                    time.sleep(delay)
             return original_sf(path,*args,**kwargs)
         player.sf.SoundFile=open_media
         w._playlist_replace([files[0],files[2]], None, w.deck_principal_list, announce=False)
         w.list_tracks.setCurrentRow(0); w.deck_principal_list.setCurrentRow(0)
         cross_deck = '--p-to-s' in sys.argv or '--s-to-p' in sys.argv
+        if cross_deck and '--ready-first' in sys.argv:
+            # Prototype only: intercept the real manual route's eager outgoing fade.
+            # Apply the same fade on the GUI thread when the incoming player submits PCM.
+            # Keep token ownership so a replaced source can never be stopped by a late callback.
+            class Ready(QObject):
+                commit = Signal(object)
+            ready=Ready()
+            existing_fade=w._stop_decks_with_fade
+            ready.commit.connect(lambda owners: existing_fade([d for d,k in owners if d._play_token==k]), Qt.QueuedConnection)
+            pending=[]
+            w._stop_decks_with_fade=lambda decks: pending.extend((d,d._play_token) for d in decks if d.is_playing)
+            original_start=player.AudioPlayerDeck.play_track
+            def start_track(deck,*args,**kwargs):
+                owners=tuple((d,k) for d,k in pending if d is not deck)
+                pending.clear()
+                previous=kwargs.get('on_started')
+                def started():
+                    if owners: ready.commit.emit(owners)
+                    if previous is not None: previous()
+                return original_start(deck,*args,**dict(kwargs,on_started=started))
+            player.AudioPlayerDeck.play_track=start_track
         if cross_deck:
             outbound = '--p-to-s' in sys.argv
             w.deck_sintonias_list.set_tracks([(files[1] if outbound else files[0], 'Synthetic Sintonías')])
@@ -86,7 +112,7 @@ try:
             runs=[spans(band[:,i]>.045) for i in paths]
             assert all(runs) and runs[1][0][0]>runs[0][0][0],runs
             print('Principal → Sintonías' if outbound else 'Sintonías → Principal',
-                  'fade', e.fade_settings['enabled'],'open delay ms',round(delay*1000),
+                  'ready first', '--ready-first' in sys.argv,'fade', e.fade_settings['enabled'],'open delay ms',round(delay*1000),
                   'gap ms',10*(runs[1][0][0]-runs[0][0][1]),flush=True)
             sys.exit(0)
         runs=[spans(band[:,i]>.045) for i in range(3)]
@@ -95,6 +121,6 @@ try:
         assert all(len(v) for v in indexes),[len(v) for v in indexes]
         starts=[v[0][0] for v in runs]; stops=[v[0][1]-1 for v in runs[:2]]
         assert starts[0]<starts[1]<starts[2],runs
-        print('mode', 'Inmediato' if '--immediate' in sys.argv else 'Esperar', 'configured fades',e.fade_settings['enabled'],'synthetic open delay ms',round(delay*1000),'PCM onset ms', [10*i for i in starts], 'boundary relative to outgoing last audible bin ms', [10*(starts[i+1]-stops[i]-1) for i in range(2)],flush=True)
+        print('mode', 'Inmediato' if '--immediate' in sys.argv else 'Esperar', 'configured fades',e.fade_settings['enabled'],'synthetic open delay ms',round(delay*1000),'injected-stall return removed', '--warm-return' in sys.argv, 'worker opens',openings,'PCM onset ms', [10*i for i in starts], 'boundary relative to outgoing last audible bin ms', [10*(starts[i+1]-stops[i]-1) for i in range(2)],flush=True)
 finally:
     encoder_manager.encoders=[]; e.shutdown()
