@@ -4281,6 +4281,11 @@ class RadioScheduler(QDialog):
         run.clicked.connect(self._run_event)
         btn_layout.addWidget(self.btn_add)
         btn_layout.addWidget(edit)
+        from wx_event_trial import PROFILE, find_editor
+        if PROFILE_NAME == PROFILE and find_editor():
+            native_edit = QPushButton("Editar nombre y categoría con wxWidgets (prueba)")
+            native_edit.clicked.connect(self._edit_event_wx_trial)
+            btn_layout.addWidget(native_edit)
         btn_layout.addWidget(run)
         btn_layout.addWidget(self.btn_remove)
         layout.addLayout(btn_layout)
@@ -4441,6 +4446,65 @@ class RadioScheduler(QDialog):
         idx = self._selected_index()
         if idx >= 0:
             self._add_event_dialog(idx)
+
+    def _edit_event_wx_trial(self):
+        from PySide6.QtCore import QEventLoop, QProcess
+        from wx_event_trial import PROFILE, edit_event, find_editor
+        editor = find_editor()
+        index = self._selected_index()
+        if PROFILE_NAME != PROFILE or editor is None or index < 0:
+            return
+        events = self.audio_engine.scheduled_events
+        original = events[index]
+        snapshot = json.loads(json.dumps(original))
+        event_id = original.get("id")
+        if not event_id or not original.get("disabled") or not self.audio_engine.scheduler_paused:
+            QMessageBox.information(self, "Editor wxWidgets", "Para esta prueba, selecciona un evento desactivado y pausa el planificador.")
+            return
+
+        def launch(exe, *args):
+            proc = QProcess(self)
+            loop = QEventLoop(self)
+            proc.finished.connect(loop.quit)
+            proc.start(exe, list(args))
+            if not proc.waitForStarted(4000):
+                return 8
+            self.setEnabled(False)
+            try:
+                if proc.state() != QProcess.NotRunning:
+                    loop.exec()
+            finally:
+                self.setEnabled(True)
+                self.activateWindow()
+                self.list_events.setFocus()
+            return proc.exitCode() if proc.exitStatus() == QProcess.NormalExit else 9
+
+        try:
+            patch = edit_event(editor, snapshot, launch)
+        except (OSError, ValueError, RuntimeError) as error:
+            QMessageBox.warning(self, "Editor wxWidgets", str(error))
+            return
+        if patch is None:
+            return
+        target = next((i for i, event in enumerate(events) if event.get("id") == event_id), -1)
+        if (target < 0 or events[target] is not original or original != snapshot
+                or not self.audio_engine.scheduler_paused):
+            QMessageBox.warning(self, "Editor wxWidgets", "El evento o el planificador cambiaron. No se guardó nada.")
+            return
+        categories = self.audio_engine.event_categories
+        added = patch["category"] not in categories
+        if added:
+            categories.append(patch["category"])
+        events[target] = {**original, **patch}
+        if not ConfigManager.save(self.audio_engine, playlist_items=self._get_parent_playlist()):
+            events[target] = original
+            if added:
+                categories.remove(patch["category"])
+            QMessageBox.warning(self, "Editor wxWidgets", "No se pudo guardar el cambio.")
+            return
+        self._refresh_list()
+        self.list_events.setFocus()
+        accessibility.speak_player("Evento editado", interrupt=True)
 
     def _run_event(self):
         idx = self._selected_index()
