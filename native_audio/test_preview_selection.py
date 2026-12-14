@@ -4,6 +4,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 import unittest
+import subprocess
+import sys
 import threading
 import numpy as np
 import soundfile as sf
@@ -121,3 +123,11 @@ class PreviewSelection(unittest.TestCase):
         self.assertGreater(float(np.max(np.abs(y))),.2)
         self.assertEqual(programme.mock_calls,[])
         self.assertTrue(self.obj.audio_engine.player_principal.is_playing)
+
+
+class PreviewProgrammeBoundary(unittest.TestCase):
+    def test_actual_qt_shortcut_keeps_running_programme_mix_separate(self):
+        script = Path(__file__).resolve().parents[1] / 'packaging' / 'diagnostics' / 'preview-programme-isolation.py'
+        result = subprocess.run([sys.executable, str(script)], text=True, capture_output=True, timeout=40)
+        print(result.stdout, end='', flush=True)
+        self.assertEqual(result.returncode, 0, result.stderr)

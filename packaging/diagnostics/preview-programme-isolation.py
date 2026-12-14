@@ -1,0 +1,183 @@
+"""Use an isolated temporary profile, synthetic WAVs, and no network or audio devices."""
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import threading
+from unittest.mock import patch
+
+import numpy as np
+import soundfile as sf
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+
+def tone(path, seconds, hz, rate=44100):
+    x = .45 * np.sin(2 * np.pi * hz * np.arange(round(seconds * rate)) / rate)
+    sf.write(path, np.column_stack([x, x]), rate)
+
+
+def frequency(pcm, rate=44100):
+    x = np.concatenate(pcm)[:, 0]
+    assert np.max(np.abs(x)) > .15
+    return int(round(np.argmax(np.abs(np.fft.rfft(x))) * rate / len(x)))
+
+
+def run(temp):
+    root = Path(temp)
+    # main_app resolves a portable profile before loading the encoder and station config.
+    os.environ['LOCALAPPDATA'] = temp
+    os.environ['SRB_MAIN_DATA_DIR'] = temp
+    sys.argv += ['--profile', 'IsolatedPreviewTest']
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    import main_app as m
+    import player
+    from stream_encoder import encoder_manager
+
+    first, selected, playing, upcoming = [root / f'{name}.wav' for name in ('first', 'selected', 'playing', 'upcoming')]
+    tone(first, .35, 313)
+    tone(selected, .35, 677)
+    tone(playing, 8, 419)
+    tone(upcoming, .35, 1237)
+    rotation = str(root / 'local.rot')
+    chunks = []
+    main_pcm = []
+    devices = []
+    stoppers = []
+    lock = threading.Lock()
+
+    class Sink:
+        _op_lock = threading.RLock()
+        id = 'preview-test'
+        name = id
+        is_connected = True
+        processed = True
+        volume = 100
+        auto_connect = False
+        send_metadata = False
+
+        def send_audio(self, audio, *args, **kwargs):
+            with lock:
+                main_pcm.append(audio.copy())
+
+        def disconnect(self, *args, **kwargs):
+            pass
+
+    class Output:
+        def __init__(self, device, **options):
+            devices.append(device)
+            stoppers.append(threading.Event())
+            self.closed = stoppers[-1]
+
+        def start(self):
+            pass
+
+        def write(self, audio):
+            chunks.append(audio.copy())
+            return False
+
+        def stop(self):
+            pass
+
+        def abort(self):
+            self.closed.set()
+
+        def close(self):
+            self.closed.set()
+
+    def wait_for(test, what):
+        for _ in range(300):
+            if test():
+                return
+            QTest.qWait(10)
+        raise AssertionError(what)
+
+    a = QApplication([])
+    with patch.object(m.RadioAutomationMainWindow, '_startup_services', lambda self: None), \
+         patch.object(m.RadioAutomationMainWindow, '_start_remote_services', lambda self: None), \
+         patch.object(m.RadioAutomationMainWindow, '_start_configured_remote_server', lambda self: None), \
+         patch.object(m.RadioAutomationMainWindow, '_check_updates', lambda *args: None), \
+         patch.object(m.RadioAutomationMainWindow, '_on_clock_tick', lambda self: None), \
+         patch.object(m.accessibility, 'speak_player', lambda *args, **kwargs: None):
+        w = m.RadioAutomationMainWindow()
+        e = w.audio_engine
+        e.scheduler_paused = True
+        e.time_announcement_enabled = False
+        m.audio_config.preview_device_id = 8
+        m.audio_config.preview_enabled = True
+        for name in ('principal', 'master2', 'monitor', 'monitor2'):
+            setattr(m.audio_config, name + '_enabled', False)
+        try:
+            sink = Sink()
+            encoder_manager.encoders = [sink]
+            encoder_manager.send_audio = sink.send_audio
+            e.player_principal.play_track(str(playing), -2, engine=e, send_to_broadcast=True)
+            main_token = e.player_principal._play_token
+            w.show()
+            w.activateWindow()
+            QTest.qWait(450)
+            wait_for(lambda: any(np.max(np.abs(x)) > .15 for x in main_pcm), 'no signal on isolated programme mix')
+            with patch.object(player.native_audio_io, 'HAS_NATIVE', False), \
+                 patch.object(player.sd, 'query_devices', lambda *args, **kwargs: {'default_samplerate': 44100, 'max_output_channels': 2}), \
+                 patch.object(player, '_shared_audio_settings', lambda *args: None), \
+                 patch.object(player.sd, 'OutputStream', Output), \
+                 patch.object(player.NativeBlockingOutput, 'open', lambda *args: None):
+                def test(widget, row, expected, name):
+                    widget.setFocus()
+                    widget.setCurrentRow(row)
+                    a.processEvents()
+                    assert w.isActiveWindow() and a.focusWidget() is widget
+                    n = len(devices)
+                    chunks.clear()
+                    with lock:
+                        start = len(main_pcm)
+                    QTest.keyClick(widget, Qt.Key_P, Qt.ShiftModifier)
+                    wait_for(lambda: len(stoppers) == n + 1 and stoppers[-1].is_set(), f'no preview for {name}')
+                    wait_for(lambda: not e.player_preview.is_playing, 'preview did not complete')
+                    QTest.qWait(260)
+                    with lock:
+                        programme = np.concatenate(main_pcm[start:])
+                    assert abs(frequency(chunks) - expected) < 8, name
+                    assert abs(frequency([programme]) - 419) < 8, name
+                    y = programme[:, 0]
+                    assert len(y) >= 4410, (name, len(y))
+                    rms = [float(np.sqrt(np.mean(y[i:i+441]**2))) for i in range(0, len(y)-440, 441)]
+                    assert min(rms) > .12, (name, min(rms))
+                    spec = np.abs(np.fft.rfft(y))
+                    bins = np.fft.rfftfreq(len(y), 1/44100)
+                    bleed = np.max(spec[np.abs(bins - expected) < 12]) / np.max(spec)
+                    assert bleed < .05, (name, bleed)
+                    assert e.player_principal._play_token == main_token and e.player_principal.is_playing
+                    assert devices[-1] == 8 and widget.currentRow() == row
+                    print(f'{name}: preview {frequency(chunks)} Hz, programme {frequency([programme])} Hz, min programme RMS {min(rms):.3f}, relative bleed {bleed:.4f}, row {row}', flush=True)
+
+                w.list_tracks.clear()
+                for item in map(str, [first, selected]):
+                    w.list_tracks.add_track_path(item)
+                w._refresh_playlist_schedule()
+                test(w.deck_principal_list, 1, 677, 'Principal')
+                w._refresh_playlist_schedule()
+                assert w.deck_principal_list.currentRow() == 1
+                for widget in (w.deck_sintonias_list, w.deck_auxiliar_list):
+                    widget.set_tracks([(str(first), 'First'), (str(selected), 'Selected')])
+                    test(widget, 1, 677, widget.deck_title)
+                w.list_tracks.clear()
+                # Cache a real media path; preview must consume neither rotation state nor programme.
+                Path(rotation).touch()
+                for item in (str(first), rotation):
+                    w.list_tracks.add_track_path(item)
+                w.list_tracks.item(1).setData(Qt.UserRole + 20, [rotation, str(upcoming)])
+                w._playing_row = 1
+                w._refresh_playlist_schedule()
+                test(w.deck_principal_list, 1, 1237, 'Final .rot')
+        finally:
+            encoder_manager.encoders = []
+            w._duration_stop.set()
+            e.shutdown()
+            w.hide()
+
+
+if __name__ == '__main__':
+    with TemporaryDirectory(prefix='srb-preview-regression-') as temp:
+        run(temp)
