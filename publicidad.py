@@ -24,10 +24,28 @@ def eligible(spot, now):
                for window in spot.get('windows', ()))
 
 
-def preview(block, spots, now):
+def expand_spots(spots, now, *, list_tracks=None, sample=None):
+    if list_tracks is None:
+        from presentador import list_audio as list_tracks
+    if sample is None:
+        from random import sample
+    entries = sorted((spot for spot in spots if eligible(spot, now)), key=lambda item: -int(item.get('priority', 0)))
+    result = []
+    for entry in entries:
+        if entry.get('kind') != 'folder':
+            result.append(entry)
+            continue
+        library = list(dict.fromkeys(list_tracks(entry['path'])))
+        count = min(len(library), max(1, int(entry.get('quantity', 1))))
+        for path in sample(library, count):
+            result.append(dict(entry, kind='file', path=path))
+    return result
+
+
+def preview(block, spots, now, *, list_tracks=None, sample=None):
     if excluded(now, block.get("exclusions", {})):
         return [], []
-    active = sorted((spot for spot in spots if eligible(spot, now)), key=lambda item: -int(item.get('priority', 0)))
+    active = expand_spots(spots, now, list_tracks=list_tracks, sample=sample)
     if not active:
         return [], list(block.get('actions', ()))
     steps, unresolved = [], []

@@ -180,3 +180,17 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(state(0,hourly=True),dict(fade=True,tone=False,held_by_hourly=True))
         self.assertEqual(state(0,'start_at_zero'),dict(fade=True,tone=False,held_by_hourly=False))
         self.assertEqual(state(-.25,'start_at_zero'),dict(fade=True,tone=True,held_by_hourly=False))
+
+    def test_random_folder_produces_requested_distinct_spots_or_available_fewer(self):
+        now=dt.datetime(2026,12,14,12)
+        w=[dict(days=[0],start='00:00',end='00:00')]
+        spots=[dict(name='single',path='solo.wav',windows=w,priority=1),
+               dict(name='folder',path='local',windows=w,priority=3,kind='folder',quantity=3)]
+        block={'actions':[dict(kind='DTMF',value='11',after=2)]}
+        for library, expected in [(['a','a','b'],['b','a','solo.wav']),
+                                  (['a','b','c','d'],['d','c','b','solo.wav']),([],['solo.wav'])]:
+            ordered,_=p.preview(block,spots,now,list_tracks=lambda _:library,
+                                sample=lambda items,k:list(reversed(items))[:k])
+            self.assertEqual([x[3] for x in ordered if x[0]=='audio'],expected)
+            if len(library):
+                self.assertEqual(ordered[2],('acción',2,'DTMF','11'))
