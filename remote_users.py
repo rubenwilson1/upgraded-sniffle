@@ -5,7 +5,7 @@ import hashlib
 import hmac
 import threading
 import secrets
-from remote_pcm import wire_bitrate, PCM_FORMATS, OPUS_FORMATS
+from remote_pcm import wire_bitrate, PCM_FORMATS, OPUS_FORMATS, MP3_FORMATS
 
 class RemoteUsers:
     def __init__(self, path):
@@ -19,7 +19,7 @@ class RemoteUsers:
                     users = json.load(f)
                     for entry in users.values():
                         entry['maximum'] = entry.get('maximum', 256000)
-                        if type(entry['maximum']) is not int or entry['maximum'] not in (*PCM_FORMATS, *OPUS_FORMATS):
+                        if type(entry['maximum']) is not int or entry['maximum'] not in (*PCM_FORMATS, *OPUS_FORMATS, *MP3_FORMATS):
                             entry['maximum'] = 256000
                     return users
             except FileNotFoundError:
@@ -47,7 +47,7 @@ class RemoteUsers:
                 entry.update(salt=salt.hex(), digest=self.digest(password, salt).hex())
             if not entry.get("digest"):
                 raise ValueError("Se requiere contraseña")
-            if type(maximum) is not int or maximum not in (*PCM_FORMATS, *OPUS_FORMATS):
+            if type(maximum) is not int or maximum not in (*PCM_FORMATS, *OPUS_FORMATS, *MP3_FORMATS):
                 raise ValueError("Límite de bitrate no válido")
             entry.update(enabled=bool(enabled), maximum=maximum)
             users[name] = entry

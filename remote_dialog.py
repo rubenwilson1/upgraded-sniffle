@@ -2,7 +2,7 @@
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox,
     QLineEdit, QDoubleSpinBox, QCheckBox, QDialogButtonBox, QLabel, QWidget)
 
-from remote_pcm import PCM_FORMATS, pcm_label
+from remote_pcm import PCM_FORMATS, MP3_FORMATS, remote_format_label
 
 class RemoteReceptionDialog(QDialog):
     def __init__(self, router, destinations, parent=None):
@@ -30,8 +30,8 @@ class RemoteReceptionDialog(QDialog):
             self.mode.addItem(label, value)
         self.bitrate = QComboBox()
         self.bitrate.setAccessibleName("Formato de audio solicitado")
-        for code in PCM_FORMATS:
-            self.bitrate.addItem(pcm_label(code), code)
+        for code in (*PCM_FORMATS,*MP3_FORMATS):
+            self.bitrate.addItem(remote_format_label(code), code)
         self.bridge_fields = {}
         self.form = form
         self.volume = QDoubleSpinBox()
@@ -146,8 +146,7 @@ class RemoteReceptionDialog(QDialog):
         self.fingerprint.setText(data.get("fingerprint", ""))
         self.fingerprint.hide()
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
-        # Solo mostrar formatos PCM. Una recepción antigua queda sin
-        # selección hasta que se elija PCM, sin alterar el perfil al abrirlo.
+        # Las antiguas selecciones Opus siguen sin equivalencia automática.
         self.bitrate.setCurrentIndex(self.bitrate.findData(data.get("bitrate", 128000)))
         for key, check in self.monitor_checks.items():
             check.setChecked(key in data.get("monitor_destinations", []))

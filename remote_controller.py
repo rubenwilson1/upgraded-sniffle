@@ -8,6 +8,7 @@ import numpy as np
 from remote_transport import DirectAudioServer, DirectAudioReceiver, BridgeAudioReceiver, BridgeAudioSender, AutomaticAudioReceiver
 
 from remote_pcm import PCM_FORMATS
+from remote_mp3 import MP3_FORMATS, RemoteMP3Encoder, RemoteMP3Decoder
 from audio_diagnostics import PcmArrivalWatch
 from native_mixer import decode_remote_pcm16le, encode_remote_pcm16le, NativeAudioQueue, NativeRemoteResampler
 
@@ -149,6 +150,8 @@ class RemoteAudioController:
                 rate = self.bus.sample_rate
                 converter = StreamingResampler(rate, RATE)
                 pcm_states = {}
+                mp3_states = {}
+                mp3_failed = set()
                 try:
                     while not server.stop_event.is_set():
                         try:
@@ -162,7 +165,29 @@ class RemoteAudioController:
                             active = server.active_bitrates()
                             for unused in set(pcm_states) - active:
                                 del pcm_states[unused]
+                            for unused in set(mp3_states) - active:
+                                del mp3_states[unused]
+                            mp3_failed.intersection_update(active)
                             for selected in active:
+                                if selected in MP3_FORMATS:
+                                    if selected in mp3_failed:
+                                        continue
+                                    try:
+                                        if selected not in mp3_states:
+                                            sample_rate, _, _ = MP3_FORMATS[selected]
+                                            mp3_states[selected] = (StreamingResampler(RATE, sample_rate), RemoteFrameBuffer(), RemoteMP3Encoder(selected))
+                                        resampler, buffered, encoder = mp3_states[selected]
+                                        buffered.append(resampler.convert(frame))
+                                        while buffered.frames >= encoder.frame_size:
+                                            for packet in encoder.encode(buffered.read_reusable(encoder.frame_size)):
+                                                server.publish(packet, selected)
+                                    except (ValueError, RuntimeError, OSError, ImportError, LookupError):
+                                        # An optional encoder cannot interrupt existing PCM clients.
+                                        mp3_states.pop(selected, None)
+                                        mp3_failed.add(selected)
+                                        LOG.exception("No se pudo codificar este perfil remoto MP3")
+                                        server.disconnect_failed_format(selected)
+                                    continue
                                 if selected in PCM_FORMATS:
                                     sample_rate, channels = PCM_FORMATS[selected]
                                     if selected not in pcm_states:
@@ -223,25 +248,31 @@ class RemoteAudioController:
     def start_receiver(self, index, host, port, token, context=None, on_state=None, fingerprint=None, bridge=None, automatic=False, bitrate=128000, username=""):
         if not 0 <= index < 10:
             raise IndexError("Recepción fuera de rango")
-        if bitrate not in PCM_FORMATS:
-            raise ValueError("Selecciona un formato PCM para esta recepción. Los ajustes Opus no se convierten automáticamente.")
+        if bitrate not in PCM_FORMATS and bitrate not in MP3_FORMATS:
+            raise ValueError("Selecciona un formato PCM o MP3 para esta recepción. Los ajustes Opus no se convierten automáticamente.")
         with self.lock:
             self.stop_receiver(index)
-            source_rate, channels = PCM_FORMATS[bitrate]
+            use_mp3 = bitrate in MP3_FORMATS
+            if use_mp3:
+                source_rate, channels, _ = MP3_FORMATS[bitrate]
+                decoder = RemoteMP3Decoder(bitrate)
+            else:
+                source_rate, channels = PCM_FORMATS[bitrate]
+                decoder = None
             valid_packet_sizes = (source_rate // 200 * channels * 2, (source_rate + 199) // 200 * channels * 2)
             converter = StreamingResampler(source_rate, self.bus.sample_rate)
             diag = getattr(self.bus, "audio_diag", None)
-            watch = PcmArrivalWatch(diag.add, index + 1) if diag is not None else None
+            watch = PcmArrivalWatch(diag.add, index + 1, nominal_us=round(1e6 * (1152 if source_rate >= 32000 else 576) / source_rate) if use_mp3 else 5000, prefix="mp3" if use_mp3 else "pcm") if diag is not None else None
             def receive(packet):
                 if receiver.stop_event.is_set():
                     return
-                if len(packet) not in valid_packet_sizes:
+                if not use_mp3 and len(packet) not in valid_packet_sizes:
                     if diag is not None:
                         diag.add("pcm_invalid_frame", index + 1, len(packet))
                     raise ValueError("Bloque PCM inválido para la frecuencia y canales solicitados")
                 if watch is not None:
                     watch.observe()
-                blocks = [decode_remote_pcm16le(packet, channels)]
+                blocks = decoder.decode(packet) if use_mp3 else [decode_remote_pcm16le(packet, channels)]
                 for block in blocks:
                     if not receiver.stop_event.is_set():
                         detector = getattr(self.bus, "remote_tone_callbacks", {}).get(index)
@@ -252,11 +283,13 @@ class RemoteAudioController:
                                 LOG.exception("Error en detector remoto %s", index + 1)
                         self.bus.submit_remote_audio(index, converter.convert(block), self.bus.sample_rate, detect=False)
             def state_changed(state):
-                nonlocal converter
+                nonlocal converter, decoder
                 if watch is not None:
                     watch.state(state)
                 if state.startswith('conectada'):
                     converter = StreamingResampler(source_rate, self.bus.sample_rate)
+                    if use_mp3:
+                        decoder = RemoteMP3Decoder(bitrate)
                 if on_state and not receiver.stop_event.is_set():
                     on_state(state)
             if bridge is not None and automatic and host:

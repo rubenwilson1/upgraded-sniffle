@@ -14,18 +14,24 @@ from native_mixer import NativeRemotePacketHub, NativeRemotePacketReader, Remote
 LOG = logging.getLogger(__name__)
 MAX_PACKET = 4000
 from remote_pcm import PCM_FORMATS
+from remote_mp3 import MP3_FORMATS
 BITRATES = tuple(PCM_FORMATS)
 
 import json
 
 PCM_ORIGIN_OK = b"OK_PCM16"
+MP3_ORIGIN_OK = b"OK_MP3_V1"
 
 
 class RemoteFormatError(RuntimeError):
     pass
 
 
-def check_origin_reply(reply):
+def check_origin_reply(reply, expected=PCM_ORIGIN_OK):
+    if expected == MP3_ORIGIN_OK:
+        if reply != expected:
+            raise RemoteFormatError("El origen no aceptó MP3; usa PCM o una versión compatible en ambos extremos.")
+        return
     if reply == b"FORMAT_PCM_REQUIRED":
         raise RemoteFormatError("El origen exige PCM. Selecciona un formato PCM compatible.")
     if reply != PCM_ORIGIN_OK:
@@ -38,7 +44,7 @@ def authenticate(sock, users, default):
         name, password, rate = data["user"], data["password"], data["bitrate"]
         if not isinstance(name, str) or not isinstance(password, str) or type(rate) is not int:
             raise ValueError("Credenciales inválidas")
-        if rate not in BITRATES:
+        if rate not in BITRATES and not (rate in MP3_FORMATS and data.get("srb_mp3_v1") is True):
             write_packet(sock, b"FORMAT_PCM_REQUIRED")
             raise RemoteFormatError("El origen solo admite PCM")
         if not users.authorize(name, password, rate):
@@ -50,6 +56,8 @@ def authenticate(sock, users, default):
 
 def request_token(password, bitrate, username, clock_index=None):
     data = {"user": username, "password": password, "bitrate": bitrate}
+    if bitrate in MP3_FORMATS:
+        data["srb_mp3_v1"] = True
     if clock_index is not None and native_clock.CHAIN_AVAILABLE:
         data["srb_clock_v1"] = True
     return json.dumps(data).encode()
@@ -163,7 +171,7 @@ class DirectAudioServer:
                 with self.context.wrap_socket(raw, server_side=True) as sock:
                     rate, name, clock_capable = authenticate(sock, self.users, self.bitrate)
                     pending = self._register_client(sock, rate, name)
-                    write_packet(sock, PCM_ORIGIN_OK)
+                    write_packet(sock, MP3_ORIGIN_OK if rate in MP3_FORMATS else PCM_ORIGIN_OK)
                     self._send_pending(sock, pending, self.stop_event, clock_capable)
         except RemoteFormatError:
             pass
@@ -187,6 +195,16 @@ class DirectAudioServer:
                 sock.shutdown(socket.SHUT_RDWR)
             except (OSError, AttributeError):
                 sock.close()
+
+    def disconnect_failed_format(self, bitrate):
+        """Make a local codec error visible without stopping other formats."""
+        with self.lock:
+            sessions = [connection for connection, (rate, _, _) in self.clients.items() if rate == bitrate]
+        for connection in sessions:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except (OSError, AttributeError, TypeError):
+                connection.close()
 
     def active_bitrates(self):
         with self.lock:
@@ -228,6 +246,7 @@ class DirectAudioReceiver:
     def __init__(self, host, port, token, on_packet, tls_context=None, on_state=None, fingerprint=None, single_attempt=False, bitrate=128000, username="", clock_index=None):
         self.single_attempt = single_attempt
         self.host, self.port = host, int(port)
+        self.expected_format = MP3_ORIGIN_OK if bitrate in MP3_FORMATS else PCM_ORIGIN_OK
         self.token, self.on_packet = request_token(token, bitrate, username, clock_index), on_packet
         self.clock_index = clock_index
         self.on_state = on_state or (lambda state: None)
@@ -262,7 +281,7 @@ class DirectAudioReceiver:
                             if not hmac.compare_digest(actual, self.fingerprint):
                                 raise ssl.SSLError("La huella del certificado remoto no coincide")
                         write_packet(sock, self.token)
-                        check_origin_reply(read_packet(sock))
+                        check_origin_reply(read_packet(sock), self.expected_format)
                         # Authentication has a deadline; idle audio reception does not.
                         sock.settimeout(None)
                         result = RemoteRetryLoop.CONNECTED
@@ -315,6 +334,7 @@ class BridgeAudioReceiver:
     def __init__(self, bridge, token, fingerprint, on_packet, on_state=None, bitrate=128000, username="", clock_index=None):
         self.bridge = dict(bridge)
         self.clock_index = clock_index
+        self.expected_format = MP3_ORIGIN_OK if bitrate in MP3_FORMATS else PCM_ORIGIN_OK
         self.token = request_token(token, bitrate, username, clock_index)
         self.fingerprint = fingerprint
         self.on_packet = on_packet
@@ -335,7 +355,7 @@ class BridgeAudioReceiver:
                     return RemoteRetryLoop.STOP
                 stream = InnerTLS(tunnel, None, fingerprint=self.fingerprint)
                 write_packet(stream, self.token)
-                check_origin_reply(read_packet(stream))
+                check_origin_reply(read_packet(stream), self.expected_format)
                 # Keep the authenticated tunnel alive during audio silence.
                 stream.settimeout(None)
                 result = RemoteRetryLoop.CONNECTED
@@ -395,7 +415,7 @@ class BridgeAudioSender:
                 stream = InnerTLS(tunnel, self.server.context, server_side=True)
                 rate, name, clock_capable = authenticate(stream, self.server.users, self.server.bitrate)
                 pending = self.server._register_client(stream, rate, name)
-                write_packet(stream, PCM_ORIGIN_OK)
+                write_packet(stream, MP3_ORIGIN_OK if rate in MP3_FORMATS else PCM_ORIGIN_OK)
                 result = RemoteRetryLoop.CONNECTED
                 self.server._send_pending(stream, pending, self.stop_event, clock_capable)
             except CertificateTrustRequired as exc:

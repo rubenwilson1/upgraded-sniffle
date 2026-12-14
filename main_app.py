@@ -14103,9 +14103,9 @@ class RadioAutomationMainWindow(QMainWindow):
             enabled.setChecked(entry.get("enabled", True))
             maximum = QComboBox()
             maximum.setAccessibleName("Bitrate máximo autorizado")
-            from remote_pcm import PCM_FORMATS, pcm_label
-            for code in sorted(PCM_FORMATS, key=wire_bitrate):
-                maximum.addItem(pcm_label(code), code)
+            from remote_pcm import PCM_FORMATS, MP3_FORMATS, remote_format_label
+            for code in sorted((*PCM_FORMATS, *MP3_FORMATS), key=wire_bitrate):
+                maximum.addItem(remote_format_label(code), code)
             stored = entry.get("maximum", 256000)
             maximum.setCurrentIndex(maximum.findData(stored))
             form.addRow("Usuario", user)
@@ -14121,7 +14121,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     selected_maximum = maximum.currentData()
                     if selected_maximum is None:
                         if create:
-                            raise ValueError("Selecciona un formato PCM.")
+                            raise ValueError("Selecciona un formato PCM o MP3.")
                         selected_maximum = stored
                     store.put(user.text(), password.text(), enabled.isChecked(), selected_maximum, create=create)
                     if not create:

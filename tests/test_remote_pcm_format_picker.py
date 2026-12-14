@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication
 
 from remote_audio import RemoteAudioRouter
 from remote_dialog import RemoteReceptionDialog
-from remote_pcm import PCM_FORMATS
+from remote_pcm import PCM_FORMATS, MP3_FORMATS
 
 
 class RemotePcmFormatPickerTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class RemotePcmFormatPickerTests(unittest.TestCase):
         router.receivers[1].bitrate = 1536000
         dialog = RemoteReceptionDialog(router, ())
         self.assertEqual([dialog.bitrate.itemData(i) for i in range(dialog.bitrate.count())],
-                         list(PCM_FORMATS))
+                         list(PCM_FORMATS) + list(MP3_FORMATS))
         self.assertFalse(hasattr(dialog, "buffer_ms"))
         self.assertEqual(dialog.bitrate.currentIndex(), -1)
         dialog.slot.setCurrentIndex(1)
