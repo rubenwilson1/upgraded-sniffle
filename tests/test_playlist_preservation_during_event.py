@@ -40,7 +40,8 @@ class PlaylistPreservationDuringEvent(unittest.TestCase):
         )
         for name in ('_refresh_playlist_schedule', '_hidden_event_active', '_playlist_session_state',
                      '_write_playlist_session', '_save_playlist_session', '_restore_playlist_session',
-                     '_playlist_replace', '_playlist_entries', '_get_playlist_items'):
+                     '_playlist_replace', '_playlist_entries', '_get_playlist_items',
+                     '_replace_principal_for_event_m3u'):
             setattr(obj, name, getattr(m.RadioAutomationMainWindow, name).__get__(obj))
         for widget in (obj.list_tracks, obj.deck_principal_list, obj.deck_sintonias_list, obj.deck_auxiliar_list):
             self.addCleanup(widget.close)
@@ -90,3 +91,22 @@ class PlaylistPreservationDuringEvent(unittest.TestCase):
         self.assertEqual(restarted._get_playlist_items(), self.paths)
         self.assertEqual(restarted.deck_principal_list.currentRow(), 3)
         self.assertEqual(restarted._priority_queue, [])
+
+    def test_current_opt_in_m3u_replacement_is_saved_as_principal(self):
+        obj = self.owner
+        event_paths = ['event-one.wav', 'event-two.wav']
+        obj._replace_principal_for_event_m3u(event_paths, 'event.m3u', 0)
+        self.assertTrue(obj._hidden_event_active())
+        self.assertNotEqual(obj._get_playlist_items(), self.paths)
+        self.assertTrue(obj._save_playlist_session(sync=True))
+        restarted = self.make_owner()
+        restarted._restore_playlist_session()
+        self.assertEqual(restarted._get_playlist_items(), event_paths)
+        self.assertEqual(restarted._playlist_file, 'event.m3u')
+
+    def test_current_config_snapshot_includes_event_rows_that_session_excludes(self):
+        obj = self.owner
+        row = obj.list_tracks.add_track_path('ephemeral-event.wav', insert_row=1)
+        row.setData(obj.EVENT_ENTRY_ROLE, True)
+        self.assertIn('ephemeral-event.wav', obj._get_playlist_items())
+        self.assertNotIn('ephemeral-event.wav', obj._playlist_session_state()['decks'][0]['entries'])
