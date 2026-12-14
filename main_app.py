@@ -9086,11 +9086,25 @@ class RadioAutomationMainWindow(QMainWindow):
         raw = queue[0][1] if queue else self.list_tracks.get_item_path(self.list_tracks.item(row))
         if not raw or (raw.startswith("[") and not raw.startswith(RANDOM_PREFIX) and raw != "[LOCUCIÓN HORARIA]") or os.path.basename(raw).startswith("SILENCIO_ZERO_"):
             return
+        # Only normal, automatic local music-to-music in Principal. Other
+        # transitions and configurations with different ramp/overlap lengths
+        # keep their existing timing: both cannot be aligned in that case.
+        outgoing = e.player_principal
+        handoff = None
+        first_submit = getattr(outgoing, 'first_submit_at', None)
+        if (not queue and isinstance(first_submit, float) and os.path.isfile(raw)
+                and os.path.isfile(outgoing.current_track) and e.track_type(raw) == "Música"
+                and e.track_type(outgoing.current_track) == "Música"):
+            _, fall, overlap = outgoing.fade_parameters
+            if overlap > 0 and abs(fall - overlap) < 1e-6 and outgoing.duration_seconds > overlap * 2:
+                handoff = (raw, first_submit + outgoing.duration_seconds - overlap)
+        self._principal_song_handoff_at = handoff
         self._crossfading = True
         try:
             self._next_track_deck(1, auto_advance=True)
         finally:
             self._crossfading = False
+            self._principal_song_handoff_at = None
 
     def _manage_presenters(self):
         from presentador_ui import PresenterManagerDialog
@@ -9810,6 +9824,8 @@ class RadioAutomationMainWindow(QMainWindow):
         e.player_intro.stop()
         e.master_bus.clear_source(e.player_intro.source_id)
         intro_deck = e.player_principal
+        song_handoff = getattr(self, "_principal_song_handoff_at", None)
+        handoff_audio = {"earliest_pcm_at": song_handoff[1]} if song_handoff and song_handoff[0] == track_text else {}
         self.audio_engine.player_principal.play_track(
             track_text,
             -2,
@@ -9825,6 +9841,7 @@ class RadioAutomationMainWindow(QMainWindow):
             overlap=fades["overlap"] if fades["enabled"] else 0,
             trim_silence=e.should_trim_silence(track_text),
             silence_db=e.fade_settings.get("silence_db", -50),
+            **handoff_audio,
         )
         self._playing_resolved_path = track_text
         # Preload the likely next local file without consuming the queue.

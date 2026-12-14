@@ -763,7 +763,7 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None
     ):
         stop_requested = threading.Event()
         with self._stream_lock:
@@ -778,6 +778,7 @@ class AudioPlayerDeck:
             self.current_track = file_path[len(STREAM_PREFIX):] if file_path.startswith(STREAM_PREFIX) else file_path
             self.position_seconds = 0.0
             self.duration_seconds = 0.0
+            self.first_submit_at = None
             my_token = self._play_token
 
         def _run():
@@ -992,6 +993,10 @@ class AudioPlayerDeck:
                     if isinstance(local_stream, sd.OutputStream):
                         native_output = NativeBlockingOutput.open(sd, local_stream, channels)
 
+                # The new deck can open/decode early; do not offer its PCM to
+                # the mixer before the outgoing deck's requested handoff.
+                if earliest_pcm_at is not None and stop_requested.wait(max(0., earliest_pcm_at - time.monotonic())):
+                    return
                 reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
                 timeline = DeckTimeline(samplerate, total_frames, local_stream is None, reserve, stop_requested)
                 with self._stream_lock:
@@ -1015,6 +1020,7 @@ class AudioPlayerDeck:
                     with self._stream_lock:
                         target = timeline.poll_seek(pos)
                         if target is not None and target != pos:
+                            self.first_submit_at = None
                             if file_stream is not None and track_reader is None and stream_resampler is None:
                                 file_stream.seek(first_frame + target)
                             base = target
@@ -1089,6 +1095,8 @@ class AudioPlayerDeck:
                         if my_token != self._play_token or stop_requested.is_set():
                             break
                         if send_to_broadcast and engine and engine.master_bus:
+                            if pos == 0 and base == 0 and self.first_submit_at is None:
+                                self.first_submit_at = time.monotonic()
                             engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
                         if handoff is not None and self._handoff_fade is handoff and sent >= 0:
                             self._handoff_fade = (seconds, -1 if sent + len(chunk) >= frames else sent + len(chunk))
