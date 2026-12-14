@@ -8984,6 +8984,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         self._prune_priority_queue()
         hourly = getattr(self, "_time_fade_token", None) == (e.player_principal, e.player_principal._play_token)
+        if hourly and getattr(self, "_protected_hourly_voice", None) == (e.player_principal, play_token):
+            return  # La voz horaria llega al final antes de abrir otro audio.
         if (hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
                 and not self._event_lock and not self.relay_live and not getattr(self, "_dtmf_active", False)
                 and self._pending_scheduled_events and not e.scheduler_paused
@@ -9506,6 +9508,8 @@ class RadioAutomationMainWindow(QMainWindow):
         first = self._pending_scheduled_events[0]
         if first.get("_podcast_wait"):
             return "podcast en preparación"
+        if self._protected_hourly_in_progress():
+            return "locución horaria prioritaria sonando o pendiente de toks"
         # Superponer no desplaza el audio en curso; al salir de la cola
         # conserva exactamente su ruta de reproducción y su volumen.
         if first.get("kind") == "Superpuesto":
@@ -9573,7 +9577,8 @@ class RadioAutomationMainWindow(QMainWindow):
         # que nada suene, así que con música seguida el evento esperaba hasta caducar.
         # Un Superpuesto no reemplaza la pista que terminó. Su despacho lo hace
         # el reloj y la ruta de fin de pista conserva la continuidad de la lista.
-        if (self._pending_scheduled_events and self._pending_scheduled_events[0].get("kind") != "Superpuesto"
+        if (self._pending_scheduled_events and (self._pending_scheduled_events[0].get("kind") != "Superpuesto"
+                or getattr(self, "_protected_hourly_voice", None) == (self.audio_engine.player_principal, play_token))
                 and self._pending_event_dispatch_blocker() is None):
             logging.getLogger("programme").warning("Fin de pista: se lanza el evento en cola (deck=%s token=%s eventos=%d)", deck_num, play_token, len(self._pending_scheduled_events))
             self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True, _finish_mono=time.monotonic()))
@@ -10807,7 +10812,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         self.audio_engine.player_hora.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config, **self._time_fade_args())
 
-    def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False, hidden=False, scheduled_time=None):
+    def _play_time_announcement_action(self, advance_playlist=False, from_playlist=False, hidden=False, scheduled_time=None, exclusive=False):
         now = scheduled_time if scheduled_time is not None else native_clock.now()
         filename = self._time_announcement_filename(now)
         play_time_str = now.strftime("%H:%M:%S")
@@ -10816,6 +10821,8 @@ class RadioAutomationMainWindow(QMainWindow):
         filepath = self._find_time_announcement(now, getattr(self.audio_engine, 'manual_time_folder', ''), getattr(self.audio_engine, 'time_announcement_folder', ''))
         if filepath:
             filename = os.path.basename(filepath)
+            if exclusive:
+                self._interrupt_for_hourly_voice()
             if self.audio_engine.player_sintonias.is_playing:
                 self.audio_engine.player_sintonias.stop()
                 self._set_deck_status(2, "Detenido")
@@ -11023,9 +11030,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._check_vst_peak_warnings()
         self._check_event_recording()
         self._update_record_button()
-        if not self.audio_engine.scheduler_paused:
+        if not self.audio_engine.scheduler_paused and not self._protected_hourly_in_progress():
             for pending_queue in (self._pending_scheduled_events, self._dtmf_events):
-                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto") and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or (not getattr(self, "_immediate_fade_active", False) and True))), None)
+                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("_after_hourly_voice") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto") and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or (not getattr(self, "_immediate_fade_active", False) and True))), None)
                 if urgent is not None:
                     pending_queue.remove(urgent)
                     self._execute_immediate_event(urgent)
@@ -11205,6 +11212,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 matching_events = admitted
             priority_active = self._high_priority_pending() or any(
                 not ev.get("immediate") and native_scheduler.event_priority(ev) for ev in matching_events)
+            if self._protected_hourly_in_progress():
+                self._queue_pending_events(dict(ev, _after_hourly_voice=True) for ev in matching_events)
+                return bool(matching_events)
             for ev in matching_events[:]:
                 if ev.get("kind") == "Superpuesto" and (ev.get("immediate") or not priority_active):
                     self._execute_scheduled_event(ev)
@@ -11320,11 +11330,31 @@ class RadioAutomationMainWindow(QMainWindow):
             after()
         fade_step()
 
+    def _protected_hourly_in_progress(self):
+        if getattr(self, "_deferred_hourly_announcement", None) is not None:
+            return True
+        state = getattr(self, "_protected_hourly_voice", None)
+        return bool(state and state[0].is_playing and state[0]._play_token == state[1])
+
+    def _interrupt_for_hourly_voice(self):
+        e = self.audio_engine
+        self._intro_timer.stop()
+        self._silence_timer.stop()
+        self._presenter_pending = None
+        self._stop_overlay_decks_for_immediate()
+        self._finish_event_recording("principal")
+        self._event_m3u_remaining = deque()
+        self._event_m3u_principal_source = None
+        for deck in (*e.principal_decks, e.player_sintonias, e.player_intro, e.player_hora, e.player_toks):
+            deck.stop()
+            e.master_bus.clear_source(deck.source_id)
+
     def _start_automatic_hourly_announcement(self, scheduled_time=None):
-        played = self._play_time_announcement_action(hidden=True, scheduled_time=scheduled_time)
+        played = self._play_time_announcement_action(hidden=True, scheduled_time=scheduled_time, exclusive=True)
         if played:
             deck = self.audio_engine.player_principal
             self._automatic_time_playback = (deck, deck._play_token)
+            self._protected_hourly_voice = self._automatic_time_playback
             self._drop_hourly_fade_out_for_events()
         return played
 
@@ -11536,6 +11566,9 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _execute_immediate_event(self, ev):
         ev = play_instead_of_insert(ev)
+        if not ev.get("_manual_dispatch") and self._protected_hourly_in_progress():
+            self._queue_pending_events([dict(ev, _after_hourly_voice=True)])
+            return
         if self._event_wait_expired(ev) and not ev.get("_manual_dispatch"):
             logging.getLogger("programme").warning("Evento descartado antes de ejecutar: nombre=%s accion=%s motivo=tiempo de espera agotado", ev.get("name"), ev.get("action"))
             accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')}: tiempo de espera agotado. Evento descartado.", interrupt=False)
@@ -11619,6 +11652,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     start = time.monotonic()
 
                     def finish_handoff():
+                        if self._protected_hourly_in_progress():
+                            self._immediate_fade_active = False
+                            self._queue_pending_events([dict(ev, _after_hourly_voice=True)])
+                            return
                         logging.getLogger("programme").warning(
                             "Evento %s: relevo de música previo a la apertura +%d ms (fundido configurado %d ms)",
                             ev.get("name"), round((time.monotonic() - start) * 1000), round(seconds * 1000))
