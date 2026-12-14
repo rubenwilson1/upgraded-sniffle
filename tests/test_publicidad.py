@@ -28,3 +28,10 @@ class Publicidad(unittest.TestCase):
                          'Espera a que termine la locución horaria')
         self.assertEqual(p.first_action({'immediate':True},busy=True),'Inicio inmediato')
         self.assertEqual(p.first_action({},busy=True),'Espera a que termine lo que está sonando')
+
+    def test_closing_clock_uses_actual_playback_start_not_scheduled_time(self):
+        self.assertIsNone(p.closing_timer('02:30',actual_start=None,monotonic_now=900))
+        self.assertEqual(p.closing_timer('02:30',actual_start=910,monotonic_now=910),150)
+        self.assertEqual(p.closing_timer('02:30',actual_start=910,monotonic_now=1059.5),.5)
+        self.assertEqual(p.closing_timer('02:30',actual_start=910,monotonic_now=1061),0)
+        self.assertIsNone(p.closing_timer('',actual_start=910,monotonic_now=1061))

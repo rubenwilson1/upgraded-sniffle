@@ -55,3 +55,20 @@ def first_action(schedule, *, hourly_voice=False, busy=False):
     if busy and not schedule.get('immediate'):
         return 'Espera a que termine lo que está sonando'
     return 'Inicio inmediato' if schedule.get('immediate') else 'Inicio cuando quede libre'
+
+
+def closing_seconds(value):
+    """Tiempo transcurrido desde el primer audio real del bloque, no de reloj."""
+    if not value:
+        return None
+    minutes, seconds = map(int, value.split(':'))
+    if minutes < 0 or not 0 <= seconds < 60:
+        raise ValueError('Tiempo de cierre inválido')
+    return 60 * minutes + seconds
+
+
+def closing_timer(value, *, actual_start, monotonic_now):
+    seconds = closing_seconds(value)
+    if seconds is None or actual_start is None:
+        return None
+    return max(0, seconds - max(0, monotonic_now - actual_start))

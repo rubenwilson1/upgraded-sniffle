@@ -118,7 +118,7 @@ class PublicidadDialog(QDialog):
                 return dict(value,time=time.fromisoformat(value['time']).isoformat())
         else:
             if old.get('after')=='closing':old['after']='cierre'
-            fields=(('kind','Tipo (DTMF o MF)','DTMF'),('value','Secuencia de prueba',''),('after','Después de la posición o cierre','1'),('time','Minutos y segundos de cierre (MM:SS, opcional)',''))
+            fields=(('kind','Tipo (DTMF o MF)','DTMF'),('value','Secuencia de prueba',''),('after','Después de la posición o cierre','1'),('time','Cierre desde el inicio real del bloque (MM:SS, opcional)',''))
             def parse(value):
                 import re
                 k=value['kind'].upper(); after=value['after'].lower()
@@ -147,6 +147,10 @@ class PublicidadDialog(QDialog):
                 self.output.addItem(row['name'] + ': ' + caption)
         if not steps:self.output.addItem('No hay cuñas aptas; no se emiten jingles ni tonos.')
         for kind,position,name,value in steps:
-            self.output.addItem(f'{kind.capitalize()} {position}: {name}, {value}')
+            if kind == 'cierre':
+                timing = f'a los {position} desde el inicio real' if position else 'al cierre, sin cronómetro'
+                self.output.addItem(f'Cierre {timing}: {name}, {value}')
+            else:
+                self.output.addItem(f'{kind.capitalize()} {position}: {name}, {value}')
         for action in pending:
             self.output.addItem(f"Acción sin posición disponible: {action['kind']}, después de {action['after']}")
