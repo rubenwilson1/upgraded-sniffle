@@ -4,6 +4,10 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 import unittest
+import threading
+import numpy as np
+import soundfile as sf
+import player
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout
 import main_app as m
@@ -80,3 +84,40 @@ class PreviewSelection(unittest.TestCase):
         self.principal_tracks([self.random, self.files[1]])
         self.obj._playing_row = 0
         self.check_preview(self.principal, 0, self.files[1])
+
+    def test_preview_outputs_reserved_pcm_without_reaching_programme_bus(self):
+        rate = 44100
+        for path, hz in zip(self.files, (311, 677, 1237)):
+            wave = .5*np.sin(2*np.pi*hz*np.arange(rate//4)/rate)
+            sf.write(path, np.column_stack([wave,wave]), rate)
+        self.principal_tracks([self.files[0], self.random])
+        self.obj._playing_row = 1
+        self.model.item(1).setData(Qt.UserRole + 20, [self.random, self.files[2]])
+        pcm=[]; complete=threading.Event(); outputs=[]
+        class Output:
+            def __init__(self, device, **opts): outputs.append(device)
+            def start(self): pass
+            def write(self, audio): pcm.append(audio.copy()); return False
+            def stop(self): pass
+            def close(self): complete.set()
+        real_deck=player.AudioPlayerDeck('Preescucha test', deck_num=91)
+        self.addCleanup(real_deck.stop)
+        self.obj.audio_engine.player_preview=real_deck
+        programme=Mock()
+        self.obj.audio_engine.master_bus=programme
+        self._patch(player.native_audio_io, 'HAS_NATIVE', False)
+        self._patch(player.sd, 'query_devices', lambda *a,**k: {'default_samplerate':rate,'max_output_channels':2})
+        self._patch(player, '_shared_audio_settings', lambda *a: None)
+        self._patch(player.sd, 'OutputStream', Output)
+        self._patch(player.NativeBlockingOutput, 'open', lambda *a: None)
+        self.principal.setFocus(); self.principal.setCurrentRow(1); self.qt.processEvents()
+        m.RadioAutomationMainWindow._toggle_playlist_preview(self.obj)
+        self.assertTrue(complete.wait(6), 'preview did not finish writing PCM')
+        self.assertEqual(outputs,[8])
+        self.assertEqual(self.principal.currentRow(),1)
+        y=np.concatenate(pcm)[:,0]; spectrum=np.abs(np.fft.rfft(y))
+        found=int(np.argmax(spectrum)*rate/len(y))
+        self.assertLess(abs(found-1237),8)
+        self.assertGreater(float(np.max(np.abs(y))),.2)
+        self.assertEqual(programme.mock_calls,[])
+        self.assertTrue(self.obj.audio_engine.player_principal.is_playing)
