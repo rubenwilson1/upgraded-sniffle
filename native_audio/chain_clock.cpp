@@ -120,7 +120,7 @@ public:
         if (follow) *follow = follow_;
         if (source) *source = source_;
     }
-    int current(int64_t* civil_epoch, int64_t* utc_offset, int64_t* civil_offset) {
+    int current(int64_t* civil_epoch, int64_t* utc_offset, int64_t* civil_offset, int64_t* utc_epoch = nullptr) {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (!follow_) return 0;
         if (source_ < 0) return 1;
@@ -130,6 +130,7 @@ public:
         const auto utc = sample.utc + std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
         const auto civil = utc + sample.zone * kUS;
         if (civil_epoch) *civil_epoch = civil;
+        if (utc_epoch) *utc_epoch = utc;
         if (utc_offset || civil_offset) {
             const auto local = system_now_us();
             if (utc_offset) *utc_offset = utc - local;
@@ -150,4 +151,9 @@ extern "C" SRB_EXPORT int srb_chain_clock_accept(int index, uint64_t session, co
 extern "C" SRB_EXPORT void srb_chain_clock_config(int* send, int* follow, int* source) { chain().config(send, follow, source); }
 extern "C" SRB_EXPORT int srb_chain_clock_now(int64_t* civil_epoch, int64_t* utc_offset, int64_t* civil_offset) {
     return chain().current(civil_epoch, utc_offset, civil_offset);
+}
+
+// Same trusted chain sample, without substituting the principal's civil zone.
+extern "C" SRB_EXPORT int srb_chain_clock_utc_now(int64_t* utc_epoch, int64_t* utc_offset) {
+    return chain().current(nullptr, utc_offset, nullptr, utc_epoch);
 }

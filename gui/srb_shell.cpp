@@ -165,6 +165,7 @@ void srb_chain_clock_disconnect(int, uint64_t);
 int srb_chain_clock_accept(int, uint64_t, const uint8_t*, int);
 void srb_chain_clock_config(int*, int*, int*);
 int srb_chain_clock_now(int64_t*, int64_t*, int64_t*);
+int srb_chain_clock_utc_now(int64_t*, int64_t*);
 // DNS dinámico (ddns.cpp): construye la petición de cada proveedor y
 // clasifica la respuesta. Sin E/S; el HTTPS lo hace Qt.
 int srb_ddns_build_request(const char*, const char*, const char*,
@@ -18077,15 +18078,10 @@ public:
     }
 
     static QDateTime programme_now() {
-        // Primero la cadena de hora (hora civil del principal), como
-        // native_clock.now() de la app; si no, el NTP propio o el reloj
-        // local.
-        int64_t civil_us = 0;
-        if (srb_chain_clock_now(&civil_us, nullptr, nullptr) == 3) {
-            const QDateTime utc = QDateTime::fromMSecsSinceEpoch(
-                civil_us / 1000, QTimeZone::utc());
-            return QDateTime(utc.date(), utc.time());
-        }
+        // El principal sincroniza el instante UTC, no la zona horaria de la estación.
+        int64_t utc_us = 0;
+        if (srb_chain_clock_utc_now(&utc_us, nullptr) == 3)
+            return QDateTime::fromMSecsSinceEpoch(utc_us / 1000);
         if (!srb_clock_offset_us()) return QDateTime::currentDateTime();
         return QDateTime::fromMSecsSinceEpoch(srb_clock_utc_us() / 1000);
     }
@@ -18723,11 +18719,15 @@ public:
     void clock_tick() {
         const QDateTime now = programme_now();
         const qint64 sec = now.toSecsSinceEpoch();
-        if (sec == last_event_second_) return;
-        const qint64 correction = srb_clock_offset_us();
-        const bool adjusted = correction != last_clock_correction_;
+        const int zone = now.offsetFromUtc();
+        int64_t chain_delta = 0;
+        const bool follows = srb_chain_clock_utc_now(nullptr, &chain_delta) == 3;
+        const qint64 correction = follows ? std::llround(chain_delta / 1000000.0) * 1000000 + 1 : srb_clock_offset_us();
+        const bool adjusted = correction != last_clock_correction_ || zone != last_clock_zone_;
+        if (sec == last_event_second_ && !adjusted) return;
         const qint64 prev = adjusted ? -1 : last_event_second_;
         last_clock_correction_ = correction;
+        last_clock_zone_ = zone;
         last_event_second_ = sec;
         prefetch_podcasts(now);
         ntp_repeat_guard_ = ntp_repeat_guard_ || adjusted;
@@ -18792,17 +18792,17 @@ public:
         qint64 first = sec;
         if (prev > 0 && sec - prev > 1 && sec - prev <= 60) first = prev + 1;
         const auto point = std::chrono::steady_clock::now();
-        const auto limit = point - std::chrono::hours(1);
+        const auto limit = point - std::chrono::hours(3);
         while (!recent_clock_seconds_.empty() && recent_clock_seconds_.front().second < limit)
             recent_clock_seconds_.pop_front();
         const auto seen = [this](qint64 stamp) {
             return std::any_of(recent_clock_seconds_.begin(), recent_clock_seconds_.end(),
                                [stamp](const auto& v) { return v.first == stamp; });
         };
-        if (ntp_repeat_guard_ && seen(sec)) return;
+        if (ntp_repeat_guard_ && seen(sec + zone)) return;
         for (qint64 s = first; s <= sec; ++s) {
-            if (ntp_repeat_guard_ && seen(s)) continue;
-            recent_clock_seconds_.emplace_back(s, point);
+            if (ntp_repeat_guard_ && seen(s + zone)) continue;
+            recent_clock_seconds_.emplace_back(s + zone, point);
             stamps.push_back(stamp_from_epoch(s));
         }
         // Toks y locución horaria automática: como la app actual, suenan
@@ -19674,6 +19674,7 @@ public:
     QTimer* clock_timer_ = nullptr;
     qint64 last_event_second_ = -1;
     qint64 last_clock_correction_ = 0;
+    int last_clock_zone_ = 0;
     bool ntp_repeat_guard_ = false;
     // DNS dinámico: temporizador, caché de IP pública y próximas pasadas.
     QTimer* ddns_timer_ = nullptr;

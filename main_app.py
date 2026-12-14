@@ -7459,7 +7459,7 @@ class AudioSettingsDialog(QDialog):
         self.clock_send.setChecked(bool(self._chain_saved["send"]))
         self.clock_send.setEnabled(native_clock.CHAIN_AVAILABLE)
         form.addRow(self.clock_send)
-        self.clock_follow = QCheckBox("Seguir la hora del principal")
+        self.clock_follow = QCheckBox("Sincronizar con el principal (mantener la zona horaria del sistema)")
         self.clock_follow.setChecked(bool(self._chain_saved["follow"]))
         self.clock_follow.setEnabled(native_clock.CHAIN_AVAILABLE)
         form.addRow(self.clock_follow)
@@ -11088,11 +11088,14 @@ class RadioAutomationMainWindow(QMainWindow):
                     _toks_diag_key, toks.get("fade_stop"), bool(self._event_lock),
                     [rule.get("mode") for rule in native_scheduler.rules_match(toks.get("exclusions", []), now.hour, now.minute, now.weekday(), (29, 59))],
                     toks.get("previous_fade_duration"), bus.toks_fade_deadline)
-        correction = native_clock.offset_us()
+        # Naive civil stamps feed the scheduler; use the timezone offset of this
+        # occurrence (including fold) to distinguish clock jumps from short stalls.
+        zone = now.astimezone().utcoffset()
+        correction = (native_clock.offset_us(), zone)
         previous_second = getattr(self, "_last_event_second", None)
-        if second_key == previous_second:
-            return
         previous_correction = getattr(self, "_last_clock_correction", correction)
+        if second_key == previous_second and correction == previous_correction:
+            return
         self._last_clock_correction = correction
         self._last_event_second = second_key
         if correction != previous_correction:
@@ -11106,7 +11109,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # En un retroceso del reloj solo se omiten segundos ya procesados; no
         # se paraliza el planificador esperando a que el reloj se ponga al día.
         recent = self.__dict__.setdefault("_clock_recent_seconds", {})
-        cutoff = time.monotonic() - 3600
+        cutoff = time.monotonic() - 10800
         while recent and next(iter(recent.values())) < cutoff:
             del recent[next(iter(recent))]
         if getattr(self, "_ntp_repeat_guard", False):

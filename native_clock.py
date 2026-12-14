@@ -77,24 +77,32 @@ def status():
     return code, offset.value / 1000, age.value
 
 
+def _followed_utc():
+    if _chain_utc_now is None:
+        return None
+    utc, delta = ctypes.c_int64(), ctypes.c_int64()
+    if _chain_utc_now(ctypes.byref(utc), ctypes.byref(delta)) != 3:
+        return None
+    return utc.value, delta.value
+
+
 def offset_us():
-    if CHAIN_AVAILABLE:
-        delta = ctypes.c_int64()
-        if _chain_now(None, None, ctypes.byref(delta)) == 3:
-            # Los milisegundos normales de jitter no son un cambio de fuente.
-            return (int(round(delta.value / 1_000_000)) * 1_000_000) + 1
+    sample = _followed_utc()
+    if sample is not None:
+        # Network jitter is not a clock change. Keep a separate source marker.
+        return int(round(sample[1] / 1_000_000)) * 1_000_000 + 1
     return _offset() if AVAILABLE else 0
 
 
 def now():
-    """Hora civil interna: del principal cuando se sigue, local si no."""
-    if CHAIN_AVAILABLE:
-        civil = ctypes.c_int64()
-        if _chain_now(ctypes.byref(civil), None, None) == 3:
-            return datetime.datetime.fromtimestamp(civil.value / 1_000_000, datetime.timezone.utc).replace(tzinfo=None)
+    """Use the synchronized instant, always in this computer's civil zone."""
+    sample = _followed_utc()
+    if sample is not None:
+        return datetime.datetime.fromtimestamp(sample[0] / 1_000_000)
     if not AVAILABLE or not _offset():
         return datetime.datetime.now()
     return datetime.datetime.fromtimestamp(_utc() / 1_000_000)
+
 
 # El protocolo, la muestra y el cálculo pertenecen al reloj nativo. Este
 # adaptador pasa bytes entre el transporte TLS existente y el DLL.
@@ -134,7 +142,14 @@ try:
 except AttributeError:
     _configure_servers = _active_server = None
 
-CHAIN_AVAILABLE = _chain_config is not None
+try:
+    _chain_utc_now = _lib.srb_chain_clock_utc_now
+    _chain_utc_now.argtypes = (_ptr64, _ptr64)
+    _chain_utc_now.restype = ctypes.c_int
+except (AttributeError, NameError):
+    _chain_utc_now = None
+
+CHAIN_AVAILABLE = _chain_config is not None and _chain_utc_now is not None
 CHAIN_DEFAULTS = {"send": False, "follow": False, "source": -1}
 
 
