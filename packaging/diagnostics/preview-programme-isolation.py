@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import threading
+import traceback
 import time
 from unittest.mock import patch
 
@@ -32,7 +33,10 @@ def run(temp):
     os.environ['SRB_MAIN_DATA_DIR'] = temp
     sys.argv += ['--profile', 'IsolatedPreviewTest']
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    import main_app as m
+    import accessibility_manager
+    with patch.object(accessibility_manager.AccessibilityManager, '_init_speech', lambda self: None):
+        import main_app as m
+    sys.excepthook = sys.__excepthook__
     import player
     from stream_encoder import encoder_manager
 
@@ -183,5 +187,9 @@ def run(temp):
 
 
 if __name__ == '__main__':
-    with TemporaryDirectory(prefix='srb-preview-regression-') as temp:
-        run(temp)
+    try:
+        with TemporaryDirectory(prefix='srb-preview-regression-', ignore_cleanup_errors=True) as temp:
+            run(temp)
+    except Exception:
+        traceback.print_exc()
+        sys.exit(1)

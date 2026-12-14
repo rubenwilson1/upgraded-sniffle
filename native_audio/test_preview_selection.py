@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 import unittest
+import os
 import subprocess
 import sys
 import threading
@@ -128,6 +129,10 @@ class PreviewSelection(unittest.TestCase):
 class PreviewProgrammeBoundary(unittest.TestCase):
     def test_actual_qt_shortcut_keeps_running_programme_mix_separate(self):
         script = Path(__file__).resolve().parents[1] / 'packaging' / 'diagnostics' / 'preview-programme-isolation.py'
-        result = subprocess.run([sys.executable, str(script)], text=True, capture_output=True, timeout=40)
+        try:
+            result = subprocess.run([sys.executable, '-u', str(script)], text=True, encoding='utf-8',
+                                    capture_output=True, timeout=40, env={**os.environ, 'PYTHONUTF8':'1'})
+        except subprocess.TimeoutExpired as exc:
+            self.fail(f'Headless test did not finish: {exc.stdout!r}, {exc.stderr!r}')
         print(result.stdout, end='', flush=True)
         self.assertEqual(result.returncode, 0, result.stderr)
