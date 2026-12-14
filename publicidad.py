@@ -91,4 +91,29 @@ def clip_for_timed_close(block, *, actual_start, monotonic_now, active_kind, fir
     if not due:
         return False, []
     due.sort()
-    return active_kind == 'cuña', [(index, action) for _, index, action in due]
+    return active_kind in ('cuña', 'relleno'), [(index, action) for _, index, action in due]
+
+
+def filler_folders(profiles, now):
+    """Carpetas de música de las franjas que estén activas ahora."""
+    return list(dict.fromkeys(folder for profile in profiles
+        if any(inside(now,w['days'],w['start'],w['end']) for w in profile.get('windows', ()))
+        for folder in profile.get('folders', ()) if folder))
+
+
+def choose_filler(profiles, now, *, actual_start, monotonic_now, close_at,
+                  spots_remaining, previous=None, list_tracks=None, choose=None):
+    """Simulación: relleno solo si hay hueco hasta un cierre programado."""
+    time_left = closing_timer(close_at, actual_start=actual_start, monotonic_now=monotonic_now)
+    if spots_remaining or not time_left:
+        return None
+    if list_tracks is None:
+        from presentador import list_audio as list_tracks
+    if choose is None:
+        from random import choice as choose
+    files = list(dict.fromkeys(track for folder in filler_folders(profiles, now)
+                              for track in list_tracks(folder)))
+    if not files:
+        return None
+    alternatives = [track for track in files if track != previous]
+    return choose(alternatives or files), time_left

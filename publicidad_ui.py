@@ -57,11 +57,12 @@ class PublicidadDialog(QDialog):
         self.setWindowTitle('Publicidad, vista de prueba')
         self.resize(790, 490)
         self.draft = deepcopy(draft or {'spots': [], 'times': [], 'block': {'actions': []}})
+        self.draft.setdefault('fillers', [])
         root = QVBoxLayout(self)
         root.addWidget(QLabel('Prueba de configuración. No emite audio ni modifica el Planificador.', self))
         tabs = QTabWidget(self); tabs.setAccessibleName('Apartados de Publicidad'); root.addWidget(tabs)
         self.pages = {}
-        for key,label in (('spots','Cuñas'),('times','Horarios de publicidad'),('actions','Acciones')):
+        for key,label in (('spots','Cuñas'),('times','Horarios de publicidad'),('actions','Acciones'),('fillers','Rellenos')):
             page = QWidget(tabs); layout = QVBoxLayout(page)
             listing = QListWidget(page); listing.setAccessibleName(label); layout.addWidget(listing)
             row=QHBoxLayout(); layout.addLayout(row)
@@ -116,6 +117,16 @@ class PublicidadDialog(QDialog):
                 days=[int(x) for x in value['days'].split(',')];assert_day=bool(days) and all(1<=d<=7 for d in days)
                 if not assert_day or not value['name']:raise ValueError()
                 return dict(value,time=time.fromisoformat(value['time']).isoformat())
+        elif key=='fillers':
+            if old:
+                old['windows'] = describe_windows(old['windows'])
+                old['folders'] = ' | '.join(old['folders'])
+            fields=(('name','Nombre del relleno',''),('folders','Carpetas de música, separadas por barra vertical',''),
+                    ('windows','Días 1 a 7 y horas (ejemplo: 1,2@08:00-12:00)',''))
+            def parse(value):
+                dirs=[d.strip() for d in value['folders'].split('|') if d.strip()]
+                if not value['name'] or not dirs:raise ValueError()
+                return dict(value,folders=list(dict.fromkeys(dirs)),windows=windows(value['windows']))
         else:
             if old.get('after')=='closing':old['after']='cierre'
             fields=(('kind','Tipo (DTMF o MF)','DTMF'),('value','Secuencia de prueba',''),('after','Después de la posición o cierre','1'),('time','Cierre desde el inicio real del bloque (MM:SS, opcional)',''))
@@ -152,5 +163,8 @@ class PublicidadDialog(QDialog):
                 self.output.addItem(f'Cierre {timing}: {name}, {value}')
             else:
                 self.output.addItem(f'{kind.capitalize()} {position}: {name}, {value}')
+        folders = publicidad.filler_folders(self.draft['fillers'],now)
+        if folders:
+            self.output.addItem('Relleno si sobra tiempo: ' + ', '.join(folders))
         for action in pending:
             self.output.addItem(f"Acción sin posición disponible: {action['kind']}, después de {action['after']}")

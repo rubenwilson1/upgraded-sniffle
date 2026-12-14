@@ -50,3 +50,18 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(at(1060, fired={i for i,_ in actions}),(False,[]))
         self.assertEqual(at(1060, playing='informativo'),(False,list(enumerate(closing))))
         self.assertEqual(at(1090, fired={0,1}),(True,[(2,block['actions'][2])]))
+
+    def test_fillers_choose_from_current_folders_only_and_yield_at_closing(self):
+        f=[dict(folders=['night'],windows=[dict(days=[0],start='22:00',end='02:00')]),
+           dict(folders=['morning'],windows=[dict(days=[1],start='02:00',end='12:00')])]
+        def decide(wall, t, remaining=False):
+            return p.choose_filler(f,wall,actual_start=10,monotonic_now=t,close_at='02:00',
+                                   spots_remaining=remaining, previous='n1',
+                                   list_tracks=lambda d:['n1','n2'] if d=='night' else ['m1'], choose=lambda x:x[0])
+        self.assertEqual(decide(dt.datetime(2026,12,15,1,59),100),('n2',30))
+        self.assertEqual(decide(dt.datetime(2026,12,15,2),110),('m1',20))
+        self.assertIsNone(decide(dt.datetime(2026,12,15,2),110,True))
+        self.assertIsNone(decide(dt.datetime(2026,12,15,2),130))
+        self.assertIsNone(decide(dt.datetime(2026,12,15,18),110))
+        b={'actions':[dict(after='closing',time='02:00',kind='MF',value='1')]}
+        self.assertTrue(p.clip_for_timed_close(b,actual_start=10,monotonic_now=130,active_kind='relleno',fired=set())[0])
