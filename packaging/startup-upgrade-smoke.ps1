@@ -7,13 +7,13 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
 # The inherited no-publication workflow also stages 466. This candidate's
-# upgrade/rollback baseline is the exact released 482, not that staged file.
-$baselineVersion = '1.70.482-dev'
-$Baseline = Join-Path $env:RUNNER_TEMP 'baseline482_af52f4ba.exe'
+# upgrade/rollback baseline is the exact released 485, not that staged file.
+$baselineVersion = '1.70.485-dev'
+$Baseline = Join-Path $env:RUNNER_TEMP 'baseline485_be17148c.exe'
 $baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/ServiciosRadioBroadcaster_Setup_DEV.exe"
 Invoke-WebRequest -Uri $baselineUrl -OutFile $Baseline -TimeoutSec 180
-$baselineHash = 'af52f4bafe7137088abebbb422efd0582c5dabe09fc3b7086742840f88387fdd'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 482 installer bytes' }
+$baselineHash = 'be17148c678904a4df754728ed2d149462584c6c1478ce09e83ed7558363ce2d'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 485 installer bytes' }
 $baseFile = (Resolve-Path -LiteralPath $Baseline).Path
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -81,14 +81,14 @@ $rule = 'SRB disposable upgrade no network ' + [Guid]::NewGuid().ToString('N')
 New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
 try {
     Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '482 with disposable existing profile'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '482 changed synthetic profile before upgrade' }
+    Start-VerifySrb '485 with disposable existing profile'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '485 changed synthetic profile before upgrade' }
     Install-Srb $nextFile $CandidateVersion
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
     Start-VerifySrb 'Candidate after over-install'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
     Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '482 rollback after candidate'
+    Start-VerifySrb '485 rollback after candidate'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
     Write-Host 'Synthetic profile file preserved byte-for-byte across startup and upgrade.'
 } finally {
