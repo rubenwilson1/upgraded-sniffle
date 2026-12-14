@@ -159,3 +159,14 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(run(st,160,'relleno',True),('none',None))
         self.assertEqual(run(initial(),160,'relleno'),('close',{'cut_filler':True}))
         self.assertEqual(p.filler_handoff(initial(),[],wall,monotonic_now=152),('wait',8))
+
+    def test_unlimited_jingles_use_explicit_anchors_without_stealing_tones(self):
+        entries=[dict(name=str(i),folders=['j'],anchor='after-position',target=2) for i in range(30)]
+        entries += [dict(name='last',folders=['j'],anchor='after-last-spot',target=None),
+                    dict(name='before',folders=['j'],anchor='before-tone',target='t1'),
+                    dict(name='missing',folders=['j'],anchor='after-tone',target='missing')]
+        placed,bad=p.jingle_placement(entries,positions=[1,2],actions=['t1'])
+        self.assertEqual(placed[('after-position',2)],entries[:30])
+        self.assertEqual(placed['before-tone','t1'][0]['name'],'before')
+        self.assertEqual(bad,[entries[-1]])
+        self.assertEqual(p.choose_jingle(entries[0],list_tracks=lambda f:['a','b'],choose=lambda v:v[-1]),'b')

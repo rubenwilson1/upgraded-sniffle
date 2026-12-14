@@ -203,3 +203,27 @@ def filler_handoff(state, profiles, now, *, monotonic_now, active_kind=None, nat
         return ('wait', left)
     state['last_filler'] = candidate[0]
     return ('play', candidate)
+
+
+def jingle_placement(entries, *, positions, actions):
+    """Build an editable placement map; reject missing anchors without moving audio."""
+    placed, invalid = {}, []
+    for item in entries:
+        anchor = item.get('anchor')
+        ref = item.get('target')
+        if (anchor == 'after-position' and ref in positions or
+            anchor in ('before-tone','after-tone') and ref in actions or
+            anchor in ('after-last-spot','opening')) and item.get('folders'):
+            placed.setdefault((anchor,ref),[]).append(item)
+        else:
+            invalid.append(item)
+    return placed, invalid
+
+
+def choose_jingle(entry, *, list_tracks=None, choose=None):
+    if list_tracks is None:
+        from presentador import list_audio as list_tracks
+    if choose is None:
+        from random import choice as choose
+    available = list(dict.fromkeys(track for folder in entry['folders'] for track in list_tracks(folder)))
+    return choose(available) if available else None

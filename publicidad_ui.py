@@ -92,6 +92,7 @@ class PublicidadDialog(QDialog):
         self.jingles = {}
         for key,label in (('opening','Jingle de inicio'),('opening2','Segundo inicio (posición 1)')):
             w=QLineEdit(self.draft['block'].get(key,''),page);w.setAccessibleName(label);form.addRow(label+':',w);self.jingles[key]=w
+        jingle_button=QPushButton('Jingles...',page);jingle_button.clicked.connect(self._manage_jingles);form.addRow(jingle_button)
         tabs.addTab(page,'Apertura')
         page=QWidget(tabs);layout=QVBoxLayout(page)
         self.preview_at=QLineEdit(datetime.now().isoformat(timespec='minutes'),page);self.preview_at.setAccessibleName('Fecha y hora ficticias, formato ISO');layout.addWidget(self.preview_at)
@@ -103,6 +104,61 @@ class PublicidadDialog(QDialog):
         exclusions=QPushButton('Gestionar exclusiones de Publicidad',self);exclusions.clicked.connect(self._exclusions);root.addWidget(exclusions)
         close=QPushButton('Cerrar',self);close.clicked.connect(self.reject);root.addWidget(close)
         self.refresh()
+
+    def _manage_jingles(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Gestor de jingles de Publicidad')
+        dialog.resize(620,330)
+        root=QVBoxLayout(dialog)
+        listing=QListWidget(dialog)
+        listing.setAccessibleName('Jingles y posiciones del bloque')
+        root.addWidget(listing)
+        working=deepcopy(self.draft['block'].get('jingles',[]))
+        labels={'opening':'Al abrir','after-position':'Después de posición','after-last-spot':'Después de última cuña',
+                'before-tone':'Antes de tono','after-tone':'Después de tono'}
+        def refresh():
+            listing.clear()
+            for entry in working:
+                listing.addItem(f"{entry['name']}, {labels[entry['anchor']]} {entry['target'] or ''}")
+            if working:listing.setCurrentRow(0)
+        def change(mode):
+            row=listing.currentRow()
+            if mode!='add' and row<0:return
+            if mode=='remove':
+                working.pop(row);refresh();return
+            old=dict(working[row]) if mode=='edit' else {}
+            if old:
+                old['folders']=' | '.join(old['folders'])
+                old['anchor']=labels[old['anchor']]
+                old['target']=old['target'] or ''
+            spec=(('name','Nombre del jingle',''),('folders','Carpetas aleatorias, separadas por barra vertical',''),
+                  ('anchor','Ubicación (Al abrir, Después de posición, Después de última cuña, Antes de tono o Después de tono)','Al abrir'),
+                  ('target','Número de posición o identificador de tono',''))
+            def parse(value):
+                key=next((key for key,text in labels.items() if value['anchor'].casefold()==text.casefold()),None)
+                folders=[f.strip() for f in value['folders'].split('|') if f.strip()]
+                if not key or not value['name'] or not folders:raise ValueError()
+                target=None
+                if key=='after-position':
+                    target=int(value['target'])
+                    if target<1:raise ValueError()
+                elif key in ('before-tone','after-tone'):
+                    target=value['target']
+                    if not target:raise ValueError()
+                return dict(name=value['name'],folders=folders,anchor=key,target=target)
+            editor=Table(dialog,'Jingle',spec,old,parse)
+            if editor.exec()==QDialog.Accepted:
+                if mode=='add':working.append(editor.result_item)
+                else:working[row]=editor.result_item
+                refresh()
+        row=QHBoxLayout();root.addLayout(row)
+        for mode,label in (('add','Añadir jingle'),('edit','Editar jingle'),('remove','Quitar jingle')):
+            button=QPushButton(label,dialog);row.addWidget(button)
+            button.clicked.connect(lambda checked=False, mode=mode:change(mode))
+        buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel,dialog)
+        buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject);root.addWidget(buttons)
+        refresh()
+        if dialog.exec()==QDialog.Accepted:self.draft['block']['jingles']=working
 
     def _exclusions(self):
         dialog=ExclusionsDialog(self, 'Publicidad', self.draft['block'].get('exclusions',{}))
