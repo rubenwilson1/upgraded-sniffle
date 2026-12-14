@@ -159,8 +159,8 @@ def detector_ad_request(action, pending_blocks, *, hourly_voice, now, exclusions
         return 'otra acción', None
     if excluded(now, exclusions):
         return 'publicidad excluida', None
+    if not pending_blocks:
+        return 'sin bloque de publicidad pendiente', None
     if hourly_voice:
         return 'locución horaria en curso', None
-    if not pending_blocks:
-        return 'sin bloque pendiente; política por confirmar', None
     return 'bloque de publicidad pendiente', pending_blocks[0]

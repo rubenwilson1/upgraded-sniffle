@@ -122,3 +122,9 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(req(p.PLAY_ADVERTISING,True),('locución horaria en curso',None))
         self.assertEqual(req(p.PLAY_ADVERTISING,cfg={'hours':[12]}),('publicidad excluida',None))
         self.assertEqual(events,[{'id':'news1'}]); self.assertEqual(visible,['track1']); self.assertEqual(len(ads),1)
+
+    def test_detector_never_starts_an_unscheduled_block_or_breaks_relay(self):
+        when=dt.datetime(2026,12,14,12)
+        for voice in (False,True):
+            decision=p.detector_ad_request(p.PLAY_ADVERTISING, [], hourly_voice=voice,now=when,exclusions={})
+            self.assertEqual(decision,('sin bloque de publicidad pendiente',None))
