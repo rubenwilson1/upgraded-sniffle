@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 
 
@@ -46,15 +47,23 @@ def worker(mode):
     w.deck_principal_list.setCurrentRow(2)
     w.deck_principal_list.item(2).setData(Qt.UserRole + 1, True)
     w.deck_principal_list.item(2).setCheckState(Qt.Checked)
-    tone = profile / 'event-only.wav'
-    with wave.open(str(tone), 'wb') as f:
-        f.setnchannels(2); f.setsampwidth(2); f.setframerate(44100)
-        f.writeframes(b'\x00\x00\x00\x00' * 44100 * 20)
+    tracks = ['event-first.wav', 'event-second.wav']
+    for index, name in enumerate(tracks):
+        with wave.open(str(profile / name), 'wb') as f:
+            f.setnchannels(2); f.setsampwidth(2); f.setframerate(44100)
+            f.writeframes(b'\x00\x00\x00\x00' * (22050 if index == 0 else 44100 * 12))
     m3u = profile / 'event-only.m3u'
-    m3u.write_text('event-only.wav\n', encoding='utf-8')
+    m3u.write_text('\n'.join(tracks)+'\n', encoding='utf-8')
     ev = dict(name='Disposable event', action='Reproducir Archivo de Audio...', kind='Normal',
               param=str(m3u), immediate=True, m3u_principal=False)
     w._execute_immediate_event(ev)
+    assert w._hidden_event_active()
+    before_finish = time.monotonic() + 8
+    while Path(w.audio_engine.player_principal.current_track).name != tracks[-1]:
+        if time.monotonic() >= before_finish:
+            raise RuntimeError('Second M3U track did not start')
+        app.processEvents()
+        time.sleep(.01)
     assert w._hidden_event_active()
     assert snapshot(w) == expected, snapshot(w)
     if mode == 'update':
@@ -84,7 +93,7 @@ def main():
             for worker_mode in (mode, 'inspect'):
                 subprocess.run([sys.executable, '-u', script, '--worker', worker_mode,
                                 '--profile', 'diagnostic'], env=env, check=True, timeout=22)
-            print('PASS', mode, 'M3U unchecked, actual close and new process; rows, duplicates, cursor and source preserved')
+            print('PASS', mode, 'M3U unchecked, second track, actual close and new process; rows, duplicates, cursor and source preserved')
 
 
 if __name__ == '__main__':
