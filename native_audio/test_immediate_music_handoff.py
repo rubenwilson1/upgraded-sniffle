@@ -9,12 +9,13 @@ import unittest
 
 def dispatch_fn(clock, schedule):
     root = ast.parse(Path('main_app.py').read_text(encoding='utf-8'))
-    node = next(n for n in ast.walk(root) if isinstance(n, ast.FunctionDef) and n.name == '_execute_immediate_event')
+    names = {'_execute_immediate_event', '_protected_hourly_in_progress'}
+    nodes = [n for n in ast.walk(root) if isinstance(n, ast.FunctionDef) and n.name in names]
     ns = dict(logging=logging, math=math, deque=collections.deque, time=S(monotonic=lambda: clock[0]),
               QTimer=S(singleShot=schedule), accessibility=S(speak_player=lambda *_a, **_kw: None),
               play_instead_of_insert=lambda e: e, _REMOTE_RECEPTION_ACTIONS=set())
-    exec(compile(ast.Module(body=[node], type_ignores=[]), 'main_app.py', 'exec'), ns)
-    return ns['_execute_immediate_event']
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), 'main_app.py', 'exec'), ns)
+    return ns['_execute_immediate_event'], ns['_protected_hourly_in_progress']
 
 
 class ImmediateMusicHandoff(unittest.TestCase):
@@ -48,7 +49,8 @@ class ImmediateMusicHandoff(unittest.TestCase):
                 _intro_timer=S(stop=lambda:None), _silence_timer=S(stop=lambda:None),
                 _stop_overlay_decks_for_immediate=lambda: None,
                 _execute_scheduled_event=lambda e: events.append((clock[0],e)))
-        fn = dispatch_fn(clock, schedule)
+        fn, hourly_protection = dispatch_fn(clock, schedule)
+        obj._protected_hourly_in_progress = hourly_protection.__get__(obj)
         obj._execute_immediate_event = lambda e: fn(obj, e)
         obj._execute_immediate_event({'action':'Reproducir Archivo de Audio...', 'param':'event.wav',
             'immediate': True, 'kind':'Superpuesto' if overlay else 'Normal', '_manual_dispatch':manual})

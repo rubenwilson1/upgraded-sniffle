@@ -133,7 +133,7 @@ class EventM3UDispatchTests(unittest.TestCase):
             native_scheduler=SimpleNamespace(event_priority=lambda ev: False),
             accessibility=SimpleNamespace(speak_player=dummy)))
         methods = ("_execute_event_action", "_execute_scheduled_event", "_execute_immediate_event",
-                   "_transition_ready", "_replace_principal_for_event_m3u",
+                   "_transition_ready", "_replace_principal_for_event_m3u", "_protected_hourly_in_progress",
                    "_track_principal_event_m3u_row", "_continue_event_m3u")
         extract_methods(env, *methods)
         for name in methods:
