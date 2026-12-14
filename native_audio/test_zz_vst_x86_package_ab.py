@@ -23,7 +23,7 @@ class VstX86Packages(unittest.TestCase):
    vs=Path(os.environ['ProgramFiles(x86)'])/'Microsoft Visual Studio/Installer/vswhere.exe'
    home=subprocess.check_output([str(vs),'-latest','-property','installationPath'],text=True).strip()
    cmd=root/'compile.cmd'; source=here/'packaging/diagnostics/vst-x86-fixture.c'; fx=root/'gain32.dll'
-   cmd.write_text(f'@call "{Path(home)/"VC/Auxiliary/Build/vcvars32.bat"}"\n@if errorlevel 1 exit /b 1\ncl.exe /nologo /LD /std:c11 /MT /O2 "{source}" /Fe:"{fx}" /link /EXPORT:VSTPluginMain=_VSTPluginMain\n',encoding='ascii')
+   cmd.write_text(f'@call "{Path(home)/"VC/Auxiliary/Build/vcvars32.bat"}"\n@if errorlevel 1 exit /b 1\ncl.exe /nologo /LD /std:c11 /MT /O2 "{source}" /Fe:"{fx}"\n',encoding='ascii')
    subprocess.run(['cmd.exe','/c',str(cmd)],check=True,cwd=root,timeout=40)
    self.assertEqual(pe_machine(fx),0x14c)
    for v, sha in INSTALLERS.items():
