@@ -62,28 +62,27 @@ class NativeOrchestratorTests(unittest.TestCase):
         block = np.full((128, 2), 0.4, dtype=np.float32)
         np.testing.assert_allclose(bridge.process_block(block), block * 0.5, atol=1e-6)
 
-    def test_cascada_y_ganancias_nativas(self):
+    def _ready_bridge(self):
         # Popen returns before the mock Python host is ready on a loaded runner.
         # The handshake uses stderr, not an audio retry or a longer chain timeout.
         ready_host = FAKE_HOST.replace("while True:\n    head", "print('FIXTURE_READY', file=sys.stderr, flush=True)\nwhile True:\n    head", 1)
+        bridge = self._bridge(ready_host)
+        deadline = time.monotonic() + 5
+        while "FIXTURE_READY" not in bridge.stderr_tail and bridge.process.poll() is None and time.monotonic() < deadline:
+            time.sleep(.005)
+        self.assertIn("FIXTURE_READY", bridge.stderr_tail, "el host de prueba no arrancó")
+        return bridge
 
-        def ready_bridge():
-            bridge = self._bridge(ready_host)
-            deadline = time.monotonic() + 5
-            while "FIXTURE_READY" not in bridge.stderr_tail and bridge.process.poll() is None and time.monotonic() < deadline:
-                time.sleep(.005)
-            self.assertIn("FIXTURE_READY", bridge.stderr_tail, "el host de prueba no arrancó")
-            return bridge
-
-        chain = self._chain([ready_bridge(), ready_bridge()])
+    def test_cascada_y_ganancias_nativas(self):
+        chain = self._chain([self._ready_bridge(), self._ready_bridge()])
         block = np.linspace(-0.1, 0.1, 256, dtype=np.float32).reshape(128, 2)
         np.testing.assert_allclose(chain.process(block), block * 0.25, atol=1e-6)
-        envolvente = self._chain([ready_bridge()], input_db=6.0, output_db=-6.0)
+        envolvente = self._chain([self._ready_bridge()], input_db=6.0, output_db=-6.0)
         out = envolvente.process(block)
         np.testing.assert_allclose(out, block * 0.5, atol=1e-3)
 
     def test_toda_la_cadena_cae_y_sale_el_original(self):
-        bridges = [self._bridge(), self._bridge()]
+        bridges = [self._ready_bridge(), self._ready_bridge()]
         chain = self._chain(bridges, input_db=12.0)
         block = np.full((128, 2), 0.1, dtype=np.float32)
         ganancia = 10 ** (12.0 / 20) * 0.5 * 0.5  # entrada + dos puentes en cascada
@@ -96,7 +95,7 @@ class NativeOrchestratorTests(unittest.TestCase):
         self.assertFalse(chain.has_active())
 
     def test_picos_nativos(self):
-        chain = self._chain([self._bridge()])
+        chain = self._chain([self._ready_bridge()])
         block = np.full((128, 2), 0.4, dtype=np.float32)
         chain.process(block)
         self.assertAlmostEqual(chain.peak_levels[0], 0.4, places=5)  # entrada
