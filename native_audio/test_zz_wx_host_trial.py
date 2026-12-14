@@ -20,16 +20,17 @@ class WindowsWxHostTrial(unittest.TestCase):
         run(['ctest','--test-dir','wx-build','-C','Release','-V','--no-tests=error'])
         shutil.copy2(root/'wx-build/Release/srb_wx_event_editor.exe',root/'srb_wx_event_editor.exe')
         with tempfile.TemporaryDirectory(prefix='srb-wx-host-') as tmp:
-            deps = Path(tmp)/'dependencies'
-            run([sys.executable,'-m','pip','install','--target',str(deps),'-r','requirements.txt'])
+            venv = Path(tmp)/'venv'
+            run([sys.executable,'-m','venv',str(venv)])
+            python = str(venv/'Scripts/python.exe')
+            run([python,'-m','pip','install','-r','requirements.txt','pyinstaller','pywinauto'])
+            run([python,'-c','import pywintypes, win32gui; print(pywintypes.__file__)'])
             profile = Path(tmp)/'profile'
             profile.mkdir()
-            env = dict(os.environ,PYTHONPATH=str(deps),QT_QPA_PLATFORM='offscreen',LOCALAPPDATA=str(profile),APPDATA=str(profile),PYTHONUTF8='1')
-            run([sys.executable,'packaging/diagnostics/wx-host-roundtrip.py','--profile','wx-editor-ensayo'], timeout=75, env=env)
-            run([sys.executable,'-m','pip','install','--target',str(deps),'pyinstaller','pywinauto'])
-            env['PATH']=str(deps/'bin')+os.pathsep+env['PATH']
-            run([sys.executable,'-m','PyInstaller','--noconfirm','ServiciosRadioBroadcaster.spec'], timeout=420, env=env)
+            env = dict(os.environ,QT_QPA_PLATFORM='offscreen',LOCALAPPDATA=str(profile),APPDATA=str(profile),PYTHONUTF8='1')
+            run([python,'packaging/diagnostics/wx-host-roundtrip.py','--profile','wx-editor-ensayo'], timeout=75, env=env)
+            run([python,'-m','PyInstaller','--noconfirm','ServiciosRadioBroadcaster.spec'], timeout=420, env=env)
             package=root/'dist/ServiciosRadioBroadcaster'
             shutil.copy2(root/'srb_wx_event_editor.exe',package/'srb_wx_event_editor.exe')
             print('PACKAGED WX EXE bytes:',(package/'srb_wx_event_editor.exe').stat().st_size,flush=True)
-            run([sys.executable,'packaging/diagnostics/wx-packaged-keyboard.py',str(package)], timeout=125, env=env)
+            run([python,'packaging/diagnostics/wx-packaged-keyboard.py',str(package)], timeout=125, env=env)
