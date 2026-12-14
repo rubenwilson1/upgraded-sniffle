@@ -61,6 +61,75 @@ class PresenterContentTests(unittest.TestCase):
             self.assertEqual(p.find_song_locution(normalized, '/music/track.mp3', 0, 9*60), paths['own'][1])
             self.assertEqual(p.pick_rule_background(normalized, 'songs', p.new_state(), 'b', 0, 9*60), paths['bed'][1])
 
+    def test_per_shift_upgrade_preserves_full_lookup_and_can_edit_one_shift(self):
+        import copy
+        import json
+        with tempfile.TemporaryDirectory() as root:
+            def folder(name, *files):
+                d = Path(root, name)
+                d.mkdir()
+                for f in files:
+                    (d / f).write_bytes(b'fixture')
+                return str(d)
+            own = folder('own', 'A.wav')
+            speaker = folder('speaker', 'A.wav', 'B.wav')
+            local = folder('local', 'A.wav', 'C.wav')
+            bed = folder('bed', 'base.wav')
+            usual = folder('usual', 'greeting.wav')
+            special = folder('special', 'special.wav')
+            r = p.new_rule('Leda')
+            r['schedules'] = [franja(), franja('11:00','16:00', profile={
+                'music_folders': ['music'], 'music_shuffle': False,
+                'sections': {'songs': {'folders': [local], 'no_background': True}}}),
+                franja('22:00', '02:00')]
+            r['content_defaults'] = {'sections': {'songs': {'folders': [speaker],
+                'own_folders': [own], 'backgrounds': [bed]}}}
+            r['shift_intro'].update(folder=usual, slots=[franja('13:00','14:00', folders=[special])])
+            r['pause_return'].update(folder=usual, backgrounds=bed)
+            original = copy.deepcopy(r)
+            migrated = p.migrate_content_per_shift(r)
+            self.assertEqual(original, r)
+            migrated = p.normalize_rule(json.loads(json.dumps(migrated)))
+            self.assertEqual(p.migrate_content_per_shift(migrated), migrated)
+            lookup = lambda rule, day, minute: tuple(p.find_song_locution(rule, '/songs/'+f, day, minute)
+                for f in ('A.mp3', 'B.mp3', 'C.mp3')) + tuple(p.pick_rule_voice(rule, k, p.new_state(), 'v', day, minute)
+                for k in p.MESSAGE_SECTIONS) + tuple(p.pick_rule_background(rule, k, p.new_state(), 'b', day, minute)
+                for k in ('songs', *p.MESSAGE_SECTIONS))
+            for day, minute in [(0, 480), (0, 690), (0, 720), (0, 780), (0, 840), (0, 1320), (1, 0), (1, 90)]:
+                self.assertEqual(lookup(original, day, minute), lookup(migrated, day, minute), (day, minute))
+                self.assertEqual(p.presenter_music_profile([original], day, minute), p.presenter_music_profile([migrated], day, minute))
+            self.assertEqual(lookup(migrated, 0, 780)[0:3], (os.path.join(own,'A.wav'), os.path.join(speaker,'B.wav'), os.path.join(local,'C.wav')))
+            self.assertEqual(lookup(migrated, 0, 780)[4], os.path.join(special,'special.wav'))
+            self.assertIsNone(lookup(migrated, 0, 780)[8])
+            migrated['schedules'][0]['profile']['compat_fallback']['songs'].pop('own_folders')
+            self.assertEqual(lookup(migrated, 0, 500)[0], os.path.join(speaker,'A.wav'))
+            self.assertEqual(lookup(migrated, 0, 750)[0], os.path.join(own,'A.wav'))
+            migrated['schedules'].append(franja('17:00','19:00'))
+            self.assertTrue(all(x is None for x in lookup(migrated,0,18*60)))
+
+    def test_unedited_legacy_format_keeps_the_last_resort_after_defaults(self):
+        with tempfile.TemporaryDirectory() as root:
+            def folder(name, *files):
+                d = Path(root, name)
+                d.mkdir()
+                for f in files:
+                    (d / f).write_bytes(b'fixture')
+                return str(d)
+            before = folder('before', 'A.wav', 'B.wav')
+            after = folder('after', 'A.wav')
+            r = p.new_rule('Leda')
+            r['schedules'] = [franja()]
+            r["songs"].update(folder=before)
+            r["shift_intro"].update(backgrounds=before)
+            r['content_defaults'] = {'sections': {'songs': {'folders': [after]}}}
+            migrated = p.migrate_content_per_shift(r)
+            migrated['schedules'].append(franja('12:00', '16:00'))
+            for f, expected in [('A', after), ('B', before)]:
+                self.assertEqual(p.find_song_locution(migrated, f'/track/{f}.mp3', 0, 540), os.path.join(expected, f+'.wav'))
+                self.assertIsNone(p.find_song_locution(migrated, f'/track/{f}.mp3', 0, 720))
+            self.assertIsNotNone(p.pick_rule_background(migrated, 'shift_intro', p.new_state(), 'b', 0, 540))
+            self.assertIsNone(p.pick_rule_background(migrated, 'shift_intro', p.new_state(), 'b', 0, 720))
+
     def test_overlap_is_preserved(self):
         r = p.new_rule('Leda')
         r['schedules'] = [franja(), franja('11:00','15:00')]
@@ -90,6 +159,7 @@ class PresenterContentTests(unittest.TestCase):
         dlg.show()
         app.processEvents()
         self.assertEqual(dlg.tabs.tabText(0), 'Horarios')
+        self.assertFalse(any('habitual' in b.text().lower() for b in dlg.findChildren(QPushButton)))
         dlg.tabs.setCurrentIndex(1)
         link = next(b for b in dlg.tabs.currentWidget().findChildren(QPushButton) if b.text() == 'Ir a Horarios y contenido')
         QTest.keyClick(link, Qt.Key_Space)
@@ -123,4 +193,22 @@ class PresenterContentTests(unittest.TestCase):
         self.assertFalse(panels['backgrounds'].isEnabled())
         self.assertEqual(contents.value()['sections']['interactive']['backgrounds'], ['C:/fondos'])
         contents.close()
+        with_backup = dict(dlg.schedules[0], profile={'sections': {}, 'compat_fallback': {
+            'songs': {'folders': ['C:/libreria anterior']}}})
+        compat = _SlotProfileDialog(dlg, dlg.rule, with_backup)
+        compat.show()
+        app.processEvents()
+        compat.tabs.setCurrentIndex(compat.tabs.count()-2)
+        app.processEvents()
+        self.assertEqual(compat.tabs.tabText(compat.tabs.currentIndex()), 'Respaldo: Presentación de canciones')
+        fallback = compat._fallback['songs']['folders']
+        self.assertEqual(QAccessible.queryAccessibleInterface(fallback.folder_list).text(QAccessible.Text.Name),
+                         'Locuciones de respaldo de Presentación de canciones')
+        self.assertEqual(compat.value()['compat_fallback']['songs']['folders'], ['C:/libreria anterior'])
+        if preview:
+            compat.grab().save(str(Path(preview) / 'presentador-respaldo.png'))
+        fallback.folder_list.setCurrentRow(0)
+        QTest.keyClick(fallback.folder_list, Qt.Key_Delete)
+        self.assertNotIn('compat_fallback', compat.value())
+        compat.close()
         dlg.close()

@@ -82,6 +82,8 @@ def normalize_rule(raw):
             except (TypeError, ValueError):
                 rule[key]["level"] = DEFAULT_RULE[key]["level"]
     rule["content_defaults"] = normalize_slot_profile(raw.get("content_defaults"))
+    if raw.get("content_per_shift") is True:
+        rule["content_per_shift"] = True
     if isinstance(raw.get("content_legacy_backup"), dict):
         rule["content_legacy_backup"] = copy.deepcopy(raw["content_legacy_backup"])
     return rule
@@ -122,6 +124,13 @@ def normalize_slot_profile(raw):
             music.append(f)
     profile["music_folders"] = music
     profile["music_shuffle"] = bool(raw.get("music_shuffle", True))
+    if raw.get("compat_legacy") is True:
+        profile["compat_legacy"] = True
+    backup = raw.get("compat_fallback")
+    if isinstance(backup, dict):
+        sections = normalize_slot_profile({"sections": backup})["sections"]
+        if sections:
+            profile["compat_fallback"] = sections
     return profile
 
 DEFAULT_SLOT = {"days": [0, 1, 2, 3, 4, 5, 6], "start": "06:00", "end": "12:00", "folders": []}
@@ -224,7 +233,7 @@ def find_song_locution(rule, track_path, weekday=None, minutes=None):
     layers = content_layers(rule, "songs", weekday, minutes)
     for field, legacy in (("own_folders", "own_folder"), ("folders", "folder")):
         candidates = [entry.get(field, []) for entry in layers]
-        if "content_legacy_backup" not in rule:
+        if uses_original_folders(rule, weekday, minutes):
             candidates.append([songs.get(legacy, "")])
         for folders in candidates:
             for folder in folders:
@@ -341,17 +350,30 @@ def active_schedule_item(rule, weekday, minutes):
 
 def content_layers(rule, kind, weekday, minutes):
     item = active_schedule_item(rule, weekday, minutes) if weekday is not None and minutes is not None else None
-    return [((item or {}).get("profile") or {}).get("sections", {}).get(kind, {}),
-            (rule.get("content_defaults") or {}).get("sections", {}).get(kind, {})]
+    profile = (item or {}).get("profile") or {}
+    fallback = (profile.get("compat_fallback", {}) if rule.get("content_per_shift")
+                else (rule.get("content_defaults") or {}).get("sections", {}))
+    return [profile.get("sections", {}).get(kind, {}), fallback.get(kind, {})]
+
+
+def uses_original_folders(rule, weekday, minutes):
+    if "content_legacy_backup" in rule:
+        return False
+    if not rule.get("content_per_shift"):
+        return True
+    item = active_schedule_item(rule, weekday, minutes) if weekday is not None and minutes is not None else None
+    return bool(((item or {}).get("profile") or {}).get("compat_legacy"))
 
 
 def pick_rule_voice(rule, kind, state, key, weekday, minutes):
     """Perfil de franja, excepciones heredadas, contenido habitual, carpeta antigua."""
     section = rule.get(kind, {})
+    item = active_schedule_item(rule, weekday, minutes) if rule.get("content_per_shift") else None
+    legacy = not rule.get("content_per_shift") or bool(((item or {}).get("profile") or {}).get("compat_legacy"))
     active, default = content_layers(rule, kind, weekday, minutes)
     randomize = section.get("random", True)
-    for folders in (active.get("folders"), slot_folders(section, weekday, minutes),
-                    default.get("folders"), [] if "content_legacy_backup" in rule else [section.get("folder", "")]):
+    for folders in (active.get("folders"), slot_folders(section, weekday, minutes) if legacy else None,
+                    default.get("folders"), [section.get("folder", "")] if uses_original_folders(rule, weekday, minutes) else []):
         picked = pick_from_folders(folders, state, key, randomize)
         if picked:
             return picked
@@ -366,7 +388,7 @@ def pick_rule_background(rule, kind, state, key, weekday, minutes):
         picked = pick_from_folders(entry.get("backgrounds"), state, key, True)
         if picked:
             return picked
-    if "content_legacy_backup" not in rule:
+    if uses_original_folders(rule, weekday, minutes):
         return pick_file(rule.get(kind, {}).get("backgrounds", ""), state, key, True)
     return None
 
@@ -434,6 +456,30 @@ def migrate_content_editor(rule):
             entry["folders"] = list(slot["folders"])
         rule[kind]["slots"] = remain
     return rule
+
+def migrate_content_per_shift(rule):
+    """Traslada el respaldo a cada franja sin mezclar niveles de búsqueda.
+
+    Se llama sobre la copia del editor. El antiguo contenido queda guardado
+    para poder volver a una versión anterior, pero aquí ya no se consulta.
+    """
+    rule = normalize_rule(rule)
+    if not rule.get("content_per_shift"):
+        default = rule["content_defaults"]["sections"]
+        old_folders = "content_legacy_backup" not in rule and any(
+            rule[kind].get(field) for kind in ("songs", *MESSAGE_SECTIONS)
+            for field in ("folder", "own_folder", "backgrounds"))
+        old_slots = any(rule[kind].get("slots") for kind in MESSAGE_SECTIONS)
+        if default or old_folders or old_slots:
+            for item in rule["schedules"]:
+                profile = item.setdefault("profile", normalize_slot_profile(None))
+                if default:
+                    profile["compat_fallback"] = copy.deepcopy(default)
+                if old_folders or old_slots:
+                    profile["compat_legacy"] = True
+        rule["content_per_shift"] = True
+    return rule
+
 
 def presenter_music_profile(rules, weekday, minutes):
     """(nombre del locutor, clave de franja, carpetas, al azar) de la música

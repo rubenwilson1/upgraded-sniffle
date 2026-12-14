@@ -285,19 +285,20 @@ class _SlotProfileDialog(QDialog):
                       ("shift_intro", "Intro de turno"), ("pause_call", "Ida a pausa"),
                       ("pause_return", "Vuelta de pausa"), ("farewell", "Despedida"))
 
-    def __init__(self, parent, rule, item=None):
+    def __init__(self, parent, rule, item):
         super().__init__(parent)
-        self.setWindowTitle("Contenido habitual del locutor" if item is None else "Contenido de la franja: " + schedule_label(item))
+        self.setWindowTitle("Contenido de la franja: " + schedule_label(item))
         self.resize(775, 575)
-        profile = presentador.normalize_slot_profile(rule.get("content_defaults") if item is None else item.get("profile"))
+        profile = presentador.normalize_slot_profile(item.get("profile"))
         layout = QVBoxLayout(self)
-        note = QLabel("Elige un apartado. Cada lista vacía hereda por separado. Marca Sin fondo para que suene solo la voz.", self)
+        note = QLabel("Elige un apartado. Marca Sin fondo para que suene solo la voz.", self)
         note.setWordWrap(True)
         layout.addWidget(note)
         self.tabs = QTabWidget(self)
-        self.tabs.setAccessibleName("Apartados del contenido " + ("habitual" if item is None else "de la franja"))
+        self.tabs.setAccessibleName("Apartados del contenido de la franja")
         layout.addWidget(self.tabs)
-        self._pages = {}
+        self._pages, self._fallback = {}, {}
+        self._compat_legacy = profile.get("compat_legacy", False)
         for kind, title in self.SECTION_TITLES:
             content = profile["sections"].get(kind, {})
             page = QWidget(self.tabs)
@@ -321,17 +322,46 @@ class _SlotProfileDialog(QDialog):
             rows.addWidget(check)
             self.tabs.addTab(page, title)
             self._pages[kind] = fields
-        if item is not None:
-            music_page = QWidget(self.tabs)
-            music_layout = QVBoxLayout(music_page)
-            self._music = _FolderListPage(music_page, "Carpetas de música de esta franja", profile["music_folders"])
-            music_layout.addWidget(self._music)
-            self._shuffle = QCheckBox("Reproducir la música de la franja al azar", music_page)
-            self._shuffle.setChecked(profile["music_shuffle"])
-            music_layout.addWidget(self._shuffle)
-            self.tabs.addTab(music_page, "Música")
-        else:
-            self._music = self._shuffle = None
+        for kind, title in self.SECTION_TITLES:
+            fallback = profile.get("compat_fallback", {}).get(kind, {})
+            if not fallback:
+                continue
+            page = QWidget(self.tabs)
+            rows = QVBoxLayout(page)
+            note = QLabel("Carpetas conservadas de la configuración anterior para esta franja. "
+                          "Se mantiene su prioridad anterior.", page)
+            note.setWordWrap(True)
+            rows.addWidget(note)
+            fields = {}
+            for field, label in (("own_folders", "Locuciones propias"), ("folders", "Locuciones"),
+                                 ("backgrounds", "Fondos musicales")):
+                if field in fallback:
+                    label = label + " de respaldo"
+                    selector = _FolderListPage(page, f"{label} de {title}", fallback[field])
+                    caption = QLabel(label, page)
+                    caption.setBuddy(selector.folder_list)
+                    rows.addWidget(caption)
+                    rows.addWidget(selector)
+                    fields[field] = selector
+            if fallback.get("no_background"):
+                check = QCheckBox("Sin fondo en el respaldo", page)
+                check.setAccessibleName("Sin fondo en el respaldo de " + title)
+                check.setChecked(True)
+                if "backgrounds" in fields:
+                    check.toggled.connect(fields["backgrounds"].setDisabled)
+                    fields["backgrounds"].setDisabled(True)
+                rows.addWidget(check)
+                fields["no_background"] = check
+            self._fallback[kind] = fields
+            self.tabs.addTab(page, "Respaldo: " + title)
+        music_page = QWidget(self.tabs)
+        music_layout = QVBoxLayout(music_page)
+        self._music = _FolderListPage(music_page, "Carpetas de música de esta franja", profile["music_folders"])
+        music_layout.addWidget(self._music)
+        self._shuffle = QCheckBox("Reproducir la música de la franja al azar", music_page)
+        self._shuffle.setChecked(profile["music_shuffle"])
+        music_layout.addWidget(self._shuffle)
+        self.tabs.addTab(music_page, "Música")
         legacy = [(title, override) for kind, title in self.SECTION_TITLES
                   for override in presentador.legacy_slots_for(rule, kind, item)]
         if legacy:
@@ -362,9 +392,11 @@ class _SlotProfileDialog(QDialog):
             values = {f: (w.isChecked() if f == "no_background" else list(w.folders)) for f, w in fields.items()}
             if any(values.values()):
                 sections[kind] = values
-        return presentador.normalize_slot_profile({"sections": sections,
-            "music_folders": list(self._music.folders) if self._music is not None else [],
-            "music_shuffle": self._shuffle.isChecked() if self._shuffle is not None else True})
+        fallback = {kind: {field: (w.isChecked() if field == "no_background" else list(w.folders))
+                           for field, w in fields.items()} for kind, fields in self._fallback.items()}
+        return presentador.normalize_slot_profile({"sections": sections, "compat_fallback": fallback,
+            "music_folders": list(self._music.folders), "music_shuffle": self._shuffle.isChecked(),
+            "compat_legacy": self._compat_legacy})
 
 
 class PresenterRuleDialog(QDialog):
@@ -372,7 +404,7 @@ class PresenterRuleDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Configurar locutor")
         self.resize(700, 505)
-        self.rule = presentador.migrate_content_editor(rule)
+        self.rule = presentador.migrate_content_per_shift(rule)
         layout = QVBoxLayout(self)
         top = QFormLayout()
         self.name = QLineEdit(self.rule["name"], self)
@@ -464,16 +496,7 @@ class PresenterRuleDialog(QDialog):
             b.clicked.connect(slot)
             row.addWidget(b)
         layout.addLayout(row)
-        defaults = QPushButton("Contenido habitual...", page)
-        defaults.setAccessibleName("Editar contenido habitual: locuciones y fondos por defecto")
-        defaults.clicked.connect(self._default_content)
-        layout.addWidget(defaults)
         self._refresh_schedules()
-
-    def _default_content(self):
-        dlg = _SlotProfileDialog(self, self.rule)
-        if dlg.exec() == QDialog.Accepted:
-            self.rule["content_defaults"] = dlg.value()
 
     def _refresh_schedules(self):
         row = self.schedule_list.currentRow()
