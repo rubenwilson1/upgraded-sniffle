@@ -170,3 +170,13 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(placed['before-tone','t1'][0]['name'],'before')
         self.assertEqual(bad,[entries[-1]])
         self.assertEqual(p.choose_jingle(entries[0],list_tracks=lambda f:['a','b'],choose=lambda v:v[-1]),'b')
+
+    def test_timed_closing_fade_options_keep_hourly_voice_protected(self):
+        def state(t,policy='end_at_zero',hourly=False):
+            return p.timed_closing_handoff(remaining=t,fade_seconds=.25,fade_policy=policy,hourly_active=hourly)
+        self.assertEqual(state(.30),dict(fade=False,tone=False,held_by_hourly=False))
+        self.assertEqual(state(.25),dict(fade=True,tone=False,held_by_hourly=False))
+        self.assertEqual(state(0),dict(fade=True,tone=True,held_by_hourly=False))
+        self.assertEqual(state(0,hourly=True),dict(fade=True,tone=False,held_by_hourly=True))
+        self.assertEqual(state(0,'start_at_zero'),dict(fade=True,tone=False,held_by_hourly=False))
+        self.assertEqual(state(-.25,'start_at_zero'),dict(fade=True,tone=True,held_by_hourly=False))

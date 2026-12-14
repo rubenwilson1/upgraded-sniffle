@@ -227,3 +227,13 @@ def choose_jingle(entry, *, list_tracks=None, choose=None):
         from random import choice as choose
     available = list(dict.fromkeys(track for folder in entry['folders'] for track in list_tracks(folder)))
     return choose(available) if available else None
+
+
+def timed_closing_handoff(*, remaining, fade_seconds, fade_policy, hourly_active):
+    """Simula ambas políticas de fundido; el editor no selecciona una por su cuenta."""
+    if fade_policy not in ('end_at_zero', 'start_at_zero'):
+        raise ValueError('Hace falta confirmar cómo se sincroniza el fundido con el cierre')
+    start_fade_at = fade_seconds if fade_policy == 'end_at_zero' else 0.0
+    tone_at = 0.0 if fade_policy == 'end_at_zero' else -fade_seconds
+    return dict(fade=remaining <= start_fade_at, tone=remaining <= tone_at and not hourly_active,
+                held_by_hourly=remaining <= tone_at and hourly_active)
