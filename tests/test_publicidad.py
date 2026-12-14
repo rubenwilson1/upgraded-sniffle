@@ -181,16 +181,23 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(state(0,'start_at_zero'),dict(fade=True,tone=False,held_by_hourly=False))
         self.assertEqual(state(-.25,'start_at_zero'),dict(fade=True,tone=True,held_by_hourly=False))
 
-    def test_random_folder_produces_requested_distinct_spots_or_available_fewer(self):
+    def test_one_folder_spot_per_occurrence_rotates_through_the_whole_folder(self):
+        import json
         now=dt.datetime(2026,12,14,12)
         w=[dict(days=[0],start='00:00',end='00:00')]
-        spots=[dict(name='single',path='solo.wav',windows=w,priority=1),
-               dict(name='folder',path='local',windows=w,priority=3,kind='folder',quantity=3)]
+        folder=dict(id='news-ads',name='folder',path='local',windows=w,priority=3,kind='folder',quantity=8)
+        spots=[dict(name='single',path='solo.wav',windows=w,priority=1),folder]
         block={'actions':[dict(kind='DTMF',value='11',after=2)]}
-        for library, expected in [(['a','a','b'],['b','a','solo.wav']),
-                                  (['a','b','c','d'],['d','c','b','solo.wav']),([],['solo.wav'])]:
-            ordered,_=p.preview(block,spots,now,list_tracks=lambda _:library,
-                                sample=lambda items,k:list(reversed(items))[:k])
-            self.assertEqual([x[3] for x in ordered if x[0]=='audio'],expected)
-            if len(library):
-                self.assertEqual(ordered[2],('acción',2,'DTMF','11'))
+        rotation={}
+        library=lambda _: ['a','b','b','c']
+        sample=lambda items,k:list(reversed(items))[:k]
+        got=[]
+        for i in range(4):
+            ordered,_=p.preview(block,spots,now,list_tracks=library,sample=sample,rotation=rotation)
+            picked=p.expand_spots(spots,now,list_tracks=library,sample=sample,rotation=rotation)
+            self.assertEqual([x[3] for x in ordered if x[0]=='audio'],[picked[0]['path'],'solo.wav'])
+            self.assertEqual(ordered[-1],('acción',2,'DTMF','11'))
+            got.append(picked[0]['path'])
+            rotation=json.loads(json.dumps(rotation))
+        self.assertEqual(got,['c','b','a','c'])
+        self.assertEqual([x['path'] for x in p.expand_spots(spots,now,list_tracks=lambda _:[])],['solo.wav'])

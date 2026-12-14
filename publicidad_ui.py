@@ -186,7 +186,7 @@ class PublicidadDialog(QDialog):
                 old['windows']=describe_windows(old['windows'])
                 old['source_kind']='carpeta' if old.get('kind')=='folder' else 'pista'
             fields=(('name','Nombre',''),('source_kind','Fuente (pista o carpeta)','pista'),('path','Ruta del archivo o carpeta',''),
-                    ('quantity','Cantidad aleatoria si es carpeta','1'),('starts','Fecha inicial (AAAA-MM-DD, opcional)',''),
+                    ('starts','Fecha inicial (AAAA-MM-DD, opcional)',''),
                     ('expires','Fecha de caducidad (AAAA-MM-DD, opcional)',''),('priority','Prioridad (número)','0'),
                     ('windows','Días 1 a 7 y horas (ejemplo: 1,2@08:00-12:00)',''))
             def parse(value):
@@ -195,9 +195,10 @@ class PublicidadDialog(QDialog):
                 for d in (first,last):
                     if d:date.fromisoformat(d)
                 source=value['source_kind'].casefold()
-                quantity=int(value['quantity'])
-                if source not in ('pista','carpeta') or quantity<1:raise ValueError()
-                return dict(value,kind='folder' if source=='carpeta' else 'file',quantity=quantity if source=='carpeta' else 1,
+                if source not in ('pista','carpeta'):raise ValueError()
+                from uuid import uuid4
+                key = old.get('id') if old.get('path')==value['path'] else None
+                return dict(value,id=key or uuid4().hex,kind='folder' if source=='carpeta' else 'file',
                             priority=int(value['priority']),windows=windows(value['windows']))
         elif key=='times':
             fields=(('name','Nombre del horario',''),('days','Días (1 lunes a 7 domingo, separados por coma)','1,2,3,4,5,6,7'),('time','Hora de comienzo (HH:MM:SS)',''),('immediate','Sacar el bloque en inmediato',False),('wait_minutes','Espera máxima en Retardado, minutos',0),

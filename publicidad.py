@@ -24,28 +24,43 @@ def eligible(spot, now):
                for window in spot.get('windows', ()))
 
 
-def expand_spots(spots, now, *, list_tracks=None, sample=None):
+def expand_spots(spots, now, *, list_tracks=None, sample=None, rotation=None):
+    """Una selección por ocurrencia; el estado será del perfil, no del bloque."""
     if list_tracks is None:
         from presentador import list_audio as list_tracks
     if sample is None:
         from random import sample
-    entries = sorted((spot for spot in spots if eligible(spot, now)), key=lambda item: -int(item.get('priority', 0)))
+    if rotation is None:
+        rotation = {}
+    entries = sorted(enumerate(spots), key=lambda pair: -int(pair[1].get('priority',0)))
     result = []
-    for entry in entries:
+    for index, entry in entries:
+        if not eligible(entry, now):
+            continue
         if entry.get('kind') != 'folder':
             result.append(entry)
             continue
         library = list(dict.fromkeys(list_tracks(entry['path'])))
-        count = min(len(library), max(1, int(entry.get('quantity', 1))))
-        for path in sample(library, count):
-            result.append(dict(entry, kind='file', path=path))
+        if not library:
+            continue
+        key = entry.get('id') or f"{index}:{entry['path']}"
+        state = rotation.setdefault(key, {'played':[], 'last':None})
+        available = [path for path in library if path not in state['played']]
+        if not available:
+            state['played'] = []
+            available = [path for path in library if path != state['last']] or library
+        path = sample(available, 1)[0]
+        state['played'].append(path)
+        state['last'] = path
+        result.append(dict(entry, kind='file', path=path))
     return result
 
 
-def preview(block, spots, now, *, list_tracks=None, sample=None):
+def preview(block, spots, now, *, list_tracks=None, sample=None, rotation=None):
     if excluded(now, block.get("exclusions", {})):
         return [], []
-    active = expand_spots(spots, now, list_tracks=list_tracks, sample=sample)
+    from copy import deepcopy
+    active = expand_spots(spots, now, list_tracks=list_tracks, sample=sample, rotation=deepcopy(rotation))
     if not active:
         return [], list(block.get('actions', ()))
     steps, unresolved = [], []
