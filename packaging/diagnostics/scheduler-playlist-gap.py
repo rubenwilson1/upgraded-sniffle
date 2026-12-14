@@ -26,7 +26,11 @@ class Sink:
         with lock: frames.append(x[:,0].copy())
     def disconnect(self,*a,**k): pass
 sink=Sink(); encoder_manager.encoders=[sink]; encoder_manager.send_audio=lambda wet,**k:sink.send_audio(wet)
-e.fade_settings.update(enabled='--fade' in sys.argv,curve='linear', **{'in':.25,'out':.25,'overlap':.25},trim_silence=False)
+fade_in,fade_out,overlap = map(float,os.environ.get('SRB_FIXTURE_FADES','.25,.25,.25').split(','))
+curve = os.environ.get('SRB_FIXTURE_CURVE','linear')
+e.fade_settings.update(enabled='--fade' in sys.argv,curve=curve,
+                       **{'in':fade_in,'out':fade_out,'overlap':overlap},trim_silence=False)
+saved_fades=dict(e.fade_settings)
 e.time_announcement_enabled=False
 marks=[]
 orig=w._execute_event_action
@@ -42,6 +46,8 @@ try:
         delay=float(os.environ.get('SRB_FIXTURE_OPEN_DELAY', '0'))
         original_sf=player.sf.SoundFile
         openings=[]
+        ramps=[]
+        starts_config=[]
         def open_media(path,*args,**kwargs):
             if delay and str(path) in files[1:] and '_run' in threading.current_thread().name:
                 target=Path(path).stem
@@ -61,6 +67,11 @@ try:
                 commit = Signal(object)
             ready=Ready()
             existing_fade=w._stop_decks_with_fade
+            existing_ramp=w._fade_out_decks_then
+            def trace_ramp(seconds,after,decks=None,curve='linear'):
+                ramps.append((seconds,curve))
+                return existing_ramp(seconds,after,decks=decks,curve=curve)
+            w._fade_out_decks_then=trace_ramp
             ready.commit.connect(lambda owners: existing_fade([d for d,k in owners if d._play_token==k]), Qt.QueuedConnection)
             pending=[]
             w._stop_decks_with_fade=lambda decks: pending.extend((d,d._play_token) for d in decks if d.is_playing)
@@ -69,6 +80,7 @@ try:
                 owners=tuple((d,k) for d,k in pending if d is not deck)
                 pending.clear()
                 previous=kwargs.get('on_started')
+                starts_config.append((kwargs.get('fade_in'),kwargs.get('fade_curve')))
                 def started():
                     if owners: ready.commit.emit(owners)
                     if previous is not None: previous()
@@ -111,6 +123,13 @@ try:
             paths=(0,1 if outbound else 2)
             runs=[spans(band[:,i]>.045) for i in paths]
             assert all(runs) and runs[1][0][0]>runs[0][0][0],runs
+            assert e.fade_settings==saved_fades
+            if '--ready-first' in sys.argv:
+                expected_out=(fade_out if saved_fades['enabled'] else 0.,curve)
+                expected_in=(fade_in if saved_fades['enabled'] else 0.,curve)
+                assert ramps==[expected_out],ramps
+                assert len(starts_config)==2 and starts_config[-1]==expected_in,starts_config
+                print('configured ramp once',ramps,'incoming envelope',starts_config[-1],flush=True)
             print('Principal → Sintonías' if outbound else 'Sintonías → Principal',
                   'ready first', '--ready-first' in sys.argv,'fade', e.fade_settings['enabled'],'open delay ms',round(delay*1000),
                   'gap ms',10*(runs[1][0][0]-runs[0][0][1]),flush=True)
