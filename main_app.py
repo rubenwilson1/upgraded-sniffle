@@ -8024,6 +8024,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._intro_timer.timeout.connect(self._start_intro)
         self.intro_music_started.connect(self._intro_on_music_started, Qt.QueuedConnection)
         self._presenter_state = presentador.new_state()
+        self._presenter_owner_path = os.path.join(_backup_data, "presenter-owner.json")
+        self._presenter_owner_key = presentador.read_presenter_owner(self._presenter_owner_path)
         self._presenter_pending = None
         self._presenter_timer = QTimer(self)
         self._presenter_timer.timeout.connect(self._presenter_tick)
@@ -9155,6 +9157,17 @@ class RadioAutomationMainWindow(QMainWindow):
         self._refresh_playlist_schedule()
         accessibility.speak_player(f"Música de la franja {name}, {len(files)} pistas", interrupt=True)
 
+    def _presenter_shift_owner(self, rules, now):
+        owner = presentador.presenter_shift_owner(rules, now, self._presenter_owner_key)
+        key = owner[2] if owner is not None else None
+        if key != self._presenter_owner_key:
+            self._presenter_owner_key = key
+            try:
+                presentador.save_presenter_owner(self._presenter_owner_path, key)
+            except OSError:
+                logging.getLogger("programme").exception("Presentador: no se guardó el locutor del turno")
+        return owner
+
     def _presenter_intro(self, track, deck, token):
         """Presentador automático al empezar una canción: presentación de la
         canción o, si toca, un mensaje interactivo. True si un locutor habla
@@ -9168,18 +9181,19 @@ class RadioAutomationMainWindow(QMainWindow):
         now = native_clock.now()
         weekday, minutes = now.weekday(), now.hour * 60 + now.minute
         state = self._presenter_state
-        active = presentador.active_rules(rules, weekday, minutes)
-        if len(active) > 1:
-            log.warning("Presentador: franjas de distintos locutores solapadas; no se elige voz")
+        owner = self._presenter_shift_owner(rules, now)
+        if owner is None:
+            log.warning("Presentador: sin locutor de turno inequívoco")
             return False
+        active = [owner[0]]
         due = [r for r in active if presentador.song_interactive_due(r, state)]
-        picked = presentador.pick_song_presenter(rules, track, weekday, minutes,
-                                                 music_event_playing=self._hidden_event_active(), state=state, single_voice=True)
+        picked = presentador.pick_song_presenter(active, track, weekday, minutes,
+                                                 music_event_playing=self._hidden_event_active(), state=state, single_voice=True, slot=owner[1])
         if picked is not None:
             rule, path = picked
             level = int(rule["songs"].get("level", 30))
-            path, background = self._presenter_mix_bed(rule, "songs", path, now)
-            self._presenter_pending = {"owner": (deck, token), "path": path, "background": background, "level": level,
+            path, background = self._presenter_mix_bed(rule, "songs", path, now, slot=owner[1])
+            self._presenter_pending = {"owner": (deck, token), "turn": owner[2], "path": path, "background": background, "level": level,
                                        "down_ms": rule["songs"].get("down_ms"), "up_ms": rule["songs"].get("up_ms")}
             log.info("Presentador %s: locución %s para %s (música al %d%%)", rule["name"], os.path.basename(path), os.path.basename(track), level)
             QTimer.singleShot(1000, self._start_presenter_voice)
@@ -9207,7 +9221,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if self._hidden_event_active():
             due = [r for r in due if not r["songs"].get("exclude_music_events", True)]
         for rule in due:
-            clip = self._presenter_clip(rule, "interactive")
+            clip = self._presenter_clip(rule, "interactive", now=now, turn=owner)
             if clip:
                 clip["owner"] = (deck, token)
                 self._presenter_pending = clip
@@ -9216,27 +9230,26 @@ class RadioAutomationMainWindow(QMainWindow):
                 return True
         return False
 
-    def _presenter_clip(self, rule, kind):
+    def _presenter_clip(self, rule, kind, *, now, turn):
         """Prepara el audio de un apartado: voz de su carpeta (al azar o en orden)
         y, si hay fondos musicales, la mezcla en un WAV temporal."""
         log = logging.getLogger("programme")
         section = rule.get(kind, {})
         state = self._presenter_state
         key = f"{rule.get('name', '')}:{kind}"
-        now = native_clock.now()
-        voice = presentador.pick_rule_voice(rule, kind, state, key, now.weekday(), now.hour * 60 + now.minute)
+        voice = presentador.pick_rule_voice(rule, kind, state, key, now.weekday(), now.hour * 60 + now.minute, slot=turn[1])
         if not voice:
             log.warning("Presentador %s: %s sin audio en su carpeta", rule.get("name", ""), kind)
             return None
-        path, bg = self._presenter_mix_bed(rule, kind, voice, now)
-        return {"owner": None, "path": path, "background": bg, "level": int(section.get("level", 30)),
+        path, bg = self._presenter_mix_bed(rule, kind, voice, now, slot=turn[1])
+        return {"owner": None, "turn": turn[2], "path": path, "background": bg, "level": int(section.get("level", 30)),
                 "down_ms": section.get("down_ms"), "up_ms": section.get("up_ms")}
 
-    def _presenter_mix_bed(self, rule, kind, voice, now):
+    def _presenter_mix_bed(self, rule, kind, voice, now, *, slot):
         log = logging.getLogger("programme")
         path = voice
         bg = presentador.pick_rule_background(rule, kind, self._presenter_state,
-            f"{rule.get('name', '')}:{kind}:fondo", now.weekday(), now.hour * 60 + now.minute)
+            f"{rule.get('name', '')}:{kind}:fondo", now.weekday(), now.hour * 60 + now.minute, slot=slot)
         if bg:
             out = os.path.join(tempfile.gettempdir(), f"srb_presentador_{kind}.wav")
             try:
@@ -9257,7 +9270,9 @@ class RadioAutomationMainWindow(QMainWindow):
             if not rules:
                 return
             log = logging.getLogger("programme")
-            for rule, kind in presentador.clock_events(rules, native_clock.now(), self._presenter_state, single_voice=True):
+            now = native_clock.now()
+            owner = self._presenter_shift_owner(rules, now)
+            for rule, kind in presentador.clock_events(rules, now, self._presenter_state, single_voice=True, owner=owner):
                 label = {"shift_intro": "intro de turno", "pause_call": "aviso de pausa",
                          "pause_return": "vuelta de la pausa", "farewell": "despedida"}[kind]
                 section = {"shift_intro": "shift_intro", "pause_call": "pause_call",
@@ -9265,7 +9280,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if self.relay_live or self.audio_engine.player_intro.is_playing:
                     log.warning("Presentador %s: %s descartada, hay retransmisión en directo o ya habla otra locución", rule["name"], label)
                     continue
-                clip = self._presenter_clip(rule, section)
+                clip = self._presenter_clip(rule, section, now=now, turn=owner)
                 if clip:
                     self._presenter_pending = clip
                     log.warning("Presentador %s: %s con %s (música al %d%%)", rule["name"], label, os.path.basename(clip["path"]), clip["level"])
@@ -9300,6 +9315,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if not pending:
             return
         owner = pending.get("owner")
+        turn = self._presenter_shift_owner(e.presenter_settings.get("rules", []), native_clock.now())
+        if turn is None or turn[2] != pending.get("turn"):
+            self._presenter_pending = None
+            return
         if self.relay_live or (owner is not None and not (owner == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing)):
             log.warning("Presentador: descartada, la canción ya no es la actual o hay retransmisión en directo")
             return
@@ -9331,6 +9350,11 @@ class RadioAutomationMainWindow(QMainWindow):
             if not self._hidden_event_active():
                 self._maybe_swap_slot_music()
             if self._presenter_intro(track, deck, token):
+                return
+            # Una franja del Presentador no toma prestada la voz de Auto intros.
+            now = native_clock.now()
+            if presentador.active_rules(self.audio_engine.presenter_settings.get("rules", []),
+                                        now.weekday(), now.hour * 60 + now.minute):
                 return
             self._schedule_intro(track, deck, token)
         else:

@@ -160,6 +160,59 @@ class PresenterContentTests(unittest.TestCase):
             base['enabled'] = False
             self.assertEqual(p.pick_song_presenter([base, alternate], 'B.mp3', 1, 30, single_voice=True)[1], str(second / 'B.wav'))
 
+    def test_remembered_shift_stays_through_overlap_and_restart(self):
+        from itertools import permutations
+        a, b, c = [p.new_rule(n) for n in ('Leda', 'Rubén', 'Tonet')]
+        a['schedules'] = [franja('22:00','02:00')]
+        b['schedules'] = [dict(days=[1], start='00:30', end='04:00')]
+        c['schedules'] = [dict(days=[1], start='01:00', end='03:00')]
+        def time(day,h,m=0): return dt.datetime(2026,12,7+day,h,m)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, 'presenter-owner.json')
+            self.assertIsNone(p.read_presenter_owner(path))
+            for rs in permutations([a,b,c]):
+                start = p.presenter_shift_owner(rs, time(0,22))
+                self.assertIs(start[0], a)
+                p.save_presenter_owner(path, start[2])
+                for now in (time(1,0,30), time(1,1), time(1,1,59)):
+                    self.assertIsNone(p.presenter_shift_owner(rs, now))
+                    self.assertIs(p.presenter_shift_owner(rs, now, p.read_presenter_owner(path))[0], a)
+                state = p.new_state()
+                p.clock_events(rs, time(1,0), state, single_voice=True, owner=start)
+                now = time(1,0,30)
+                owner = p.presenter_shift_owner(rs, now, p.read_presenter_owner(path))
+                self.assertEqual([(r['name'], k) for r,k in p.clock_events(rs, now, state, single_voice=True, owner=owner)], [('Leda','pause_return')])
+                self.assertIsNone(p.presenter_shift_owner(rs, time(1,2), start[2]))
+                self.assertIs(p.presenter_shift_owner(rs, time(1,3), start[2])[0], b)
+                self.assertNotEqual(p.presenter_shift_owner(rs, time(7,22), start[2])[2], start[2])
+            b['schedules'][0]['start'] = '01:00'
+            self.assertIsNone(p.presenter_shift_owner([b,c], time(1,1)))
+            path.write_text('{broken', encoding='utf-8')
+            self.assertIsNone(p.read_presenter_owner(path))
+            a['schedules'].insert(0, franja('23:00','03:00'))
+            picked = p.presenter_shift_owner([a], time(0,22))
+            self.assertEqual(p.presenter_shift_owner([a,b], time(1,1), picked[2])[1]['start'], '22:00')
+
+    def test_saving_removed_shift_invalidates_incumbent_before_next_intervention(self):
+        a, b, c = [p.new_rule(n) for n in ('Leda', 'Rubén', 'Tonet')]
+        a['schedules'] = [franja('08:00','12:00')]
+        b['schedules'] = [franja('10:00','14:00')]
+        c['schedules'] = [franja('10:30','15:00')]
+        start = dt.datetime(2026,12,7,8)
+        now = dt.datetime(2026,12,7,11)
+        previous = p.presenter_shift_owner([a,b,c], start)[2]
+        self.assertIs(p.presenter_shift_owner([c,b,a], now, previous)[0], a)
+        state = p.new_state()
+        p.clock_events([a,b], start, state, single_voice=True, owner=p.presenter_shift_owner([a,b],start))
+        a['schedules'].clear()
+        self.assertIsNone(p.presenter_shift_owner([c,b,a], now, previous))
+        self.assertEqual(p.clock_events([c,b,a], now, state, single_voice=True), [])
+        owner = p.presenter_shift_owner([b,a], now, previous)
+        self.assertIs(owner[0], b)
+        self.assertNotEqual(owner[2], previous)
+        self.assertEqual([(r['name'], k) for r,k in p.clock_events([b,a], now, state,
+                         single_voice=True, owner=owner)], [('Rubén','pause_return')])
+
     def test_overlap_is_preserved(self):
         r = p.new_rule('Leda')
         r['schedules'] = [franja(), franja('11:00','15:00')]

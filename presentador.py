@@ -6,10 +6,12 @@ interactivos al empezar una canción; intro de turno, aviso de pausa, vuelta de
 la pausa y despedida por reloj.
 """
 import copy
+import json
 from datetime import timedelta
 import os
 import random
 import re
+import tempfile
 
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".alac", ".aiff", ".aif")
 
@@ -199,6 +201,51 @@ def active_rules(rules, weekday, minutes):
     return [r for r in rules if r.get("enabled", True) and schedule_active(r, weekday, minutes)]
 
 
+def presenter_shift_owner(rules, now, remembered=None):
+    """El titular se mantiene hasta el fin de su franja, no por canción."""
+    minutes = now.hour * 60 + now.minute
+    candidates = []
+    for rule in active_rules(rules, now.weekday(), minutes):
+        for slot in rule["schedules"]:
+            if not schedule_active({"schedules": [slot]}, now.weekday(), minutes):
+                continue
+            start = parse_hhmm(slot["start"])
+            start_date = now.date() - timedelta(days=int(minutes < start))
+            key = [rule["name"], start_date.isoformat(), slot["start"], slot["end"], sorted(slot["days"])]
+            candidates.append((rule, slot, key))
+    previous = [choice for choice in candidates if choice[2] == remembered]
+    if len(previous) == 1:
+        return previous[0]
+    if candidates and all(choice[0] is candidates[0][0] for choice in candidates):
+        return candidates[0]
+    return None
+
+
+def read_presenter_owner(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save_presenter_owner(path, key):
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
+                                     dir=os.path.dirname(os.path.abspath(path))) as f:
+        temp_path = f.name
+        try:
+            json.dump(key, f)
+        except BaseException:
+            f.close()
+            os.unlink(temp_path)
+            raise
+    try:
+        os.replace(temp_path, path)
+    finally:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+
+
 def _find_in_folder(folder, stem):
     if not folder or not os.path.isdir(folder):
         return None
@@ -225,18 +272,18 @@ def _is_copy(candidate, track_path):
         return False
 
 
-def find_song_locution(rule, track_path, weekday=None, minutes=None, *, single_voice=False):
+def find_song_locution(rule, track_path, weekday=None, minutes=None, *, single_voice=False, slot=None):
     """Busca el mismo nombre, primero en locuciones propias y luego del locutor."""
     stem = os.path.splitext(os.path.basename(track_path))[0]
     songs = rule.get("songs", {})
     me = os.path.normcase(os.path.realpath(track_path))
-    layers = content_layers(rule, "songs", weekday, minutes)
+    layers = content_layers(rule, "songs", weekday, minutes, slot=slot)
     sources = (("own_folders", "own_folder"),)
     if not single_voice:
         sources += (("folders", "folder"),)
     for field, legacy in sources:
         candidates = [entry.get(field, []) for entry in layers]
-        if uses_original_folders(rule, weekday, minutes):
+        if uses_original_folders(rule, weekday, minutes, slot=slot):
             candidates.append([songs.get(legacy, "")])
         for folders in candidates:
             for folder in folders:
@@ -246,7 +293,7 @@ def find_song_locution(rule, track_path, weekday=None, minutes=None, *, single_v
     return None
 
 
-def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing=False, state=None, *, single_voice=False):
+def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing=False, state=None, *, single_voice=False, slot=None):
     """Devuelve (regla, ruta de locución) del primer locutor activo que tenga
     locución para la canción, o None. Con state, cada locutor presenta solo una
     de cada N canciones con locución (songs.every; 1 = todas)."""
@@ -256,7 +303,7 @@ def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing
     for rule in eligible:
         if music_event_playing and rule.get("songs", {}).get("exclude_music_events", True):
             continue
-        path = find_song_locution(rule, track_path, weekday, minutes, single_voice=single_voice)
+        path = find_song_locution(rule, track_path, weekday, minutes, single_voice=single_voice, slot=slot)
         if path:
             if state is not None:
                 every = max(1, int(rule.get("songs", {}).get("every", 1) or 1))
@@ -354,47 +401,47 @@ def active_schedule_item(rule, weekday, minutes):
     return None
 
 
-def content_layers(rule, kind, weekday, minutes):
-    item = active_schedule_item(rule, weekday, minutes) if weekday is not None and minutes is not None else None
+def content_layers(rule, kind, weekday, minutes, *, slot=None):
+    item = slot if slot is not None else (active_schedule_item(rule, weekday, minutes) if weekday is not None and minutes is not None else None)
     profile = (item or {}).get("profile") or {}
     fallback = (profile.get("compat_fallback", {}) if rule.get("content_per_shift")
                 else (rule.get("content_defaults") or {}).get("sections", {}))
     return [profile.get("sections", {}).get(kind, {}), fallback.get(kind, {})]
 
 
-def uses_original_folders(rule, weekday, minutes):
+def uses_original_folders(rule, weekday, minutes, *, slot=None):
     if "content_legacy_backup" in rule:
         return False
     if not rule.get("content_per_shift"):
         return True
-    item = active_schedule_item(rule, weekday, minutes) if weekday is not None and minutes is not None else None
+    item = slot if slot is not None else (active_schedule_item(rule, weekday, minutes) if weekday is not None and minutes is not None else None)
     return bool(((item or {}).get("profile") or {}).get("compat_legacy"))
 
 
-def pick_rule_voice(rule, kind, state, key, weekday, minutes):
+def pick_rule_voice(rule, kind, state, key, weekday, minutes, *, slot=None):
     """Perfil de franja, excepciones heredadas, contenido habitual, carpeta antigua."""
     section = rule.get(kind, {})
-    item = active_schedule_item(rule, weekday, minutes) if rule.get("content_per_shift") else None
+    item = slot if slot is not None else (active_schedule_item(rule, weekday, minutes) if rule.get("content_per_shift") else None)
     legacy = not rule.get("content_per_shift") or bool(((item or {}).get("profile") or {}).get("compat_legacy"))
-    active, default = content_layers(rule, kind, weekday, minutes)
+    active, default = content_layers(rule, kind, weekday, minutes, slot=slot)
     randomize = section.get("random", True)
     for folders in (active.get("folders"), slot_folders(section, weekday, minutes) if legacy else None,
-                    default.get("folders"), [section.get("folder", "")] if uses_original_folders(rule, weekday, minutes) else []):
+                    default.get("folders"), [section.get("folder", "")] if uses_original_folders(rule, weekday, minutes, slot=slot) else []):
         picked = pick_from_folders(folders, state, key, randomize)
         if picked:
             return picked
     return None
 
 
-def pick_rule_background(rule, kind, state, key, weekday, minutes):
+def pick_rule_background(rule, kind, state, key, weekday, minutes, *, slot=None):
     """El fondo se resuelve de forma independiente. Sin fondo detiene la herencia."""
-    for entry in content_layers(rule, kind, weekday, minutes):
+    for entry in content_layers(rule, kind, weekday, minutes, slot=slot):
         if entry.get("no_background"):
             return None
         picked = pick_from_folders(entry.get("backgrounds"), state, key, True)
         if picked:
             return picked
-    if uses_original_folders(rule, weekday, minutes):
+    if uses_original_folders(rule, weekday, minutes, slot=slot):
         return pick_file(rule.get(kind, {}).get("backgrounds", ""), state, key, True)
     return None
 
@@ -542,7 +589,7 @@ def new_state():
     return {"was_active": {}, "fired": set(), "songs_since": {}, "last": {}, "index": {}}
 
 
-def clock_events(rules, now, state, *, single_voice=False):
+def clock_events(rules, now, state, *, single_voice=False, owner=None):
     """Eventos por reloj que tocan ahora: lista de (regla, tipo) con tipo
     'shift_intro', 'pause_call', 'pause_return' o 'farewell'. Cada uno se
     dispara una sola vez. La primera pasada solo toma nota de quién está en
@@ -551,10 +598,12 @@ def clock_events(rules, now, state, *, single_voice=False):
     day = now.strftime("%Y-%m-%d")
     first = not state["was_active"]
     events = []
-    ambiguous = single_voice and len(active_rules(rules, weekday, minutes)) > 1
+    ambiguous = single_voice and owner is None and len(active_rules(rules, weekday, minutes)) > 1
     for rule in rules:
         name = rule.get("name", "")
         item = active_schedule_item(rule, weekday, minutes) if rule.get("enabled", True) else None
+        if owner is not None and rule is owner[0]:
+            item = owner[1]
         key_slot = None
         if item is not None:
             start = parse_hhmm(item["start"])
@@ -564,7 +613,7 @@ def clock_events(rules, now, state, *, single_voice=False):
             key_slot = (date, item["start"], item["end"], tuple(item["days"]))
         was = state["was_active"].get(name)
         state["was_active"][name] = key_slot
-        if not key_slot or ambiguous:
+        if not key_slot or ambiguous or (owner is not None and rule is not owner[0]):
             continue
         started_now = not first and key_slot != was and minutes == start
         if started_now:
