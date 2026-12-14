@@ -4283,7 +4283,7 @@ class RadioScheduler(QDialog):
         btn_layout.addWidget(edit)
         from wx_event_trial import PROFILE, find_editor
         if PROFILE_NAME == PROFILE and find_editor():
-            native_edit = QPushButton("Editar nombre y categoría con wxWidgets (prueba)")
+            native_edit = QPushButton("Editar nombre y categoría con &wxWidgets (prueba)")
             native_edit.clicked.connect(self._edit_event_wx_trial)
             btn_layout.addWidget(native_edit)
         btn_layout.addWidget(run)
@@ -4475,8 +4475,7 @@ class RadioScheduler(QDialog):
                     loop.exec()
             finally:
                 self.setEnabled(True)
-                self.activateWindow()
-                self.list_events.setFocus()
+                self._return_wx_trial_focus(event_id)
             return proc.exitCode() if proc.exitStatus() == QProcess.NormalExit else 9
 
         try:
@@ -4503,8 +4502,21 @@ class RadioScheduler(QDialog):
             QMessageBox.warning(self, "Editor wxWidgets", "No se pudo guardar el cambio.")
             return
         self._refresh_list()
-        self.list_events.setFocus()
+        if self.category_filter.currentText() != patch["category"]:
+            self.category_filter.setCurrentText(patch["category"])
+        self._return_wx_trial_focus(event_id)
         accessibility.speak_player("Evento editado", interrupt=True)
+
+    def _return_wx_trial_focus(self, event_id):
+        if not self.isVisible():
+            return
+        for row in range(self.list_events.count()):
+            if self.list_events.item(row).data(Qt.UserRole) == event_id:
+                self.list_events.setCurrentRow(row)
+                break
+        self.raise_()
+        self.activateWindow()
+        self.list_events.setFocus(Qt.OtherFocusReason)
 
     def _run_event(self):
         idx = self._selected_index()

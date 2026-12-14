@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.environ.get('GITHUB_REF_NAME') == 'ensayo-integracion-wx', 'disposable Windows wx integration only')
+@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.environ.get('GITHUB_REF_NAME') == 'ensayo-empaquetado-wx', 'disposable Windows wx integration only')
 class WindowsWxHostTrial(unittest.TestCase):
     def test_roundtrip(self):
         root = Path(__file__).resolve().parents[1]
@@ -26,3 +26,10 @@ class WindowsWxHostTrial(unittest.TestCase):
             profile.mkdir()
             env = dict(os.environ,PYTHONPATH=str(deps),QT_QPA_PLATFORM='offscreen',LOCALAPPDATA=str(profile),APPDATA=str(profile),PYTHONUTF8='1')
             run([sys.executable,'packaging/diagnostics/wx-host-roundtrip.py','--profile','wx-editor-ensayo'], timeout=75, env=env)
+            run([sys.executable,'-m','pip','install','--target',str(deps),'pyinstaller','pywinauto'])
+            env['PATH']=str(deps/'bin')+os.pathsep+env['PATH']
+            run([sys.executable,'-m','PyInstaller','--noconfirm','ServiciosRadioBroadcaster.spec'], timeout=420, env=env)
+            package=root/'dist/ServiciosRadioBroadcaster'
+            shutil.copy2(root/'srb_wx_event_editor.exe',package/'srb_wx_event_editor.exe')
+            print('PACKAGED WX EXE bytes:',(package/'srb_wx_event_editor.exe').stat().st_size,flush=True)
+            run([sys.executable,'packaging/diagnostics/wx-packaged-keyboard.py',str(package)], timeout=125, env=env)
