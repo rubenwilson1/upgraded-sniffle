@@ -24,10 +24,13 @@ jobs:
           tag=v1.70.495-dev
           name=ServiciosRadioBroadcaster_Setup_DEV.exe
           digest=7c07cd78a247e0f68e06a0062c48797453332aaa902563dc914dee70fcef7b95
-          printf '%s  %s\n' "$digest" "setup/$name" | sha256sum -c
+          mapfile -t matches < <(find setup -type f -name "$name")
+          test "${#matches[@]}" = 1
+          asset=${matches[0]}
+          printf '%s  %s\n' "$digest" "$asset" | sha256sum -c
           test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v1.70.156
           test "$(gh api "repos/$repo/releases?per_page=100" --jq '[.[]|select(.draft==false and .prerelease and (.tag_name|endswith("-dev")))][0].tag_name')" = v1.70.488-dev
-          gh release create "$tag" "setup/$name" --repo "$repo" --title 'Servicios Radio Broadcaster v1.70.495-dev' --notes '' --draft --prerelease --latest=false
+          gh release create "$tag" "$asset" --repo "$repo" --title 'Servicios Radio Broadcaster v1.70.495-dev' --notes '' --draft --prerelease --latest=false
           test "$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,assets --jq '.isDraft and .isPrerelease and (.assets|length==1) and (.assets[0].name=="ServiciosRadioBroadcaster_Setup_DEV.exe") and (.assets[0].digest=="sha256:7c07cd78a247e0f68e06a0062c48797453332aaa902563dc914dee70fcef7b95")')" = true
           gh release edit "$tag" --repo "$repo" --draft=false --prerelease=true --latest=false
           gh release view "$tag" --repo "$repo" --json url,isDraft,isPrerelease,assets
