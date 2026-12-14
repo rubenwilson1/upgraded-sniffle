@@ -213,6 +213,23 @@ class PresenterContentTests(unittest.TestCase):
         self.assertEqual([(r['name'], k) for r,k in p.clock_events([b,a], now, state,
                          single_voice=True, owner=owner)], [('Rubén','pause_return')])
 
+    def test_pause_minute_can_override_this_shift_without_touching_existing_minutes(self):
+        a = p.new_rule('Leda')
+        a['pause_call']['minute'] = 30
+        a['schedules'] = [franja('08:00','11:00'), franja('13:00','16:00', profile={'pause_call_minute': 0})]
+        a = p.normalize_rule(a)
+        self.assertEqual(a['pause_call']['minute'], 30)
+        state = p.new_state()
+        def events(h, m):
+            now = dt.datetime(2026,12,7,h,m)
+            return [kind for _,kind in p.clock_events([a],now,state)]
+        self.assertEqual(events(8,28), ['pause_call'])
+        self.assertEqual(events(8,58), [])
+        self.assertEqual(events(13,28), [])
+        self.assertEqual(events(13,58), ['pause_call'])
+        self.assertEqual(events(15,58), ['farewell'])
+        self.assertEqual(events(16,58), [])
+
     def test_overlap_is_preserved(self):
         r = p.new_rule('Leda')
         r['schedules'] = [franja(), franja('11:00','15:00')]
@@ -274,6 +291,18 @@ class PresenterContentTests(unittest.TestCase):
         self.assertEqual(interface.text(QAccessible.Text.Name), 'Sin fondo para Mensajes interactivos')
         if preview:
             contents.grab().save(str(Path(preview) / 'presentador-contenido.png'))
+        contents.tabs.setCurrentIndex(3)
+        minute = contents.pause_call_minute
+        minute.setFocus()
+        self.assertEqual(QAccessible.queryAccessibleInterface(minute).text(QAccessible.Text.Name),
+                         'Minuto de la pausa publicitaria de esta franja')
+        self.assertEqual(minute.value(), -1)
+        self.assertNotIn('pause_call_minute', contents.value())
+        QTest.keyClick(minute, Qt.Key_Up)
+        self.assertEqual(contents.value()['pause_call_minute'], 0)
+        if preview:
+            contents.grab().save(str(Path(preview) / 'presentador-ida-a-pausa.png'))
+        contents.tabs.setCurrentIndex(1)
         QTest.keyClick(check, Qt.Key_Space)
         self.assertTrue(check.isChecked())
         self.assertFalse(panels['backgrounds'].isEnabled())

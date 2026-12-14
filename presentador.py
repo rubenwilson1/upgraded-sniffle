@@ -128,6 +128,9 @@ def normalize_slot_profile(raw):
     profile["music_shuffle"] = bool(raw.get("music_shuffle", True))
     if raw.get("compat_legacy") is True:
         profile["compat_legacy"] = True
+    minute = raw.get("pause_call_minute")
+    if type(minute) is int and 0 <= minute <= 59:
+        profile["pause_call_minute"] = minute
     backup = raw.get("compat_fallback")
     if isinstance(backup, dict):
         sections = normalize_slot_profile({"sections": backup})["sections"]
@@ -624,7 +627,8 @@ def clock_events(rules, now, state, *, single_voice=False, owner=None):
             if key not in state["fired"] and not started_now and f"shift:{name}:{day}:{minutes}" not in state["fired"]:
                 state["fired"].add(key)
                 events.append((rule, "pause_return"))
-        call_minute = (int(rule["pause_call"].get("minute", 0)) - 2) % 60
+        pause_minute = (item.get("profile") or {}).get("pause_call_minute", rule["pause_call"].get("minute", 0))
+        call_minute = (int(pause_minute) - 2) % 60
         if now.minute == call_minute:
             key = f"call:{name}:{day}:{now.hour}"
             if key not in state["fired"]:

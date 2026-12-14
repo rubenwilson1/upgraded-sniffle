@@ -307,6 +307,16 @@ class _SlotProfileDialog(QDialog):
             content = profile["sections"].get(kind, {})
             page = QWidget(self.tabs)
             rows = QVBoxLayout(page)
+            if kind == "pause_call":
+                timing = QFormLayout()
+                self.pause_call_minute = QSpinBox(page)
+                self.pause_call_minute.setRange(-1, 59)
+                self.pause_call_minute.setSpecialValueText("Usar el minuto del locutor")
+                self.pause_call_minute.setAccessibleName("Minuto de la pausa publicitaria de esta franja")
+                self.pause_call_minute.setAccessibleDescription("El aviso suena dos minutos antes. En Usar el minuto del locutor se mantiene su ajuste actual.")
+                self.pause_call_minute.setValue(profile.get("pause_call_minute", -1))
+                timing.addRow("Minuto de la pausa publicitaria:", self.pause_call_minute)
+                rows.addLayout(timing)
             purpose = (("own_folders", "Locuciones para las canciones"), ("backgrounds", "Fondos musicales")) if kind == "songs" else (("folders", "Locuciones"), ("backgrounds", "Fondos musicales"))
             fields = {}
             for field, label in purpose:
@@ -405,7 +415,7 @@ class _SlotProfileDialog(QDialog):
             fallback.setdefault("songs", {})["folders"] = self._unused_song_fallback
         return presentador.normalize_slot_profile({"sections": sections, "compat_fallback": fallback,
             "music_folders": list(self._music.folders), "music_shuffle": self._shuffle.isChecked(),
-            "compat_legacy": self._compat_legacy})
+            "compat_legacy": self._compat_legacy, "pause_call_minute": self.pause_call_minute.value()})
 
 
 class PresenterRuleDialog(QDialog):
