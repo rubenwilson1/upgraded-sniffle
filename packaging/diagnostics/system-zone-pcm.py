@@ -1,4 +1,6 @@
 """Off-air check of a Madrid clock feeding a receiver in Costa Rica."""
+import faulthandler
+faulthandler.dump_traceback_later(30)
 import datetime as dt
 from pathlib import Path
 import sys
@@ -17,6 +19,8 @@ from stream_encoder import encoder_manager
 hour_format = int(sys.argv[sys.argv.index('--hour-format')+1]) if '--hour-format' in sys.argv else 24
 immediate = '--retardado' not in sys.argv
 missing = '--missing-hour' in sys.argv
+coincident = '--coincident' in sys.argv
+print('Clock fixture: creating Qt window',flush=True)
 app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
 w._presenter_timer.stop(); w.clock_timer.stop(); w._tone_timer.stop()
 m.accessibility.speak_player=lambda *a,**kw:None
@@ -48,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
         t=np.arange(round(fs*length))/fs;y=.26*np.sin(2*np.pi*f*t); sf.write(p,np.column_stack((y,y)),fs)
     m3u.write_text('bulletin.wav\n',encoding='utf-8')
     original=dict(name='Informativo aislado',action='Reproducir Archivo de Audio...',param=str(m3u),kind='Normal',
-                 schedules=[dict(time='11:01:00',days=[0])],immediate=immediate)
+                 schedules=[dict(time='11:00:00' if coincident else '11:01:00',days=[0])],immediate=immediate)
     e.scheduled_events=[original]
     e.time_announcement_enabled=True;e.time_announcement_format=hour_format
     e.time_announcement_folder=str(root);e.manual_time_folder='';e.automatic_time_minutes=[0];e.automatic_time_exclusions=[]
@@ -56,11 +60,12 @@ with tempfile.TemporaryDirectory() as tmp:
     w._on_clock_tick();stamp(17,0);w._on_clock_tick()
     with lk: chunks.clear()
     assert not dispatched
+    if coincident: assert w._protected_hourly_in_progress() and len(w._pending_scheduled_events)==1
     end=time.monotonic()+2.45
     first=time.monotonic(); ticked=False
     while time.monotonic()<end:
         app.processEvents();time.sleep(.005)
-        if not ticked and time.monotonic()-first>1.2:
+        if not coincident and not ticked and time.monotonic()-first>1.25:
             stamp(17,1);w._on_clock_tick();ticked=True
     with lk: pcm=np.concatenate(chunks)
     n=round(fs*.01);t=np.arange(n)/fs
@@ -81,4 +86,6 @@ with tempfile.TemporaryDirectory() as tmp:
     print('PASS principal in Madrid, receiver system in Costa Rica:',hour_format, 'Inmediato' if immediate else 'Retardado',
           'hour absent' if missing else 'hour ends before bulletin',
           'hour_ms',None if missing else [int(10*voice[0]),int(10*(voice[-1]+1))],'bulletin_ms',[int(10*news[0]),int(10*(news[-1]+1))],flush=True)
+print("Clock fixture: shutting down",flush=True)
 encoder_manager.encoders=[];e.shutdown()
+faulthandler.cancel_dump_traceback_later()

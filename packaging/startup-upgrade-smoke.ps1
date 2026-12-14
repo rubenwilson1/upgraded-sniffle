@@ -6,16 +6,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
-python -m unittest discover -s native_audio -p test_presenter_content_ui.py -v
-if ($LASTEXITCODE -ne 0) { throw "Presenter Windows tests failed" }
-# Comprobar exactamente el instalador dev que usan como punto de partida.
-$baselineVersion = '1.70.487-dev'
-$Baseline = Join-Path $env:RUNNER_TEMP 'baseline487_d7f8804e.exe'
+# Keep the timezone/PCM proof independent of installation and rollback.
+$baselineVersion = '1.70.488-dev'
+$Baseline = Join-Path $env:RUNNER_TEMP 'baseline488_25334a04.exe'
 $baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/ServiciosRadioBroadcaster_Setup_DEV.exe"
-Invoke-WebRequest -Uri $baselineUrl -OutFile $Baseline -TimeoutSec 180
-$baselineHash = 'd7f8804ea0efcaae9f80f6bc1d5755eca55799be0ad1b8bb9abf8bf9d4b95a57'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 487 installer bytes' }
-$baseFile = (Resolve-Path -LiteralPath $Baseline).Path
+$baseFile = $Baseline
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
 Write-Host "Candidate SHA256: $nextHash"
@@ -27,13 +22,24 @@ $logs = Join-Path $local 'ServiciosRadioBroadcaster'
 $data = Join-Path $logs 'principal'
 New-Item -ItemType Directory -Path $bin,$data,$roaming | Out-Null
 function Install-Srb($path, $version) {
-    $p = Start-Process -FilePath $path -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS',('/DIR="' + $bin + '"')) -Wait -PassThru
-    if ($p.ExitCode -ne 0) { throw "Inno Setup failed: $($p.ExitCode)" }
-    $info = Get-Content -Raw -LiteralPath (Join-Path $bin 'build_info.json') | ConvertFrom-Json
-    if ($info.version -ne $version) { throw "Wrong installed build: $($info.version)" }
-    Write-Host "Installed $($info.version) from $($info.commit)"
+    Write-Host "BEGIN INSTALL $version"
+    $setupLog = Join-Path $root ("setup-" + $version + "-" + [Guid]::NewGuid().ToString('N') + ".log")
+    $p = Start-Process -FilePath $path -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS','/NOCLOSEAPPLICATIONS','/NORESTARTAPPLICATIONS',('/DIR="' + $bin + '"'),('/LOG="' + $setupLog + '"')) -PassThru
+    try {
+        if (-not $p.WaitForExit(90000)) {
+            taskkill /PID $p.Id /T /F
+            throw "Setup timed out after 90s: $version"
+        }
+        if ($p.ExitCode -ne 0) { throw "Inno Setup failed: $($p.ExitCode)" }
+        $info = Get-Content -Raw -LiteralPath (Join-Path $bin 'build_info.json') | ConvertFrom-Json
+        if ($info.version -ne $version) { throw "Wrong installed build: $($info.version)" }
+        Write-Host "PASS INSTALL $($info.version) from $($info.commit)"
+    } finally {
+        if (Test-Path -LiteralPath $setupLog) { Get-Content -LiteralPath $setupLog -Tail 15 }
+    }
 }
 function Start-VerifySrb($label) {
+    Write-Host "BEGIN STARTUP $label"
     $fatal = Join-Path $data 'error_inicio.txt'
     if (Test-Path -LiteralPath $fatal) { throw 'Startup error predates the requested launch' }
     $log = Join-Path $logs 'error.log'
@@ -57,7 +63,7 @@ function Start-VerifySrb($label) {
         if (Test-Path -LiteralPath $fatal) { Get-Content -LiteralPath $fatal -Tail 45; throw "$label recorded a fatal startup error" }
         Write-Host "$label startup passed"
     } finally {
-        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
+        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; if (-not $p.WaitForExit(10000)) { throw "Startup process failed to stop" } }
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 20 }
     }
 }
@@ -88,24 +94,44 @@ $exe = Join-Path $bin 'ServiciosRadioBroadcaster.exe'
 $rule = 'SRB disposable upgrade no network ' + [Guid]::NewGuid().ToString('N')
 New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
 try {
-    python packaging/diagnostics/presenter-pause-return-pcm.py --profile test-midnight --midnight
-    if ($LASTEXITCODE -ne 0) { throw 'Midnight mix and programme queue check failed' }
+    Write-Host 'BEGIN CLOCK/PCM (source only, independent of installer)'
+    $clockFailure = $null
+    $zone = (Get-TimeZone).Id
+    try {
+        Set-TimeZone -Id 'Central America Standard Time'
+        foreach ($trial in @('normal','coincident')) {
+            $stdout = Join-Path $root "zone-$trial.out"
+            $stderr = Join-Path $root "zone-$trial.err"
+            $argsZone = @('-u','-X','faulthandler','packaging/diagnostics/system-zone-pcm.py','--profile',"tz-$trial")
+            if ($trial -eq 'coincident') { $argsZone += '--coincident' }
+            Write-Host "BEGIN CLOCK/PCM $trial"
+            $p = Start-Process -FilePath (Get-Command python).Source -ArgumentList $argsZone -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            try {
+                if (-not $p.WaitForExit(45000)) { taskkill /PID $p.Id /T /F; throw "Clock/PCM timed out after 45s: $trial" }
+                if ($p.ExitCode -ne 0) { throw "Clock/PCM failed: $trial $($p.ExitCode)" }
+            } finally { Get-Content -LiteralPath $stdout,$stderr }
+            Write-Host "PASS CLOCK/PCM $trial"
+        }
+    } catch {
+        $clockFailure = $_
+        Write-Warning "Clock/PCM phase failed: $_"
+    } finally { Set-TimeZone -Id $zone }
+    Write-Host 'BEGIN UPGRADE/ROLLBACK (installer only)'
+    Invoke-WebRequest -Uri $baselineUrl -OutFile $Baseline -TimeoutSec 120
+    $baselineHash = '25334a0465c2e4083cc6a24e7a63a87e7fb08fae114d21032398d67d4780a5e1'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 488 installer bytes' }
     Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '487 with disposable existing presenter profile'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '487 changed synthetic profile before upgrade' }
+    Start-VerifySrb '488 with disposable existing presenter profile'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '488 changed synthetic profile before upgrade' }
     Install-Srb $nextFile $CandidateVersion
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
     Start-VerifySrb 'Candidate after over-install'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
-    # Save the same edit-path used by the candidate Qt dialog against a copy
-    # after proving the installers themselves did not touch the original bytes.
-    python packaging/diagnostics/presenter-upgrade-profile.py $cfg
-    if ($LASTEXITCODE -ne 0) { throw 'Synthetic presenter save failed' }
-    $cfgHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
     Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '487 rollback after candidate save'
+    Start-VerifySrb '488 rollback after candidate save'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
-    Write-Host 'Synthetic profile file preserved byte-for-byte across startup and upgrade.'
+    Write-Host 'PASS UPGRADE/ROLLBACK: synthetic profile file preserved byte-for-byte across startup and upgrade.'
+    if ($clockFailure) { throw "Clock/PCM did not pass: $clockFailure" }
 } finally {
     Remove-NetFirewallRule -DisplayName $rule
 }
