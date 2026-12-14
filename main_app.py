@@ -9351,11 +9351,6 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._maybe_swap_slot_music()
             if self._presenter_intro(track, deck, token):
                 return
-            # Una franja del Presentador no toma prestada la voz de Auto intros.
-            now = native_clock.now()
-            if presentador.active_rules(self.audio_engine.presenter_settings.get("rules", []),
-                                        now.weekday(), now.hour * 60 + now.minute):
-                return
             self._schedule_intro(track, deck, token)
         else:
             logging.getLogger("programme").warning("AutoIntro: descartada, la pista ya no es la actual o hay retransmision en directo: %s", track)
