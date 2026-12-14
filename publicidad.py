@@ -175,3 +175,31 @@ def detector_ad_request(action, pending_blocks, *, hourly_voice, now, exclusions
     if hourly_voice:
         return 'locución horaria en curso', None
     return 'bloque de publicidad pendiente', pending_blocks[0]
+
+
+def filler_handoff(state, profiles, now, *, monotonic_now, active_kind=None, natural_end=False,
+                   list_tracks=None, choose=None):
+    """Siguiente paso del relleno después de la última cuña; no reproduce audio.
+
+    Conserva el inicio y el límite del bloque aunque acabe una canción de
+    relleno. Al coincidir el fin natural con el límite, gana el cierre.
+    """
+    if state.get('closed') or state.get('actual_start') is None:
+        return ('none', None)
+    left = closing_timer(state['close_at'], actual_start=state['actual_start'], monotonic_now=monotonic_now)
+    if left is None:
+        return ('none', None)
+    if left == 0:
+        state['closed'] = True
+        return ('close', {'cut_filler': active_kind == 'relleno' and not natural_end})
+    if active_kind == 'relleno' and not natural_end:
+        return ('continue', left)
+    candidate = choose_filler(profiles, now, actual_start=state['actual_start'], monotonic_now=monotonic_now,
+                              close_at=state['close_at'], spots_remaining=state.get('spots_remaining',False),
+                              spots_completed=state.get('spots_completed',0), spot_playing=active_kind=='cuña',
+                              position_actions_pending=state.get('position_actions_pending',False),
+                              previous=state.get('last_filler'), list_tracks=list_tracks, choose=choose)
+    if candidate is None:
+        return ('wait', left)
+    state['last_filler'] = candidate[0]
+    return ('play', candidate)

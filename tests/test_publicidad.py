@@ -141,3 +141,21 @@ class Publicidad(unittest.TestCase):
         self.assertFalse(p.wait_expired({'wait_minutes':0},100000))
         self.assertEqual(p.hidden_event(cfg,'test.m3u')['wait_seconds'],5)
         self.assertEqual(p.hidden_event(dict(cfg,immediate=True),'test.m3u')['wait_seconds'],0)
+
+    def test_filler_uses_as_many_tracks_as_fit_and_timer_wins_on_boundary(self):
+        wall=dt.datetime(2026,12,14,12)
+        pfs=[dict(folders=['music'],windows=[dict(days=[0],start='00:00',end='00:00')])]
+        def initial(): return dict(actual_start=100, close_at='01:00', spots_completed=2)
+        def run(state,t,kind=None,end=False):
+            return p.filler_handoff(state,pfs,wall,monotonic_now=t,active_kind=kind,natural_end=end,
+                                    list_tracks=lambda _:['a','b','c'],choose=lambda items:items[0])
+        st=initial()
+        self.assertEqual(run(st,120),('play',('a',40)))
+        self.assertEqual(run(st,122,'relleno'),('continue',38))
+        self.assertEqual(run(st,130,'relleno',True),('play',('b',30)))
+        self.assertEqual(run(st,140,'relleno',True),('play',('a',20)))
+        self.assertEqual(run(st,150,'relleno',True),('play',('b',10)))
+        self.assertEqual(run(st,160,'relleno',True),('close',{'cut_filler':False}))
+        self.assertEqual(run(st,160,'relleno',True),('none',None))
+        self.assertEqual(run(initial(),160,'relleno'),('close',{'cut_filler':True}))
+        self.assertEqual(p.filler_handoff(initial(),[],wall,monotonic_now=152),('wait',8))
