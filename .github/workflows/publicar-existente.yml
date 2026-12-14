@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   publish:
+    if: github.ref_name == 'publicar-buffer-y-bloqueo-485'
     runs-on: ubuntu-latest
     steps:
       - name: Verificar token
@@ -16,8 +17,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16617850261'
-          run-id: '48973962990'
+          artifact-ids: '16706649741'
+          run-id: '49186594561'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,5 +27,6 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          printf '%s  %s\n' bda813d9b70b8e553568a8bdb5b341f97d232dc63e8e8f5a2c260b5f117ab1d2 "$file" | sha256sum -c
-          gh release create v1.70.448-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.448-dev" --notes "Alt+F4 oculta la ventana principal sin cerrar Broadcaster. Para volver a mostrarla, abre el mismo acceso directo desde el escritorio. Ctrl+Alt+F4 sigue el cierre normal con guardado. Se mantiene la casilla M3U de la 447-dev." --prerelease --latest=false
+          printf '%s  %s\n' be17148c678904a4df754728ed2d149462584c6c1478ce09e83ed7558363ce2d "$file" | sha256sum -c
+          test "$(basename "$file")" = 'ServiciosRadioBroadcaster_Setup_DEV.exe'
+          gh release create v1.70.485-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.485-dev" --notes "Se descartan los pases que vencen durante un bloqueo de eventos; al desbloquear no suenan tarde y se conservan las próximas citas. La cola de cada oyente del servidor integrado pasa de 80 a 96 bloques; la carga inicial sigue en 40. Sin cambios de AAC+, AGC ni búferes de dispositivos. Actualización y vuelta a 482 probadas en Windows con un perfil aislado." --prerelease --latest=false
