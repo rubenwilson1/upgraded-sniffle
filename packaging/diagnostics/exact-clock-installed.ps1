@@ -21,22 +21,25 @@ function Wait-Until([scriptblock]$Condition,[int]$Seconds,[string]$Description) 
     while ([DateTime]::UtcNow -lt $end) { if (& $Condition) { return }; Start-Sleep -Milliseconds 120 }
     throw "Timed out: $Description"
 }
-New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
+New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any -RemoteAddress @('0.0.0.0-127.0.0.0','127.0.0.2-255.255.255.255','::/0') | Out-Null
 try {
     $i = Start-Process -FilePath $Candidate -PassThru -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS','/NORELANZAR',('/DIR="' + $bin + '"'))
     if (!$i.WaitForExit(85000) -or $i.ExitCode -ne 0) { throw 'Installer did not complete' }
     if ((Get-Content -Raw (Join-Path $bin 'build_info.json') | ConvertFrom-Json).version -ne '1.70.495-dev') { throw 'Not exact 495' }
     Set-TimeZone -Id 'Central America Standard Time'
+    & openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -addext 'subjectAltName=IP:127.0.0.1' -keyout (Join-Path $root 'loopback-key.pem') -out (Join-Path $root 'loopback-cert.pem')
+    if ($LASTEXITCODE -ne 0) { throw 'Test certificate generation failed' }
     $clockStdout = Join-Path $root 'sntp.out'
     $clockStderr = Join-Path $root 'sntp.err'
     $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
     $server = Start-Process -FilePath $python -ArgumentList ('"' + $fixtures + '" serve "' + $root + '"') -RedirectStandardOutput $clockStdout -RedirectStandardError $clockStderr -PassThru
-    Wait-Until { if ($server.HasExited) { throw "SNTP helper exited $($server.ExitCode)" }; Test-Path -LiteralPath (Join-Path $root 'sntp-ready') } 12 'localhost clock ready'
+    Wait-Until { if ($server.HasExited) { throw "TLS clock fixture exited $($server.ExitCode)" }; Test-Path -LiteralPath (Join-Path $root 'clock-endpoint.json') } 12 'localhost clock ready'
+    $endpoint = Get-Content -Raw -LiteralPath (Join-Path $root 'clock-endpoint.json') | ConvertFrom-Json
     $weekday = [int](Get-Content -Raw -LiteralPath (Join-Path $root 'test-weekday.txt'))
-    @{ playlist=@(); system=@{playlist_autoplay=$false;development_updates=$false;ntp=@{enabled=$true;server='127.0.0.1';interval_minutes=15}}; recorder=@{output_dir=$record;format='WAV';processed=$false;use_vst=$false}; time_announcement=@{folder=$root;format=24;enabled=$true;minutes=@(0);toks=@{enabled=$false}}; fades=@{enabled=$false}; scheduler=@{events=@(@{name='Synthetic bulletin';action='Reproducir Archivo de Audio...';kind='Normal';param=(Join-Path $root 'bulletin.wav');immediate=$true;schedules=@(@{time='11:00:00';days=@($weekday)})})} } | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $data 'radio_config.json')
+    @{ playlist=@(); system=@{playlist_autoplay=$false;development_updates=$false;clock_chain=@{follow=$true;source=0;send=$false}}; remote_audio=@{receivers=@(@{name='Disposable loopback';mode='direct';address=('127.0.0.1:' + $endpoint.port);username='fixture';token='local-only-clock';fingerprint=$endpoint.fingerprint;bitrate=1411200;volume=0;destinations=@()})}; recorder=@{output_dir=$record;format='WAV';processed=$false;use_vst=$false}; time_announcement=@{folder=$root;format=24;enabled=$true;minutes=@(0);toks=@{enabled=$false}}; fades=@{enabled=$false}; scheduler=@{events=@(@{name='Synthetic bulletin';action='Reproducir Archivo de Audio...';kind='Normal';param=(Join-Path $root 'bulletin.wav');immediate=$true;schedules=@(@{time='11:00:00';days=@($weekday)})})} } | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $data 'radio_config.json')
     $p = Start-Process -FilePath $exe -WorkingDirectory $bin -PassThru
     Wait-Until { $p.Refresh(); !$p.HasExited -and $p.Responding -and $p.MainWindowTitle -eq 'Servicios Radio Broadcaster - Perfil: Principal' } 28 'exact main window'
-    Wait-Until { Test-Path -LiteralPath (Join-Path $root 'sntp-replied') } 5 'exact program queried loopback clock'
+    Wait-Until { Test-Path -LiteralPath (Join-Path $root 'clock-sent') } 5 'exact program queried loopback clock'
     $shell = New-Object -ComObject WScript.Shell
     if (!$shell.AppActivate($p.Id)) { throw 'Could not focus the disposable app' }
     $shell.SendKeys('r')

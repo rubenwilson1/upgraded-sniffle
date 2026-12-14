@@ -1,6 +1,9 @@
-"""Synthetic loopback SNTP and WAV verification for unmodified 495 EXE."""
+"""Synthetic loopback TLS clock and WAV verification for unmodified 495 EXE."""
 import datetime as dt
 import math
+import hashlib
+import json
+import ssl
 from pathlib import Path
 import socket
 import struct
@@ -8,38 +11,31 @@ import sys
 import time
 import wave
 
-NTP_EPOCH = 2208988800
-
-
-def ntp_stamp(value):
-    instant = value + NTP_EPOCH
-    sec = math.floor(instant)
-    return struct.pack('!II', sec & 0xFFFFFFFF, int((instant-sec) * 2**32))
-
-
 def serve(root):
     target = dt.datetime.now(dt.timezone.utc).replace(hour=17, minute=0, second=0, microsecond=0)
     offset = target.timestamp() - time.time() - 45
     (root / 'test-weekday.txt').write_text(str(target.weekday()))
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.bind(('127.0.0.1', 123))
-        s.settimeout(1.0)
-        (root / 'sntp-ready').touch()
-        end = time.monotonic() + 140
-        while time.monotonic() < end:
-            try:
-                req, addr = s.recvfrom(1024)
-            except TimeoutError:
-                continue
-            if len(req) < 48 or addr[0] != '127.0.0.1' or req[0] & 7 != 3:
-                continue
-            reply = bytearray(48)
-            reply[0:2] = b'\x24\x01'
-            reply[24:32] = req[40:48]
-            reply[32:40] = ntp_stamp(time.time() + offset)
-            reply[40:48] = ntp_stamp(time.time() + offset)
-            s.sendto(reply, addr)
-            (root / 'sntp-replied').touch()
+    cert = root / 'loopback-cert.pem'
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, root / 'loopback-key.pem')
+    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+    with socket.create_server(('127.0.0.1', 0)) as listener:
+        listener.settimeout(55)
+        (root / 'clock-endpoint.json').write_text(json.dumps({'port':listener.getsockname()[1], 'fingerprint':fingerprint}))
+        raw, _ = listener.accept()
+        with raw, context.wrap_socket(raw, server_side=True) as peer, peer.makefile('rb') as incoming:
+            n = struct.unpack('!H',incoming.read(2))[0]
+            auth = json.loads(incoming.read(n))
+            assert auth == dict(user='fixture', password='local-only-clock', bitrate=1411200, srb_clock_v1=True)
+            def send(data):
+                peer.sendall(struct.pack('!H',len(data))+data)
+            send(b'OK_PCM16')
+            start = time.monotonic()
+            while time.monotonic() < start+100:
+                packet = b'SRB\x00CLOCK\r\n\x01' + struct.pack('!QI',round((time.time()+offset)*1e6),90000)
+                send(packet)
+                (root / 'clock-sent').touch()
+                time.sleep(.5)
 
 
 def generate(root):
