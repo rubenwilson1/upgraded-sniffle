@@ -70,3 +70,10 @@ class Publicidad(unittest.TestCase):
         self.assertIsNone(decide(dt.datetime(2026,12,15,18),110))
         b={'actions':[dict(after='closing',time='02:00',kind='MF',value='1')]}
         self.assertTrue(p.clip_for_timed_close(b,actual_start=10,monotonic_now=130,active_kind='relleno',fired=set())[0])
+
+    def test_playlist_never_has_ad_audio_over_it(self):
+        self.assertIn('No se superpone',p.first_action({'immediate':True}, playlist_playing=True))
+        self.assertIn('pendiente',p.first_action({'immediate':True}, playlist_playing=True))
+        self.assertEqual(p.first_action({}, playlist_playing=True),'Espera a que termine lo que está sonando')
+        self.assertEqual(p.first_action({'immediate':True}, playlist_playing=True,hourly_voice=True),
+                         'Espera a que termine la locución horaria')

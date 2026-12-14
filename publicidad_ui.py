@@ -79,6 +79,7 @@ class PublicidadDialog(QDialog):
         self.preview_at=QLineEdit(datetime.now().isoformat(timespec='minutes'),page);self.preview_at.setAccessibleName('Fecha y hora ficticias, formato ISO');layout.addWidget(self.preview_at)
         b=QPushButton('Calcular orden de prueba',page);b.clicked.connect(self.render_preview);layout.addWidget(b)
         self.hourly_voice=QCheckBox('Simular una locución horaria activa',page);layout.addWidget(self.hourly_voice)
+        self.playlist_playing=QCheckBox('Simular una canción de la playlist sonando',page);layout.addWidget(self.playlist_playing)
         self.output=QListWidget(page);self.output.setAccessibleName('Orden de emisión simulado');layout.addWidget(self.output)
         tabs.addTab(page,'Vista previa')
         close=QPushButton('Cerrar',self);close.clicked.connect(self.reject);root.addWidget(close)
@@ -154,7 +155,8 @@ class PublicidadDialog(QDialog):
             self.output.addItem('La fecha y hora de la prueba no son válidas.');return
         for row in self.draft['times']:
             if row['time'] == now.time().isoformat() and str(now.weekday()+1) in row['days'].split(','):
-                caption = publicidad.first_action(row, hourly_voice=self.hourly_voice.isChecked(), busy=True)
+                caption = publicidad.first_action(row, hourly_voice=self.hourly_voice.isChecked(), busy=True,
+                                                   playlist_playing=self.playlist_playing.isChecked())
                 self.output.addItem(row['name'] + ': ' + caption)
         if not steps:self.output.addItem('No hay cuñas aptas; no se emiten jingles ni tonos.')
         for kind,position,name,value in steps:

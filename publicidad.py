@@ -49,10 +49,12 @@ def preview(block, spots, now):
     return steps, unresolved
 
 
-def first_action(schedule, *, hourly_voice=False, busy=False):
+def first_action(schedule, *, hourly_voice=False, busy=False, playlist_playing=False):
     if hourly_voice:
         return 'Espera a que termine la locución horaria'
-    if busy and not schedule.get('immediate'):
+    if playlist_playing and schedule.get('immediate'):
+        return 'No se superpone; pendiente de decidir corte o espera de la canción'
+    if (busy or playlist_playing) and not schedule.get('immediate'):
         return 'Espera a que termine lo que está sonando'
     return 'Inicio inmediato' if schedule.get('immediate') else 'Inicio cuando quede libre'
 
