@@ -34,10 +34,27 @@ class Table(QDialog):
                 field = QCheckBox(self)
                 field.setChecked(item.get(key,default))
             else:
-                field = QLineEdit(str(item.get(key, default)), self)
+                if type(default) is int:
+                    field=QSpinBox(self)
+                    field.setRange(0,60 if key=='wait_minutes' else 59)
+                    field.setValue(item.get(key,default))
+                else:
+                    field = QLineEdit(str(item.get(key, default)), self)
             field.setAccessibleName(caption)
             self.fields[key] = field
             form.addRow(caption+':', field)
+        if {'immediate','wait_minutes','wait_seconds'} <= self.fields.keys():
+            immediate, minute, second = (self.fields[key] for key in ('immediate','wait_minutes','wait_seconds'))
+            def refresh(*_):
+                minute.setEnabled(not immediate.isChecked())
+                second.setEnabled(not immediate.isChecked() and minute.value() < 60)
+                if minute.value() == 60: second.setValue(0)
+            immediate.toggled.connect(refresh)
+            minute.valueChanged.connect(refresh)
+            refresh()
+            note=QLabel('Al superar el máximo, el bloque se descarta. Cero deja la espera sin límite, igual que en el Planificador.',self)
+            note.setWordWrap(True)
+            form.addRow(note)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
         buttons.accepted.connect(self._validate)
         buttons.rejected.connect(self.reject)
@@ -45,7 +62,7 @@ class Table(QDialog):
 
     def _validate(self):
         try:
-            self.result_item = self.parse({k: v.isChecked() if isinstance(v,QCheckBox) else v.text().strip() for k,v in self.fields.items()})
+            self.result_item = self.parse({k: v.isChecked() if isinstance(v,QCheckBox) else v.value() if isinstance(v,QSpinBox) else v.text().strip() for k,v in self.fields.items()})
         except (ValueError, TypeError):
             QMessageBox.warning(self, self.windowTitle(), 'Revisa los valores. Usa los formatos indicados junto a cada campo.')
             return
@@ -120,7 +137,8 @@ class PublicidadDialog(QDialog):
                     if d:date.fromisoformat(d)
                 return dict(value,priority=int(value['priority']),windows=windows(value['windows']))
         elif key=='times':
-            fields=(('name','Nombre del horario',''),('days','Días (1 lunes a 7 domingo, separados por coma)','1,2,3,4,5,6,7'),('time','Hora de comienzo (HH:MM:SS)',''),('immediate','Sacar el bloque en inmediato',False))
+            fields=(('name','Nombre del horario',''),('days','Días (1 lunes a 7 domingo, separados por coma)','1,2,3,4,5,6,7'),('time','Hora de comienzo (HH:MM:SS)',''),('immediate','Sacar el bloque en inmediato',False),('wait_minutes','Espera máxima en Retardado, minutos',0),
+                    ('wait_seconds','Espera máxima en Retardado, segundos',0))
             def parse(value):
                 days=[int(x) for x in value['days'].split(',')];assert_day=bool(days) and all(1<=d<=7 for d in days)
                 if not assert_day or not value['name']:raise ValueError()

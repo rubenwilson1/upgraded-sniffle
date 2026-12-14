@@ -137,7 +137,9 @@ def hidden_event(schedule, block_file):
     return {'name': schedule['name'], 'action': 'Reproducir Archivo de Audio...',
             'param': block_file, 'kind': 'Normal', 'm3u_principal': False,
             'schedules': [{'days': weekdays, 'time': schedule['time']}],
-            'immediate': bool(schedule.get('immediate'))}
+            'immediate': bool(schedule.get('immediate')),
+            'wait_minutes': 0 if schedule.get('immediate') else int(schedule.get('wait_minutes',0)),
+            'wait_seconds': 0 if schedule.get('immediate') else int(schedule.get('wait_seconds',0))}
 
 
 def eligible_schedules(schedules, scheduled_at, exclusions):
@@ -150,15 +152,24 @@ def eligible_schedules(schedules, scheduled_at, exclusions):
                                           if isinstance(row['days'],str) else row['days'])]
 
 
+def wait_expired(schedule, elapsed):
+    """Simula el vencimiento del Planificador, sin retener antes del plazo."""
+    if schedule.get('immediate'):
+        return False
+    seconds = int(schedule.get('wait_minutes',0))*60 + int(schedule.get('wait_seconds',0))
+    return seconds > 0 and elapsed >= seconds
+
+
 PLAY_ADVERTISING = 'Reproducir publicidad'
 
 
-def detector_ad_request(action, pending_blocks, *, hourly_voice, now, exclusions):
+def detector_ad_request(action, pending_blocks, *, hourly_voice, now, exclusions, elapsed=lambda block: 0):
     """Simula solo el ruteo del detector, no toca colas ni la retransmisión."""
     if action != PLAY_ADVERTISING:
         return 'otra acción', None
     if excluded(now, exclusions):
         return 'publicidad excluida', None
+    pending_blocks = [block for block in pending_blocks if not wait_expired(block, elapsed(block))]
     if not pending_blocks:
         return 'sin bloque de publicidad pendiente', None
     if hourly_voice:

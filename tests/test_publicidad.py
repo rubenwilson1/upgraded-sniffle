@@ -128,3 +128,16 @@ class Publicidad(unittest.TestCase):
         for voice in (False,True):
             decision=p.detector_ad_request(p.PLAY_ADVERTISING, [], hourly_voice=voice,now=when,exclusions={})
             self.assertEqual(decision,('sin bloque de publicidad pendiente',None))
+
+    def test_delayed_wait_is_maximum_from_due_time_not_a_minimum_delay(self):
+        when=dt.datetime(2026,12,14,12)
+        cfg=dict(name='Retardado',days='1',time='12:00:00',wait_minutes=1,wait_seconds=5)
+        def selection(age):
+            return p.detector_ad_request(p.PLAY_ADVERTISING,[cfg],hourly_voice=False,now=when,
+                                         exclusions={},elapsed=lambda block:age)[1]
+        self.assertIs(selection(0),cfg)
+        self.assertIs(selection(64.999),cfg)
+        self.assertIsNone(selection(65))
+        self.assertFalse(p.wait_expired({'wait_minutes':0},100000))
+        self.assertEqual(p.hidden_event(cfg,'test.m3u')['wait_seconds'],5)
+        self.assertEqual(p.hidden_event(dict(cfg,immediate=True),'test.m3u')['wait_seconds'],0)
