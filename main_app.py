@@ -8845,13 +8845,14 @@ class RadioAutomationMainWindow(QMainWindow):
         def _needs_pick(entry):
             return is_random_track_entry(entry) or os.path.isdir(entry) or entry.lower().endswith(".rot")
 
-        # La fila que suena ya consumió su pista elegida: se preescucha la siguiente de la lista.
+        # Con una fila aleatoria sonando, conserva la preescucha de la siguiente
+        # fila si existe debajo. En la última, no saltar a una pista ajena.
         if item is not None and (target is None or target is self.deck_principal_list) \
                 and self.audio_engine.player_principal.is_playing and _needs_pick(path):
             count = self.list_tracks.count()
             row_now = self.list_tracks.row(item)
-            if count > 1 and row_now >= 0 and row_now == self._playing_row:
-                item = self.list_tracks.item((row_now + 1) % count)
+            if 0 <= row_now < count - 1 and row_now == self._playing_row:
+                item = self.list_tracks.item(row_now + 1)
                 path = str(self.list_tracks.get_item_path(item) or "").strip()
         if not path:
             error = "No hay audio disponible para preescuchar"
