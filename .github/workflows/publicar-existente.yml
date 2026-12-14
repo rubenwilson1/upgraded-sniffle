@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   publish:
+    if: github.ref_name == 'publicar-fundido-principal-486'
     runs-on: ubuntu-latest
     steps:
       - name: Verificar token
@@ -16,8 +17,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16617850261'
-          run-id: '48973962990'
+          artifact-ids: '16736836253'
+          run-id: '49252039784'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,5 +27,6 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          printf '%s  %s\n' bda813d9b70b8e553568a8bdb5b341f97d232dc63e8e8f5a2c260b5f117ab1d2 "$file" | sha256sum -c
-          gh release create v1.70.448-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.448-dev" --notes "Alt+F4 oculta la ventana principal sin cerrar Broadcaster. Para volver a mostrarla, abre el mismo acceso directo desde el escritorio. Ctrl+Alt+F4 sigue el cierre normal con guardado. Se mantiene la casilla M3U de la 447-dev." --prerelease --latest=false
+          printf '%s  %s\n' 89ba9430130ffaa84e4d39da768144c41a670fc68cdb4b0186593cb28ea06ddd "$file" | sha256sum -c
+          test "$(basename "$file")" = 'ServiciosRadioBroadcaster_Setup_DEV.exe'
+          gh release create v1.70.486-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.486-dev" --notes "Ajusta el cruce automático de música local en Principal cuando Salida y Solape coinciden: conserva la reserva de audio y acerca la entrada de la siguiente pista al inicio de la bajada. No cambia Sintonías ni Inmediato. Validada la actualización y la vuelta a la 485 en Windows con un perfil aislado. Prueba fuera de antena." --prerelease --latest=false
