@@ -97,7 +97,7 @@ try:
         else:
             w._play_deck(1)
         start=time.monotonic(); fired=False
-        while time.monotonic()-start<(1.9 if cross_deck else 6.2):
+        while time.monotonic()-start<(max(1.9, .9+2*delay) if cross_deck else 6.2+4*delay):
             app.processEvents(); time.sleep(.003)
             if not fired and time.monotonic()-start>=.6:
                 fired=True
