@@ -16,7 +16,7 @@ _METHODS = {
     '_pending_event_dispatch_blocker', '_check_event_lock', '_check_pending_expiry',
     '_event_wait_expired', '_automatic_time_is_playing', '_sort_pending_events_by_priority',
     '_queue_pending_events', '_high_priority_pending', '_finish_podcast_download',
-    '_execute_scheduled_event', '_hidden_event_active',
+    '_execute_scheduled_event', '_hidden_event_active', '_cancel_manual_event_playback',
 }
 _TREE = ast.parse((Path(__file__).resolve().parents[1] / 'main_app.py').read_text(encoding='utf-8'))
 _NO = lambda *a, **k: False
@@ -71,6 +71,64 @@ class PriorityDispatchTests(unittest.TestCase):
         self.wall += datetime.timedelta(seconds=seconds)
         self.now += seconds
         self.app._on_clock_tick()
+
+    def test_pases_bloqueados_no_suenan_al_liberar_y_la_repeticion_si(self):
+        for immediate in (False, True):
+            with self.subTest(immediate=immediate):
+                self.setUp()
+                scheduled = event('Pase', 'Alta', immediate=immediate)
+                scheduled['schedules'].append(dict(time='18:00:20', days=[3]))
+                self.engine.scheduled_events = [scheduled]
+                owner = NS(is_playing=True, _play_token=51)
+                self.app._event_lock = (owner, 51, None)
+                self.app._automatic_time_playback = (owner, 51)
+                self.tick()
+                self.assertFalse(self.calls)
+                self.assertFalse(self.app._pending_scheduled_events)
+                self.assertFalse(self.app._blocked_events)
+                owner.is_playing = False
+                self.tick(10)
+                self.assertFalse(self.calls)
+                self.tick(10)
+                self.assertEqual(self.calls, [('inmediato' if immediate else 'normal', 'Pase')])
+                self.assertEqual(len(scheduled['schedules']), 2)
+
+    def test_retirar_a_la_una_un_evento_protegido_no_reproduce_el_pase_de_0055(self):
+        self.wall = datetime.datetime(2026, 12, 14, 0, 55)
+        self.app._last_clock_minute = '00:55'
+        self.app._m3u_prefetch_at = float('inf')
+        self.app._refresh_playlist_schedule = _NO
+        self.app.audio_engine.stop_principal = _NO
+        self.app._cancel_remote_event_playback = _NO
+        self.app.relay = NS(local_break=NS(clear=_NO))
+        scheduled = event('Pase', 'Alta', immediate=True)
+        scheduled['schedules'] = [dict(time='00:55:00', days=[0]), dict(time='01:10:00', days=[0])]
+        self.engine.scheduled_events = [scheduled]
+        def dispatch(ev):
+            if self.app._event_lock:
+                self.app._blocked_events.append(ev)
+            else:
+                self.calls.append(('inmediato', ev['name']))
+        self.app._execute_immediate_event = dispatch
+        self.deck.is_playing = True
+        self.app._event_lock = (self.deck, self.deck._play_token, None)
+        self.app._hidden_event_playback = (self.deck, self.deck._play_token)
+        self.tick()
+        self.assertFalse(self.calls)
+        self.app._cancel_manual_event_playback()
+        self.deck.is_playing = False
+        self.tick(11*60)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.app._blocked_events)
+        self.tick(4*60)
+        self.assertEqual(self.calls, [('inmediato', 'Pase')])
+
+    def test_barrido_inmediato_no_reproduce_bloqueados_tras_manual(self):
+        self.app._blocked_events.append(event('Perdido', 'Alta', immediate=True))
+        self.app._event_lock = None
+        self.tick()
+        self.assertFalse(self.calls)
+        self.assertFalse(self.app._blocked_events)
 
     def test_normal_alta_antes_de_baja_que_figura_primera(self):
         self.engine.scheduled_events = [event('Baja', 'Baja'), event('Alta', 'Alta')]

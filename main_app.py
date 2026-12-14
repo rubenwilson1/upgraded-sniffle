@@ -8878,7 +8878,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if self._automatic_time_is_playing():
             accessibility.speak_player("Espere a que finalice la locución horaria", interrupt=True)
             return
-        queues = (self._blocked_events, self._pending_scheduled_events, self._dtmf_events)
+        queues = (self._pending_scheduled_events, self._dtmf_events)
         candidates = [(ev.get("_queued_at", float("inf")), i, ev) for i, q in enumerate(queues) for ev in q if not ev.get("disabled", False)]
         if not candidates:
             accessibility.speak_player("No hay eventos pendientes", interrupt=True)
@@ -10925,7 +10925,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._check_event_recording()
         self._update_record_button()
         if not self.audio_engine.scheduler_paused:
-            for pending_queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
+            for pending_queue in (self._pending_scheduled_events, self._dtmf_events):
                 urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto") and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or (not getattr(self, "_immediate_fade_active", False) and True))), None)
                 if urgent is not None:
                     pending_queue.remove(urgent)
@@ -11084,6 +11084,19 @@ class RadioAutomationMainWindow(QMainWindow):
                                 break
                     unique_events.append(queued_ev)
             matching_events = unique_events
+            if self._event_lock:
+                # A pass due during a lock is missed, not pending. Classify it
+                # before the hourly, priority, or immediate paths can enqueue it.
+                admitted = []
+                for ev in matching_events:
+                    if ev.get("kind") == "Superpuesto":
+                        admitted.append(ev)
+                    else:
+                        logging.getLogger("programme").warning(
+                            "Evento descartado: nombre=%s accion=%s motivo=bloqueo a la hora programada",
+                            ev.get("name"), ev.get("action"))
+                        accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} descartado por bloqueo", interrupt=False)
+                matching_events = admitted
             priority_active = self._high_priority_pending() or any(
                 not ev.get("immediate") and native_scheduler.event_priority(ev) for ev in matching_events)
             for ev in matching_events[:]:
@@ -11112,22 +11125,10 @@ class RadioAutomationMainWindow(QMainWindow):
             if matching_events and priority_active:
                 # Un Superpuesto en cabeza puede arrancar sobre la emisión, pero
                 # nunca adelantarse a un Alta que siga esperando (incluido RSS).
-                remaining = []
-                for ev in matching_events:
-                    if self._event_lock and ev.get("kind") != "Superpuesto":
-                        self._blocked_events.append(ev)
-                        accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
-                    else:
-                        remaining.append(ev)
-                self._queue_pending_events(remaining)
+                self._queue_pending_events(matching_events)
                 return False
             if time_ann_started or active_time is not None:
                 self._queue_pending_events(matching_events)
-                return
-            if self._event_lock:
-                self._blocked_events.extend(matching_events)
-                for ev in matching_events:
-                    accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
                 return
             if matching_events:
                 logging.getLogger("programme").warning("Estado al vencer evento: pistas=%s silencio=%s remoto_automatico=%s", [(d.deck_num, d.is_playing, d._play_token) for d in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias)], self._silence_timer.isActive(), self._automatic_remote_busy())
@@ -11367,7 +11368,7 @@ class RadioAutomationMainWindow(QMainWindow):
             if not alive or (deadline is not None and time.monotonic() >= deadline):
                 self._event_lock = None
                 accessibility.speak_player("Bloqueo de eventos finalizado", interrupt=False)
-        if not self._event_lock and self._blocked_events and not self.audio_engine.scheduler_paused and not self._automatic_time_is_playing():
+        if not self._event_lock and self._blocked_events:
             # Los eventos que vencieron durante el bloqueo se descartan: no se ejecutan al desbloquear.
             for ev in self._blocked_events:
                 logging.getLogger("programme").warning("Evento descartado: nombre=%s accion=%s motivo=bloqueo de eventos", ev.get("name"), ev.get("action"))
@@ -12716,7 +12717,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._dtmf_break()
                     continue
                 if not connecting and ev.get("tone_action") == "Ejecutar eventos pendientes":
-                    queues = (self._blocked_events, self._pending_scheduled_events, self._dtmf_events)
+                    queues = (self._pending_scheduled_events, self._dtmf_events)
                     if not any(not pending.get("disabled", False) for q in queues for pending in q):
                         accessibility.speak_player("No hay eventos pendientes", interrupt=False)
                         continue
@@ -12748,7 +12749,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._set_tone_line(line_no, True)
                     continue
                 if ev.get("tone_action") == "Ejecutar eventos pendientes":
-                    queues = (self._blocked_events, self._pending_scheduled_events, self._dtmf_events)
+                    queues = (self._pending_scheduled_events, self._dtmf_events)
                     if not any(not pending.get("disabled", False) for q in queues for pending in q):
                         accessibility.speak_player("No hay eventos pendientes", interrupt=False)
                         continue
@@ -12894,7 +12895,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if action == "Sin acción":
             return
         ready = []
-        for ev in list(self._pending_scheduled_events) + list(self._blocked_events):
+        for ev in self._pending_scheduled_events:
             if not ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")):
                 continue
             path = ev.get("param", "")
@@ -12908,10 +12909,7 @@ class RadioAutomationMainWindow(QMainWindow):
         paths = {id(ev): path for ev, path in ready}
         for ev in native_scheduler.order_by_priority(ev for ev, _ in ready):
             path = paths[id(ev)]
-            if ev in self._pending_scheduled_events:
-                self._pending_scheduled_events.remove(ev)
-            elif ev in self._blocked_events:
-                self._blocked_events.remove(ev)
+            self._pending_scheduled_events.remove(ev)
             self._dtmf_events.append(dict(ev, param=path))
         self._dtmf_active = True
         self.relay.local_break.set()
