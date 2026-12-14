@@ -297,7 +297,7 @@ class _SlotProfileDialog(QDialog):
         self.tabs = QTabWidget(self)
         self.tabs.setAccessibleName("Apartados del contenido de la franja")
         layout.addWidget(self.tabs)
-        self._pages, self._fallback = {}, {}
+        self._pages, self._fallback, self._controls = {}, {}, {}
         self._compat_legacy = profile.get("compat_legacy", False)
         # La segunda biblioteca queda en el perfil para regresar a una versión
         # anterior, pero no se expone ni se usa para presentar canciones.
@@ -307,16 +307,40 @@ class _SlotProfileDialog(QDialog):
             content = profile["sections"].get(kind, {})
             page = QWidget(self.tabs)
             rows = QVBoxLayout(page)
+            settings = presentador.effective_section(rule, kind, item)
+            opts = QFormLayout()
+            controls = {}
+            labels = {"every": "Cada cuántas canciones" if kind == "interactive" else "Cada cuántas canciones presenta",
+                      "level": "Nivel de la música mientras habla el locutor",
+                      "down_ms": "Duración de la bajada de la música", "up_ms": "Duración de la subida de la música",
+                      "random": "Elegir al azar", "exclude_music_events": "No actuar cuando suena un evento con música"}
+            for field, bounds in presentador.SLOT_CONTROLS[kind].items():
+                label = labels[field]
+                if bounds is bool:
+                    control = QCheckBox(label, page)
+                    control.setChecked(settings[field])
+                    opts.addRow(control)
+                elif field == "level":
+                    control = _level_slider(page, opts, label, settings[field])
+                else:
+                    control = QSpinBox(page)
+                    control.setRange(*bounds)
+                    if field.endswith("_ms"):
+                        control.setSuffix(" ms")
+                        label += ", en milisegundos"
+                    control.setAccessibleName(label)
+                    control.setValue(settings[field])
+                    opts.addRow(label + ":", control)
+                controls[field] = control
+            self._controls[kind] = controls
             if kind == "pause_call":
-                timing = QFormLayout()
                 self.pause_call_minute = QSpinBox(page)
-                self.pause_call_minute.setRange(-1, 59)
-                self.pause_call_minute.setSpecialValueText("Usar el minuto del locutor")
+                self.pause_call_minute.setRange(0, 59)
                 self.pause_call_minute.setAccessibleName("Minuto de la pausa publicitaria de esta franja")
-                self.pause_call_minute.setAccessibleDescription("El aviso suena dos minutos antes. En Usar el minuto del locutor se mantiene su ajuste actual.")
-                self.pause_call_minute.setValue(profile.get("pause_call_minute", -1))
-                timing.addRow("Minuto de la pausa publicitaria:", self.pause_call_minute)
-                rows.addLayout(timing)
+                self.pause_call_minute.setAccessibleDescription("Indica el minuto de la publicidad. El aviso suena dos minutos antes.")
+                self.pause_call_minute.setValue(profile.get("pause_call_minute", rule["pause_call"]["minute"]))
+                opts.addRow("Minuto de la pausa publicitaria:", self.pause_call_minute)
+            rows.addLayout(opts)
             purpose = (("own_folders", "Locuciones para las canciones"), ("backgrounds", "Fondos musicales")) if kind == "songs" else (("folders", "Locuciones"), ("backgrounds", "Fondos musicales"))
             fields = {}
             for field, label in purpose:
@@ -415,7 +439,9 @@ class _SlotProfileDialog(QDialog):
             fallback.setdefault("songs", {})["folders"] = self._unused_song_fallback
         return presentador.normalize_slot_profile({"sections": sections, "compat_fallback": fallback,
             "music_folders": list(self._music.folders), "music_shuffle": self._shuffle.isChecked(),
-            "compat_legacy": self._compat_legacy, "pause_call_minute": self.pause_call_minute.value()})
+            "compat_legacy": self._compat_legacy, "pause_call_minute": self.pause_call_minute.value(),
+            "controls": {kind: {field: w.isChecked() if isinstance(w, QCheckBox) else w.value()
+                                for field, w in controls.items()} for kind, controls in self._controls.items()}})
 
 
 class PresenterRuleDialog(QDialog):
@@ -437,62 +463,12 @@ class PresenterRuleDialog(QDialog):
         self.tabs.setAccessibleName("Apartados del locutor")
         layout.addWidget(self.tabs)
         self._build_schedules()
-        self._build_songs()
-        self._build_interactive()
-        self._build_shift_intro()
-        self._build_pause_call()
-        self._build_pause_return()
-        self._build_farewell()
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, Qt.Horizontal, self)
         buttons.button(QDialogButtonBox.Ok).setText("Aceptar")
         buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-
-    def _page(self, title):
-        page = QWidget()
-        form = QFormLayout(page)
-        self.tabs.addTab(page, title)
-        return page, form
-
-    def _content_link(self, page, form):
-        b = QPushButton("Ir a Horarios y contenido", page)
-        b.clicked.connect(self._show_schedules)
-        form.addRow(b)
-
-    def _show_schedules(self):
-        self.tabs.setCurrentWidget(self.schedule_page)
-        self.schedule_list.setFocus(Qt.OtherFocusReason)
-
-    def _build_songs(self):
-        page, form = self._page("Presentación de canciones")
-        s = self.rule["songs"]
-        self.songs_level = _level_slider(page, form, "Nivel de la música mientras habla el locutor", s["level"])
-        self.songs_down = QSpinBox(page)
-        self.songs_down.setRange(0, 10000)
-        self.songs_down.setSuffix(" ms")
-        self.songs_down.setValue(int(s.get("down_ms", 1000)))
-        self.songs_down.setAccessibleName("Duración de la bajada de la música al empezar la locución, en milisegundos")
-        form.addRow("Duración de la bajada de la música:", self.songs_down)
-        self.songs_up = QSpinBox(page)
-        self.songs_up.setRange(0, 10000)
-        self.songs_up.setSuffix(" ms")
-        self.songs_up.setValue(int(s.get("up_ms", 2000)))
-        self.songs_up.setAccessibleName("Duración de la subida de la música al terminar la locución, en milisegundos")
-        form.addRow("Duración de la subida de la música:", self.songs_up)
-        self.songs_every = QSpinBox(page)
-        self.songs_every.setRange(1, 100)
-        self.songs_every.setValue(int(s.get("every", 1)))
-        self.songs_every.setAccessibleName("Cada cuántas canciones presenta el locutor. 1 es todas, 2 una de cada dos")
-        form.addRow("Cada cuántas canciones presenta (1 = todas):", self.songs_every)
-        self.songs_exclude = QCheckBox("No actuar cuando suena un evento con música, aunque coincida el nombre", page)
-        self.songs_exclude.setChecked(bool(s["exclude_music_events"]))
-        form.addRow(self.songs_exclude)
-        note = QLabel("La locución debe llamarse igual que la canción. Si falta, suena la canción sola.", page)
-        note.setWordWrap(True)
-        form.addRow(note)
-        self._content_link(page, form)
 
     def _build_schedules(self):
         page = QWidget()
@@ -557,58 +533,6 @@ class PresenterRuleDialog(QDialog):
                     self.schedules.pop(row)
             self._refresh_schedules()
 
-    def _build_interactive(self):
-        page, form = self._page("Mensajes interactivos")
-        s = self.rule["interactive"]
-        self.int_every = QSpinBox(page)
-        self.int_every.setRange(1, 100)
-        self.int_every.setValue(int(s["every"]))
-        self.int_every.setAccessibleName("Cada cuántas canciones suena un mensaje")
-        form.addRow("Cada cuántas canciones:", self.int_every)
-        self.int_random = QCheckBox("Elegir el mensaje al azar", page)
-        self.int_random.setChecked(bool(s["random"]))
-        form.addRow(self.int_random)
-        self.int_level = _level_slider(page, form, "Nivel de la música durante el mensaje", s["level"])
-        self._content_link(page, form)
-
-    def _build_shift_intro(self):
-        page, form = self._page("Intro de turno")
-        s = self.rule["shift_intro"]
-        self.shift_random = QCheckBox("Elegir el saludo al azar", page)
-        self.shift_random.setChecked(bool(s["random"]))
-        form.addRow(self.shift_random)
-        self.shift_level = _level_slider(page, form, "Nivel de la música durante la intro de turno", s["level"])
-        self._content_link(page, form)
-
-    def _build_pause_call(self):
-        page, form = self._page("Vamos a la pausa comercial")
-        s = self.rule["pause_call"]
-        self.pause_minute = QSpinBox(page)
-        self.pause_minute.setRange(0, 59)
-        self.pause_minute.setValue(int(s["minute"]))
-        self.pause_minute.setAccessibleName("Minuto de la pausa publicitaria. El aviso suena dos minutos antes")
-        form.addRow("Minuto de la pausa (el aviso suena 2 minutos antes):", self.pause_minute)
-        self.pause_level = _level_slider(page, form, "Nivel de la música durante el aviso de pausa", s["level"])
-        self._content_link(page, form)
-
-    def _build_pause_return(self):
-        page, form = self._page("Vuelta de la pausa")
-        s = self.rule["pause_return"]
-        self.ret_level = _level_slider(page, form, "Nivel de la música durante la vuelta de la pausa", s["level"])
-        self._content_link(page, form)
-        note = QLabel("Suena al inicio de cada media hora (:00 y :30) dentro del horario, salvo si es inicio de turno.", page)
-        note.setWordWrap(True)
-        form.addRow(note)
-
-    def _build_farewell(self):
-        page, form = self._page("Despedida")
-        s = self.rule["farewell"]
-        self.bye_level = _level_slider(page, form, "Nivel de la música durante la despedida", s["level"])
-        self._content_link(page, form)
-        note = QLabel("Suena en la última pausa antes de desactivar al locutor.", page)
-        note.setWordWrap(True)
-        form.addRow(note)
-
     def _accept(self):
         if not self.name.text().strip():
             QMessageBox.warning(self, "Locutor", "Escribe un nombre identificativo para el locutor.")
@@ -620,13 +544,6 @@ class PresenterRuleDialog(QDialog):
         r["name"] = self.name.text().strip()
         r["enabled"] = self.enabled.isChecked()
         r["schedules"] = copy.deepcopy(self.schedules)
-        r["songs"].update(level=self.songs_level.value(), exclude_music_events=self.songs_exclude.isChecked(),
-                          every=self.songs_every.value(), down_ms=self.songs_down.value(), up_ms=self.songs_up.value())
-        r["interactive"].update(every=self.int_every.value(), random=self.int_random.isChecked(), level=self.int_level.value())
-        r["shift_intro"].update(random=self.shift_random.isChecked(), level=self.shift_level.value())
-        r["pause_call"].update(minute=self.pause_minute.value(), level=self.pause_level.value())
-        r["pause_return"].update(level=self.ret_level.value())
-        r["farewell"].update(level=self.bye_level.value())
         return r
 
 

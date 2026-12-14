@@ -230,6 +230,39 @@ class PresenterContentTests(unittest.TestCase):
         self.assertEqual(events(15,58), ['farewell'])
         self.assertEqual(events(16,58), [])
 
+    def test_every_outside_content_setting_is_retained_then_editable_by_shift(self):
+        app = QApplication.instance() or QApplication([])
+        rule = p.new_rule('Leda')
+        rule['songs'].update(every=3, level=19, down_ms=810, up_ms=710, exclude_music_events=False)
+        rule['interactive'].update(every=7, level=42, random=False)
+        rule['shift_intro'].update(random=False, level=50)
+        rule['pause_call'].update(minute=26, level=57)
+        rule['pause_return']['level'] = 65
+        rule['farewell']['level'] = 32
+        rule['schedules'] = [franja(), franja('12:00','16:00')]
+        outer = PresenterRuleDialog(None, rule)
+        saved = outer.value()
+        slot = _SlotProfileDialog(outer, outer.rule, outer.schedules[0])
+        slot.show(); app.processEvents()
+        values = slot.value()
+        for kind, fields in p.SLOT_CONTROLS.items():
+            self.assertEqual(values['controls'][kind], {field: rule[kind][field] for field in fields})
+        self.assertEqual(values['pause_call_minute'], 26)
+        preview = os.environ.get('SRB_PRESENTER_PREVIEW')
+        if preview:
+            slot.grab().save(str(Path(preview) / 'presentador-canciones-franja.png'))
+        slot.tabs.setCurrentIndex(1); app.processEvents()
+        interval = slot._controls['interactive']['every']
+        self.assertEqual(QAccessible.queryAccessibleInterface(interval).text(QAccessible.Text.Name), 'Cada cuántas canciones')
+        QTest.keyClick(interval, Qt.Key_Up)
+        saved['schedules'][0]['profile'] = slot.value()
+        saved = p.normalize_rule(saved)
+        self.assertEqual(p.effective_section(saved, 'interactive', saved['schedules'][0])['every'], 8)
+        self.assertEqual(p.effective_section(saved, 'interactive', saved['schedules'][1])['every'], 7)
+        if preview:
+            slot.grab().save(str(Path(preview) / 'presentador-mensajes-franja.png'))
+        slot.close(); outer.close()
+
     def test_overlap_is_preserved(self):
         r = p.new_rule('Leda')
         r['schedules'] = [franja(), franja('11:00','15:00')]
@@ -260,11 +293,10 @@ class PresenterContentTests(unittest.TestCase):
         app.processEvents()
         self.assertEqual(dlg.tabs.tabText(0), 'Horarios')
         self.assertFalse(any('habitual' in b.text().lower() for b in dlg.findChildren(QPushButton)))
-        dlg.tabs.setCurrentIndex(1)
-        link = next(b for b in dlg.tabs.currentWidget().findChildren(QPushButton) if b.text() == 'Ir a Horarios y contenido')
-        QTest.keyClick(link, Qt.Key_Space)
-        self.assertEqual(dlg.tabs.currentWidget(), dlg.schedule_page)
-        self.assertTrue(dlg.schedule_list.hasFocus())
+        self.assertEqual(dlg.tabs.count(), 1)
+        focus = dlg.schedule_list
+        focus.setFocus()
+        self.assertTrue(focus.hasFocus())
         preview = os.environ.get('SRB_PRESENTER_PREVIEW')
         if preview:
             dlg.grab().save(str(Path(preview) / 'presentador-horarios.png'))
@@ -296,10 +328,9 @@ class PresenterContentTests(unittest.TestCase):
         minute.setFocus()
         self.assertEqual(QAccessible.queryAccessibleInterface(minute).text(QAccessible.Text.Name),
                          'Minuto de la pausa publicitaria de esta franja')
-        self.assertEqual(minute.value(), -1)
-        self.assertNotIn('pause_call_minute', contents.value())
+        self.assertEqual(minute.value(), 0)
         QTest.keyClick(minute, Qt.Key_Up)
-        self.assertEqual(contents.value()['pause_call_minute'], 0)
+        self.assertEqual(contents.value()['pause_call_minute'], 1)
         if preview:
             contents.grab().save(str(Path(preview) / 'presentador-ida-a-pausa.png'))
         contents.tabs.setCurrentIndex(1)

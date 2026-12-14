@@ -9191,15 +9191,16 @@ class RadioAutomationMainWindow(QMainWindow):
             log.warning("Presentador: sin locutor de turno inequívoco")
             return False
         active = [owner[0]]
-        due = [r for r in active if presentador.song_interactive_due(r, state)]
+        due = [r for r in active if presentador.song_interactive_due(r, state, slot=owner[1])]
         picked = presentador.pick_song_presenter(active, track, weekday, minutes,
                                                  music_event_playing=self._hidden_event_active(), state=state, single_voice=True, slot=owner[1])
         if picked is not None:
             rule, path = picked
-            level = int(rule["songs"].get("level", 30))
+            settings = presentador.effective_section(rule, "songs", owner[1])
+            level = int(settings.get("level", 30))
             path, background = self._presenter_mix_bed(rule, "songs", path, now, slot=owner[1])
             self._presenter_pending = {"owner": (deck, token), "turn": owner[2], "path": path, "background": background, "level": level,
-                                       "down_ms": rule["songs"].get("down_ms"), "up_ms": rule["songs"].get("up_ms")}
+                                       "down_ms": settings.get("down_ms"), "up_ms": settings.get("up_ms")}
             log.info("Presentador %s: locución %s para %s (música al %d%%)", rule["name"], os.path.basename(path), os.path.basename(track), level)
             QTimer.singleShot(1000, self._start_presenter_voice)
             return True
@@ -9224,7 +9225,7 @@ class RadioAutomationMainWindow(QMainWindow):
         except Exception:
             log.exception("Presentador: error al registrar el motivo")
         if self._hidden_event_active():
-            due = [r for r in due if not r["songs"].get("exclude_music_events", True)]
+            due = [r for r in due if not presentador.effective_section(r,"songs",owner[1]).get("exclude_music_events", True)]
         for rule in due:
             clip = self._presenter_clip(rule, "interactive", now=now, turn=owner)
             if clip:
@@ -9239,7 +9240,7 @@ class RadioAutomationMainWindow(QMainWindow):
         """Prepara el audio de un apartado: voz de su carpeta (al azar o en orden)
         y, si hay fondos musicales, la mezcla en un WAV temporal."""
         log = logging.getLogger("programme")
-        section = rule.get(kind, {})
+        section = presentador.effective_section(rule, kind, turn[1])
         state = self._presenter_state
         key = f"{rule.get('name', '')}:{kind}"
         voice = presentador.pick_rule_voice(rule, kind, state, key, now.weekday(), now.hour * 60 + now.minute, slot=turn[1])

@@ -96,6 +96,19 @@ MESSAGE_SECTIONS = ("interactive", "shift_intro", "pause_call", "pause_return", 
 DEFAULT_SLOT_PROFILE = {"sections": {}, "music_folders": [], "music_shuffle": True}
 
 
+SLOT_CONTROLS = {
+    "songs": {"every": (1,100), "level": (0,100), "down_ms": (0,10000), "up_ms": (0,10000), "exclude_music_events": bool},
+    "interactive": {"every": (1,100), "level": (0,100), "random": bool},
+    "shift_intro": {"random": bool, "level": (0,100)},
+    "pause_call": {"level": (0,100)}, "pause_return": {"level": (0,100)}, "farewell": {"level": (0,100)},
+}
+
+
+def effective_section(rule, kind, slot=None):
+    settings = ((slot or {}).get("profile") or {}).get("controls", {}).get(kind, {})
+    return {**rule.get(kind, {}), **settings}
+
+
 def normalize_slot_profile(raw):
     """Perfil enlazado a una franja del locutor: carpetas propias por
     apartado de mensajes y, si se quiere, carpetas de música para ese tramo."""
@@ -128,6 +141,20 @@ def normalize_slot_profile(raw):
     profile["music_shuffle"] = bool(raw.get("music_shuffle", True))
     if raw.get("compat_legacy") is True:
         profile["compat_legacy"] = True
+    controls = {}
+    raw_controls = raw.get("controls")
+    if isinstance(raw_controls, dict):
+        for kind, spec in SLOT_CONTROLS.items():
+            entry = raw_controls.get(kind)
+            if not isinstance(entry, dict):
+                continue
+            for field, bounds in spec.items():
+                value = entry.get(field)
+                if ((bounds is bool and type(value) is bool) or
+                        (bounds is not bool and type(value) is int and bounds[0] <= value <= bounds[1])):
+                    controls.setdefault(kind, {})[field] = value
+    if controls:
+        profile["controls"] = controls
     minute = raw.get("pause_call_minute")
     if type(minute) is int and 0 <= minute <= 59:
         profile["pause_call_minute"] = minute
@@ -304,12 +331,13 @@ def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing
     if single_voice and len(eligible) != 1:
         return None
     for rule in eligible:
-        if music_event_playing and rule.get("songs", {}).get("exclude_music_events", True):
+        settings = effective_section(rule, "songs", slot)
+        if music_event_playing and settings.get("exclude_music_events", True):
             continue
         path = find_song_locution(rule, track_path, weekday, minutes, single_voice=single_voice, slot=slot)
         if path:
             if state is not None:
-                every = max(1, int(rule.get("songs", {}).get("every", 1) or 1))
+                every = max(1, int(settings.get("every", 1) or 1))
                 counts = state.setdefault("song_count", {})
                 n = counts.get(rule.get("name", ""), 0) + 1
                 if n < every:
@@ -423,7 +451,7 @@ def uses_original_folders(rule, weekday, minutes, *, slot=None):
 
 def pick_rule_voice(rule, kind, state, key, weekday, minutes, *, slot=None):
     """Perfil de franja, excepciones heredadas, contenido habitual, carpeta antigua."""
-    section = rule.get(kind, {})
+    section = effective_section(rule, kind, slot)
     item = slot if slot is not None else (active_schedule_item(rule, weekday, minutes) if rule.get("content_per_shift") else None)
     legacy = not rule.get("content_per_shift") or bool(((item or {}).get("profile") or {}).get("compat_legacy"))
     active, default = content_layers(rule, kind, weekday, minutes, slot=slot)
@@ -643,12 +671,12 @@ def clock_events(rules, now, state, *, single_voice=False, owner=None):
     return events
 
 
-def song_interactive_due(rule, state):
+def song_interactive_due(rule, state, *, slot=None):
     """Cuenta una canción para el locutor activo; True cuando toca mensaje
     interactivo (cada N canciones). Reinicia la cuenta al tocar."""
     name = rule.get("name", "")
     count = state["songs_since"].get(name, 0) + 1
-    every = max(1, int(rule.get("interactive", {}).get("every", 4)))
+    every = max(1, int(effective_section(rule, "interactive", slot).get("every", 4)))
     if count >= every and list_audio(rule["interactive"].get("folder", "")):
         state["songs_since"][name] = 0
         return True
