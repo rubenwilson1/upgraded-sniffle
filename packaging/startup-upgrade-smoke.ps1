@@ -90,6 +90,9 @@ New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action
 try {
     python packaging/diagnostics/presenter-pause-return-pcm.py --profile test-midnight --midnight
     if ($LASTEXITCODE -ne 0) { throw 'Midnight mix and programme queue check failed' }
+    python packaging/diagnostics/publicidad-detector-pcm.py --profile test-publicidad-detector
+    if ($LASTEXITCODE -ne 0) { throw 'Publicidad detector and mixed audio check failed' }
+
     Install-Srb $baseFile $baselineVersion
     Start-VerifySrb '487 with disposable existing presenter profile'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '487 changed synthetic profile before upgrade' }
