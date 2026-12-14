@@ -65,9 +65,12 @@ New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action
 $p = $null
 try {
     Install-Exact $install '1.70.488-dev'
-    $due = (Get-Date).AddSeconds(35)
+    function Set-UncheckedEventDue {
+    $due = (Get-Date).AddSeconds(22)
     $weekday = (([int]$due.DayOfWeek + 6) % 7)
     @{ playlist=$original; system=@{playlist_autoplay=$false;development_updates=$false}; time_announcement=@{enabled=$false;toks=@{enabled=$false}}; fades=@{enabled=$false}; scheduler=@{events=@(@{name='Diagnostic unchecked M3U';action='Reproducir Archivo de Audio...';kind='Normal';param=$eventPath;immediate=$true;m3u_principal=$false;schedules=@(@{time=$due.ToString('HH:mm:ss');days=@($weekday)})})} } | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath $configFile
+    }
+    Set-UncheckedEventDue
     $p = Start-App
     Wait-Until { (Test-Path -LiteralPath $errorLog) -and ((Get-Content -LiteralPath $errorLog -Tail 100) -match 'Canción empezada: .*event-second\.wav') } 65 'second M3U track actually started'
     Write-Host 'PASS 488 exact binary played second unchecked M3U track'
@@ -76,10 +79,32 @@ try {
     $p = Start-App
     Stop-Gracefully $p
     Check-Snapshot '488 reopen and close'
-    Install-Exact $Candidate '1.70.495-dev'
+    Remove-Item -LiteralPath $errorLog -Force
+    Set-UncheckedEventDue
     $p = Start-App
+    Wait-Until { (Test-Path -LiteralPath $errorLog) -and ((Get-Content -LiteralPath $errorLog -Tail 100) -match 'Canción empezada: .*event-second\.wav') } 65 'second M3U track active just before updater handoff'
+    $download = Join-Path $env:TEMP 'RadioBroadcasterUpdate-abcd1234'
+    if (Test-Path -LiteralPath $download) { throw 'Expected a fresh download directory' }
+    New-Item -ItemType Directory -Path $download | Out-Null
+    $staged = Join-Path $download 'ServiciosRadioBroadcaster_Setup_DEV.exe'
+    Copy-Item -LiteralPath $Candidate -Destination $staged
+    Verify-Hash $staged '7c07cd78a247e0f68e06a0062c48797453332aaa902563dc914dee70fcef7b95'
+    # Invoke the actual checked-in handoff generator from exact 488 source, not a reimplementation.
+    $script = (& python -c 'import sys; from update_cleanup import windows_update_script; print(windows_update_script(sys.argv[1],sys.argv[2],int(sys.argv[3])))' $staged $bin $p.Id) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0 -or !$script) { throw 'The actual updater rejected the staged installer' }
+    $ps = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+    $handoff = Start-Process powershell.exe -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$ps)
+    Start-Sleep -Milliseconds 300
+    if ($handoff.HasExited) { throw 'Updater did not wait for the old app' }
     Stop-Gracefully $p
-    Check-Snapshot '495 reopen after exact upgrade'
+    if (!$handoff.WaitForExit(100000) -or $handoff.ExitCode -ne 0) { throw 'Real updater handoff did not complete' }
+    if (Test-Path -LiteralPath $staged) { throw 'Updater did not remove its staged installer' }
+    if ((Get-Content -Raw (Join-Path $bin 'build_info.json') | ConvertFrom-Json).version -ne '1.70.495-dev') { throw 'Upgrade did not install exact 495' }
+    $p = $null
+    Wait-Until { $script:relaunched = Get-Process -Name 'ServiciosRadioBroadcaster' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe -and $_.MainWindowTitle -eq 'Servicios Radio Broadcaster - Perfil: Principal' } | Select-Object -First 1; $null -ne $script:relaunched } 45 'Inno /RELANZAR starts the exact new binary'
+    $p = $script:relaunched
+    Stop-Gracefully $p
+    Check-Snapshot '495 reopened by actual staged installer handoff'
 } finally {
     if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force }
     if (Test-Path -LiteralPath $errorLog) { Get-Content -LiteralPath $errorLog -Tail 85 }
