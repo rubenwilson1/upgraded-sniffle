@@ -38,6 +38,9 @@ else:
 SERVER_CONFIG_PATH = os.path.join(os.environ.get("SRB_PROFILE_DIR") or os.environ.get("SRB_MAIN_DATA_DIR") or _BASE_DIR, "server_config.json")
 
 
+INTEGRATED_LISTENER_QUEUE_CHUNKS = 96
+INTEGRATED_START_BURST_CHUNKS = 40
+
 def _normalize_mount(mount: str) -> str:
     m = (mount or "/stream").strip()
     return m if m.startswith("/") else "/" + m
@@ -99,8 +102,8 @@ class MountPointState:
         self._python_listeners = []
         self.remote_listeners = set()
         self.distribution_sink = None
-        self.audience_hub = NativeAudienceHub.open(40)
-        self.burst_buffer = deque(maxlen=40)
+        self.audience_hub = NativeAudienceHub.open(INTEGRATED_START_BURST_CHUNKS)
+        self.burst_buffer = deque(maxlen=INTEGRATED_START_BURST_CHUNKS)
 
     def check_listener_credentials(self, user, pwd) -> bool:
         if not self.http_auth_enabled:
@@ -125,7 +128,7 @@ class MountPointState:
         with self.lock:
             self.remote_listeners.discard(listener_id)
 
-    def add_listener(self, max_queue=80):
+    def add_listener(self, max_queue=INTEGRATED_LISTENER_QUEUE_CHUNKS):
         with self.lock:
             if len(self.listeners) + len(self.remote_listeners) >= self.max_listeners:
                 return None
