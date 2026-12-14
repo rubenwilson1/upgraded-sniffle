@@ -138,3 +138,13 @@ def hidden_event(schedule, block_file):
             'param': block_file, 'kind': 'Normal', 'm3u_principal': False,
             'schedules': [{'days': weekdays, 'time': schedule['time']}],
             'immediate': bool(schedule.get('immediate'))}
+
+
+def eligible_schedules(schedules, scheduled_at, exclusions):
+    """Una exclusión descarta el pase antes de convertirlo en evento pendiente."""
+    from datetime import time
+    if excluded(scheduled_at, exclusions):
+        return []
+    return [row for row in schedules if time.fromisoformat(row['time']) == scheduled_at.time()
+            and scheduled_at.weekday() in (tuple(int(d)-1 for d in row['days'].split(','))
+                                          if isinstance(row['days'],str) else row['days'])]

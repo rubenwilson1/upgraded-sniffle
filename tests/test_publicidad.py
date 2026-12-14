@@ -103,3 +103,12 @@ class Publicidad(unittest.TestCase):
         for day in (14,17):
             self.assertEqual(p.preview(b,[spot],dt.datetime(2026,12,day,12)),([],[]))
         self.assertEqual(len(p.preview(b,[spot],dt.datetime(2026,12,18,12))[0]),2)
+
+    def test_excluded_immediate_pass_does_not_become_pending(self):
+        rows=[dict(name='Excluido',immediate=True,days='1',time='13:59:59'),
+              dict(name='Permitido',immediate=False,days='1',time='14:00:00')]
+        first=dt.datetime(2026,12,14,13,59,59);second=dt.datetime(2026,12,14,14)
+        queued=p.eligible_schedules(rows,first,{'hours':[13]})
+        self.assertEqual(queued,[])
+        queued.extend(p.eligible_schedules(rows,second,{'hours':[13]}))
+        self.assertEqual([x['name'] for x in queued],['Permitido'])
