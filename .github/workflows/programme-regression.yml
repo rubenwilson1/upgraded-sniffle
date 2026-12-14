@@ -1,12 +1,32 @@
 name: Programme regression
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  routing:
+  advertising:
     runs-on: windows-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-      - run: python -m unittest discover -s tests -p test_programme_routing.py -v
+          python-version: '3.11'
+          architecture: x64
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Native Windows mixer only
+        shell: pwsh
+        run: |
+          cmake -S native_audio -B ad-native-build -A x64
+          if ($LASTEXITCODE -ne 0) { throw 'Could not configure mixer' }
+          cmake --build ad-native-build --config Release --target srb_audio --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'Could not build mixer' }
+          Copy-Item ad-native-build/Release/srb_audio.dll .
+          python -c "import native_mixer; assert native_mixer._lib is not None, 'Expected Windows mixer DLL'"
+      - name: Advertising logic
+        run: python -m unittest discover -s tests -p test_publicidad.py -v
+      - name: Isolated detector, PCM fades, and Presenter checkbox
+        run: python -u packaging/diagnostics/publicidad-windows-driver.py
