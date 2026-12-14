@@ -11,7 +11,7 @@ if sys.platform != 'win32':
 
 from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QPushButton, QWidget
 from main_app import RadioAutomationMainWindow
-from remote_pcm import PCM_FORMATS
+from remote_pcm import PCM_FORMATS, MP3_FORMATS
 from remote_users import RemoteUsers
 
 
@@ -47,6 +47,6 @@ class RemoteUsersPcmPickerTests(unittest.TestCase):
                         RadioAutomationMainWindow._manage_remote_users(stub)
                     warning.assert_not_called()
                     self.assertEqual(observed, [(initial if initial in PCM_FORMATS else None,
-                                                  set(PCM_FORMATS))])
+                                                  set(PCM_FORMATS) | set(MP3_FORMATS))])
                     self.assertEqual(store.read()['fixture']['maximum'],
                                      initial if choice is None else choice)

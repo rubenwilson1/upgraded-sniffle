@@ -1,3 +1,4 @@
+from remote_mp3 import MP3_FORMATS, mp3_label
 """Shared remote PCM format identifiers; legacy stereo IDs remain unchanged."""
 PCM_FORMATS = {}
 for rate in (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000):
@@ -10,6 +11,8 @@ def wire_bitrate(code):
     if code in PCM_FORMATS:
         rate, channels = PCM_FORMATS[code]
         return rate * channels * 16
+    if code in MP3_FORMATS:
+        return MP3_FORMATS[code][2]
     return code
 def pcm_label(code):
     rate, channels = PCM_FORMATS[code]
@@ -20,3 +23,7 @@ def migrate_opus_bitrate(code, default=128000):
     if code in PCM_FORMATS:
         return 512000
     return code if code in OPUS_FORMATS else default
+
+
+def remote_format_label(code):
+    return mp3_label(code) if code in MP3_FORMATS else pcm_label(code)

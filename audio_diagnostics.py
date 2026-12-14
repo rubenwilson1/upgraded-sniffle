@@ -73,9 +73,11 @@ class AudioDiagnostics:
 
 
 class PcmArrivalWatch:
-    def __init__(self, add, slot, clock=time.monotonic_ns):
+    def __init__(self, add, slot, clock=time.monotonic_ns, *, nominal_us=5000, prefix="pcm"):
         self.add, self.slot, self.clock = add, slot, clock
         self.last = None
+        self.nominal_us = nominal_us
+        self.prefix = prefix
 
     def observe(self):
         now = self.clock()
@@ -83,10 +85,10 @@ class PcmArrivalWatch:
         if previous is None:
             return
         gap_us = (now - previous) // 1000
-        if gap_us >= 20_000:
-            self.add('pcm_gap_at_delivery', self.slot, gap_us, 5000)
+        if gap_us >= max(20_000, 3*self.nominal_us + self.nominal_us//2):
+            self.add(f'{self.prefix}_gap_at_delivery', self.slot, gap_us, self.nominal_us)
 
     def state(self, state):
         if state.startswith(('conectada', 'desconectada')):
             self.last = None
-            self.add('pcm_connected' if state.startswith('conectada') else 'pcm_disconnected', self.slot)
+            self.add(f'{self.prefix}_connected' if state.startswith('conectada') else f'{self.prefix}_disconnected', self.slot)
