@@ -33,18 +33,23 @@ class NetworkComparison(unittest.TestCase):
             subprocess.run([str(exe),'/VERYSILENT','/SUPPRESSMSGBOXES','/NOICONS','/NORESTART','/DIR='+str(app)],check=True,timeout=180)
             self.assertEqual(json.loads((app/'build_info.json').read_text(encoding='utf-8-sig'))['commit'],BASE)
             dll=next(app.rglob('srb_audio.dll')); dll_dir=str(dll.parent)
+            import shutil
+            candidate_dll=here/'srb_audio.dll'
+            self.assertTrue(candidate_dll.is_file(), 'same runner candidate DLL missing')
+            print('DLL hashes', {name:hashlib.sha256(path.read_bytes()).hexdigest() for name,path in [('485',dll),('486',candidate_dll)]},flush=True)
             paths={ '485':root/'source-485','486':root/'source-486' }
             for label, rev in [('485',BASE),('486',CANDIDATE)]:
+                subprocess.run(['git','fetch','--depth','1','origin',rev],cwd=here,check=True,timeout=30)
                 archive = root/f'{label}.zip'
                 subprocess.run(['git','archive','--format=zip',f'--output={archive}',rev],cwd=here,check=True,timeout=20)
                 import zipfile
                 with zipfile.ZipFile(archive) as z: z.extractall(paths[label])
-                import shutil
-                # No native source changes between the versions, use the exact
-                # shipped Windows DLL and dependencies for a paired comparison.
+                # Use the exact shipped 485 DLL and the newly built candidate
+                # DLL; dependencies are present in the installed 485.
                 for binary in Path(dll_dir).glob('*.dll'):
                     if binary.name == 'srb_audio.dll' or binary.name.startswith(('libcrypto','libssl')):
                         shutil.copy2(binary,paths[label]/binary.name)
+                if label=='486': shutil.copy2(candidate_dll,paths[label]/candidate_dll.name)
             stats={}
             # Intentionally retain test failures as data, with no wrapper retries.
             for iteration in range(BATCH):
