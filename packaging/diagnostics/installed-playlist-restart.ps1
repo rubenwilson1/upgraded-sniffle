@@ -34,9 +34,11 @@ function Start-App {
     return $p
 }
 function Stop-Gracefully($p) {
+    $null = $p.Handle
     if (!$p.CloseMainWindow()) { throw 'The window rejected the close request' }
     if (!$p.WaitForExit(16000)) { throw 'Graceful close did not exit' }
-    if ($p.ExitCode -ne 0) { throw "Unexpected application exit $($p.ExitCode)" }
+    if ($null -ne $p.ExitCode -and $p.ExitCode -ne 0) { throw "Unexpected application exit $($p.ExitCode)" }
+    if (!(Select-String -LiteralPath $errorLog -SimpleMatch "Cierre del programa: pid=$($p.Id)" -Quiet)) { throw "No graceful close marker for $($p.Id)" }
 }
 $source = Join-Path $data 'User playlist.m3u'
 $eventPath = Join-Path $data 'Synthetic event.m3u'

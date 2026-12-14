@@ -27,8 +27,11 @@ try {
     if (!$i.WaitForExit(85000) -or $i.ExitCode -ne 0) { throw 'Installer did not complete' }
     if ((Get-Content -Raw (Join-Path $bin 'build_info.json') | ConvertFrom-Json).version -ne '1.70.495-dev') { throw 'Not exact 495' }
     Set-TimeZone -Id 'Central America Standard Time'
-    $server = Start-Process -FilePath (Get-Command python).Source -ArgumentList ('"' + $fixtures + '" serve "' + $root + '"') -PassThru
-    Wait-Until { Test-Path -LiteralPath (Join-Path $root 'sntp-ready') } 6 'localhost clock ready'
+    $clockStdout = Join-Path $root 'sntp.out'
+    $clockStderr = Join-Path $root 'sntp.err'
+    $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
+    $server = Start-Process -FilePath $python -ArgumentList ('"' + $fixtures + '" serve "' + $root + '"') -RedirectStandardOutput $clockStdout -RedirectStandardError $clockStderr -PassThru
+    Wait-Until { if ($server.HasExited) { throw "SNTP helper exited $($server.ExitCode)" }; Test-Path -LiteralPath (Join-Path $root 'sntp-ready') } 12 'localhost clock ready'
     $weekday = [int](Get-Content -Raw -LiteralPath (Join-Path $root 'test-weekday.txt'))
     @{ playlist=@(); system=@{playlist_autoplay=$false;development_updates=$false;ntp=@{enabled=$true;server='127.0.0.1';interval_minutes=15}}; recorder=@{output_dir=$record;format='WAV';processed=$false;use_vst=$false}; time_announcement=@{folder=$root;format=24;enabled=$true;minutes=@(0);toks=@{enabled=$false}}; fades=@{enabled=$false}; scheduler=@{events=@(@{name='Synthetic bulletin';action='Reproducir Archivo de Audio...';kind='Normal';param=(Join-Path $root 'bulletin.wav');immediate=$true;schedules=@(@{time='11:00:00';days=@($weekday)})})} } | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $data 'radio_config.json')
     $p = Start-Process -FilePath $exe -WorkingDirectory $bin -PassThru
@@ -47,6 +50,8 @@ try {
 } finally {
     if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force }
     if ($server -and !$server.HasExited) { Stop-Process -Id $server.Id -Force }
+    if ($clockStdout -and (Test-Path -LiteralPath $clockStdout)) { Get-Content -LiteralPath $clockStdout }
+    if ($clockStderr -and (Test-Path -LiteralPath $clockStderr)) { Get-Content -LiteralPath $clockStderr }
     if ($log -and (Test-Path -LiteralPath $log)) { Get-Content -LiteralPath $log -Tail 65 }
     Set-TimeZone -Id $zone
     Remove-NetFirewallRule -DisplayName $rule
