@@ -1,5 +1,6 @@
 """Vistas previas de publicidad; este módulo no abre la salida de emisión."""
 from datetime import date, time
+from programme_exclusions import excluded
 
 
 def inside(now, days, start, end):
@@ -24,6 +25,8 @@ def eligible(spot, now):
 
 
 def preview(block, spots, now):
+    if excluded(now, block.get("exclusions", {})):
+        return [], []
     active = sorted((spot for spot in spots if eligible(spot, now)), key=lambda item: -int(item.get('priority', 0)))
     if not active:
         return [], list(block.get('actions', ()))

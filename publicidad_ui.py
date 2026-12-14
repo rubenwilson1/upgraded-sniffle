@@ -4,6 +4,7 @@ from datetime import datetime, date, time
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 import publicidad
+from programme_exclusions import ExclusionsDialog, excluded
 
 
 def windows(text):
@@ -82,8 +83,14 @@ class PublicidadDialog(QDialog):
         self.playlist_playing=QCheckBox('Simular una canción de la playlist sonando',page);layout.addWidget(self.playlist_playing)
         self.output=QListWidget(page);self.output.setAccessibleName('Orden de emisión simulado');layout.addWidget(self.output)
         tabs.addTab(page,'Vista previa')
+        exclusions=QPushButton('Gestionar exclusiones de Publicidad',self);exclusions.clicked.connect(self._exclusions);root.addWidget(exclusions)
         close=QPushButton('Cerrar',self);close.clicked.connect(self.reject);root.addWidget(close)
         self.refresh()
+
+    def _exclusions(self):
+        dialog=ExclusionsDialog(self, 'Publicidad', self.draft['block'].get('exclusions',{}))
+        if dialog.exec()==QDialog.Accepted:
+            self.draft['block']['exclusions']=dialog.result_config
 
     def items(self,key):
         return self.draft['block']['actions'] if key=='actions' else self.draft[key]
@@ -150,6 +157,8 @@ class PublicidadDialog(QDialog):
         try:
             now=datetime.fromisoformat(self.preview_at.text())
             block=dict(self.draft['block'], **{k:w.text() for k,w in self.jingles.items()})
+            if excluded(now,block.get('exclusions',{})):
+                self.output.addItem('Publicidad desactivada por exclusión para este día o fecha.');return
             steps,pending=publicidad.preview(block,self.draft['spots'],now)
         except ValueError:
             self.output.addItem('La fecha y hora de la prueba no son válidas.');return
