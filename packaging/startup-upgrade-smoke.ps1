@@ -90,8 +90,16 @@ New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action
 try {
     python packaging/diagnostics/presenter-pause-return-pcm.py --profile test-midnight --midnight
     if ($LASTEXITCODE -ne 0) { throw 'Midnight mix and programme queue check failed' }
-    python packaging/diagnostics/publicidad-detector-pcm.py --profile test-publicidad-detector
-    if ($LASTEXITCODE -ne 0) { throw 'Publicidad detector and mixed audio check failed' }
+    Write-Host 'Starting bounded Publicidad DTMF and PCM diagnostic'
+    $adStdout = Join-Path $root 'publicidad.stdout'
+    $adStderr = Join-Path $root 'publicidad.stderr'
+    $ad = Start-Process -FilePath (Get-Command python).Source -ArgumentList @('-u','-X','faulthandler','packaging/diagnostics/publicidad-detector-pcm.py','--profile','test-publicidad-detector') -RedirectStandardOutput $adStdout -RedirectStandardError $adStderr -PassThru
+    try {
+        if (-not $ad.WaitForExit(45000)) { Stop-Process -Id $ad.Id -Force; $ad.WaitForExit(); throw 'Publicidad diagnostic exceeded 45 seconds' }
+        if ($ad.ExitCode -ne 0) { throw "Publicidad diagnostic exit: $($ad.ExitCode)" }
+    } finally {
+        Get-Content -LiteralPath $adStdout,$adStderr
+    }
 
     Install-Srb $baseFile $baselineVersion
     Start-VerifySrb '487 with disposable existing presenter profile'

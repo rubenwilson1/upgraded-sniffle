@@ -1,5 +1,7 @@
 """Disposable fixture: use the real remote detector and master PCM, no relay/network."""
 import datetime as dt
+import faulthandler
+faulthandler.dump_traceback_later(30)
 import pathlib
 import queue
 import sys
@@ -17,7 +19,9 @@ from publicidad import PLAY_ADVERTISING
 from publicidad_runtime import AdvertisingRuntime
 from stream_encoder import encoder_manager
 
+print("Publicidad: creating QApplication",flush=True)
 app=QApplication([])
+print("Publicidad: creating radio window",flush=True)
 w=m.RadioAutomationMainWindow(); e=w.audio_engine
 m.accessibility.speak_player=lambda *a,**kw:None
 w._presenter_timer.stop()
@@ -53,6 +57,7 @@ runtime=AdvertisingRuntime(play,cut,time.monotonic)
 signals.audio_started.connect(runtime.started)
 private_bridge.track_finished.connect(lambda id,token:runtime.finished(token,wall) if id==99 else None)
 rate=e.master_bus.sample_rate
+print("Publicidad: installing isolated remote detector",flush=True)
 w._start_line_tone_detector(dict(enabled=True,rules=[dict(kind='DTMF',code='45',action=PLAY_ADVERTISING,line=1)],
    duration=80,gap=2000,gain=100,threshold=-35),'remote:0')
 feed=e.master_bus.remote_tone_callbacks[0]
@@ -65,6 +70,7 @@ def dial():
     assert rule['action']==PLAY_ADVERTISING
     return runtime.trigger(rule['action'],wall,hourly_voice=watch[0],exclusions={})
 
+print("Publicidad: ready to deliver synthetic tone",flush=True)
 with tempfile.TemporaryDirectory() as tmp:
     root=pathlib.Path(tmp); folder=root/'filler';folder.mkdir()
     files=[root/'spot.wav',folder/'a.wav',folder/'b.wav',root/'closing.wav']
@@ -93,4 +99,6 @@ with tempfile.TemporaryDirectory() as tmp:
     assert len(spot) and len(closing) and .90 < .02*(closing[0]-spot[0]) < 1.15,(spot,closing)
     assert not np.any((a[:,3]>.09)&((a[:,1]>.09)|(a[:,2]>.09)))
     print('PASS Publicidad detector DTMF + PCM',presented,'closing after seconds',round(float(.02*(closing[0]-spot[0])),2),flush=True)
+print("Publicidad: stopping synthetic profile",flush=True)
 encoder_manager.encoders=[];encoder_manager.stop_auto_connect();e.shutdown()
+faulthandler.cancel_dump_traceback_later()
