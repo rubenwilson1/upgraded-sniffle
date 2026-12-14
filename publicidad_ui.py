@@ -165,6 +165,6 @@ class PublicidadDialog(QDialog):
                 self.output.addItem(f'{kind.capitalize()} {position}: {name}, {value}')
         folders = publicidad.filler_folders(self.draft['fillers'],now)
         if folders:
-            self.output.addItem('Relleno si sobra tiempo: ' + ', '.join(folders))
+            self.output.addItem('Relleno después de la última cuña, si sobra tiempo: ' + ', '.join(folders))
         for action in pending:
             self.output.addItem(f"Acción sin posición disponible: {action['kind']}, después de {action['after']}")

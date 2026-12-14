@@ -102,10 +102,11 @@ def filler_folders(profiles, now):
 
 
 def choose_filler(profiles, now, *, actual_start, monotonic_now, close_at,
-                  spots_remaining, previous=None, list_tracks=None, choose=None):
+                  spots_remaining, spots_completed, spot_playing=False, position_actions_pending=False,
+                  previous=None, list_tracks=None, choose=None):
     """Simulación: relleno solo si hay hueco hasta un cierre programado."""
     time_left = closing_timer(close_at, actual_start=actual_start, monotonic_now=monotonic_now)
-    if spots_remaining or not time_left:
+    if not spots_completed or spots_remaining or spot_playing or position_actions_pending or not time_left:
         return None
     if list_tracks is None:
         from presentador import list_audio as list_tracks
