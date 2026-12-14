@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import threading
+import time
 from unittest.mock import patch
 
 import numpy as np
@@ -38,7 +39,7 @@ def run(temp):
     first, selected, playing, upcoming = [root / f'{name}.wav' for name in ('first', 'selected', 'playing', 'upcoming')]
     tone(first, .35, 313)
     tone(selected, .35, 677)
-    tone(playing, 8, 419)
+    tone(playing, 20, 419)
     tone(upcoming, .35, 1237)
     rotation = str(root / 'local.rot')
     chunks = []
@@ -75,6 +76,7 @@ def run(temp):
 
         def write(self, audio):
             chunks.append(audio.copy())
+            time.sleep(len(audio)/44100)
             return False
 
         def stop(self):
@@ -90,7 +92,8 @@ def run(temp):
         for _ in range(300):
             if test():
                 return
-            QTest.qWait(10)
+            a.processEvents()
+            time.sleep(.01)
         raise AssertionError(what)
 
     a = QApplication([])
@@ -135,11 +138,12 @@ def run(temp):
                     QTest.keyClick(widget, Qt.Key_P, Qt.ShiftModifier)
                     wait_for(lambda: len(stoppers) == n + 1 and stoppers[-1].is_set(), f'no preview for {name}')
                     wait_for(lambda: not e.player_preview.is_playing, 'preview did not complete')
-                    QTest.qWait(260)
+                    wait_for(lambda: len(main_pcm) >= start + 12, 'insufficient programme PCM')
                     with lock:
                         programme = np.concatenate(main_pcm[start:])
                     assert abs(frequency(chunks) - expected) < 8, name
-                    assert abs(frequency([programme]) - 419) < 8, name
+                    assert len(programme) >= 4410
+                    assert abs(frequency([programme]) - 419) < 8, (name, frequency([programme]), len(programme))
                     y = programme[:, 0]
                     assert len(y) >= 4410, (name, len(y))
                     rms = [float(np.sqrt(np.mean(y[i:i+441]**2))) for i in range(0, len(y)-440, 441)]
