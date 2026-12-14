@@ -35,3 +35,18 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(p.closing_timer('02:30',actual_start=910,monotonic_now=1059.5),.5)
         self.assertEqual(p.closing_timer('02:30',actual_start=910,monotonic_now=1061),0)
         self.assertIsNone(p.closing_timer('',actual_start=910,monotonic_now=1061))
+
+    def test_expiry_cuts_active_spot_then_emits_actions_once_in_configured_order(self):
+        closing = [dict(kind='MF',value='55',after='closing',time='02:30'),
+                   dict(kind='DTMF',value='12',after='closing',time='02:30')]
+        block={'actions': closing + [dict(kind='MF',value='25',after='closing',time='03:00')]}
+        def at(now, playing='cuña', fired=()):
+            return p.clip_for_timed_close(block, actual_start=910, monotonic_now=now,
+                                          active_kind=playing, fired=fired)
+        self.assertEqual(at(1059.999),(False,[]))
+        cut, actions = at(1060)
+        self.assertTrue(cut)
+        self.assertEqual(actions,list(enumerate(closing)))
+        self.assertEqual(at(1060, fired={i for i,_ in actions}),(False,[]))
+        self.assertEqual(at(1060, playing='informativo'),(False,list(enumerate(closing))))
+        self.assertEqual(at(1090, fired={0,1}),(True,[(2,block['actions'][2])]))

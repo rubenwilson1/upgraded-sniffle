@@ -148,7 +148,7 @@ class PublicidadDialog(QDialog):
         if not steps:self.output.addItem('No hay cuñas aptas; no se emiten jingles ni tonos.')
         for kind,position,name,value in steps:
             if kind == 'cierre':
-                timing = f'a los {position} desde el inicio real' if position else 'al cierre, sin cronómetro'
+                timing = f'a los {position} desde el inicio real; corta la cuña si sigue sonando' if position else 'al cierre, sin cronómetro'
                 self.output.addItem(f'Cierre {timing}: {name}, {value}')
             else:
                 self.output.addItem(f'{kind.capitalize()} {position}: {name}, {value}')

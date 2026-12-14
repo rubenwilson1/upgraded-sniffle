@@ -72,3 +72,23 @@ def closing_timer(value, *, actual_start, monotonic_now):
     if seconds is None or actual_start is None:
         return None
     return max(0, seconds - max(0, monotonic_now - actual_start))
+
+
+def clip_for_timed_close(block, *, actual_start, monotonic_now, active_kind, fired):
+    """Plan de cierre del prototipo; no opera reproductores.
+
+    Las acciones del mismo instante van juntas, en el orden configurado.
+    El llamante conserva los índices ejecutados para no duplicar tonos.
+    """
+    if actual_start is None:
+        return False, []
+    due = []
+    for index, action in enumerate(block.get('actions', ())):
+        if index in fired or action.get('after') != 'closing' or not action.get('time'):
+            continue
+        if closing_timer(action['time'], actual_start=actual_start, monotonic_now=monotonic_now) == 0:
+            due.append((closing_seconds(action['time']), index, action))
+    if not due:
+        return False, []
+    due.sort()
+    return active_kind == 'cuña', [(index, action) for _, index, action in due]
