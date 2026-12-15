@@ -21,7 +21,7 @@ class PreviewSelection(unittest.TestCase):
     def setUp(self):
         self.qt = QApplication.instance() or QApplication([])
         self.window = QWidget()
-        self.addCleanup(self.window.close)
+        self.addCleanup(self.close_fixture)
         layout = QVBoxLayout(self.window)
         self.principal, self.sint, self.aux = [DeckListWidget(label) for label in ('Principal', 'Sintonías', 'Auxiliar')]
         for widget in (self.principal, self.sint, self.aux):
@@ -42,6 +42,7 @@ class PreviewSelection(unittest.TestCase):
                       _preload_playlist_item=Mock(return_value=self.files[2]))
         self.window.show()
         self.window.activateWindow()
+        self.qt.processEvents()
         audio = NS(preview_device_id=8, preview_enabled=True, output_device=lambda name: -2,
                    output_volumes={'preview': 64})
         self._patch(m, 'audio_config', audio)
@@ -55,11 +56,25 @@ class PreviewSelection(unittest.TestCase):
         for p in paths:
             self.model.add_track_path(p)
 
-    def check_preview(self, widget, row, expected):
-        widget.setFocus()
-        widget.setCurrentRow(row)
+    def close_fixture(self):
+        self.window.close()
         self.qt.processEvents()
-        self.assertIs(QApplication.focusWidget(), widget)
+
+    def focus_selection(self, widget, row):
+        # The full suite creates other top-level test windows. Request native
+        # activation, then explicitly activate this fixture within Qt so a
+        # background Windows runner cannot leave focus in another test window.
+        self.window.activateWindow()
+        self.qt.processEvents()
+        self.qt.setActiveWindow(self.window)
+        widget.setCurrentRow(row)
+        widget.setFocus(Qt.OtherFocusReason)
+        self.qt.processEvents()
+        self.assertIs(self.qt.activeWindow(), self.window)
+        self.assertIs(self.qt.focusWidget(), widget)
+
+    def check_preview(self, widget, row, expected):
+        self.focus_selection(widget, row)
         m.RadioAutomationMainWindow._toggle_playlist_preview(self.obj)
         self.preview.play_track.assert_called_once()
         args, kwargs = self.preview.play_track.call_args
@@ -113,7 +128,7 @@ class PreviewSelection(unittest.TestCase):
         self._patch(player, '_shared_audio_settings', lambda *a: None)
         self._patch(player.sd, 'OutputStream', Output)
         self._patch(player.NativeBlockingOutput, 'open', lambda *a: None)
-        self.principal.setFocus(); self.principal.setCurrentRow(1); self.qt.processEvents()
+        self.focus_selection(self.principal, 1)
         m.RadioAutomationMainWindow._toggle_playlist_preview(self.obj)
         self.assertTrue(complete.wait(6), 'preview did not finish writing PCM')
         self.assertEqual(outputs,[8])
