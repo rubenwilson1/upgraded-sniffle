@@ -87,3 +87,5 @@ jobs:
         run: |
           & dist/VstFrozenParent/VstFrozenParent.exe (Resolve-Path gain32.dll).Path (Resolve-Path mbproc/MBprocess.dll).Path
           if ($LASTEXITCODE -ne 0) { throw 'El puente x86 no arranco o no proceso el MBprocess real' }
+      - name: Comprobar el auxiliar enviado en su layout instalado real
+        run: python packaging/diagnostics/vst-installed-layout.py
