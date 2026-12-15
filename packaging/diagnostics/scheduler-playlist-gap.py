@@ -58,7 +58,13 @@ try:
         player.sf.SoundFile=open_media
         w._playlist_replace([files[0],files[2]], None, w.deck_principal_list, announce=False)
         w.list_tracks.setCurrentRow(0); w.deck_principal_list.setCurrentRow(0)
-        cross_deck = '--p-to-s' in sys.argv or '--s-to-p' in sys.argv
+        secondary_switch = '--s-to-s' in sys.argv
+        event_m3u = '--event-m3u' in sys.argv
+        event_pair = '--event-pair' in sys.argv
+        if event_m3u:
+            playlist = root/'event.m3u'
+            playlist.write_text('#EXTM3U\n' + '\n'.join(files[1:]) + '\n', encoding='utf-8')
+        cross_deck = '--p-to-s' in sys.argv or '--s-to-p' in sys.argv or secondary_switch
         if cross_deck and '--ready-first' in sys.argv:
             # Prototype only: intercept the real manual route's eager outgoing fade.
             # Apply the same fade on the GUI thread when the incoming player submits PCM.
@@ -88,7 +94,8 @@ try:
             player.AudioPlayerDeck.play_track=start_track
         if cross_deck:
             outbound = '--p-to-s' in sys.argv
-            w.deck_sintonias_list.set_tracks([(files[1] if outbound else files[0], 'Synthetic Sintonías')])
+            entries = files[:2] if secondary_switch else [files[1] if outbound else files[0]]
+            w.deck_sintonias_list.set_tracks([(path, 'Synthetic Sintonías') for path in entries])
             w.deck_sintonias_list.setCurrentRow(0)
             if outbound:
                 w._play_deck(1)
@@ -96,26 +103,32 @@ try:
                 w._play_sintonias(manual=True)
         else:
             w._play_deck(1)
-        start=time.monotonic(); fired=False
+        start=time.monotonic(); fired=False; followup=False
         while time.monotonic()-start<(max(1.9, .9+2*delay) if cross_deck else 6.2+4*delay):
             app.processEvents(); time.sleep(.003)
+            if event_pair and fired and not followup and time.monotonic()-start>=1.0:
+                followup=True
+                w._pending_scheduled_events.append(dict(ev, name='fixture consecutive', param=files[2], immediate=False))
             if not fired and time.monotonic()-start>=.6:
                 fired=True
                 if cross_deck:
-                    if outbound:
+                    if secondary_switch:
+                        w.deck_sintonias_list.setCurrentRow(1)
+                        w._play_sintonias(manual=True)
+                    elif outbound:
                         w._play_sintonias(manual=True)
                     else:
                         w.list_tracks.setCurrentRow(1)
                         w.deck_principal_list.setCurrentRow(1)
                         w._play_deck(1)
                     continue
-                ev=dict(name='fixture boundary',action='Reproducir Archivo de Audio...',kind='Normal',param=files[1],immediate='--immediate' in sys.argv)
+                ev=dict(name='fixture boundary',action='Reproducir Archivo de Audio...',kind='Normal',param=str(playlist) if event_m3u else files[1],immediate='--immediate' in sys.argv)
                 if '--pending-button' in sys.argv:
                     w._pending_scheduled_events.append(ev)
                     w._run_first_pending(require_focus=False)
                 else:
                     (w._execute_immediate_event if ev['immediate'] else w._execute_scheduled_event)(ev)
-        assert marks==([] if cross_deck else ['fixture boundary']), marks
+        assert marks==([] if cross_deck else ['fixture boundary','fixture consecutive'] if event_pair else ['fixture boundary']), marks
         with lock: x=np.concatenate(frames)
         n=round(fs*.01); t=np.arange(n)/fs
         basis=np.array([fn(2*np.pi*f*t) for f in frequencies for fn in (np.sin,np.cos)]).T
@@ -124,7 +137,7 @@ try:
             bound=np.flatnonzero(np.diff(np.r_[False, x, False])).reshape(-1,2)
             return [(int(a),int(b)) for a,b in bound if b-a>=4]
         if cross_deck:
-            paths=(0,1 if outbound else 2)
+            paths=(0,1 if outbound or secondary_switch else 2)
             runs=[spans(band[:,i]>.045) for i in paths]
             assert all(runs) and runs[1][0][0]>runs[0][0][0],runs
             assert e.fade_settings==saved_fades
@@ -134,7 +147,7 @@ try:
                 assert ramps==[expected_out],ramps
                 assert len(starts_config)==2 and starts_config[-1]==expected_in,starts_config
                 print('configured ramp once',ramps,'incoming envelope',starts_config[-1],flush=True)
-            print('Principal → Sintonías' if outbound else 'Sintonías → Principal',
+            print('Sintonías → Sintonías' if secondary_switch else 'Principal → Sintonías' if outbound else 'Sintonías → Principal',
                   'ready first', '--ready-first' in sys.argv,'fade', e.fade_settings['enabled'],'open delay ms',round(delay*1000),
                   'gap ms',10*(runs[1][0][0]-runs[0][0][1]),flush=True)
             sys.exit(0)
@@ -144,6 +157,6 @@ try:
         assert all(len(v) for v in indexes),[len(v) for v in indexes]
         starts=[v[0][0] for v in runs]; stops=[v[0][1]-1 for v in runs[:2]]
         assert starts[0]<starts[1]<starts[2],runs
-        print('mode', 'Pendiente explícito' if '--pending-button' in sys.argv else ('Inmediato' if '--immediate' in sys.argv else 'Esperar'), 'configured fades',e.fade_settings['enabled'],'synthetic open delay ms',round(delay*1000),'injected-stall return removed', '--warm-return' in sys.argv, 'worker opens',openings,'PCM onset ms', [10*i for i in starts], 'boundary relative to outgoing last audible bin ms', [10*(starts[i+1]-stops[i]-1) for i in range(2)],flush=True)
+        print('mode', 'M3U interno' if event_m3u else 'Eventos consecutivos' if event_pair else 'Pendiente explícito' if '--pending-button' in sys.argv else ('Inmediato' if '--immediate' in sys.argv else 'Esperar'), 'configured fades',e.fade_settings['enabled'],'synthetic open delay ms',round(delay*1000),'injected-stall return removed', '--warm-return' in sys.argv, 'worker opens',openings,'PCM onset ms', [10*i for i in starts], 'boundary relative to outgoing last audible bin ms', [10*(starts[i+1]-stops[i]-1) for i in range(2)],flush=True)
 finally:
     encoder_manager.encoders=[]; e.shutdown()
