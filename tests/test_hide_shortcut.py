@@ -74,7 +74,7 @@ class HideLogicTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
-    """Atajo fijo y cierre sin bandeja."""
+    """Atajo a la bandeja y cierre normal separados."""
 
     def _method(self, name):
         match = re.search(rf"\n    def {name}\(self[^\n]*\n(.*?)(?=\n    def |\nclass |\Z)",
@@ -85,6 +85,7 @@ class WiringTests(unittest.TestCase):
     def test_local_shortcuts_are_separate_and_old_global_is_not_registered(self):
         body = self._method("_setup_window_actions")
         self.assertIn('"Alt+F4", self._minimize_main_window', body)
+        self.assertIn("self._show_minimized_tray_icon()", self._method("_minimize_main_window"))
         self.assertIn("self.showMinimized()", self._method("_minimize_main_window"))
         self.assertIn('"Ctrl+Alt+F4", self._exit_application', body)
         self.assertIn("Qt.WindowShortcut", body)
@@ -105,7 +106,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn("request_show_existing(DATA_DIR)", main_block)
         self.assertIn("Perfil en uso", main_block)
 
-    def test_profiles_previous_and_current_keep_startup_preference_without_tray(self):
+    def test_profiles_previous_and_current_keep_startup_preference_without_tray_settings(self):
         tree = ast.parse(SRC)
         fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_load_system_settings')
         env = {}
@@ -118,7 +119,9 @@ class WiringTests(unittest.TestCase):
             merged = env['_load_system_settings']({'start_minimized': False, 'seek_seconds': 5}, stored)
             self.assertEqual(merged, dict(start_minimized=startup, seek_seconds=5, playlist_autoplay=True, development_updates=True))
             self.assertEqual(stored, before)
-        self.assertNotIn("QSystemTrayIcon", SRC)
+        self.assertNotIn("system_tray_on_close", SRC)
+        self.assertNotIn("system_tray_enabled", SRC)
+        self.assertNotIn("system_settings", self._method("_show_minimized_tray_icon"))
         self.assertNotIn("setWindowFlag(Qt.WindowMinimizeButtonHint, False)", SRC)
 
     def test_inicio_minimizado_con_o_sin_recuperacion_local(self):

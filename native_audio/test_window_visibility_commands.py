@@ -27,8 +27,9 @@ class WindowCommandsTests(unittest.TestCase):
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
                    and node.name == "RadioAutomationMainWindow")
         names = {"_setup_window_actions", "_show_at_startup", "_show_from_hide",
-                 "_setup_show_server", "_serve_show_requests", "_exit_application",
-                 "_minimize_main_window", "nativeEvent", "closeEvent"}
+                 "_setup_show_server", "_serve_show_requests", "_exit_application", "_focus_principal_list",
+                 "_minimize_main_window", "_system_tray_available", "_show_minimized_tray_icon",
+                 "_on_minimized_tray_activated", "nativeEvent", "closeEvent"}
         cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef)
                     and node.name in names]
         env = {name: getattr(module, name) for module in (QtCore, QtGui, QtWidgets)
@@ -41,6 +42,7 @@ class WindowCommandsTests(unittest.TestCase):
         exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), str(source), "exec"), env)
         self.closed = []
         self.frames = []
+        self.focus_requests = []
 
         class Window(env["RadioAutomationMainWindow"]):
             def closeEvent(inner, event):
@@ -48,9 +50,17 @@ class WindowCommandsTests(unittest.TestCase):
                 super().closeEvent(event)
 
             def _focus_principal_list(inner):
-                pass
+                self.focus_requests.append(inner.isVisible())
+                super()._focus_principal_list()
 
         self.window = Window()
+        self.window.setWindowTitle("Servicios de Radio Broadcaster - Perfil: Prueba")
+        self.window.deck_principal_list = QtWidgets.QListWidget(self.window)
+        self.window.deck_principal_list.setAccessibleName("Principal")
+        self.window.deck_principal_list.addItem("Pista de prueba")
+        self.window.setCentralWidget(self.window.deck_principal_list)
+        # Force branch coverage; this does not assert how the host shell exposes its tray.
+        self.window._system_tray_available = lambda: True
         self.addCleanup(self.window.deleteLater)
         self.window.audio_engine = SimpleNamespace(system_settings={"tray": False, "tray_on_close": False})
         self.window._setup_show_server()
@@ -79,8 +89,9 @@ class WindowCommandsTests(unittest.TestCase):
     def test_minimize_restore_and_deliberate_close_are_distinct(self):
         QtTest.QTest.keyClick(self.window, QtCore.Qt.Key_F4, QtCore.Qt.AltModifier)
         self.app.processEvents()
-        self.assertTrue(self.window.isVisible())
-        self.assertTrue(self.window.isMinimized())
+        self.assertFalse(self.window.isVisible())
+        self.assertFalse(self.window.isMinimized())
+        self.assertTrue(self.window._minimized_tray_icon.isVisible())
         self.assertEqual(self.closed, [])
         n = len(self.frames)
         QtTest.QTest.qWait(40)
@@ -97,19 +108,58 @@ class WindowCommandsTests(unittest.TestCase):
                       "lock = QLockFile(str(Path(sys.argv[1]) / 'instance.lock')); "
                       "sys.exit(2 if lock.tryLock(0) else (0 if request_show_existing(sys.argv[1]) else 1))", client_profile])
         for _ in range(200):
-            if not self.window.isMinimized() and client.state() == QtCore.QProcess.NotRunning:
+            if self.window.isVisible() and client.state() == QtCore.QProcess.NotRunning:
                 break
             QtTest.QTest.qWait(20)
         self.assertEqual(client.state(), QtCore.QProcess.NotRunning)
         self.assertEqual(client.exitCode(), 0, bytes(client.readAllStandardError()))
         self.assertTrue(self.window.isVisible())
         self.assertFalse(self.window.isMinimized())
+        self.assertFalse(self.window._minimized_tray_icon.isVisible())
         self.assertEqual(self.closed, [])
         self.show_active(self.window)
         QtTest.QTest.keyClick(self.window, QtCore.Qt.Key_F4,
                               QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier)
         self.assertEqual(self.closed, [True])
         self.assertFalse(self.window.isVisible())
+
+    def test_tray_has_named_restore_action_and_activation_uses_same_window(self):
+        self.window.showMaximized()
+        self.app.setActiveWindow(self.window)
+        self.app.processEvents()
+        self.window._minimize_main_window()
+        icon = self.window._minimized_tray_icon
+        action = icon.contextMenu().defaultAction()
+        self.assertEqual(icon.toolTip(), self.window.windowTitle())
+        self.assertFalse(icon.icon().isNull())
+        self.assertEqual(action.text(), "Abrir ventana de Broadcaster")
+        self.assertFalse(self.window.isVisible())
+        menu = icon.contextMenu()
+        menu.popup(QtCore.QPoint(20, 20))
+        menu.setActiveAction(action)
+        QtTest.QTest.keyClick(menu, QtCore.Qt.Key_Return)
+        QtTest.QTest.qWait(160)
+        self.assertTrue(self.window.isVisible())
+        self.assertTrue(self.window.isMaximized())
+        self.assertFalse(icon.isVisible())
+        self.assertIn(True, self.focus_requests)
+        self.assertIs(self.window.focusWidget(), self.window.deck_principal_list)
+        self.app.setActiveWindow(self.window)
+        self.window._minimize_main_window()
+        self.assertIs(icon, self.window._minimized_tray_icon)
+        icon.activated.emit(QtWidgets.QSystemTrayIcon.ActivationReason.Trigger)
+        self.assertTrue(self.window.isVisible())
+        self.assertFalse(icon.isVisible())
+        self.assertEqual(self.closed, [])
+
+    def test_no_tray_uses_taskbar_not_unrecoverable_hide(self):
+        self.window._system_tray_available = lambda: False
+        self.window._minimize_main_window()
+        self.app.processEvents()
+        self.assertTrue(self.window.isVisible())
+        self.assertTrue(self.window.isMinimized())
+        self.assertIsNone(getattr(self.window, "_minimized_tray_icon", None))
+        self.assertEqual(self.closed, [])
 
     def test_missing_show_server_logs_only_error_category(self):
         unused = self.profile + "-no-server"
@@ -170,7 +220,7 @@ class WindowCommandsTests(unittest.TestCase):
                 self.assertEqual(windows_alt_f4(ctypes.addressof(msg)), (False, False))
 
     @unittest.skipUnless(sys.platform == "win32", "Windows native dispatch")
-    def test_windows_native_minimize_and_restore_preserve_same_hwnd(self):
+    def test_windows_native_tray_and_restore_preserve_same_hwnd(self):
         from ctypes import wintypes
         user = ctypes.windll.user32
         user.SendMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
@@ -181,10 +231,10 @@ class WindowCommandsTests(unittest.TestCase):
         self.assertTrue(user.GetWindowLongW(hwnd, -16) & 0x00020000, 'WS_MINIMIZEBOX')
         user.SendMessageW(hwnd, 0x0104, 0x73, (1 << 29) | 1)  # native Alt+F4
         QtTest.QTest.qWait(100)
-        self.assertTrue(user.IsIconic(hwnd))
-        self.assertTrue(user.IsWindowVisible(hwnd))
+        self.assertFalse(user.IsWindowVisible(hwnd))
+        self.assertTrue(self.window._minimized_tray_icon.isVisible())
         self.assertEqual(self.closed, [])
-        user.SendMessageW(hwnd, 0x0112, 0xF120, 0)  # SC_RESTORE, same route as Windows taskbar
+        self.window._minimized_tray_icon.contextMenu().defaultAction().trigger()
         QtTest.QTest.qWait(120)
         self.assertFalse(user.IsIconic(hwnd))
         self.assertTrue(user.IsWindowVisible(hwnd))

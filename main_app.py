@@ -203,7 +203,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QTimer, Qt, QDate, QTime, QObject, Signal, QEvent, QRect, QSize
 from PySide6.QtGui import QAction, QKeySequence, QShortcut, QFont, QPainter, QTextCursor, QAccessible, QAccessibleEvent
-from PySide6.QtWidgets import QStyleOptionButton, QProgressBar
+from PySide6.QtWidgets import QStyleOptionButton, QProgressBar, QSystemTrayIcon
 
 class EventClipboardVisualButtons(QWidget):
     """Mouse-only painted controls; keyboard commands remain separate QShortcuts."""
@@ -3799,7 +3799,7 @@ def _apply_effect_params(effect, params: dict):
 
 
 def _load_system_settings(defaults, stored):
-    """Keep previous startup intent, but never restore hidden or tray-only mode."""
+    """Keep previous startup intent; Alt+F4 ignores old tray preferences."""
     result = {**defaults, **stored}
     if 'start_minimized' not in stored and 'start_hidden' in stored:
         result['start_minimized'] = bool(stored['start_hidden'])
@@ -14762,7 +14762,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _setup_window_actions(self, menu):
         for label, shortcut, callback in (
-            ("Minimizar la ventana", "Alt+F4", self._minimize_main_window),
+            ("Minimizar a la bandeja del sistema", "Alt+F4", self._minimize_main_window),
             ("Cerrar el programa", "Ctrl+Alt+F4", self._exit_application),
         ):
             action = QAction(label, self, triggered=callback)
@@ -14794,15 +14794,62 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return
         if QApplication.activeModalWidget() is not None:
             return
-        # Native taskbar state; no hide, session save, or audio shutdown.
+        if self._show_minimized_tray_icon():
+            self._tray_restore_maximized = self.isMaximized()
+            QApplication.instance().setQuitOnLastWindowClosed(False)
+            self.hide()
+            accessibility.speak_player("Broadcaster minimizado en la bandeja del sistema", interrupt=True)
+            return
+        # Never leave the window unreachable if the notification area is absent.
         self.showMinimized()
-        accessibility.speak_player("Broadcaster minimizado", interrupt=True)
+        accessibility.speak_player("Broadcaster minimizado en la barra de tareas", interrupt=True)
+
+    def _system_tray_available(self):
+        return sys.platform == "win32" and QSystemTrayIcon.isSystemTrayAvailable()
+
+    def _show_minimized_tray_icon(self):
+        if not self._system_tray_available():
+            return False
+        tray = getattr(self, "_minimized_tray_icon", None)
+        if tray is None:
+            icon = self.windowIcon()
+            if icon.isNull():
+                icon = self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay)
+            if icon.isNull():
+                return False
+            tray = QSystemTrayIcon(icon, self)
+            menu = QMenu(self)
+            restore = menu.addAction("Abrir ventana de Broadcaster")
+            menu.setDefaultAction(restore)
+            restore.triggered.connect(self._show_from_hide)
+            tray.setContextMenu(menu)
+            tray.activated.connect(self._on_minimized_tray_activated)
+            self._minimized_tray_icon = tray
+        tray.setToolTip(self.windowTitle())
+        tray.show()
+        if not tray.isVisible() or not self._system_tray_available():
+            tray.hide()
+            return False
+        return True
+
+    def _on_minimized_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            if not self.isVisible():
+                self._show_from_hide()
 
     def _show_from_hide(self):
-        self.showNormal()
+        if getattr(self, "_tray_restore_maximized", False):
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self._tray_restore_maximized = False
+        tray = getattr(self, "_minimized_tray_icon", None)
+        if tray is not None:
+            tray.hide()
         QApplication.instance().setQuitOnLastWindowClosed(True)
         self.raise_()
         self.activateWindow()
+        self._focus_principal_list()
         QTimer.singleShot(100, self._focus_principal_list)
         accessibility.speak_player("Broadcaster visible", interrupt=True)
 
@@ -14893,6 +14940,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._duration_thread.join(timeout=0.5)
         ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
         self.audio_engine.shutdown()
+        tray = getattr(self, "_minimized_tray_icon", None)
+        if tray is not None:
+            tray.hide()
         super().closeEvent(event)
         QApplication.instance().quit()
 
