@@ -1018,7 +1018,7 @@ class EncoderEditDialog(QDialog):
         self.form.addRow("Bitrate:", self.combo_bitrate)
         self.form.addRow("Canales de emisión:", self.combo_channels)
         self.form.addRow(self.chk_auto_connect)
-        self.chk_processed = QCheckBox("Aplicar procesamiento DSP y VST de emisión")
+        self.chk_processed = QCheckBox("Aplicar procesamiento de emisión (efectos y VST)")
         self.chk_processed.setChecked(getattr(encoder, "processed", True))
         self.form.addRow(self.chk_processed)
         self.chk_procesor = QCheckBox("Activar Servicios de Radio Procesor en este encoder")
