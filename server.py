@@ -154,11 +154,41 @@ class MountPointState:
                 else:
                     q.close()
 
+    def reserve_source(self, source):
+        """Keep the existing source until its own connection actually ends."""
+        with self.lock:
+            if self.source_socket is not None:
+                return False
+            self.source_socket = source
+            return True
+
+    def activate_source(self, source, headers=None):
+        with self.lock:
+            if self.source_socket is not source:
+                return False
+            if headers:
+                self.content_type = headers.get("content-type", self.content_type)
+                self.name = headers.get("ice-name", self.name)
+                self.genre = headers.get("ice-genre", self.genre)
+                try:
+                    self.bitrate = int(float(headers.get("ice-bitrate", self.bitrate)))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            self.source_connected = True
+            self.started_at = time.time()
+            return True
+
+    def release_source(self, source):
+        with self.lock:
+            if self.source_socket is source:
+                self.source_socket = None
+                self.source_connected = False
+
     def broadcast(self, chunk: bytes, source=None):
         if not chunk:
             return False
         with self.lock:
-            if source is not None and self.source_socket is not source:
+            if source is not None and (self.source_socket is not source or not self.source_connected):
                 return False
             self.bytes_received += len(chunk)
             self.burst_buffer.append(chunk)
@@ -425,88 +455,73 @@ class ServerPortInstance:
         if mount_state is None:
             mount_state = self.register_mount({"mount": req_mount})
 
-        if "content-type" in headers:
-            mount_state.content_type = headers["content-type"]
-        if "ice-name" in headers:
-            mount_state.name = headers["ice-name"]
-        if "ice-genre" in headers:
-            mount_state.genre = headers["ice-genre"]
-        if "ice-bitrate" in headers:
-            try:
-                mount_state.bitrate = int(float(headers["ice-bitrate"]))
-            except Exception:
-                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
-                pass
+        if not mount_state.reserve_source(conn):
+            self._reject_occupied_source(conn, b"HTTP/1.0 409 Mountpoint in use\r\nContent-Length: 0\r\n\r\n")
+            return
+        try:
+            if method == "PUT" and headers.get("expect", "").lower() == "100-continue":
+                conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+            else:
+                conn.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+            if mount_state.activate_source(conn, headers):
+                self._pump_source_stream(conn, mount_state, leftover)
+        finally:
+            mount_state.release_source(conn)
+            conn.close()
 
-        if method == "PUT" and headers.get("expect", "").lower() == "100-continue":
-            conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
-        else:
-            conn.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
-
-        self._pump_source_stream(conn, mount_state, leftover)
+    @staticmethod
+    def _reject_occupied_source(conn, response: bytes):
+        try:
+            conn.sendall(response)
+        finally:
+            conn.close()
 
     def _handle_shoutcast_source(self, conn: socket.socket, mount_state: MountPointState, leftover: bytes):
-        conn.sendall(b"OK2\r\nicy-caps:11\r\n\r\n")
-        conn.settimeout(5.0)
-        buf = leftover
-        while b"\r\n\r\n" not in buf and b"\n\n" not in buf:
-            chunk = conn.recv(4096)
-            if not chunk:
-                break
-            buf += chunk
-            if len(buf) > 8192:
-                break
-        if b"\r\n\r\n" in buf:
-            _, audio_start = buf.split(b"\r\n\r\n", 1)
-        elif b"\n\n" in buf:
-            _, audio_start = buf.split(b"\n\n", 1)
-        else:
-            audio_start = b""
-        self._pump_source_stream(conn, mount_state, audio_start)
+        if not mount_state.reserve_source(conn):
+            self._reject_occupied_source(conn, b"ERROR - Source already connected\r\n")
+            return
+        try:
+            conn.sendall(b"OK2\r\nicy-caps:11\r\n\r\n")
+            conn.settimeout(5.0)
+            buf = leftover
+            while b"\r\n\r\n" not in buf and b"\n\n" not in buf:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+                if len(buf) > 8192:
+                    break
+            if b"\r\n\r\n" in buf:
+                _, audio_start = buf.split(b"\r\n\r\n", 1)
+            elif b"\n\n" in buf:
+                _, audio_start = buf.split(b"\n\n", 1)
+            else:
+                audio_start = b""
+            if mount_state.activate_source(conn):
+                self._pump_source_stream(conn, mount_state, audio_start)
+        finally:
+            mount_state.release_source(conn)
+            conn.close()
 
     def _pump_source_stream(self, conn: socket.socket, mount_state: MountPointState, initial_data: bytes):
-        with mount_state.lock:
-            previous = mount_state.source_socket
-            mount_state.source_socket = conn
-            mount_state.source_connected = True
-            mount_state.started_at = time.time()
-        if previous is not None and previous is not conn:
-            try:
-                previous.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
         conn.settimeout(10.0)
-        try:
-            def active():
-                return self._running and mount_state.source_socket is conn
+        def active():
+            return self._running and mount_state.source_socket is conn
 
-            def publish(data):
-                return mount_state.broadcast(data, source=conn)
+        def publish(data):
+            return mount_state.broadcast(data, source=conn)
 
-            if initial_data and not publish(initial_data):
-                return
-            if pump_audience_source(conn, active, publish):
-                return
-            while active():
-                try:
-                    data = conn.recv(4096)
-                except socket.timeout:
-                    continue
-                if not data or not publish(data):
-                    break
-        except Exception:
-            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
-            pass
-        finally:
-            with mount_state.lock:
-                if mount_state.source_socket is conn:
-                    mount_state.source_socket = None
-                    mount_state.source_connected = False
+        if initial_data and not publish(initial_data):
+            return
+        if pump_audience_source(conn, active, publish):
+            return
+        while active():
             try:
-                conn.close()
-            except Exception:
-                logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
-                pass
+                data = conn.recv(4096)
+            except socket.timeout:
+                continue
+            if not data or not publish(data):
+                break
 
     def _handle_listener(self, conn: socket.socket, method: str, path: str, headers: dict):
         req_mount = _normalize_mount(path)
