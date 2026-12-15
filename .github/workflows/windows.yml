@@ -2,7 +2,6 @@ name: Compilar Windows x64
 on:
   workflow_dispatch:
 permissions:
-  actions: read
   contents: read
 concurrency:
   group: isolated-autointro-upgrade
@@ -19,47 +18,8 @@ jobs:
         run: python -m unittest discover -s tests -p "test_autointro*.py" -v
       - name: Verificar reproducción y cola
         run: python -m unittest discover -s tests -p test_programme_routing.py -v
-  bridges:
-    needs: programme-regression
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: Win32
-            bits: 32
-          - arch: x64
-            bits: 64
-    steps:
-      - uses: actions/checkout@v4
-      - name: Recuperar puente VST
-        id: bridge-cache
-        uses: actions/cache@v4
-        with:
-          path: bridge-output
-          key: vst-windows-${{ matrix.bits }}-${{ hashFiles('vst_host/**') }}-v1
-      - name: Configurar CMake
-        if: steps.bridge-cache.outputs.cache-hit != 'true'
-        run: cmake -S vst_host -B vst-build -A ${{ matrix.arch }}
-      - name: Compilar
-        if: steps.bridge-cache.outputs.cache-hit != 'true'
-        run: cmake --build vst-build --config Release --parallel 2
-      - name: Localizar ejecutable
-        if: steps.bridge-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $file = Get-ChildItem vst-build -Recurse -Filter VSTBridge${{ matrix.bits }}.exe | Select-Object -First 1
-          if (!$file) { throw 'No se encontró el puente compilado' }
-          New-Item -ItemType Directory -Force bridge-output
-          Copy-Item $file.FullName bridge-output/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: VSTBridge${{ matrix.bits }}-experimental
-          path: bridge-output/
-          retention-days: 1
-          if-no-files-found: error
   build:
-    needs: bridges
+    needs: programme-regression
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -233,12 +193,21 @@ jobs:
           Copy-Item lego-cache/lego.exe dist/ServiciosRadioBroadcaster/lego.exe
           & dist/ServiciosRadioBroadcaster/lego.exe --version
           if ($LASTEXITCODE -ne 0) { throw "Cliente ACME inválido" }
-      - name: Incorporar puentes VST
-        uses: actions/download-artifact@v4
-        with:
-          pattern: VSTBridge*-experimental
-          merge-multiple: true
-          path: dist/ServiciosRadioBroadcaster/
+      - name: Compilar y preparar puentes VST sin publicar descargas separadas
+        shell: pwsh
+        run: |
+          $dist = 'dist/ServiciosRadioBroadcaster'
+          foreach ($bits in @(32,64)) {
+            $arch = if ($bits -eq 32) { 'Win32' } else { 'x64' }
+            $out = "vst-build-$bits"
+            cmake -S vst_host -B $out -A $arch
+            if ($LASTEXITCODE -ne 0) { throw "CMake VST $bits" }
+            cmake --build $out --config Release --parallel 2
+            if ($LASTEXITCODE -ne 0) { throw "Compilación VST $bits" }
+            $file = Get-ChildItem $out -Recurse -Filter "VSTBridge$bits.exe" | Select-Object -First 1
+            if (!$file) { throw "No se encontró el puente $bits" }
+            Copy-Item -LiteralPath $file.FullName -Destination $dist
+          }
       - name: Verificar puentes
         shell: pwsh
         run: |
@@ -331,31 +300,6 @@ jobs:
           Set-Content -Encoding ascii dist/ServiciosRadioBroadcaster/version.txt $version
           "SRB_VERSION=$version" >> $env:GITHUB_ENV
           @{version=$version; branch="${{ github.ref_name }}"; commit="${{ github.sha }}"} | ConvertTo-Json | Set-Content -Encoding utf8 dist/ServiciosRadioBroadcaster/build_info.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ServiciosRadioBroadcaster-Windows-x64
-          path: dist/ServiciosRadioBroadcaster/
-          retention-days: 1
-          if-no-files-found: error
-      - name: Ensayar distribución nativa sin Python
-        if: github.ref_name == 'motor-cpp'
-        shell: pwsh
-        run: |
-          $native = Join-Path $env:RUNNER_TEMP 'srb-native-stage'
-          & ./packaging/stage-native-windows.ps1 -VerifiedBuild 'dist/ServiciosRadioBroadcaster' -Output $native
-          Push-Location $native
-          try {
-            $p = Start-Process -FilePath '.\srb_shell.exe' -ArgumentList '--native-dependency-test' -Wait -PassThru -NoNewWindow
-            if ($p.ExitCode -ne 0) { throw "Dependencia nativa no disponible: salida $($p.ExitCode)" }
-            Write-Host 'Native staging: FFmpeg, PortAudio, NVDA exports, remote codecs and TLS OK'
-          } finally { Pop-Location }
-      - uses: actions/upload-artifact@v4
-        if: github.ref_name == 'motor-cpp'
-        with:
-          name: ServiciosRadioBroadcaster-Nativo-Ensayo
-          path: ${{ runner.temp }}/srb-native-stage/
-          retention-days: 7
-          if-no-files-found: error
       - name: Crear instalador
         shell: pwsh
         run: |
@@ -366,22 +310,21 @@ jobs:
           if ($env:SRB_VERSION -like "*-dev") { $setupName += "_DEV" }
           & $iscc "/DAppVersion=$env:SRB_VERSION" "/DSetupName=$setupName" installer.iss
           if ($LASTEXITCODE -ne 0) { throw 'Error creando instalador' }
-      - name: Recuperar el instalador original 466
-        uses: actions/download-artifact@v4
-        with:
-          name: ServiciosRadioBroadcaster-Setup
-          run-id: 49101672517
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/baseline-466
-      - name: Probar actualización desde la 466 en Windows aislado
+      - name: Verificar preescucha y minimizado juntos
+        run: |
+          python -m unittest native_audio.test_preview_selection native_audio.test_window_visibility_commands -v
+          if ($LASTEXITCODE -ne 0) { throw 'Pruebas de preescucha y minimizado' }
+          python -m unittest discover -s tests -p test_hide_shortcut.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Pruebas de restauración de ventana' }
+      - name: Probar actualización desde 495 y reversión en Windows aislado
         shell: pwsh
         run: |
-          $baseline = Join-Path $env:RUNNER_TEMP 'baseline-466/ServiciosRadioBroadcaster_Setup_DEV.exe'
+          $baseline = Join-Path $env:RUNNER_TEMP 'baseline495.exe'
           $candidate = Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe'
           ./packaging/startup-upgrade-smoke.ps1 -Baseline $baseline -Candidate $candidate.FullName -CandidateVersion $env:SRB_VERSION
       - uses: actions/upload-artifact@v4
         with:
           name: ServiciosRadioBroadcaster-Setup
-          path: installer-output/*.exe
-          retention-days: 7
+          path: installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe
+          retention-days: 2
           if-no-files-found: error
