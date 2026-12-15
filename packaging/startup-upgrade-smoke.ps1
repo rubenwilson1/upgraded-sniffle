@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
 # Keep the timezone/PCM proof independent of installation and rollback.
-$baselineVersion = '1.70.497-dev'
+$baselineVersion = '1.70.500-dev'
 $baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/ServiciosRadioBroadcaster_Setup_DEV.exe"
 $baseFile = $Baseline
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
@@ -117,17 +117,17 @@ try {
     } finally { Set-TimeZone -Id $zone }
     Write-Host 'BEGIN UPGRADE/ROLLBACK (installer only)'
     Invoke-WebRequest -Uri $baselineUrl -OutFile $Baseline -TimeoutSec 120
-    $baselineHash = '40f5ca706ad389a4eb82c3825a3c0f647a61b06bba16f3fc51b631aa787b5640'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 497 installer bytes' }
+    $baselineHash = 'f2d57664cfacd837a0135963a22c3802b84755f80ab6f4ee75c6829043b15de1'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 500 installer bytes' }
     Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '497 with disposable existing presenter profile'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '497 changed synthetic profile before upgrade' }
+    Start-VerifySrb '500 with disposable existing presenter profile'
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '500 changed synthetic profile before upgrade' }
     Install-Srb $nextFile $CandidateVersion
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
     Start-VerifySrb 'Candidate after over-install'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
     Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '497 rollback after candidate save'
+    Start-VerifySrb '500 rollback after candidate save'
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
     Write-Host 'PASS UPGRADE/ROLLBACK: synthetic profile file preserved byte-for-byte across startup and upgrade.'
     if ($clockFailure) { throw "Clock/PCM did not pass: $clockFailure" }
