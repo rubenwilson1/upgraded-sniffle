@@ -349,7 +349,7 @@ class PhysicalOutputMuteKeys(QObject):
         if event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             return False
         target = {
-            (Qt.Key.Key_M, Qt.KeyboardModifier.ControlModifier): ("monitor", "Monitor 1"),
+            (Qt.Key.Key_M, Qt.KeyboardModifier.ControlModifier): ("monitor", "Monitor 1 general"),
             (Qt.Key.Key_M, Qt.KeyboardModifier.ShiftModifier): ("monitor2", "Monitor 2"),
             (Qt.Key.Key_U, Qt.KeyboardModifier.ControlModifier): ("principal", "Master 1"),
             (Qt.Key.Key_U, Qt.KeyboardModifier.NoModifier): (None, None),
@@ -1959,9 +1959,24 @@ class BroadcastMasterBus:
             muted = not self._temporary_output_mutes[name]
             self._temporary_output_mutes[name] = muted
             output = self._outputs.get(name)
-            if output and isinstance(output[2], NativePlaybackQueue):
+            if name != "monitor" and output and isinstance(output[2], NativePlaybackQueue):
                 output[2].set_muted(muted)
             return muted
+
+    def _physical_programme_gain(self, name):
+        # Ctrl+M gates the Monitor 1 programme mix, before adding the receiver's
+        # independent monitor return. The other shortcuts retain their own gates.
+        if name == "monitor" and getattr(self, "_temporary_output_mutes", {}).get(name, False):
+            return 0.0
+        return audio_config.output_volumes[name] / 100.0
+
+    def _finish_physical_mix(self, name, output, remote_monitor, mic_muted):
+        gain_clip_inplace(output, 0.0 if mic_muted else self._physical_programme_gain(name))
+        # The receiver has its own volume. Only the existing microphone mute
+        # closes that separate path; the general Monitor 1 mute does not.
+        if remote_monitor is not None and not mic_muted:
+            if not native_mix_add(output, remote_monitor, 1.0):
+                output += remote_monitor
 
     def _output(self, name, mix):
         device = audio_config.output_device(name)
@@ -1997,7 +2012,7 @@ class BroadcastMasterBus:
             capacity = reserve_blocks * 2 + 4
             try:
                 q = NativePlaybackQueue(capacity)
-                if name in ("principal", "master2", "monitor", "monitor2"):
+                if name in ("principal", "master2", "monitor2"):
                     q.set_muted(getattr(self, "_temporary_output_mutes", {}).get(name, False))
             except (RuntimeError, MemoryError, AttributeError):
                 q = queue.Queue(maxsize=capacity)
@@ -2032,7 +2047,7 @@ class BroadcastMasterBus:
                     outdata[pos:pos+n] = pending[pending_pos:pending_pos+n]
                     pending_pos += n
                     pos += n
-                if getattr(self, "_temporary_output_mutes", {}).get(name, False):
+                if name != "monitor" and getattr(self, "_temporary_output_mutes", {}).get(name, False):
                     outdata.fill(0)
             def native_callback(outdata, frames, time_info, status):
                 if status.output_underflow:
@@ -2061,7 +2076,7 @@ class BroadcastMasterBus:
                     stream = sd.OutputStream(callback=native_callback if native_queue else callback, **options)
                 stream.start()
                 existing = (device, stream, q)
-                if native_queue and name in ("principal", "master2", "monitor", "monitor2") and hasattr(self, "_temporary_output_lock"):
+                if native_queue and name in ("principal", "master2", "monitor2") and hasattr(self, "_temporary_output_lock"):
                     with self._temporary_output_lock:
                         self._outputs[name] = existing
                         q.set_muted(self._temporary_output_mutes[name])
@@ -2215,7 +2230,7 @@ class BroadcastMasterBus:
             hook = (self.vst_outputs[name].process
                     if (self.vst_enabled and effects.get("vst", False) and device != -2) else None)
             routes = routes_for_output(audio_config, name)
-            out_conf.append((name, audio_config.output_volumes[name] / 100.0,
+            out_conf.append((name, self._physical_programme_gain(name),
                              audio_config.mute_on_mic.get(name, False),
                              name.startswith("monitor"), vmode, device == -2, routes, hook))
             # Volumen (out_conf[-1][1]) y silenciar-con-micro (out_conf[-1][2])
@@ -3036,7 +3051,8 @@ class BroadcastMasterBus:
                 try:
                     native_out = native_blocks.get(name)
                     if (native_out is not None and name not in remote_outputs and name not in monitor_remote_outputs
-                            and not (self.vst_enabled and effects.get("vst", False))):
+                            and not (self.vst_enabled and effects.get("vst", False))
+                            and not (name == "monitor" and getattr(self, "_temporary_output_mutes", {}).get(name, False))):
                         # Mezcla ya hecha por el bus C++ (volumen, silenciar con micro y recorte incluidos).
                         self._queue_physical_output(name, native_out)
                         continue
@@ -3052,14 +3068,7 @@ class BroadcastMasterBus:
                     monitor_muted = mic_open and audio_config.mute_on_mic.get(name, False)
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = clip_audio(self.vst_outputs[name].process(output))
-                    gain = 0.0 if monitor_muted else audio_config.output_volumes[name] / 100.0
-                    gain_clip_inplace(output, gain)
-                    # El monitor remoto se suma despues del volumen general:
-                    # lo gobierna el volumen propio del receptor. Con micro
-                    # abierto y silenciar-con-micro queda cerrado igualmente.
-                    if name in monitor_remote_outputs and not monitor_muted:
-                        if not native_mix_add(output, monitor_remote_outputs[name], 1.0):
-                            output += monitor_remote_outputs[name]
+                    self._finish_physical_mix(name, output, monitor_remote_outputs.get(name), monitor_muted)
                     self._queue_physical_output(name, output)
                 except Exception as exc:
                     logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
