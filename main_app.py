@@ -8826,6 +8826,27 @@ class RadioAutomationMainWindow(QMainWindow):
             return cached[1], True, ""
         return self._resolve_playable_path(raw)
 
+    def _processor_preview_library(self):
+        from native_mixer import _lib
+        return _lib if getattr(_lib, "srb_mb_create", None) is not None else None
+
+    def _processor_preview_store(self):
+        from pathlib import Path
+        return Path(DATA_DIR) / "procesor-preescucha.json"
+
+    def _open_processor_preview(self):
+        from processor_preview import ProcessorDialog
+        library = self._processor_preview_library()
+        if library is None:
+            return
+        dialog = ProcessorDialog(self._processor_preview_store(), library, parent=self,
+                                 preview_enabled=getattr(self, "_processor_preview_enabled", False),
+                                 on_preview_toggle=lambda value: setattr(self, "_processor_preview_enabled", value))
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
     def _toggle_playlist_preview(self):
         deck = self.audio_engine.player_preview
         if deck.is_playing:
@@ -8889,8 +8910,19 @@ class RadioAutomationMainWindow(QMainWindow):
         if not (os.path.isfile(path) or virtual_spec(path) is not None or path.lower().startswith(("http://", "https://", "ftp://", "ftps://"))):
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
+        options = {}
+        if getattr(self, "_processor_preview_enabled", False):
+            from processor_preview import read_settings
+            from processor_preview_engine import BlockProcessor
+            library = self._processor_preview_library()
+            try:
+                settings = read_settings(self._processor_preview_store())
+            except (OSError, ValueError):
+                accessibility.speak_player("No se pudieron leer los ajustes del Procesor", interrupt=True)
+                return
+            options["preview_processor"] = lambda rate: BlockProcessor(library, rate, settings)
         deck.play_track(path, device, audio_config.output_volumes["preview"], engine=None, use_dsp=False, send_to_broadcast=False,
-                        on_error=lambda _error: accessibility.speak_player("No se pudo reproducir el archivo en preescucha", interrupt=True))
+                        on_error=lambda _error: accessibility.speak_player("No se pudo reproducir el archivo en preescucha", interrupt=True), **options)
         accessibility.speak_player("Preescucha: " + format_track_display(path), interrupt=True)
 
     def _run_first_pending(self, require_focus=True):
@@ -13865,6 +13897,8 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config = menu_bar.addMenu("&Configuración")
         menu_config.addAction(QAction("Gestionar perfiles...", self, shortcut=QKeySequence("Ctrl+N"), triggered=self._manage_profiles))
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
+        if self._processor_preview_library() is not None:
+            menu_config.addAction(QAction("Servicios de Radio Procesor...", self, triggered=self._open_processor_preview))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))

@@ -26,7 +26,7 @@ def frequency(pcm, rate=44100):
     return int(round(np.argmax(np.abs(np.fft.rfft(x))) * rate / len(x)))
 
 
-def run(temp):
+def run(temp, check_processor=False):
     root = Path(temp)
     # main_app resolves a portable profile before loading the encoder and station config.
     os.environ['LOCALAPPDATA'] = temp
@@ -125,6 +125,30 @@ def run(temp):
             w.activateWindow()
             QTest.qWait(450)
             wait_for(lambda: any(np.max(np.abs(x)) > .15 for x in main_pcm), 'no signal on isolated programme mix')
+            if check_processor:
+                from PySide6.QtCore import QTimer
+                from processor_preview import ProcessorDialog
+                settings_menu = next(a.menu() for a in w.menuBar().actions() if a.text() == "&Configuración")
+                item = next(a for a in settings_menu.actions() if a.text() == "Servicios de Radio Procesor...")
+                observed = []
+                def inspect_dialog():
+                    dialog = a.activeModalWidget()
+                    if isinstance(dialog, ProcessorDialog):
+                        empty = not dialog.preview_toggle.isChecked()
+                        path = os.environ.get('SRB_PROCESSOR_CAPTURE')
+                        screenshot_ok = not path or dialog.grab().save(path)
+                        dialog.preview_toggle.setFocus()
+                        QTest.keyClick(dialog.preview_toggle, Qt.Key_Space)
+                        observed.append((empty,dialog.preview_toggle.isChecked(),screenshot_ok))
+                        dialog.reject()
+                QTimer.singleShot(50, inspect_dialog)
+                QTimer.singleShot(1000, lambda: a.activeModalWidget().reject() if a.activeModalWidget() else None)
+                item.trigger()
+                assert observed == [(True,True,True)], observed
+                assert w._processor_preview_enabled
+                w.activateWindow(); a.setActiveWindow(w); a.processEvents()
+                print('Procesor: menú real, opción de preescucha inicialmente desmarcada y activada con Espacio', flush=True)
+
             with patch.object(player.native_audio_io, 'HAS_NATIVE', False), \
                  patch.object(player.sd, 'query_devices', lambda *args, **kwargs: {'default_samplerate': 44100, 'max_output_channels': 2}), \
                  patch.object(player, '_shared_audio_settings', lambda *args: None), \
@@ -189,7 +213,7 @@ def run(temp):
 if __name__ == '__main__':
     try:
         with TemporaryDirectory(prefix='srb-preview-regression-', ignore_cleanup_errors=True) as temp:
-            run(temp)
+            run(temp, os.environ.get("SRB_CHECK_PROCESSOR_PREVIEW") == "1")
     except Exception:
         traceback.print_exc()
         sys.exit(1)

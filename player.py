@@ -763,8 +763,10 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None
     ):
+        if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
+            raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
         stop_requested = threading.Event()
         with self._stream_lock:
             self._stop_locked()
@@ -783,6 +785,7 @@ class AudioPlayerDeck:
 
         def _run():
             local_stream = None
+            processor = None
             file_stream = None
             stream_resampler = None
             track_reader = None
@@ -1053,7 +1056,7 @@ class AudioPlayerDeck:
                         break
                     fade_in, fade_out, overlap = self.fade_parameters
                     chunk, duck_factor = process_deck_audio(
-                        raw, duck_factor, target_duck, self.volume_pct / 100.0, pos,
+                        raw, duck_factor, target_duck, 1.0 if preview_processor is not None else self.volume_pct / 100.0, pos,
                         total_frames, fade_in * samplerate, fade_out * samplerate,
                         getattr(self, 'fade_curve', 'linear'),
                     )
@@ -1066,6 +1069,13 @@ class AudioPlayerDeck:
                             pass
 
                     chunk = ensure_stereo_float32(chunk)
+                    if preview_processor is not None:
+                        if processor is None:
+                            processor = preview_processor(samplerate)
+                        chunk = processor.process(chunk)
+                        # The listening knob is after the DSP, as in the WAV comparison.
+                        np.multiply(chunk, self.volume_pct / 100.0, out=chunk)
+                        np.clip(chunk, -1.0, 1.0, out=chunk)
                     handoff = self._handoff_fade
                     if handoff is not None:
                         seconds, sent = handoff
@@ -1126,6 +1136,8 @@ class AudioPlayerDeck:
                 if not stop_requested.is_set():
                     completed_normally = True
             finally:
+                if processor is not None:
+                    processor.close()
                 if file_stream is not None:
                     file_stream.close()
                 if stream_reader is not None:
