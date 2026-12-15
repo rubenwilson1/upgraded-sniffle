@@ -7,24 +7,36 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
-      - name: Verificar token
-        env:
-          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
-        run: |
-          test -n "$GH_TOKEN" || { echo "::error::UPDATE_TOKEN no disponible"; exit 1; }
-          gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16617850261'
-          run-id: '48973962990'
+          artifact-ids: '16934625386'
+          run-id: '49649109104'
           github-token: ${{ github.token }}
           path: setup
-      - name: Publicar
+      - name: Verificar y publicar solo v1.70.500-dev
         env:
           GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
         run: |
-          file=$(find setup -type f -name '*.exe' -print -quit)
-          test -n "$file"
-          printf '%s  %s\n' bda813d9b70b8e553568a8bdb5b341f97d232dc63e8e8f5a2c260b5f117ab1d2 "$file" | sha256sum -c
-          gh release create v1.70.448-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.448-dev" --notes "Alt+F4 oculta la ventana principal sin cerrar Broadcaster. Para volver a mostrarla, abre el mismo acceso directo desde el escritorio. Ctrl+Alt+F4 sigue el cierre normal con guardado. Se mantiene la casilla M3U de la 447-dev." --prerelease --latest=false
+          set -euo pipefail
+          repo=rubenwilson1/ServiciosRadioBroadcaster-Updates
+          tag=v1.70.500-dev
+          name=ServiciosRadioBroadcaster_Setup_DEV.exe
+          digest=f2d57664cfacd837a0135963a22c3802b84755f80ab6f4ee75c6829043b15de1
+          mapfile -t matches < <(find setup -type f -name "$name")
+          test "${#matches[@]}" = 1
+          test "$(find setup -type f | wc -l)" = 1
+          asset=${matches[0]}
+          printf '%s  %s\n' "$digest" "$asset" | sha256sum -c
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v1.70.156
+          test "$(gh api "repos/$repo/releases?per_page=100" --jq '[.[]|select(.draft==false and .prerelease and (.tag_name|endswith("-dev")))][0].tag_name')" = v1.70.497-dev
+          gh release create "$tag" "$asset" --repo "$repo" --target 059021fdf3dfe180dbbe55fc9e3e8d162a0b851a --title 'Servicios Radio Broadcaster v1.70.500-dev' --notes '' --draft --prerelease --latest=false
+          test "$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,assets --jq '.isDraft and .isPrerelease and (.assets|length==1) and (.assets[0].name=="ServiciosRadioBroadcaster_Setup_DEV.exe") and (.assets[0].digest=="sha256:f2d57664cfacd837a0135963a22c3802b84755f80ab6f4ee75c6829043b15de1")')" = true
+          test "$(gh api "repos/$repo/releases/latest" --jq .id)" = 466915015
+          test "$(gh api "repos/$repo/releases/latest" --jq .assets[0].digest)" = sha256:f9d1e03b3eb5de32227c1ff0876956baa5dbd1bf0c69a4db82c583edecdde7ab
+          test "$(gh api "repos/$repo/releases/tags/v1.70.497-dev" --jq .assets[0].digest)" = sha256:40f5ca706ad389a4eb82c3825a3c0f647a61b06bba16f3fc51b631aa787b5640
+          gh release edit "$tag" --repo "$repo" --draft=false --prerelease=true --latest=false
+          gh release view "$tag" --repo "$repo" --json url,isDraft,isPrerelease,assets
+          test "$(gh api "repos/$repo/releases/latest" --jq .id)" = 466915015
+          test "$(gh api "repos/$repo/releases?per_page=100" --jq '[.[]|select(.draft==false and .prerelease and (.tag_name|endswith("-dev")))][0].tag_name')" = "$tag"
