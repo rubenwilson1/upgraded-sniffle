@@ -2257,12 +2257,17 @@ class BroadcastMasterBus:
         Devuelve (encoder_routes, encoders_conectados). Reconstruir reinicia el
         jitter y los fundidos remotos del driver: solo pasa al cambiar la config."""
         drv = self._ndriver
+        procesor_aplica = _procesor_aplica if "_procesor_aplica" in globals() else (
+            # Las pruebas ejecutan este método aislado del módulo: regla local idéntica.
+            lambda vst_marcado, procesor_marcado: bool(procesor_marcado) and not bool(vst_marcado))
+        physical_gain = getattr(self, "_physical_programme_gain", None) or (
+            lambda n: audio_config.output_volumes[n] / 100.0)
         encoder_routes = {f'{kind}_{i}': getattr(audio_config, f'{kind}{i}_send_encoder', True)
                           for kind in ('mic', 'line') for i in range(1, INPUT_COUNT + 1)}
         encoders = [enc for enc in encoder_manager.encoders if enc.is_connected]
         master_hook = self.vst_chain.process if self.vst_enabled else None
         rec_vst = bool(getattr(self.recorder, "processed", True) and getattr(self.recorder, "use_vst", False))
-        rec_procesor = _procesor_aplica(rec_vst, getattr(self.recorder, "use_procesor", False))
+        rec_procesor = procesor_aplica(rec_vst, getattr(self.recorder, "use_procesor", False))
         rec_processed = bool(getattr(self.recorder, "processed", True) or rec_procesor)
         record_hook = (self.vst_recording.process
                        if (self.recorder and rec_vst
@@ -2279,7 +2284,7 @@ class BroadcastMasterBus:
             hook = chain.process if chain is not None else (
                 self.vst_chain.process if vst_on else None)
             mode = 0 if chain is not None else 1
-            procesor_on = _procesor_aplica(enc.processed, getattr(enc, "procesor", False))
+            procesor_on = procesor_aplica(enc.processed, getattr(enc, "procesor", False))
             if procesor_on:
                 hook = self._procesor_hook(f"encoder:{enc.id}")
             enc_conf.append((f"encoder:{enc.id}", enc.processed or procesor_on, mode, hook))
@@ -2294,10 +2299,10 @@ class BroadcastMasterBus:
             vmode = 1 if not processed else (0 if key == "both" else {"delay": 2, "reverb": 3, "none": 4}[key])
             hook = (self.vst_outputs[name].process
                     if (self.vst_enabled and effects.get("vst", False) and device != -2) else None)
-            if _procesor_aplica(effects.get("vst", False), effects.get("procesor", False)) and device != -2:
+            if procesor_aplica(effects.get("vst", False), effects.get("procesor", False)) and device != -2:
                 hook = self._procesor_hook("output:" + name)
             routes = routes_for_output(audio_config, name)
-            out_conf.append((name, self._physical_programme_gain(name),
+            out_conf.append((name, physical_gain(name),
                              audio_config.mute_on_mic.get(name, False),
                              name.startswith("monitor"), vmode, device == -2, routes, hook))
             # Volumen (out_conf[-1][1]) y silenciar-con-micro (out_conf[-1][2])
