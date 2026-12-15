@@ -16,6 +16,8 @@ jobs:
             bits: 64
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Configurar CMake
         run: cmake -S vst_host -B vst-build -A ${{ matrix.arch }}
       - name: Compilar
@@ -39,6 +41,8 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -68,3 +72,18 @@ jobs:
         run: |
           & dist/VstFrozenParent/VstFrozenParent.exe (Resolve-Path gain32.dll).Path
           if ($LASTEXITCODE -ne 0) { throw 'El puente x86 no procesó el VST ficticio' }
+      - name: Descargar el MBprocess oficial del autor y verificar su hash
+        shell: pwsh
+        run: |
+          $zip = 'mbprocess-oficial.zip'
+          Invoke-WebRequest -Uri 'http://hornplans.free.fr/mbprocess/mbprocess.zip' -OutFile $zip -TimeoutSec 90
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '12c1732ae0587ea89644b0e68932c2789175a118291f7a7fb12992a60098a602') { throw "Hash del ZIP inesperado: $hash" }
+          Expand-Archive $zip -DestinationPath mbproc -Force
+          $dll = (Get-FileHash 'mbproc/MBprocess.dll' -Algorithm SHA256).Hash.ToLower()
+          if ($dll -ne '45d555eb0fb786fc9246c41f20ca6cbe3237b95d85bf3f2066cf6d0df03e2453') { throw "Hash de la DLL inesperado: $dll" }
+      - name: Comprobar arranque y proceso del MBprocess real x86
+        shell: pwsh
+        run: |
+          & dist/VstFrozenParent/VstFrozenParent.exe (Resolve-Path gain32.dll).Path (Resolve-Path mbproc/MBprocess.dll).Path
+          if ($LASTEXITCODE -ne 0) { throw 'El puente x86 no arranco o no proceso el MBprocess real' }
