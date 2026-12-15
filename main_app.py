@@ -343,6 +343,13 @@ def first_invalid_digits(fields):
     return next((f for f in fields if not f.is_valid()), None)
 
 
+def _procesor_aplica(vst_marcado, procesor_marcado):
+    """Exclusividad por salida (Rubén, 15 dic 2026): una salida usa el VST o
+    Servicios de Radio Procesor, nunca los dos a la vez. Si un perfil editado a
+    mano trae las dos marcadas, manda el VST, que ya existía."""
+    return bool(procesor_marcado) and not bool(vst_marcado)
+
+
 class PhysicalOutputMuteKeys(QObject):
     """Window-local only; do not consume capital M in text controls."""
     def eventFilter(self, obj, event):
@@ -2004,24 +2011,6 @@ class BroadcastMasterBus:
             self._procesor_hook_cache[key] = fn
         return fn
 
-    def _chain_output_hooks(self, *fns):
-        # VST primero y Servicios de Radio Procesor después, en la misma salida
-        # (confirmado por Ruben, dic 2026). Cualquiera de los dos puede ir solo.
-        active = tuple(f for f in fns if f is not None)
-        if not active:
-            return None
-        if len(active) == 1:
-            return active[0]
-        cache_key = ("combo", active[0], active[1])
-        fn = self._procesor_hook_cache.get(cache_key)
-        if fn is None:
-            def fn(block, active=active):
-                for f in active:
-                    block = f(block)
-                return block
-            self._procesor_hook_cache[cache_key] = fn
-        return fn
-
     def toggle_temporary_output_mute(self, name):
         with self._temporary_output_lock:
             muted = not self._temporary_output_mutes[name]
@@ -2272,25 +2261,29 @@ class BroadcastMasterBus:
                           for kind in ('mic', 'line') for i in range(1, INPUT_COUNT + 1)}
         encoders = [enc for enc in encoder_manager.encoders if enc.is_connected]
         master_hook = self.vst_chain.process if self.vst_enabled else None
-        rec_processed = bool(getattr(self.recorder, "processed", True) or getattr(self.recorder, "use_procesor", False))
+        rec_vst = bool(getattr(self.recorder, "processed", True) and getattr(self.recorder, "use_vst", False))
+        rec_procesor = _procesor_aplica(rec_vst, getattr(self.recorder, "use_procesor", False))
+        rec_processed = bool(getattr(self.recorder, "processed", True) or rec_procesor)
         record_hook = (self.vst_recording.process
-                       if (self.recorder and rec_processed and getattr(self.recorder, "use_vst", False)
+                       if (self.recorder and rec_vst
                            and self.vst_enabled and self.vst_recording.has_active()) else None)
-        if getattr(self.recorder, "use_procesor", False):
-            record_hook = self._chain_output_hooks(record_hook, self._procesor_hook("recording"))
-        want_dry = any(not enc.processed for enc in encoders)
+        if rec_procesor:
+            record_hook = self._procesor_hook("recording")
+        want_dry = any(not (enc.processed or getattr(enc, "procesor", False)) for enc in encoders)
         sig = [("enc_routes", tuple(sorted(encoder_routes.items()))),
                ("hooks", master_hook, record_hook), ("dry", want_dry), ("rec_processed", rec_processed)]
         enc_conf = []
         for enc in encoders:
-            chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
+            vst_on = enc.processed and self.vst_enabled and not getattr(enc, "procesor", False)
+            chain = self.vst_encoders.get(enc.id) if vst_on else None
             hook = chain.process if chain is not None else (
-                self.vst_chain.process if enc.processed and self.vst_enabled else None)
+                self.vst_chain.process if vst_on else None)
             mode = 0 if chain is not None else 1
-            if getattr(enc, "procesor", False):
-                hook = self._chain_output_hooks(hook, self._procesor_hook(f"encoder:{enc.id}"))
-            enc_conf.append((f"encoder:{enc.id}", enc.processed, mode, hook))
-            sig.append(("enc", enc.id, enc.processed, mode, hook))
+            procesor_on = _procesor_aplica(enc.processed, getattr(enc, "procesor", False))
+            if procesor_on:
+                hook = self._procesor_hook(f"encoder:{enc.id}")
+            enc_conf.append((f"encoder:{enc.id}", enc.processed or procesor_on, mode, hook))
+            sig.append(("enc", enc.id, enc.processed, procesor_on, mode, hook))
         out_conf = []
         for name in audio_config.output_routes:
             device = audio_config.output_device(name)
@@ -2301,8 +2294,8 @@ class BroadcastMasterBus:
             vmode = 1 if not processed else (0 if key == "both" else {"delay": 2, "reverb": 3, "none": 4}[key])
             hook = (self.vst_outputs[name].process
                     if (self.vst_enabled and effects.get("vst", False) and device != -2) else None)
-            if effects.get("procesor", False) and device != -2:
-                hook = self._chain_output_hooks(hook, self._procesor_hook("output:" + name))
+            if _procesor_aplica(effects.get("vst", False), effects.get("procesor", False)) and device != -2:
+                hook = self._procesor_hook("output:" + name)
             routes = routes_for_output(audio_config, name)
             out_conf.append((name, self._physical_programme_gain(name),
                              audio_config.mute_on_mic.get(name, False),
@@ -2489,7 +2482,7 @@ class BroadcastMasterBus:
                       and self.vst_remote_server.has_active())
         server_chain = self._vst_server_chain if server_vst else None
         if getattr(self, "remote_server_use_procesor", False):
-            server_chain = self._chain_output_hooks(server_chain, self._procesor_hook("server"))
+            server_chain = self._procesor_hook("server")
         if server_chain is not getattr(drv, "_server_hook_fn", None):
             drv.set_server_hook(server_chain)
             drv._server_hook_fn = server_chain
@@ -3149,7 +3142,7 @@ class BroadcastMasterBus:
                     monitor_muted = mic_open and audio_config.mute_on_mic.get(name, False)
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = clip_audio(self.vst_outputs[name].process(output))
-                    if effects.get("procesor", False) and audio_config.output_device(name) != -2:
+                    if _procesor_aplica(effects.get("vst", False), effects.get("procesor", False)) and audio_config.output_device(name) != -2:
                         output = self._procesor_apply("output:" + name, output)
                     self._finish_physical_mix(name, output, monitor_remote_outputs.get(name), monitor_muted)
                     self._queue_physical_output(name, output)
@@ -3173,7 +3166,8 @@ class BroadcastMasterBus:
                                 record_mix += monitor_remote_outputs["recording"]
                         if getattr(self.recorder, "processed", True) and self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
                             record_mix = self.vst_recording.process(record_mix)
-                        if getattr(self.recorder, "use_procesor", False):
+                        if _procesor_aplica(getattr(self.recorder, "processed", True) and getattr(self.recorder, "use_vst", False),
+                                            getattr(self.recorder, "use_procesor", False)):
                             record_mix = self._procesor_apply("recording", record_mix)
                         self.recorder.write_audio(clip_audio(record_mix))
                 except Exception as exc:
@@ -3185,7 +3179,7 @@ class BroadcastMasterBus:
                     dry_mix = None
                     if engine_out is not None:
                         dry_mix = engine_out.get("dry_mix")
-                    elif any(not enc.processed for enc in connected):
+                    elif any(not (enc.processed or getattr(enc, "procesor", False)) for enc in connected):
                         dry_mix = mix_sources(dry, encoder_routes)
                         gain_clip_inplace(dry_mix, 1.0)
                     if self.vst_encoders or remote_outputs or monitor_remote_outputs or (ndriver_active and engine_out is not None):
@@ -3195,7 +3189,7 @@ class BroadcastMasterBus:
                                     continue
                                 enc.send_audio(engine_out[f"encoder:{enc.id}"])
                                 continue
-                            base = mix_sources(wet if enc.processed else dry, encoder_routes, destination=f"encoder:{enc.id}")
+                            base = mix_sources(wet if (enc.processed or getattr(enc, "procesor", False)) else dry, encoder_routes, destination=f"encoder:{enc.id}")
                             event_deck = getattr(self, "scheduled_event_deck", None)
                             event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
                             remote = None if event_active else remote_outputs.get(f"encoder:{enc.id}")
@@ -3207,18 +3201,17 @@ class BroadcastMasterBus:
                                     remote = remote.copy()
                                     if not native_mix_add(remote, manual_remote, 1.0):
                                         remote += manual_remote
-                            chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
+                            vst_on = enc.processed and self.vst_enabled and not getattr(enc, "procesor", False)
+                            chain = self.vst_encoders.get(enc.id) if vst_on else None
                             if chain is not None:
                                 if remote is not None:
                                     if not native_mix_add(base, remote, 1.0):
                                         base += remote
                                 base = clip_audio(chain.process(base))
-                                if getattr(enc, "procesor", False):
-                                    base = self._procesor_apply(f"encoder:{enc.id}", base)
                             else:
-                                if enc.processed and self.vst_enabled:
+                                if vst_on:
                                     base = self.vst_chain.process(base)
-                                if getattr(enc, "procesor", False):
+                                if _procesor_aplica(enc.processed, getattr(enc, "procesor", False)):
                                     base = clip_audio(self._procesor_apply(f"encoder:{enc.id}", base))
                                 if remote is not None:
                                     # VST may return a shared buffer; preserve its ownership.
@@ -5980,6 +5973,12 @@ class AudioSettingsDialog(QDialog):
                 fx.setChecked(audio_config.output_effects[name][effect])
                 self.effect_checks[name][effect] = fx
                 form.addRow(fx)
+            fx_vst = self.effect_checks[name]["vst"]
+            fx_procesor = self.effect_checks[name]["procesor"]
+            fx_vst.setAccessibleDescription("Excluyente: al marcarla se desmarca Servicios de Radio Procesor de esta salida.")
+            fx_procesor.setAccessibleDescription("Excluyente: al marcarla se desmarca el VST de esta salida.")
+            fx_vst.toggled.connect(lambda checked, other=fx_procesor: other.setChecked(False) if checked else None)
+            fx_procesor.toggled.connect(lambda checked, other=fx_vst: other.setChecked(False) if checked else None)
             if name in MONITORS:
                 scroll = QScrollArea()
                 scroll.setWidgetResizable(True)
@@ -6271,8 +6270,11 @@ class AudioSettingsDialog(QDialog):
         l_rec.addRow(self.chk_rec_vst)
         self.chk_rec_procesor = QCheckBox("Grabar con Servicios de Radio Procesor")
         self.chk_rec_procesor.setAccessibleDescription("Marcada: grabación procesada con Servicios de Radio Procesor. Desmarcada: no se aplica el Procesor a la grabación.")
-        self.chk_rec_procesor.setChecked(bool(getattr(rec, "use_procesor", False)))
+        self.chk_rec_procesor.setChecked(bool(getattr(rec, "use_procesor", False)) and not getattr(rec, "use_vst", False))
         l_rec.addRow(self.chk_rec_procesor)
+        self.chk_rec_vst.setAccessibleDescription("Grabación procesada con VST. Excluyente: al marcarla se desmarca Servicios de Radio Procesor.")
+        self.chk_rec_vst.toggled.connect(lambda checked: self.chk_rec_procesor.setChecked(False) if checked else None)
+        self.chk_rec_procesor.toggled.connect(lambda checked: self.chk_rec_vst.setChecked(False) if checked else None)
         rec_note = QLabel("Desmarcada: grabación plana, sin efectos. Para usar VST, activa el puente y configura la cadena de Grabación.")
         rec_note.setWordWrap(True)
         l_rec.addRow(rec_note)
@@ -13672,8 +13674,10 @@ class RadioAutomationMainWindow(QMainWindow):
         use_vst.setChecked(bool(config.get("use_vst", False)))
         form.addRow(use_vst)
         use_procesor = QCheckBox("Enviar señal procesada por Servicios de Radio Procesor")
-        use_procesor.setChecked(bool(config.get("use_procesor", False)))
+        use_procesor.setChecked(bool(config.get("use_procesor", False)) and not bool(config.get("use_vst", False)))
         form.addRow(use_procesor)
+        use_vst.toggled.connect(lambda checked: use_procesor.setChecked(False) if checked else None)
+        use_procesor.toggled.connect(lambda checked: use_vst.setChecked(False) if checked else None)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -13691,7 +13695,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             engine = self.audio_engine
             engine.master_bus.remote_server_use_vst = config["use_vst"]
-            engine.master_bus.remote_server_use_procesor = config["use_procesor"]
+            engine.master_bus.remote_server_use_procesor = _procesor_aplica(config["use_vst"], config["use_procesor"])
             controller = engine.remote_controller
             if not config["enabled"]:
                 if controller.server is not None:
@@ -15041,7 +15045,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         import ssl
         config = self.audio_engine.system_settings.get("remote_server", {})
         self.audio_engine.master_bus.remote_server_use_vst = bool(config.get("use_vst", False))
-        self.audio_engine.master_bus.remote_server_use_procesor = bool(config.get("use_procesor", False))
+        self.audio_engine.master_bus.remote_server_use_procesor = _procesor_aplica(config.get("use_vst", False), config.get("use_procesor", False))
         if not config.get("enabled", False):
             return
         try:

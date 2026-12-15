@@ -612,7 +612,7 @@ class Encoder:
         if audio_chunk is None:
             return
         try:
-            if not self.processed:
+            if not (self.processed or getattr(self, "procesor", False)):
                 audio_chunk = scale_audio(audio_chunk, self.volume / 100.0)
             self.measure_peak(audio_chunk)
             pcm_data = _encode_pcm_block(audio_chunk)
@@ -856,8 +856,8 @@ class EncoderManager:
         pcm = {}
         for enc in list(self.encoders):
             if enc.is_connected:
-                block = audio_chunk if enc.processed or dry is None else dry
-                gain = 100 if enc.processed else enc.volume
+                block = audio_chunk if (enc.processed or getattr(enc, "procesor", False)) or dry is None else dry
+                gain = 100 if (enc.processed or getattr(enc, "procesor", False)) else enc.volume
                 key = (id(block), gain)
                 if key not in pcm:
                     if gain != 100:
@@ -1029,8 +1029,15 @@ class EncoderEditDialog(QDialog):
         self.encoder_volume.setRange(0, 200)
         self.encoder_volume.setValue(getattr(encoder, "volume", 100))
         self.encoder_volume.setAccessibleName("Volumen independiente del encoder, porcentaje")
-        self.encoder_volume.setEnabled(not self.chk_processed.isChecked())
-        self.chk_processed.toggled.connect(lambda checked: self.encoder_volume.setEnabled(not checked))
+        self.encoder_volume.setEnabled(not (self.chk_processed.isChecked() or self.chk_procesor.isChecked()))
+        def _exclusive(other):
+            def on_toggle(checked):
+                if checked:
+                    other.setChecked(False)
+                self.encoder_volume.setEnabled(not (self.chk_processed.isChecked() or self.chk_procesor.isChecked()))
+            return on_toggle
+        self.chk_processed.toggled.connect(_exclusive(self.chk_procesor))
+        self.chk_procesor.toggled.connect(_exclusive(self.chk_processed))
         self.form.addRow("Volumen independiente (0 a 200 %):", self.encoder_volume)
         self.chk_metadata = QCheckBox("Enviar metadatos de emisión")
         self.chk_metadata.setAccessibleName("Enviar metadatos de emisión")

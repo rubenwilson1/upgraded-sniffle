@@ -67,7 +67,7 @@ class ControlsAndUpgrade(unittest.TestCase):
         exec(compile(ast.Module(body=[node], type_ignores=[]), 'load', 'exec'), dict(audio_engine=engine, rec=rec_old))
         self.assertFalse(rec.use_procesor)
         src2 = (ROOT / 'main_app.py').read_text(encoding='utf-8')
-        self.assertIn('remote_server_use_procesor = bool(config.get("use_procesor", False))', src2)
+        self.assertIn('remote_server_use_procesor = _procesor_aplica(', src2)
 
     def test_recording_procesor_checkbox_is_separate_and_persists(self):
         src = (ROOT / 'main_app.py').read_text(encoding='utf-8')
@@ -76,17 +76,23 @@ class ControlsAndUpgrade(unittest.TestCase):
         dlg = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'AudioSettingsDialog')
         init = next(n for n in dlg.body if isinstance(n, ast.FunctionDef) and n.name == '__init__')
         first = next(i for i, n in enumerate(init.body) if lines[n.lineno - 1].strip().startswith('self.chk_rec_procesor = QCheckBox('))
-        end = next(i for i, n in enumerate(init.body[first:], first) if lines[n.lineno - 1].strip().startswith('l_rec.addRow(self.chk_rec_procesor)'))
+        end = next(i for i, n in enumerate(init.body[first:], first) if lines[n.lineno - 1].strip().startswith('self.chk_rec_procesor.toggled.connect('))
         make = compile(ast.Module(body=init.body[first:end + 1], type_ignores=[]), 'dlg', 'exec')
         save = next(n for n in dlg.body if isinstance(n, ast.FunctionDef) and n.name == 'save_settings')
         flag = next(n for n in save.body if lines[n.lineno - 1].strip().startswith('audio_engine.recorder.use_procesor = '))
         pane = QWidget(); form = QFormLayout(pane)
-        rec = SimpleNamespace(use_procesor=False)
-        ns = dict(self=SimpleNamespace(), l_rec=form, rec=rec, QCheckBox=QCheckBox, QLabel=QLabel)
+        rec = SimpleNamespace(use_procesor=False, use_vst=False)
+        chk_vst = QCheckBox("Grabar con VST")
+        ns = dict(self=SimpleNamespace(chk_rec_vst=chk_vst), l_rec=form, rec=rec, QCheckBox=QCheckBox, QLabel=QLabel)
         exec(make, ns)
         chk = ns['self'].chk_rec_procesor
         self.assertEqual(chk.text(), "Grabar con Servicios de Radio Procesor")
         self.assertFalse(chk.isChecked())
+        chk.setChecked(True)
+        self.assertFalse(ns['self'].chk_rec_vst.isChecked())
+        ns['self'].chk_rec_vst.setChecked(True)
+        self.assertFalse(chk.isChecked())
+        ns['self'].chk_rec_vst.setChecked(False)
         self.assertIn('Servicios de Radio Procesor', chk.accessibleDescription())
         for value in (True, False):
             chk.setChecked(value)
@@ -117,35 +123,56 @@ class ChainWiring(unittest.TestCase):
     def _settings(self, store, protect=True, gain=0.0):
         store.write_text(json.dumps({"bands": [3, 2, 1.5, 2], "gain": gain, "protect": protect}))
 
-    def test_order_vst_then_procesor_and_procesor_alone_without_vst(self):
+    def test_procesor_alone_without_vst_and_exclusivity_rule(self):
         with TemporaryDirectory() as folder:
             store = Path(folder) / 'cfg.json'
             self._settings(store, protect=True)
             self.bus._procesor_store = lambda: str(store)
-            calls = []
-            def fake_vst(block):
-                calls.append('vst')
-                return block
-            procesor_hook = self.bus._procesor_hook('output:monitor')
-            def spy_procesor(block):
-                calls.append('procesor')
-                return procesor_hook(block)
-            combined = self.bus._chain_output_hooks(fake_vst, spy_procesor)
+            # Procesor alone: no VST anywhere (vst_enabled irrelevant here).
             frames = 512
             block = np.full((frames, 2), .2, np.float32)
-            out = combined(block)
-            self.assertEqual(calls, ['vst', 'procesor'])
+            out = self.bus._procesor_hook('output:monitor')(block)
             self.assertFalse(np.array_equal(out, block))
-            # Procesor alone: no VST anywhere (vst_enabled irrelevant here).
-            alone = self.bus._chain_output_hooks(None, procesor_hook)
-            self.assertIsNotNone(alone)
-            out2 = alone(block)
-            self.assertFalse(np.array_equal(out2, block))
-            # Neither: no hook at all.
-            self.assertIsNone(self.bus._chain_output_hooks(None, None))
+            # The exclusivity rule: VST wins if a hand-edited profile marks both.
+            self.assertFalse(m._procesor_aplica(True, True))
+            self.assertTrue(m._procesor_aplica(False, True))
+            self.assertFalse(m._procesor_aplica(True, False))
+            self.assertFalse(m._procesor_aplica(False, False))
             for e in self.bus._procesor_engines.values():
                 e['engine'].close()
             self.bus._procesor_engines.clear()
+
+    def test_output_checkboxes_are_exclusive_but_both_visible(self):
+        src = (ROOT / 'main_app.py').read_text(encoding='utf-8')
+        lines = src.splitlines()
+        tree = ast.parse(src)
+        dlg = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'AudioSettingsDialog')
+        init = next(n for n in dlg.body if isinstance(n, ast.FunctionDef) and n.name == '__init__')
+        body = next(n for n in ast.walk(init) if isinstance(n, ast.Assign)
+                    and lines[n.lineno - 1].strip().startswith('self.effect_checks[name] = {}'))
+        loop_body = next(n for n in ast.walk(init) if isinstance(n, ast.For) and body in n.body).body
+        first = loop_body.index(body)
+        end = next(i for i, n in enumerate(loop_body) if lines[n.lineno - 1].strip().startswith('fx_procesor.toggled.connect('))
+        pane = QWidget()
+        self.addCleanup(pane.close)
+        ns = dict(self=SimpleNamespace(effect_checks={}), audio_config=m.audio_config,
+                  QCheckBox=QCheckBox, form=QFormLayout(pane), name='monitor', label='Monitor 1')
+        exec(compile(ast.Module(body=loop_body[first:end + 1], type_ignores=[]), 'effects', 'exec'), ns)
+        pair = ns['self'].effect_checks['monitor']
+        vst, procesor = pair['vst'], pair['procesor']
+        self.assertEqual(vst.text(), 'Incluir VST en Monitor 1')
+        self.assertEqual(procesor.text(), 'Incluir Servicios de Radio Procesor en Monitor 1')
+        self.assertIn('Excluyente', vst.accessibleDescription())
+        self.assertIn('Excluyente', procesor.accessibleDescription())
+        procesor.setChecked(True)
+        self.assertTrue(procesor.isChecked())
+        vst.setChecked(True)
+        self.assertTrue(vst.isChecked())
+        self.assertFalse(procesor.isChecked())
+        procesor.setChecked(True)
+        self.assertFalse(vst.isChecked())
+        procesor.setChecked(False)
+        self.assertFalse(vst.isChecked())
 
     def test_real_driver_processes_hooked_output_and_leaves_others_alone(self):
         with TemporaryDirectory() as folder:
