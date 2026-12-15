@@ -4882,8 +4882,9 @@ class RadioScheduler(QDialog):
             hour_count = len({v[:2] for v in times})
             suffixes = ", ".join(sorted({v[3:] for v in times}))
             time_summary = (", ".join(times) or "Ninguna") if len(times) <= 3 else f"{hour_count} horas seleccionadas ({len(times)} horarios), minutos y segundos: {suffixes}"
-            day_button.setText("Seleccionar días... (" + day_summary + ")")
-            day_button.setEnabled(not selected_dates)
+            dates_summary = "; " + str(len(selected_dates)) + " fechas; las fechas sustituyen a los días" if selected_dates else ""
+            day_button.setText("Seleccionar días... (" + day_summary + dates_summary + ")")
+            day_button.setAccessibleName(day_button.text())
             date_button.setText("Fechas de emisión... (" + (str(len(selected_dates)) + " fechas; días de semana ignorados" if selected_dates else "Sin fechas específicas") + ")")
             time_button.setText("Gestionar horarios... (" + str(len(selected_schedules)) + ")")
             time_button.setAccessibleName(time_button.text())
@@ -4902,10 +4903,19 @@ class RadioScheduler(QDialog):
                 check.setChecked(i in selected_days)
                 checks.append(check)
                 layout.addWidget(check)
+            dates_in_days = QPushButton()
+            dates_in_days.setText(date_button.text())
+            dates_in_days.setAccessibleName(dates_in_days.text())
+            def open_dates_from_days():
+                edit_dates()
+                dates_in_days.setText(date_button.text())
+                dates_in_days.setAccessibleName(dates_in_days.text())
+            dates_in_days.clicked.connect(open_dates_from_days)
+            layout.addWidget(dates_in_days)
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
             def accept_days():
-                if not any(c.isChecked() for c in checks):
-                    QMessageBox.warning(child, "Días", "Seleccione al menos un día.")
+                if not any(c.isChecked() for c in checks) and not selected_dates:
+                    QMessageBox.warning(child, "Días", "Seleccione al menos un día o añada fechas de emisión.")
                     return
                 child.accept()
             buttons.accepted.connect(accept_days)
@@ -5103,7 +5113,6 @@ class RadioScheduler(QDialog):
         main_form.addRow("Categoría:", category)
         settings_button = QPushButton("Configuración del evento...")
         main_form.addRow(settings_button)
-        d_layout.addRow(date_button)
         d_layout.addRow(time_button)
         def option_screen(parent, parent_form, title):
             child = QDialog(parent)
