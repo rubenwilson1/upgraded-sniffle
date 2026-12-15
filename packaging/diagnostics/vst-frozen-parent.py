@@ -46,6 +46,36 @@ def main():
         bridge.close()
         if bridge.process is not None:
             bridge.process.wait(timeout=5)
+    real = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
+    if real is None:
+        return
+    if pe_machine(real) != 0x14C:
+        raise RuntimeError('The real plugin under test must be x86')
+    rate, frames, blocks = 44100, 512, 40
+    t = np.arange(frames * blocks, dtype=np.float64) / rate
+    tone = np.stack((.05 * np.sin(2 * np.pi * 440 * t),
+                     .05 * np.sin(2 * np.pi * 554 * t)), axis=1).astype(np.float32)
+    def run_pass():
+        probe = VSTBridge(str(executable), str(real), rate=rate, timeout=10.0)
+        try:
+            probe.start()
+            if probe._nb is None:
+                raise RuntimeError('Native subprocess transport did not start for the real plugin')
+            out = [probe.process_block(tone[i:i + frames]).copy()
+                   for i in range(0, len(tone), frames)]
+            return np.concatenate(out)
+        finally:
+            probe.close()
+            if probe.process is not None:
+                probe.process.wait(timeout=5)
+    first = run_pass()
+    second = run_pass()
+    rms_in = float(np.sqrt(np.mean(tone ** 2)))
+    rms_out = float(np.sqrt(np.mean(first ** 2)))
+    print('REAL x86 plugin via frozen parent: pass1 ok, pass2 ok, '
+          f'rms_in={rms_in:.6f} rms_out={rms_out:.6f} '
+          f'bypass={bool(np.array_equal(first, tone))} '
+          f'deterministic={bool(np.array_equal(first, second))}', flush=True)
 
 
 if __name__ == '__main__':
