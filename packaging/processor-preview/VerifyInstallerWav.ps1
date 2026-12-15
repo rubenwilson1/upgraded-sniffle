@@ -17,6 +17,7 @@ Set-Content -LiteralPath $markers[1] -Encoding ascii -Value '{"srb_synthetic_pro
 $before = @($markers | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
 $firewallRule = 'Procesor WAV offline validation ' + [guid]::NewGuid()
 $blockCreated = $false
+$uninstallSucceeded = $false
 function Run-Bounded($file, [string[]]$argsList) {
     $p = Start-Process -FilePath $file -ArgumentList $argsList -PassThru
     if (!$p.WaitForExit(90000)) { $p.Kill(); throw 'El instalador o desinstalador agotó su plazo' }
@@ -32,17 +33,25 @@ try {
     $blockCreated = $true
     & (Join-Path $PSScriptRoot 'VerifyFrozenWav.ps1') -FrozenExe $exe
     Run-Bounded $uninstaller @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
+    $uninstallSucceeded = $true
     if (Test-Path -LiteralPath $exe) { throw 'La desinstalación dejó la prueba WAV' }
     for ($i=0; $i -lt $markers.Length; $i++) {
         if ((Get-FileHash -LiteralPath $markers[$i]).Hash -ne $before[$i]) { throw 'Cambió un marcador del perfil desechable' }
     }
     if ((Get-ChildItem -LiteralPath $profile -Recurse -File).Count -ne 1) { throw 'La prueba escribió en el perfil desechable de Broadcaster' }
-    Write-Host 'PASS instalación y desinstalación separadas; copia WAV con salida saliente bloqueada.'
 } finally {
     if ($blockCreated) { Remove-NetFirewallRule -DisplayName $firewallRule }
     if ($null -eq $oldLocal) { Remove-Item Env:SRB_MAIN_DATA_DIR -ErrorAction SilentlyContinue } else { $env:SRB_MAIN_DATA_DIR = $oldLocal }
-    if ($dest -and (Test-Path -LiteralPath (Join-Path $dest 'unins000.exe'))) {
+    if (!$uninstallSucceeded -and $dest -and (Test-Path -LiteralPath (Join-Path $dest 'unins000.exe'))) {
         try { Run-Bounded (Join-Path $dest 'unins000.exe') @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') } catch { Write-Warning $_ }
     }
-    Remove-Item -LiteralPath $root -Recurse -Force
+    # Inno's detached cleanup can still be removing its directory after the launcher exits.
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        if (!(Test-Path -LiteralPath $root)) { break }
+        try { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop } catch {
+            if (Test-Path -LiteralPath $root) { Start-Sleep -Milliseconds 250 }
+        }
+    }
+    if (Test-Path -LiteralPath $root) { throw 'No se pudo limpiar la carpeta temporal de la prueba' }
 }
+Write-Host 'PASS instalación y desinstalación separadas; copia WAV con salida saliente bloqueada.'
