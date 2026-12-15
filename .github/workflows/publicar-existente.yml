@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16617850261'
-          run-id: '48973962990'
+          artifact-ids: '16941712598'
+          run-id: '49669212465'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,5 +26,5 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          printf '%s  %s\n' bda813d9b70b8e553568a8bdb5b341f97d232dc63e8e8f5a2c260b5f117ab1d2 "$file" | sha256sum -c
-          gh release create v1.70.448-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.448-dev" --notes "Alt+F4 oculta la ventana principal sin cerrar Broadcaster. Para volver a mostrarla, abre el mismo acceso directo desde el escritorio. Ctrl+Alt+F4 sigue el cierre normal con guardado. Se mantiene la casilla M3U de la 447-dev." --prerelease --latest=false
+          printf '%s  %s\n' 1948a3a09e4d7297cf7b19cc082a0477f7de83745f8dbc7d23fb8eb5f56f9495 "$file" | sha256sum -c
+          gh release create v1.70.503-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.503-dev" --notes "Servicios de Radio Procesor: procesador multibanda propio con pantalla accesible (menú Configuración), una sola configuración editable y casillas por salida, grabación, servidor remoto y encoder, excluyentes con el VST. La preescucha puede aplicarlo sin tocar la emisión. Además, Ctrl+M silencia solo la mezcla general de Monitor 1: el receptor remoto monitorizado sigue oyéndose aunque comparta salida física. Probado actualizando desde la 500-dev con el perfil intacto y reversión verificada." --prerelease --latest=false
