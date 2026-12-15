@@ -12,9 +12,21 @@ URL = 'https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/release
 SHA256 = '7c07cd78a247e0f68e06a0062c48797453332aaa902563dc914dee70fcef7b95'
 RUNTIME = ('VCRUNTIME140.dll', 'VCRUNTIME140_1.dll', 'MSVCP140.dll', 'MSVCP140_1.dll', 'MSVCP140_2.dll')
 
-def selftest(exe):
-    run = subprocess.run([str(exe), '--startup-selftest'], capture_output=True, timeout=15)
-    return run.returncode, (run.stdout or run.stderr or b'').strip()[:120]
+LOADER_FAILURE = 0xC000007B
+
+def probe(exe):
+    # No args: the shipped helper (no --startup-selftest) reports usage (rc=2);
+    # a 0xC000007B loader failure surfaces as the NTSTATUS exit code instead.
+    try:
+        run = subprocess.run([str(exe)], capture_output=True, timeout=15)
+        return run.returncode, (run.stdout or run.stderr or b'').strip()[:120]
+    except subprocess.TimeoutExpired:
+        return 'started-and-waiting', b''
+
+def verdict(code):
+    if code in (LOADER_FAILURE, LOADER_FAILURE - 2 ** 32):
+        return 'loader-0xc000007b'
+    return 'process-started'
 
 def main():
     if sys.platform != 'win32' or os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted':
@@ -27,26 +39,25 @@ def main():
         assert hashlib.file_digest(installer.open('rb'), 'sha256').hexdigest() == SHA256
         app = tmp / 'app'
         subprocess.run([str(installer), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/DIR=' + str(app)], check=True, timeout=180)
-        candidates = [p for p in (app / 'VSTBridge32.exe', app / '_internal' / 'VSTBridge32.exe') if p.is_file()]
-        assert candidates, 'installed VSTBridge32.exe not found'
-        helper = candidates[0]
-        code, msg = selftest(helper)
-        print(f'A) installed-layout shipped helper: rc={code} out={msg!r}', flush=True)
-        probe = tmp / 'shadow'
-        probe.mkdir()
-        shutil.copy2(helper, probe)
-        found = []
-        for name in RUNTIME:
-            for base in (helper.parent, helper.parent.parent):
-                src = base / name
-                if src.is_file():
-                    shutil.copy2(src, probe)
-                    found.append(name)
-                    break
-        code2, msg2 = selftest(probe / 'VSTBridge32.exe')
-        print(f'B) shipped helper + app 64-bit runtime beside it ({len(found)} DLLs): rc={code2} out={msg2!r}', flush=True)
-        print('RESULT', 'A-ok' if code == 0 and msg == b'VST host ready (x86)' else 'A-fail',
-              'B-ok' if code2 == 0 and msg2 == b'VST host ready (x86)' else 'B-fail', flush=True)
+        helpers = list(app.rglob('VSTBridge32.exe'))
+        assert helpers, 'installed VSTBridge32.exe not found'
+        helper = helpers[0]
+        print('Install layout: helper at', helper.relative_to(app), flush=True)
+        runtime_found = {name: [str(q.relative_to(app)) for q in app.rglob(name)] for name in RUNTIME}
+        runtime_found = {k: v for k, v in runtime_found.items() if v}
+        print('Runtime DLLs in layout:', runtime_found, flush=True)
+        code, msg = probe(helper)
+        print(f'A) installed-layout shipped helper: {verdict(code)} rc={code} out={msg!r}', flush=True)
+        shadow = tmp / 'shadow'
+        shadow.mkdir()
+        shutil.copy2(helper, shadow)
+        copied = []
+        for name, places in runtime_found.items():
+            shutil.copy2(app / places[0], shadow)
+            copied.append(name)
+        code2, msg2 = probe(shadow / 'VSTBridge32.exe')
+        print(f'B) shipped helper + app runtime DLLs beside it ({len(copied)}): {verdict(code2)} rc={code2} out={msg2!r}', flush=True)
+        print('RESULT', verdict(code), verdict(code2), flush=True)
 
 import os
 if __name__ == '__main__':
