@@ -47,7 +47,7 @@ class ProcessorDialog(QDialog):
         emphasis.setPointSize(emphasis.pointSize() + 3)
         heading.setFont(emphasis)
         layout.addWidget(heading)
-        intro = QLabel('Prueba con archivos WAV. No cambia la emisión ni reproduce audio por sí sola.' if preview_enabled is None else 'Solo actúa en la preescucha independiente si la activas. No cambia la emisión. Guarda los cambios antes de iniciar la siguiente preescucha.')
+        intro = QLabel('Prueba con archivos WAV. No cambia la emisión ni reproduce audio por sí sola.' if preview_enabled is None else 'Una sola configuración. Se aplica en cada salida donde actives su casilla de Servicios de Radio Procesor; la preescucha independiente tiene su casilla abajo. Guarda los cambios para la siguiente preescucha.')
         intro.setWordWrap(True)
         layout.addWidget(intro)
         settings = QGroupBox('Ajustes de sonido')

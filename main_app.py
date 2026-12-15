@@ -879,7 +879,7 @@ class AudioDevicesConfig:
         self.output_processed = {name: True for name in self.output_routes}
         self.output_volumes = {name: 100 for name in (*self.output_routes, "preview")}
         self.mute_on_mic = {"principal": False, "master2": False}
-        self.output_effects = {name: {"delay": True, "reverb": True, "vst": False} for name in self.output_routes}
+        self.output_effects = {name: {"delay": True, "reverb": True, "vst": False, "procesor": False} for name in self.output_routes}
 
 
         self.principal_volume = 100
@@ -1654,6 +1654,9 @@ class BroadcastMasterBus:
         self.vst_recording = VSTChain()
         self.vst_remote_server = VSTChain()
         self.remote_server_use_vst = False
+        self.remote_server_use_procesor = False
+        self._procesor_engines = {}
+        self._procesor_hook_cache = {}
         self.vst_encoders = {}
         self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
@@ -1954,6 +1957,71 @@ class BroadcastMasterBus:
             logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
         return False
 
+    def _procesor_store(self):
+        return os.path.join(DATA_DIR, "procesor-preescucha.json")
+
+    def _procesor_engine(self, key):
+        # One editable configuration for every destination; each destination
+        # owns its engine state. The file is re-read at most once per second.
+        from processor_preview import read_settings
+        from processor_preview_engine import BlockProcessor
+        import native_mixer as _nm
+        now = time.monotonic()
+        entry = self._procesor_engines.get(key)
+        if entry is not None and now < entry["check_after"]:
+            return entry["engine"]
+        try:
+            mtime = os.path.getmtime(self._procesor_store())
+        except OSError:
+            mtime = None
+        if entry is not None and entry["mtime"] == mtime and entry["rate"] == self.sample_rate:
+            entry["check_after"] = now + 1.0
+            return entry["engine"]
+        lib = _nm._lib
+        if getattr(lib, "srb_mb_create", None) is None:
+            raise RuntimeError("La biblioteca nativa no incluye Servicios de Radio Procesor")
+        from pathlib import Path as _Path
+        settings = read_settings(_Path(self._procesor_store()))
+        engine = BlockProcessor(lib, self.sample_rate, settings)
+        if entry is not None:
+            entry["engine"].close()
+        self._procesor_engines[key] = {"engine": engine, "mtime": mtime, "rate": self.sample_rate,
+                                       "check_after": now + 1.0}
+        return engine
+
+    def _procesor_apply(self, key, block):
+        try:
+            return np.ascontiguousarray(self._procesor_engine(key).process(block), dtype=np.float32)
+        except Exception:
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+            return block
+
+    def _procesor_hook(self, key):
+        fn = self._procesor_hook_cache.get(key)
+        if fn is None:
+            def fn(block, key=key):
+                return self._procesor_apply(key, block)
+            self._procesor_hook_cache[key] = fn
+        return fn
+
+    def _chain_output_hooks(self, *fns):
+        # VST primero y Servicios de Radio Procesor después, en la misma salida
+        # (confirmado por Ruben, dic 2026). Cualquiera de los dos puede ir solo.
+        active = tuple(f for f in fns if f is not None)
+        if not active:
+            return None
+        if len(active) == 1:
+            return active[0]
+        cache_key = ("combo", active[0], active[1])
+        fn = self._procesor_hook_cache.get(cache_key)
+        if fn is None:
+            def fn(block, active=active):
+                for f in active:
+                    block = f(block)
+                return block
+            self._procesor_hook_cache[cache_key] = fn
+        return fn
+
     def toggle_temporary_output_mute(self, name):
         with self._temporary_output_lock:
             muted = not self._temporary_output_mutes[name]
@@ -2204,10 +2272,12 @@ class BroadcastMasterBus:
                           for kind in ('mic', 'line') for i in range(1, INPUT_COUNT + 1)}
         encoders = [enc for enc in encoder_manager.encoders if enc.is_connected]
         master_hook = self.vst_chain.process if self.vst_enabled else None
-        rec_processed = bool(getattr(self.recorder, "processed", True))
+        rec_processed = bool(getattr(self.recorder, "processed", True) or getattr(self.recorder, "use_procesor", False))
         record_hook = (self.vst_recording.process
                        if (self.recorder and rec_processed and getattr(self.recorder, "use_vst", False)
                            and self.vst_enabled and self.vst_recording.has_active()) else None)
+        if getattr(self.recorder, "use_procesor", False):
+            record_hook = self._chain_output_hooks(record_hook, self._procesor_hook("recording"))
         want_dry = any(not enc.processed for enc in encoders)
         sig = [("enc_routes", tuple(sorted(encoder_routes.items()))),
                ("hooks", master_hook, record_hook), ("dry", want_dry), ("rec_processed", rec_processed)]
@@ -2217,6 +2287,8 @@ class BroadcastMasterBus:
             hook = chain.process if chain is not None else (
                 self.vst_chain.process if enc.processed and self.vst_enabled else None)
             mode = 0 if chain is not None else 1
+            if getattr(enc, "procesor", False):
+                hook = self._chain_output_hooks(hook, self._procesor_hook(f"encoder:{enc.id}"))
             enc_conf.append((f"encoder:{enc.id}", enc.processed, mode, hook))
             sig.append(("enc", enc.id, enc.processed, mode, hook))
         out_conf = []
@@ -2229,6 +2301,8 @@ class BroadcastMasterBus:
             vmode = 1 if not processed else (0 if key == "both" else {"delay": 2, "reverb": 3, "none": 4}[key])
             hook = (self.vst_outputs[name].process
                     if (self.vst_enabled and effects.get("vst", False) and device != -2) else None)
+            if effects.get("procesor", False) and device != -2:
+                hook = self._chain_output_hooks(hook, self._procesor_hook("output:" + name))
             routes = routes_for_output(audio_config, name)
             out_conf.append((name, self._physical_programme_gain(name),
                              audio_config.mute_on_mic.get(name, False),
@@ -2390,6 +2464,7 @@ class BroadcastMasterBus:
                 except Exception:
                     pass
                 drv._server_hook_on = False
+                drv._server_hook_fn = None
             try:
                 drv.pump_stop()
             except Exception:
@@ -2412,12 +2487,13 @@ class BroadcastMasterBus:
         # a Python por bloque. Si un gancho falló en caliente, fuera de la bomba.
         server_vst = (getattr(self, "remote_server_use_vst", False) and self.vst_enabled
                       and self.vst_remote_server.has_active())
-        if server_vst and not getattr(drv, "_server_hook_on", False):
-            drv.set_server_hook(self._vst_server_chain)
-            drv._server_hook_on = True
-        elif not server_vst and getattr(drv, "_server_hook_on", False):
-            drv.set_server_hook(None)
-            drv._server_hook_on = False
+        server_chain = self._vst_server_chain if server_vst else None
+        if getattr(self, "remote_server_use_procesor", False):
+            server_chain = self._chain_output_hooks(server_chain, self._procesor_hook("server"))
+        if server_chain is not getattr(drv, "_server_hook_fn", None):
+            drv.set_server_hook(server_chain)
+            drv._server_hook_fn = server_chain
+            drv._server_hook_on = server_chain is not None
         if drv._hook_failed:
             raise RuntimeError("un gancho VST falló durante la bomba nativa")
         self._native_cycle_feed(drv, wet, dry, variants, remote_raw, duck_sources)
@@ -2630,6 +2706,8 @@ class BroadcastMasterBus:
                 send = np.zeros((self.block_size, 2), dtype=np.float32)
             if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
                 send = clip_audio(self.vst_remote_server.process(send))
+            if getattr(self, "remote_server_use_procesor", False):
+                send = self._procesor_apply("server", send)
             if isinstance(self.remote_send_queue, NativeBusQueue):
                 self.remote_send_queue.push_latest(send)
             else:
@@ -2913,6 +2991,8 @@ class BroadcastMasterBus:
                             send = self.remote_audio.mix_for_server(server_sources, self.block_size)
                         if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
                             send = clip_audio(self.vst_remote_server.process(send))
+                        if getattr(self, "remote_server_use_procesor", False):
+                            send = self._procesor_apply("server", send)
                         if isinstance(self.remote_send_queue, NativeBusQueue):
                             self.remote_send_queue.push_latest(send)
                         else:
@@ -3052,6 +3132,7 @@ class BroadcastMasterBus:
                     native_out = native_blocks.get(name)
                     if (native_out is not None and name not in remote_outputs and name not in monitor_remote_outputs
                             and not (self.vst_enabled and effects.get("vst", False))
+                            and not effects.get("procesor", False)
                             and not (name == "monitor" and getattr(self, "_temporary_output_mutes", {}).get(name, False))):
                         # Mezcla ya hecha por el bus C++ (volumen, silenciar con micro y recorte incluidos).
                         self._queue_physical_output(name, native_out)
@@ -3068,6 +3149,8 @@ class BroadcastMasterBus:
                     monitor_muted = mic_open and audio_config.mute_on_mic.get(name, False)
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = clip_audio(self.vst_outputs[name].process(output))
+                    if effects.get("procesor", False) and audio_config.output_device(name) != -2:
+                        output = self._procesor_apply("output:" + name, output)
                     self._finish_physical_mix(name, output, monitor_remote_outputs.get(name), monitor_muted)
                     self._queue_physical_output(name, output)
                 except Exception as exc:
@@ -3090,6 +3173,8 @@ class BroadcastMasterBus:
                                 record_mix += monitor_remote_outputs["recording"]
                         if getattr(self.recorder, "processed", True) and self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
                             record_mix = self.vst_recording.process(record_mix)
+                        if getattr(self.recorder, "use_procesor", False):
+                            record_mix = self._procesor_apply("recording", record_mix)
                         self.recorder.write_audio(clip_audio(record_mix))
                 except Exception as exc:
                     logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
@@ -3128,9 +3213,13 @@ class BroadcastMasterBus:
                                     if not native_mix_add(base, remote, 1.0):
                                         base += remote
                                 base = clip_audio(chain.process(base))
+                                if getattr(enc, "procesor", False):
+                                    base = self._procesor_apply(f"encoder:{enc.id}", base)
                             else:
                                 if enc.processed and self.vst_enabled:
                                     base = self.vst_chain.process(base)
+                                if getattr(enc, "procesor", False):
+                                    base = clip_audio(self._procesor_apply(f"encoder:{enc.id}", base))
                                 if remote is not None:
                                     # VST may return a shared buffer; preserve its ownership.
                                     base = base.copy()
@@ -3521,6 +3610,7 @@ class MultiDeckAudioEngine:
         self.rot_manager = RotFileManager()
         self.recorder = LocalRecorder()
         self.recorder.use_vst = True
+        self.recorder.use_procesor = False
         self.recorder.processed = True
         self.dsp = ChannelEffectsBank()
         self.dtmf = DTMFGenerator()
@@ -3942,6 +4032,7 @@ class ConfigManager:
                 "format": audio_engine.recorder.format,
                 "bitrate": audio_engine.recorder.bitrate,
                 "use_vst": audio_engine.recorder.use_vst,
+                "use_procesor": getattr(audio_engine.recorder, "use_procesor", False),
                 "processed": getattr(audio_engine.recorder, "processed", True),
                 "split_enabled": audio_engine.recorder.split_enabled,
                 "split_interval_minutes": audio_engine.recorder.split_interval_minutes,
@@ -4110,6 +4201,7 @@ class ConfigManager:
         # Modo de grabación único: conservar VST solo si estaba activo en ambos ajustes.
         audio_engine.recorder.processed = audio_engine.recorder.use_vst = bool(
             rec.get("processed", True) and rec.get("use_vst", True))
+        audio_engine.recorder.use_procesor = bool(rec.get("use_procesor", False))
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
@@ -5883,7 +5975,7 @@ class AudioSettingsDialog(QDialog):
                         self.monitor_effect_only_checks[name][sid] = only
                         form.addRow(only)
             self.effect_checks[name] = {}
-            for effect, title in (("delay", "Delay"), ("reverb", "Reverb"), ("vst", "VST")):
+            for effect, title in (("delay", "Delay"), ("reverb", "Reverb"), ("vst", "VST"), ("procesor", "Servicios de Radio Procesor")):
                 fx = QCheckBox(f"Incluir {title} en {label}")
                 fx.setChecked(audio_config.output_effects[name][effect])
                 self.effect_checks[name][effect] = fx
@@ -6177,6 +6269,10 @@ class AudioSettingsDialog(QDialog):
         self.chk_rec_vst.setAccessibleDescription("Marcada: grabación procesada con VST. Desmarcada: grabación plana, sin efectos.")
         self.chk_rec_vst.setChecked(bool(getattr(rec, "processed", True) and getattr(rec, "use_vst", True)))
         l_rec.addRow(self.chk_rec_vst)
+        self.chk_rec_procesor = QCheckBox("Grabar con Servicios de Radio Procesor")
+        self.chk_rec_procesor.setAccessibleDescription("Marcada: grabación procesada con Servicios de Radio Procesor. Desmarcada: no se aplica el Procesor a la grabación.")
+        self.chk_rec_procesor.setChecked(bool(getattr(rec, "use_procesor", False)))
+        l_rec.addRow(self.chk_rec_procesor)
         rec_note = QLabel("Desmarcada: grabación plana, sin efectos. Para usar VST, activa el puente y configura la cadena de Grabación.")
         rec_note.setWordWrap(True)
         l_rec.addRow(rec_note)
@@ -7738,6 +7834,7 @@ class AudioSettingsDialog(QDialog):
         if self.combo_rec_bitrate.currentData() is not None:
             audio_engine.recorder.bitrate = self.combo_rec_bitrate.currentData()
         audio_engine.recorder.processed = audio_engine.recorder.use_vst = self.chk_rec_vst.isChecked()
+        audio_engine.recorder.use_procesor = self.chk_rec_procesor.isChecked()
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
@@ -13574,6 +13671,9 @@ class RadioAutomationMainWindow(QMainWindow):
         use_vst = QCheckBox("Enviar señal procesada por VST")
         use_vst.setChecked(bool(config.get("use_vst", False)))
         form.addRow(use_vst)
+        use_procesor = QCheckBox("Enviar señal procesada por Servicios de Radio Procesor")
+        use_procesor.setChecked(bool(config.get("use_procesor", False)))
+        form.addRow(use_procesor)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -13583,6 +13683,7 @@ class RadioAutomationMainWindow(QMainWindow):
             config["enabled"] = enabled.isChecked()
             config["port"] = port.value()
             config["use_vst"] = use_vst.isChecked()
+            config["use_procesor"] = use_procesor.isChecked()
             if not ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items()):
                 config.clear()
                 config.update(previous)
@@ -13590,6 +13691,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             engine = self.audio_engine
             engine.master_bus.remote_server_use_vst = config["use_vst"]
+            engine.master_bus.remote_server_use_procesor = config["use_procesor"]
             controller = engine.remote_controller
             if not config["enabled"]:
                 if controller.server is not None:
@@ -14939,6 +15041,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         import ssl
         config = self.audio_engine.system_settings.get("remote_server", {})
         self.audio_engine.master_bus.remote_server_use_vst = bool(config.get("use_vst", False))
+        self.audio_engine.master_bus.remote_server_use_procesor = bool(config.get("use_procesor", False))
         if not config.get("enabled", False):
             return
         try:

@@ -89,7 +89,7 @@ class Encoder:
                  user="source", password="hackme", codec="MP3", bitrate=128,
                  max_listeners=100, http_auth_enabled=False, http_auth_users=None,
                  bind_host="0.0.0.0", enc_id=None, sample_rate=44100,
-                 auto_connect=False, processed=True, channels=2, send_metadata=True, volume=100):
+                 auto_connect=False, processed=True, channels=2, send_metadata=True, volume=100, procesor=False):
         self.id = enc_id or str(uuid.uuid4())
         self.name = name
         self.server_type = server_type
@@ -103,6 +103,7 @@ class Encoder:
         self.sample_rate = int(sample_rate)
         self.auto_connect = bool(auto_connect)
         self.processed = bool(processed)
+        self.procesor = bool(procesor)
         self.volume = max(0, min(200, int(volume)))
         self.channels = 1 if channels == 1 else 2
         self.send_metadata = bool(send_metadata)
@@ -150,6 +151,7 @@ class Encoder:
             "sample_rate": int(self.sample_rate),
             "auto_connect": bool(self.auto_connect),
             "processed": self.processed,
+            "procesor": self.procesor,
             "volume": self.volume,
             "channels": self.channels,
             "send_metadata": self.send_metadata,
@@ -183,6 +185,7 @@ class Encoder:
             sample_rate=int(data.get("sample_rate", 44100)),
             auto_connect=bool(data.get("auto_connect", False)),
             processed=bool(data.get("processed", True)),
+            procesor=bool(data.get("procesor", False)),
             volume=data.get("volume", 100),
             channels=data.get("channels", 2),
             send_metadata=data.get("send_metadata", True),
@@ -1018,6 +1021,10 @@ class EncoderEditDialog(QDialog):
         self.chk_processed = QCheckBox("Aplicar procesamiento DSP y VST de emisión")
         self.chk_processed.setChecked(getattr(encoder, "processed", True))
         self.form.addRow(self.chk_processed)
+        self.chk_procesor = QCheckBox("Activar Servicios de Radio Procesor en este encoder")
+        self.chk_procesor.setAccessibleName("Activar Servicios de Radio Procesor en este encoder")
+        self.chk_procesor.setChecked(getattr(encoder, "procesor", False))
+        self.form.addRow(self.chk_procesor)
         self.encoder_volume = QSlider(Qt.Horizontal)
         self.encoder_volume.setRange(0, 200)
         self.encoder_volume.setValue(getattr(encoder, "volume", 100))
@@ -1211,6 +1218,7 @@ class EncoderEditDialog(QDialog):
         enc.channels = self.combo_channels.currentData()
         enc.auto_connect = self.chk_auto_connect.isChecked()
         enc.processed = self.chk_processed.isChecked()
+        enc.procesor = self.chk_procesor.isChecked()
         enc.volume = self.encoder_volume.value()
         enc.send_metadata = self.chk_metadata.isChecked()
         if was_connected and previous != enc.to_dict():
