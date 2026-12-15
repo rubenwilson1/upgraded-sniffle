@@ -28,14 +28,13 @@ class WindowCommandsTests(unittest.TestCase):
                    and node.name == "RadioAutomationMainWindow")
         names = {"_setup_window_actions", "_show_at_startup", "_show_from_hide",
                  "_setup_show_server", "_serve_show_requests", "_exit_application",
-                 "_setup_system_tray", "_tray_activated", "_restore_from_tray",
-                 "changeEvent", "_hide_minimized_to_tray", "closeEvent"}
+                 "_minimize_main_window", "nativeEvent", "closeEvent"}
         cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef)
                     and node.name in names]
         env = {name: getattr(module, name) for module in (QtCore, QtGui, QtWidgets)
                for name in dir(module) if name.startswith("Q") or name == "Qt"}
         injected = next(node for node in cls.body if node.name == 'closeEvent')
-        injected.body = injected.body[:2] + ast.parse('event.accept()').body
+        injected.body = ast.parse('event.accept()').body
         env.update(DATA_DIR=profile.name, show_server_name=show_server_name, sys=sys,
                    windows_alt_f4=windows_alt_f4, logging=logging,
                    accessibility=SimpleNamespace(speak_player=lambda *a, **k: None))
@@ -45,7 +44,7 @@ class WindowCommandsTests(unittest.TestCase):
 
         class Window(env["RadioAutomationMainWindow"]):
             def closeEvent(inner, event):
-                self.closed.append(bool(getattr(inner, '_force_application_exit', False)))
+                self.closed.append(True)
                 super().closeEvent(event)
 
             def _focus_principal_list(inner):
@@ -54,7 +53,6 @@ class WindowCommandsTests(unittest.TestCase):
         self.window = Window()
         self.addCleanup(self.window.deleteLater)
         self.window.audio_engine = SimpleNamespace(system_settings={"tray": False, "tray_on_close": False})
-        self.window._setup_system_tray()
         self.window._setup_show_server()
         self.addCleanup(self.window._show_server.close)
         self.profile = profile.name
@@ -79,7 +77,7 @@ class WindowCommandsTests(unittest.TestCase):
         self.assertIs(self.app.activeWindow(), widget)
 
     def test_minimize_restore_and_deliberate_close_are_distinct(self):
-        self.minimize_action.trigger()
+        QtTest.QTest.keyClick(self.window, QtCore.Qt.Key_F4, QtCore.Qt.AltModifier)
         self.app.processEvents()
         self.assertTrue(self.window.isVisible())
         self.assertTrue(self.window.isMinimized())
@@ -153,21 +151,6 @@ class WindowCommandsTests(unittest.TestCase):
         self.window.showNormal()
         self.assertFalse(self.window.isMinimized())
 
-    @unittest.skipUnless(sys.platform == "win32", "Windows system tray platform")
-    def test_tray_minimization_requires_explicit_configuration(self):
-        if not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
-            self.skipTest('CI desktop does not provide a notification area')
-        self.window.audio_engine.system_settings.update(tray=True, tray_on_close=True)
-        self.window.close()
-        QtTest.QTest.qWait(60)
-        self.assertTrue(self.window._tray_icon.isVisible())
-        self.assertFalse(self.window.isVisible())
-        restore = self.window._tray_icon.contextMenu().actions()[0]
-        restore.trigger()
-        self.app.processEvents()
-        self.assertTrue(self.window.isVisible())
-        self.assertFalse(self.window.isMinimized())
-
     def test_windows_classifies_only_exact_alt_f4_and_swallows_repeat(self):
         msg = _MSG()
         msg.message = 0x0104
@@ -196,7 +179,7 @@ class WindowCommandsTests(unittest.TestCase):
         user.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
         hwnd = int(self.window.winId())
         self.assertTrue(user.GetWindowLongW(hwnd, -16) & 0x00020000, 'WS_MINIMIZEBOX')
-        user.SendMessageW(hwnd, 0x0112, 0xF020, 0)  # WM_SYSCOMMAND / SC_MINIMIZE
+        user.SendMessageW(hwnd, 0x0104, 0x73, (1 << 29) | 1)  # native Alt+F4
         QtTest.QTest.qWait(100)
         self.assertTrue(user.IsIconic(hwnd))
         self.assertTrue(user.IsWindowVisible(hwnd))
@@ -210,5 +193,5 @@ class WindowCommandsTests(unittest.TestCase):
         self.assertEqual(self.closed, [])
         user.SendMessageW(hwnd, 0x0112, 0xF060, 0)  # SC_CLOSE, native system close
         QtTest.QTest.qWait(100)
-        self.assertEqual(self.closed, [False])
+        self.assertEqual(self.closed, [True])
         self.assertFalse(user.IsWindowVisible(hwnd))

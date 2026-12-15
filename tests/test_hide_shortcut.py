@@ -62,11 +62,14 @@ class RegisterGuardTests(unittest.TestCase):
 
 
 class HideLogicTests(unittest.TestCase):
-    def test_restore_uses_old_tray_path(self):
+    def test_recovery_restores_same_window(self):
         calls = []
-        g = {"accessibility": SimpleNamespace(speak_player=lambda *a, **k: calls.append('announce'))}
+        g = {"accessibility": SimpleNamespace(speak_player=lambda *a, **k: calls.append('announce')),
+             "QTimer": SimpleNamespace(singleShot=lambda ms, callback: callback()),
+             "QApplication": SimpleNamespace(instance=lambda: SimpleNamespace(setQuitOnLastWindowClosed=lambda enabled: None))}
         exec(extract("_show_from_hide"), g)
-        g['_show_from_hide'](SimpleNamespace(_restore_from_tray=lambda: calls.append('restore')))
+        g['_show_from_hide'](SimpleNamespace(showNormal=lambda: calls.append('restore'), raise_=lambda: None,
+                                            activateWindow=lambda: None, _focus_principal_list=lambda: None))
         self.assertEqual(calls, ['restore', 'announce'])
 
 
@@ -81,14 +84,13 @@ class WiringTests(unittest.TestCase):
 
     def test_local_shortcuts_are_separate_and_old_global_is_not_registered(self):
         body = self._method("_setup_window_actions")
-        self.assertNotIn('"Alt+F4"', body)
-        self.assertIn("self.showMinimized", body)
+        self.assertIn('"Alt+F4", self._minimize_main_window', body)
+        self.assertIn("self.showMinimized()", self._method("_minimize_main_window"))
         self.assertIn('"Ctrl+Alt+F4", self._exit_application', body)
         self.assertIn("Qt.WindowShortcut", body)
         self.assertIn("setAutoRepeat(False)", body)
         self.assertNotIn("GlobalHotkey", SRC)
         self.assertNotIn("system_hide_shortcut", SRC)
-        self.assertIn('("hide_shortcut", "start_hidden")', SRC)
 
     def test_identidad_del_canal_windows_no_depende_de_barras_y_mayusculas(self):
         root = "C:/Users/Fixture/AppData/Local/ServiciosRadioBroadcaster"
@@ -103,22 +105,31 @@ class WiringTests(unittest.TestCase):
         self.assertIn("request_show_existing(DATA_DIR)", main_block)
         self.assertIn("Perfil en uso", main_block)
 
-    def test_minimizado_antiguo_restaura_opciones_sin_atajo_de_ocultacion(self):
-        for name in ("QSystemTrayIcon", "showMinimized(", "_tray_icon", "_restore_from_tray",
-                     "system_close_action", "system_tray", "system_start_minimized"):
-            self.assertIn(name, SRC)
+    def test_profiles_previous_and_current_keep_startup_preference_without_tray(self):
+        tree = ast.parse(SRC)
+        fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_load_system_settings')
+        env = {}
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), '<migration>', 'exec'), env)
+        for stored, startup in [({}, False), ({'start_hidden': True}, True), ({'start_hidden': False}, False),
+                                ({'start_minimized': True, 'tray': True, 'tray_on_close': True}, True),
+                                ({'start_minimized': False, 'start_hidden': True}, False)]:
+            stored = {**stored, 'playlist_autoplay': True, 'development_updates': True}
+            before = dict(stored)
+            merged = env['_load_system_settings']({'start_minimized': False, 'seek_seconds': 5}, stored)
+            self.assertEqual(merged, dict(start_minimized=startup, seek_seconds=5, playlist_autoplay=True, development_updates=True))
+            self.assertEqual(stored, before)
+        self.assertNotIn("QSystemTrayIcon", SRC)
         self.assertNotIn("setWindowFlag(Qt.WindowMinimizeButtonHint, False)", SRC)
-        self.assertNotIn("def _hide_main_window", SRC)
 
     def test_inicio_minimizado_con_o_sin_recuperacion_local(self):
         for preference in (True, False):
             calls = []
-            g = {}
+            g = {"Qt": SimpleNamespace(OtherFocusReason=0)}
             exec(extract("_show_at_startup"), g)
             obj = SimpleNamespace(audio_engine=SimpleNamespace(system_settings={"start_minimized": preference}),
                                   showMinimized=lambda: calls.append("minimize"),
                                   show=lambda: calls.append("show"), activateWindow=lambda: calls.append("activate"),
-                                  _focus_principal_list=lambda: calls.append("focus"))
+                                  deck_principal_list=SimpleNamespace(setFocus=lambda reason: calls.append("focus")))
             g["_show_at_startup"](obj)
             self.assertEqual(calls, ["minimize"] if preference else ["show", "activate", "focus"])
 
