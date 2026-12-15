@@ -332,7 +332,7 @@ class CycleDriverTest(unittest.TestCase):
         self.assertLess(opt_in, corto)
         self.assertTrue(largo is None or largo > corto)
 
-    def test_receptores_de_perfil_arrancan_a_100_ms_en_ruta_automatica(self):
+    def test_receptores_de_perfil_arrancan_a_200_ms_en_ruta_automatica(self):
         router = RemoteAudioRouter()
         profile = router.export_config()
         for row in profile["receivers"]:
@@ -345,11 +345,11 @@ class CycleDriverTest(unittest.TestCase):
             receiver.enabled = True
             receiver.muted = False
             receiver.automatic_active = True
-            self.assertEqual(receiver.buffer_ms, 100)
+            self.assertEqual(receiver.buffer_ms, 200)
             drv.receiver_config(i, receiver, [])
         block = np.full((FRAMES, 2), 0.05, dtype=np.float32)
         levels = []
-        ticks = (RATE * 100 // 1000 + FRAMES - 1) // FRAMES
+        ticks = (RATE * receiver.buffer_ms // 1000 + FRAMES - 1) // FRAMES
         for _ in range(ticks + 1):
             for i in range(len(router.receivers)):
                 drv.receiver_receive(i, block)

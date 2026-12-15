@@ -9,7 +9,7 @@ from remote_audio import RemoteAudioRouter
 
 
 class RemoteMonitorOutputBufferTest(unittest.TestCase):
-    def test_automatic_remote_stays_100_ms_while_monitor_output_uses_local_buffer(self):
+    def test_automatic_remote_stays_200_ms_while_monitor_output_uses_local_buffer(self):
         frames, rate = 1024, 44100
         router = RemoteAudioRouter()
         receiver = router.receivers[0]
@@ -17,7 +17,7 @@ class RemoteMonitorOutputBufferTest(unittest.TestCase):
         receiver.muted = False
         receiver.automatic_active = True
         receiver.monitor_destinations = {"monitor"}
-        self.assertEqual(receiver.buffer_ms, 100)
+        self.assertEqual(receiver.buffer_ms, 200)
 
         drv = NativeCycleDriver.open(frames, rate)
         if drv is None:
@@ -30,14 +30,14 @@ class RemoteMonitorOutputBufferTest(unittest.TestCase):
         block = np.full((frames, 2), .4, dtype=np.float32)
         automatic_peaks = []
         monitor_peaks = []
-        ticks = (rate * 100 // 1000 + frames - 1) // frames
+        ticks = (rate * 200 // 1000 + frames - 1) // frames
         for _ in range(ticks + 1):
             drv.receiver_receive(0, block)
             out = drv.run(auto_mask=drv.mask_of(["principal"]), slot_order=(0,))
             automatic_peaks.append(float(np.abs(out["principal"]).max()))
             monitor_peaks.append(float(np.abs(out["monitor"]).max()))
 
-        # One shared 100 ms receive queue primes both routes in the same cycle;
+        # One shared 200 ms receive queue primes both routes in the same cycle;
         # monitoring does not move the automatic route to a larger target.
         first_automatic = next(i for i, peak in enumerate(automatic_peaks) if peak > 0.01)
         first_monitor = next(i for i, peak in enumerate(monitor_peaks) if peak > 0.01)
