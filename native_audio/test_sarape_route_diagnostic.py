@@ -92,3 +92,29 @@ class SarapeRouteDiagnostic(unittest.TestCase):
         np.testing.assert_allclose(capture((0,))[-1], [.2,.2], atol=1e-5)
         np.testing.assert_allclose(capture(())[-1], [.2,0.], atol=1e-5)
         print('495 native driver: cancelling remote event leaves a separately armed encoder monitor audible until its slot is removed', flush=True)
+
+    def test_native_encoder_blocks_continue_when_automatic_remote_starves(self):
+        router = RemoteAudioRouter()
+        router.set_receiver_enabled(0, True)
+        router.set_receiver_automatic(0, True)
+        r = router.receivers[0]
+        r.fade_in = r.fade_out = 0
+        r.volume = 1
+        r.buffer_ms = 50
+        self.drv.receiver_config(0, r, [])
+        # No local feed models the automatic event having already stopped the
+        # local decks. Keep the same encoder destination throughout.
+        def capture(count, receive):
+            levels = []
+            for _ in range(count):
+                if receive:
+                    self.drv.receiver_receive(0, signal(False))
+                levels.append(self.drv.run(auto_mask=self.mask)[OUT].mean(axis=0))
+            return np.asarray(levels)
+        before = capture(18, True)
+        starvation = capture(18, False)
+        after = capture(18, True)
+        np.testing.assert_allclose(before[-1], [0., .2], atol=1e-5)
+        np.testing.assert_allclose(starvation[-6:], 0., atol=1e-5)
+        np.testing.assert_allclose(after[-1], [0., .2], atol=1e-5)
+        print('The encoder destination still receives PCM blocks, but they are zero until the automatic remote feed recovers', flush=True)
