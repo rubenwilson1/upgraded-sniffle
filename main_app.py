@@ -6272,7 +6272,7 @@ class AudioSettingsDialog(QDialog):
         self.chk_rec_procesor.setAccessibleDescription("Marcada: grabación procesada con Servicios de Radio Procesor. Desmarcada: no se aplica el Procesor a la grabación.")
         self.chk_rec_procesor.setChecked(bool(getattr(rec, "use_procesor", False)) and not getattr(rec, "use_vst", False))
         l_rec.addRow(self.chk_rec_procesor)
-        self.chk_rec_vst.setAccessibleDescription("Grabación procesada con VST. Excluyente: al marcarla se desmarca Servicios de Radio Procesor.")
+        self.chk_rec_vst.setAccessibleDescription("Marcada: grabación procesada con VST. Desmarcada: grabación plana, sin efectos. Excluyente: al marcarla se desmarca Servicios de Radio Procesor.")
         self.chk_rec_vst.toggled.connect(lambda checked: self.chk_rec_procesor.setChecked(False) if checked else None)
         self.chk_rec_procesor.toggled.connect(lambda checked: self.chk_rec_vst.setChecked(False) if checked else None)
         rec_note = QLabel("Desmarcada: grabación plana, sin efectos. Para usar VST, activa el puente y configura la cadena de Grabación.")
