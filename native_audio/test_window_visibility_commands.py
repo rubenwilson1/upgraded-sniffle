@@ -219,6 +219,24 @@ class WindowCommandsTests(unittest.TestCase):
                     GetKeyState=lambda key: 0x8000 if key == modifier else 0)), create=True):
                 self.assertEqual(windows_alt_f4(ctypes.addressof(msg)), (False, False))
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows Explorer required")
+    def test_windows_tray_available_branch_with_explorer_present(self):
+        from ctypes import wintypes
+        user = ctypes.windll.user32
+        user.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
+        user.FindWindowW.restype = wintypes.HWND
+        if not user.FindWindowW("Shell_TrayWnd", None):
+            self.skipTest("Explorer notification area not available on this desktop")
+        del self.window._system_tray_available  # native tray detection for this test
+        self.assertTrue(self.window._system_tray_available())
+        self.window._minimize_main_window()
+        self.assertFalse(self.window.isVisible())
+        tray = self.window._minimized_tray_icon
+        self.assertTrue(tray.isVisible())
+        tray.contextMenu().defaultAction().trigger()
+        self.assertTrue(self.window.isVisible())
+        self.assertFalse(tray.isVisible())
+
     @unittest.skipUnless(sys.platform == "win32", "Windows native dispatch")
     def test_windows_native_tray_and_restore_preserve_same_hwnd(self):
         from ctypes import wintypes
