@@ -1,12 +1,20 @@
 """Measure both boundaries with synthetic audio through the actual programme mix."""
 from pathlib import Path
 import os, sys, tempfile, time, threading
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import numpy as np
 import soundfile as sf
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QObject, Qt, Signal
-import main_app as m
+# A fresh disposable profile is needed even when the runner already has app data.
+profile = tempfile.TemporaryDirectory(prefix='srb-handoff-', ignore_cleanup_errors=True)
+os.environ['LOCALAPPDATA'] = profile.name
+sys.argv += ['--profile', 'HandoffDiagnostic']
+import accessibility_manager
+with patch.object(accessibility_manager.AccessibilityManager, '_init_speech', lambda self: None):
+    import main_app as m
+sys.excepthook = sys.__excepthook__
 import player
 from stream_encoder import encoder_manager
 
@@ -164,3 +172,4 @@ try:
         print('mode', 'M3U interno' if event_m3u else 'Eventos consecutivos' if event_pair else 'Pendiente explícito' if '--pending-button' in sys.argv else ('Inmediato' if '--immediate' in sys.argv else 'Esperar'), 'configured fades',e.fade_settings['enabled'],'synthetic open delay ms',round(delay*1000),'injected-stall return removed', '--warm-return' in sys.argv, 'prepared incoming', '--prepared-incoming' in sys.argv, 'worker opens',openings,'PCM onset ms', [10*i for i in starts], 'boundary relative to outgoing last audible bin ms', [10*(starts[i+1]-stops[i]-1) for i in range(2)],flush=True)
 finally:
     encoder_manager.encoders=[]; e.shutdown()
+    profile.cleanup()
