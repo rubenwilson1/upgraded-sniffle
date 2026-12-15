@@ -45,6 +45,10 @@ try:
             p=root/(name+'.wav'); a=.27*np.sin(2*np.pi*hz*np.arange(2*fs)/fs); sf.write(p,np.column_stack((a,a)),fs); files.append(str(p))
         delay=float(os.environ.get('SRB_FIXTURE_OPEN_DELAY', '0'))
         original_sf=player.sf.SoundFile
+        original_cached=player._take_preloaded_audio
+        if '--prepared-incoming' in sys.argv:
+            prepared = {path: sf.read(path, dtype='float32', always_2d=True) for path in files[1:]}
+            player._take_preloaded_audio=lambda path: prepared.get(path) or original_cached(path)
         openings=[]
         ramps=[]
         starts_config=[]
@@ -149,7 +153,7 @@ try:
                 print('configured ramp once',ramps,'incoming envelope',starts_config[-1],flush=True)
             print('Sintonías → Sintonías' if secondary_switch else 'Principal → Sintonías' if outbound else 'Sintonías → Principal',
                   'ready first', '--ready-first' in sys.argv,'fade', e.fade_settings['enabled'],'open delay ms',round(delay*1000),
-                  'gap ms',10*(runs[1][0][0]-runs[0][0][1]),flush=True)
+                  'prepared incoming', '--prepared-incoming' in sys.argv, 'worker opens',openings,'gap ms',10*(runs[1][0][0]-runs[0][0][1]),flush=True)
             sys.exit(0)
         runs=[spans(band[:,i]>.045) for i in range(3)]
         assert all(runs),runs
@@ -157,6 +161,6 @@ try:
         assert all(len(v) for v in indexes),[len(v) for v in indexes]
         starts=[v[0][0] for v in runs]; stops=[v[0][1]-1 for v in runs[:2]]
         assert starts[0]<starts[1]<starts[2],runs
-        print('mode', 'M3U interno' if event_m3u else 'Eventos consecutivos' if event_pair else 'Pendiente explícito' if '--pending-button' in sys.argv else ('Inmediato' if '--immediate' in sys.argv else 'Esperar'), 'configured fades',e.fade_settings['enabled'],'synthetic open delay ms',round(delay*1000),'injected-stall return removed', '--warm-return' in sys.argv, 'worker opens',openings,'PCM onset ms', [10*i for i in starts], 'boundary relative to outgoing last audible bin ms', [10*(starts[i+1]-stops[i]-1) for i in range(2)],flush=True)
+        print('mode', 'M3U interno' if event_m3u else 'Eventos consecutivos' if event_pair else 'Pendiente explícito' if '--pending-button' in sys.argv else ('Inmediato' if '--immediate' in sys.argv else 'Esperar'), 'configured fades',e.fade_settings['enabled'],'synthetic open delay ms',round(delay*1000),'injected-stall return removed', '--warm-return' in sys.argv, 'prepared incoming', '--prepared-incoming' in sys.argv, 'worker opens',openings,'PCM onset ms', [10*i for i in starts], 'boundary relative to outgoing last audible bin ms', [10*(starts[i+1]-stops[i]-1) for i in range(2)],flush=True)
 finally:
     encoder_manager.encoders=[]; e.shutdown()
