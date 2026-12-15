@@ -1,12 +1,38 @@
 name: Programme regression
 on:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
-  routing:
+  handoff-matrix:
     runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: '1'
+      SRB_FIXTURE_OPEN_DELAY: '0.25'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
-      - run: python -m unittest discover -s tests -p test_programme_routing.py -v
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - run: cmake -S native_audio -B native-build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build native-build --config Release
+      - name: Install the tested local engine
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem native-build -Filter srb_audio.dll -Recurse | Select-Object -First 1
+          if (!$dll) { throw 'Native bridge not found' }
+          Copy-Item $dll.FullName ./srb_audio.dll
+      - name: Measure dry WAV boundaries in isolated programme mix
+        shell: pwsh
+        run: |
+          $diag = 'packaging/diagnostics/scheduler-playlist-gap.py'
+          $scenarios = @('--immediate --fade','--pending-button --fade','--pending-button','--p-to-s --fade','--s-to-p --fade','--p-to-s','--s-to-p','--s-to-s --fade','--s-to-s','--event-m3u --immediate --fade','--event-pair --immediate --fade')
+          foreach ($test in $scenarios) {
+            Write-Output "Scenario: $test"
+            $flags = $test.Split(' ')
+            python -u $diag @flags
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
