@@ -3546,7 +3546,7 @@ class MultiDeckAudioEngine:
         self.tone_detector_settings = {"enabled": False, "device": -1, "gain": 100, "threshold": -35, "duration": 80, "gap": 2000, "rules": []}
         self.tone_generator_settings = {}
         self.event_categories = []
-        self.system_settings = {"start_hidden": False, "playlist_autoplay": False, "seek_seconds": 5, "autostart": False, "development_updates": False}
+        self.system_settings = {"start_minimized": False, "playlist_autoplay": False, "seek_seconds": 5, "autostart": False, "development_updates": False}
         self.time_fades = {"curve": "linear", "enabled": True, "in": 0.0, "out": 0.0, "overlap": 0.0}
         self.time_announcement_folder = ""
         self.time_announcement_format = 24
@@ -3796,6 +3796,16 @@ def _apply_effect_params(effect, params: dict):
                 setattr(effect, k, float(v))
             elif isinstance(cur, str):
                 setattr(effect, k, str(v))
+
+
+def _load_system_settings(defaults, stored):
+    """Keep previous startup intent, but never restore hidden or tray-only mode."""
+    result = {**defaults, **stored}
+    if 'start_minimized' not in stored and 'start_hidden' in stored:
+        result['start_minimized'] = bool(stored['start_hidden'])
+    for obsolete in ('hide_shortcut', 'start_hidden', 'tray', 'tray_on_close'):
+        result.pop(obsolete, None)
+    return result
 
 
 class ConfigManager:
@@ -4102,9 +4112,7 @@ class ConfigManager:
         audio_engine.tone_detector_settings.update(data.get("tone_detector", {}))
         audio_engine.tone_generator_settings.update(data.get("tone_generator", {}))
         audio_engine.event_categories = sorted(set(data.get("event_categories", [])) - {"Todas las categorías", "Todos"})
-        audio_engine.system_settings.update(data.get("system", {}))
-        for obsolete in ("hide_shortcut", "start_minimized", "tray", "tray_on_close"):
-            audio_engine.system_settings.pop(obsolete, None)
+        audio_engine.system_settings = _load_system_settings(audio_engine.system_settings, data.get("system", {}))
         try:
             import logcats
             logcats.set_enabled(audio_engine.system_settings.get("log_categories"))
@@ -6496,12 +6504,12 @@ class AudioSettingsDialog(QDialog):
         self.system_autostart.setChecked(self.engine.system_settings["autostart"])
         self.system_autostart.setEnabled(sys.platform == "win32")
         system_form.addRow(self.system_autostart)
-        self.system_start_hidden = QCheckBox("Iniciar el programa oculto")
-        self.system_start_hidden.setAccessibleDescription(
-            "Abre el mismo acceso directo desde el escritorio para mostrarlo.")
-        self.system_start_hidden.setChecked(self.engine.system_settings.get("start_hidden", False))
-        self.system_start_hidden.setEnabled(sys.platform == "win32")
-        system_form.addRow(self.system_start_hidden)
+        self.system_start_minimized = QCheckBox("Iniciar el programa minimizado")
+        self.system_start_minimized.setAccessibleDescription(
+            "Restaura la ventana desde la barra de tareas de Windows.")
+        self.system_start_minimized.setChecked(self.engine.system_settings.get("start_minimized", False))
+        self.system_start_minimized.setEnabled(sys.platform == "win32")
+        system_form.addRow(self.system_start_minimized)
         self.system_playlist_autoplay = QCheckBox("Iniciar automáticamente la lista principal al abrir el programa")
         self.system_playlist_autoplay.setChecked(self.engine.system_settings.get("playlist_autoplay", False))
         self.system_playlist_autoplay.setAccessibleName("Iniciar automáticamente la lista principal al abrir el programa")
@@ -7749,8 +7757,8 @@ class AudioSettingsDialog(QDialog):
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.currentData() if isinstance(widget, QComboBox) else widget.value()
         audio_engine.intro_settings["rules"] = [dict(rule) for rule in self.intro_rules]
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
-        if self.system_start_hidden.isEnabled():
-            audio_engine.system_settings["start_hidden"] = self.system_start_hidden.isChecked()
+        if self.system_start_minimized.isEnabled():
+            audio_engine.system_settings["start_minimized"] = self.system_start_minimized.isChecked()
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
         audio_engine.immediate_music_handoff_seconds = (
             None if self.handoff_inherit.isChecked() else self.handoff_seconds.value())
@@ -8001,7 +8009,6 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowFlag(Qt.WindowMinimizeButtonHint, False)
         self.setWindowTitle("Servicios Radio Broadcaster - Perfil: " + (PROFILE_NAME or "Principal"))
         self.resize(1180, 800)
         # Enumerar antes de iniciar los flujos de audio.
@@ -8845,13 +8852,14 @@ class RadioAutomationMainWindow(QMainWindow):
         def _needs_pick(entry):
             return is_random_track_entry(entry) or os.path.isdir(entry) or entry.lower().endswith(".rot")
 
-        # La fila que suena ya consumió su pista elegida: se preescucha la siguiente de la lista.
+        # Con una fila aleatoria sonando, conserva la preescucha de la siguiente
+        # fila si existe debajo. En la última, no saltar a una pista ajena.
         if item is not None and (target is None or target is self.deck_principal_list) \
                 and self.audio_engine.player_principal.is_playing and _needs_pick(path):
             count = self.list_tracks.count()
             row_now = self.list_tracks.row(item)
-            if count > 1 and row_now >= 0 and row_now == self._playing_row:
-                item = self.list_tracks.item((row_now + 1) % count)
+            if 0 <= row_now < count - 1 and row_now == self._playing_row:
+                item = self.list_tracks.item(row_now + 1)
                 path = str(self.list_tracks.get_item_path(item) or "").strip()
         if not path:
             error = "No hay audio disponible para preescuchar"
@@ -14754,7 +14762,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _setup_window_actions(self, menu):
         for label, shortcut, callback in (
-            ("Ocultar la ventana", "Alt+F4", self._hide_main_window),
+            ("Minimizar la ventana", "Alt+F4", self._minimize_main_window),
             ("Cerrar el programa", "Ctrl+Alt+F4", self._exit_application),
         ):
             action = QAction(label, self, triggered=callback)
@@ -14769,31 +14777,26 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             matches, repeated = windows_alt_f4(message)
             if matches:
                 if not repeated:
-                    self._hide_main_window()
+                    self._minimize_main_window()
                 return True, 0
         return super().nativeEvent(event_type, message)
 
     def _show_at_startup(self):
-        if (self.audio_engine.system_settings.get("start_hidden", False)
-                and self._show_server is not None):
-            QApplication.instance().setQuitOnLastWindowClosed(False)
+        if self.audio_engine.system_settings.get("start_minimized", False):
+            self.showMinimized()
             return
         self.show()
         self.activateWindow()
         self.deck_principal_list.setFocus(Qt.OtherFocusReason)
 
-    def _hide_main_window(self):
+    def _minimize_main_window(self):
         if not self.isVisible() or self.isMinimized() or not self.isActiveWindow():
             return
-        if self._show_server is None or not self._show_server.isListening():
-            accessibility.speak_player(
-                "No se puede ocultar: no está disponible la recuperación desde el escritorio", interrupt=True)
+        if QApplication.activeModalWidget() is not None:
             return
-        # No close event, audio shutdown, session save or change of profile.
-        QApplication.instance().setQuitOnLastWindowClosed(False)
-        self.hide()
-        accessibility.speak_player(
-            "Broadcaster oculto. Abre el mismo acceso directo para mostrarlo", interrupt=True)
+        # Native taskbar state; no hide, session save, or audio shutdown.
+        self.showMinimized()
+        accessibility.speak_player("Broadcaster minimizado", interrupt=True)
 
     def _show_from_hide(self):
         self.showNormal()
