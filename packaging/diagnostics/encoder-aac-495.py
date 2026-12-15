@@ -88,18 +88,28 @@ def representative_clients(port):
             if self.path == '/':
                 self.send_response(200); self.send_header('Content-Type', 'text/html'); self.end_headers()
                 self.wfile.write(b'<!doctype html><title>Isolated audio check</title>'); return
-            if self.path not in ('/mp3', '/aac32', '/aac64', '/aac128', '/aac64-standard-mime'):
+            if self.path not in ('/mp3', '/aac32', '/aac64', '/aac128', '/aac32-standard-mime', '/aac64-standard-mime'):
                 self.send_error(404); return
             conn = http.client.HTTPConnection('127.0.0.1', port, timeout=8)
             try:
-                override = self.path == '/aac64-standard-mime'
-                conn.request('GET', '/aac64' if override else self.path)
+                override = self.path.endswith('-standard-mime')
+                upstream = self.path.removesuffix('-standard-mime')
+                if self.headers.get('Icy-MetaData') == '1':
+                    print('EDGE requested ICY metadata', self.path, flush=True)
+                started = time.monotonic()
+                conn.request('GET', upstream)
                 response = conn.getresponse()
                 self.send_response(response.status)
                 self.send_header('Content-Type', 'audio/aac' if override else response.getheader('Content-Type', 'application/octet-stream'))
                 self.end_headers()
+                total = 0
                 while block := response.read1(4096):
+                    if total == 0:
+                        print('EDGE RELAY first_bytes', self.path, round(time.monotonic() - started, 3), len(block), flush=True)
+                    total += len(block)
                     self.wfile.write(block)
+                    self.wfile.flush()
+                print('EDGE RELAY end', self.path, round(time.monotonic() - started, 3), total, flush=True)
             except (OSError, http.client.HTTPException):
                 pass
             finally:
@@ -116,9 +126,15 @@ def representative_clients(port):
             page = browser.new_page()
             try:
                 page.goto(f'http://127.0.0.1:{server.server_port}/')
-                for path in ['/mp3', '/aac32', '/aac64', '/aac128', '/aac64-standard-mime']:
+                # Reversed order on the second pass to avoid attaching the result to one startup phase.
+                for path in ['/mp3', '/aac32', '/aac32-standard-mime', '/aac64', '/aac32-standard-mime', '/aac32']:
                     result = page.evaluate('''async path => {
                         const audio = new Audio(path);
+                        const start = performance.now();
+                        const seen = {};
+                        for (const type of ['loadedmetadata','canplay','playing','waiting','stalled']) {
+                          audio.addEventListener(type,()=>{ if (!(type in seen)) seen[type]=Math.round(performance.now()-start); });
+                        }
                         const can = [audio.canPlayType('audio/aacp'), audio.canPlayType('audio/aac')];
                         const ctx = new AudioContext();
                         const src = ctx.createMediaElementSource(audio);
@@ -127,19 +143,19 @@ def representative_clients(port):
                         src.connect(analyser).connect(mute).connect(ctx.destination);
                         const status = await Promise.race([
                           Promise.all([ctx.resume(), audio.play()]).then(()=>'playing').catch(e=>String(e)),
-                          new Promise(r=>setTimeout(()=>r('timeout'),5000))]);
+                          new Promise(r=>setTimeout(()=>r('timeout'),16000))]);
                         if(status === 'playing') await new Promise(r=>setTimeout(r,750));
                         const spectrum = new Float32Array(analyser.frequencyBinCount);
                         analyser.getFloatFrequencyData(spectrum);
                         let peak = 0;
                         for(let i=1;i<spectrum.length;i++) if(spectrum[i]>spectrum[peak]) peak=i;
                         const peakDb = Number.isFinite(spectrum[peak]) ? spectrum[peak] : null;
-                        const result={status, can, seconds: audio.currentTime, error: audio.error?.message,
+                        const result={status, can, seconds: audio.currentTime, error: audio.error?.message, seen,
                                       frequency: peak * ctx.sampleRate / analyser.fftSize, peakDb};
                         audio.pause(); audio.removeAttribute('src'); audio.load(); await ctx.close();
                         return result;
                     }''', path)
-                    report[path] = result
+                    report.setdefault(path, []).append(result)
                     print('EDGE HTML AUDIO', path, json.dumps(result), flush=True)
             finally:
                 browser.close()
