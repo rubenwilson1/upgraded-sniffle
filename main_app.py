@@ -6801,6 +6801,71 @@ class AudioSettingsDialog(QDialog):
         publicidad_tabs.addTab(self.publicidad_panel, "Bloques de publicidad")
         publicidad_tabs.addTab(self.rellenos_panel, "Rellenos")
         locuciones_tabs.addTab(publicidad_tabs, "Publicidad")
+        informativo_tab = QWidget()
+        informativo_form = QFormLayout(informativo_tab)
+        informativo_cfg = dict(parent.audio_engine.system_settings.get("informativo") or {})
+        informativo_form.addRow(QLabel("El informativo sale según esta pestaña, no como evento del Planificador. Mientras esté desmarcada la casilla, el evento actual del Planificador sigue igual."))
+        informativo_enabled = QCheckBox("Emitir el informativo desde esta pestaña")
+        informativo_enabled.setChecked(bool(informativo_cfg.get("enabled", False)))
+        informativo_form.addRow(informativo_enabled)
+        informativo_path = QLineEdit(informativo_cfg.get("path", ""))
+        informativo_path.setAccessibleName("Archivo o carpeta del boletín informativo")
+        informativo_browse = QPushButton("Examinar...")
+        def _informativo_browse():
+            chosen = QFileDialog.getExistingDirectory(self, "Carpeta del boletín informativo")
+            if not chosen:
+                chosen, _ = QFileDialog.getOpenFileName(self, "Archivo del boletín informativo")
+            if chosen:
+                informativo_path.setText(chosen)
+        informativo_browse.clicked.connect(_informativo_browse)
+        informativo_path_row = QHBoxLayout()
+        informativo_path_row.addWidget(informativo_path)
+        informativo_path_row.addWidget(informativo_browse)
+        informativo_form.addRow("Archivo o carpeta del boletín:", informativo_path_row)
+        informativo_days = QLineEdit(informativo_cfg.get("days", "1,2,3,4,5,6,7"))
+        informativo_days.setAccessibleName("Días de emisión del informativo, 1 lunes a 7 domingo, separados por coma")
+        informativo_form.addRow("Días (1 a 7, separados por coma):", informativo_days)
+        informativo_times = QLineEdit(informativo_cfg.get("times", ""))
+        informativo_times.setAccessibleName("Horas de emisión del informativo, separadas por coma, formato HH:MM")
+        informativo_form.addRow("Horas de emisión (HH:MM, separadas por coma):", informativo_times)
+        informativo_immediate = QCheckBox("Inmediato (sin espera); si no, espera lo indicado")
+        informativo_immediate.setChecked(bool(informativo_cfg.get("immediate", False)))
+        informativo_form.addRow(informativo_immediate)
+        informativo_wait_min = QSpinBox()
+        informativo_wait_min.setRange(0, 60)
+        informativo_wait_min.setValue(int(informativo_cfg.get("wait_minutes", 0)))
+        informativo_wait_min.setAccessibleName("Espera máxima del informativo, minutos")
+        informativo_form.addRow("Espera máxima (minutos):", informativo_wait_min)
+        informativo_wait_sec = QSpinBox()
+        informativo_wait_sec.setRange(0, 59)
+        informativo_wait_sec.setValue(int(informativo_cfg.get("wait_seconds", 0)))
+        informativo_wait_sec.setAccessibleName("Espera máxima del informativo, segundos")
+        informativo_form.addRow("Espera máxima (segundos):", informativo_wait_sec)
+        def _informativo_save(*_):
+            try:
+                days = [int(x) for x in informativo_days.text().split(",") if x.strip()]
+                if not days or not all(1 <= d <= 7 for d in days):
+                    return
+                times = [t.strip() for t in informativo_times.text().split(",") if t.strip()]
+                from datetime import time as _time
+                for t in times:
+                    parts = t.split(":")
+                    _time(int(parts[0]), int(parts[1]), int(parts[2]) if len(parts) > 2 else 0)
+                parent.audio_engine.system_settings["informativo"] = {
+                    "enabled": informativo_enabled.isChecked(), "path": informativo_path.text().strip(),
+                    "days": informativo_days.text().strip(), "times": informativo_times.text().strip(),
+                    "immediate": informativo_immediate.isChecked(),
+                    "wait_minutes": informativo_wait_min.value(), "wait_seconds": informativo_wait_sec.value()}
+                ConfigManager.save(parent.audio_engine, playlist_items=parent._get_playlist_items())
+            except (ValueError, IndexError):
+                return
+        informativo_enabled.toggled.connect(_informativo_save)
+        informativo_immediate.toggled.connect(_informativo_save)
+        for field in (informativo_path, informativo_days, informativo_times):
+            field.editingFinished.connect(_informativo_save)
+        informativo_wait_min.valueChanged.connect(_informativo_save)
+        informativo_wait_sec.valueChanged.connect(_informativo_save)
+        locuciones_tabs.addTab(informativo_tab, "Informativo")
         self.locuciones_tabs = locuciones_tabs
         self.tabs.addTab(locuciones_tabs, "Locuciones")
         access_tab = QWidget()
@@ -11546,6 +11611,9 @@ class RadioAutomationMainWindow(QMainWindow):
         publicidad_clock = getattr(self, "_publicidad_clock", None)
         if publicidad_clock is not None:
             publicidad_clock()
+        informativo_clock = getattr(self, "_informativo_clock", None)
+        if informativo_clock is not None:
+            informativo_clock()
         self._update_record_button()
         if not self.audio_engine.scheduler_paused and not self._protected_hourly_in_progress():
             for pending_queue in (self._pending_scheduled_events, self._dtmf_events):
@@ -15499,15 +15567,28 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             if not self.audio_engine.system_settings.get("publicidad_enabled", True):
                 return
             import publicidad
+            from datetime import time as dt_time
+            from programme_exclusions import excluded
             now = native_clock.now()
             config = self._publicidad_config()
             if not config:
                 return
             block_cfg = config.get("block", {})
+            exclusions = block_cfg.get("exclusions", {})
             today = now.date().isoformat()
             self._publicidad_fired = {key for key in self._publicidad_fired if key[1] == today}
-            for schedule in publicidad.eligible_schedules(config.get("times", ()), now, block_cfg.get("exclusions", {})):
-                key = (schedule.get("name"), today, schedule.get("time"))
+            for schedule in config.get("times", ()):
+                try:
+                    at = dt_time.fromisoformat(schedule.get("time", ""))
+                    days = schedule.get("days")
+                    days = [int(d) - 1 for d in days.split(",")] if isinstance(days, str) else [int(d) - 1 for d in days]
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                scheduled = now.replace(hour=at.hour, minute=at.minute, second=at.second, microsecond=0)
+                if (now.weekday() not in days or now < scheduled or (now - scheduled).total_seconds() >= 60
+                        or excluded(now, exclusions)):
+                    continue
+                key = (schedule.get("name"), today, at.isoformat())
                 if not schedule.get("name") or key in self._publicidad_fired:
                     continue
                 self._publicidad_fired.add(key)
@@ -15519,9 +15600,60 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             if runtime is not None and runtime.pending and runtime.state is None:
                 runtime.trigger(publicidad.PLAY_ADVERTISING, now,
                                 hourly_voice=self._protected_hourly_in_progress(),
-                                exclusions=block_cfg.get("exclusions", {}))
+                                exclusions=exclusions)
         except Exception:
             logging.getLogger(__name__).exception("Publicidad: error en el reloj de bloques")
+
+    def _informativo_clock(self):
+        """Encola el informativo como evento oculto según su pestaña; apagada, no hace nada (Rubén, dic 2026)."""
+        try:
+            cfg = self.audio_engine.system_settings.get("informativo") or {}
+            if not cfg.get("enabled") or not cfg.get("path"):
+                return
+            import publicidad
+            now = native_clock.now()
+            today = now.date().isoformat()
+            try:
+                days = [int(x) for x in str(cfg.get("days", "")).split(",") if x.strip()]
+            except ValueError:
+                return
+            if now.weekday() + 1 not in days:
+                return
+            self._informativo_fired = {key for key in getattr(self, "_informativo_fired", set()) if key[0] == today}
+            current = now.time().replace(second=0, microsecond=0).isoformat()
+            for entry in str(cfg.get("times", "")).split(","):
+                entry = entry.strip()
+                if not entry:
+                    continue
+                parts = entry.split(":")
+                try:
+                    at = native_clock.now().time().__class__(int(parts[0]), int(parts[1]), int(parts[2]) if len(parts) > 2 else 0)
+                except (ValueError, IndexError):
+                    continue
+                scheduled = now.replace(hour=at.hour, minute=at.minute, second=at.second, microsecond=0)
+                key = (today, at.isoformat())
+                if now < scheduled or (now - scheduled).total_seconds() >= 60 or key in self._informativo_fired:
+                    continue
+                path = cfg["path"]
+                if os.path.isdir(path):
+                    from presentador import list_audio
+                    candidates = sorted(list_audio(path), key=lambda f: os.path.getmtime(f), reverse=True)
+                    if not candidates:
+                        logging.getLogger("programme").warning("Informativo: carpeta sin audio %s", path)
+                        continue
+                    path = candidates[0]
+                if not os.path.isfile(path):
+                    logging.getLogger("programme").warning("Informativo: no existe %s", path)
+                    continue
+                self._informativo_fired.add(key)
+                schedule = {"name": "Informativo", "days": str(now.weekday() + 1), "time": at.isoformat(),
+                            "immediate": bool(cfg.get("immediate")), "wait_minutes": int(cfg.get("wait_minutes", 0)),
+                            "wait_seconds": int(cfg.get("wait_seconds", 0))}
+                ev = publicidad.hidden_event(schedule, path)
+                self._pending_scheduled_events.append(ev)
+                logging.getLogger("programme").warning("Informativo: en cola (%s)", path)
+        except Exception:
+            logging.getLogger(__name__).exception("Informativo: error en el reloj")
 
     def _open_settings(self):
         if getattr(self, "_settings_opening", False):
