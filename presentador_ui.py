@@ -297,13 +297,13 @@ class _SlotProfileDialog(QDialog):
         self.tabs = QTabWidget(self)
         self.tabs.setAccessibleName("Apartados del contenido de la franja")
         layout.addWidget(self.tabs)
-        self._pages, self._fallback, self._controls = {}, {}, {}
+        self._pages, self._controls = {}, {}
+        self._saved_fallback = copy.deepcopy(profile.get("compat_fallback", {}))
         self._compat_legacy = profile.get("compat_legacy", False)
         self._legacy_music = {key: profile[key] for key in ("music_folders", "music_shuffle")}
         # La segunda biblioteca queda en el perfil para regresar a una versión
         # anterior, pero no se expone ni se usa para presentar canciones.
         self._unused_song_folders = profile["sections"].get("songs", {}).get("folders")
-        self._unused_song_fallback = profile.get("compat_fallback", {}).get("songs", {}).get("folders")
         for kind, title in self.SECTION_TITLES:
             content = profile["sections"].get(kind, {})
             page = QWidget(self.tabs)
@@ -361,39 +361,6 @@ class _SlotProfileDialog(QDialog):
             rows.addWidget(check)
             self.tabs.addTab(page, title)
             self._pages[kind] = fields
-        for kind, title in self.SECTION_TITLES:
-            fallback = {field: value for field, value in profile.get("compat_fallback", {}).get(kind, {}).items()
-                        if not (kind == "songs" and field == "folders")}
-            if not fallback:
-                continue
-            page = QWidget(self.tabs)
-            rows = QVBoxLayout(page)
-            note = QLabel("Carpetas conservadas de la configuración anterior para esta franja. "
-                          "Se mantiene su prioridad anterior.", page)
-            note.setWordWrap(True)
-            rows.addWidget(note)
-            fields = {}
-            for field, label in (("own_folders", "Locuciones propias"), ("folders", "Locuciones"),
-                                 ("backgrounds", "Fondos musicales")):
-                if field in fallback:
-                    label = label + " de respaldo"
-                    selector = _FolderListPage(page, f"{label} de {title}", fallback[field])
-                    caption = QLabel(label, page)
-                    caption.setBuddy(selector.folder_list)
-                    rows.addWidget(caption)
-                    rows.addWidget(selector)
-                    fields[field] = selector
-            if fallback.get("no_background"):
-                check = QCheckBox("Sin fondo en el respaldo", page)
-                check.setAccessibleName("Sin fondo en el respaldo de " + title)
-                check.setChecked(True)
-                if "backgrounds" in fields:
-                    check.toggled.connect(fields["backgrounds"].setDisabled)
-                    fields["backgrounds"].setDisabled(True)
-                rows.addWidget(check)
-                fields["no_background"] = check
-            self._fallback[kind] = fields
-            self.tabs.addTab(page, "Respaldo: " + title)
         music_page = QWidget(self.tabs)
         music_layout = QVBoxLayout(music_page)
         music_hint = QLabel("El Presentador comprueba la canción que eligió la lista. Estas carpetas nunca añaden ni cambian pistas.", music_page)
@@ -434,10 +401,9 @@ class _SlotProfileDialog(QDialog):
                 sections[kind] = values
         if self._unused_song_folders:
             sections.setdefault("songs", {})["folders"] = self._unused_song_folders
-        fallback = {kind: {field: (w.isChecked() if field == "no_background" else list(w.folders))
-                           for field, w in fields.items()} for kind, fields in self._fallback.items()}
-        if self._unused_song_fallback:
-            fallback.setdefault("songs", {})["folders"] = self._unused_song_fallback
+        # Las carpetas de respaldo de la configuración anterior ya no se
+        # muestran, pero se conservan intactas para no romper perfiles que las tengan.
+        fallback = copy.deepcopy(self._saved_fallback)
         return presentador.normalize_slot_profile({"sections": sections, "compat_fallback": fallback,
             **self._legacy_music, "music_folders": list(self._reference_music.folders),
             "compat_legacy": self._compat_legacy, "pause_call_minute": self.pause_call_minute.value(),

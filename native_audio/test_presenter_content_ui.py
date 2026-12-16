@@ -361,19 +361,11 @@ class PresenterContentTests(unittest.TestCase):
         compat = _SlotProfileDialog(dlg, dlg.rule, with_backup)
         compat.show()
         app.processEvents()
-        target = next(i for i in range(compat.tabs.count())
-                      if compat.tabs.tabText(i) == 'Respaldo: Presentación de canciones')
-        compat.tabs.setCurrentIndex(target)
-        app.processEvents()
-        self.assertEqual(compat.tabs.tabText(compat.tabs.currentIndex()), 'Respaldo: Presentación de canciones')
-        fallback = compat._fallback['songs']['own_folders']
-        self.assertEqual(QAccessible.queryAccessibleInterface(fallback.folder_list).text(QAccessible.Text.Name),
-                         'Locuciones propias de respaldo de Presentación de canciones')
-        self.assertEqual(compat.value()['compat_fallback']['songs']['own_folders'], ['C:/libreria anterior'])
-        if preview:
-            compat.grab().save(str(Path(preview) / 'presentador-respaldo.png'))
-        fallback.folder_list.setCurrentRow(0)
-        QTest.keyClick(fallback.folder_list, Qt.Key_Delete)
-        self.assertEqual(compat.value()['compat_fallback']['songs'], {'folders': ['C:/segunda voz']})
+        # La pestaña de respaldo se retiró: confundía y duplicaba carpetas.
+        # El perfil conserva el compat_fallback intacto para no romper franjas que lo tengan.
+        self.assertFalse(any(compat.tabs.tabText(i).startswith('Respaldo:')
+                             for i in range(compat.tabs.count())))
+        self.assertEqual(compat.value()['compat_fallback']['songs'],
+                         {'own_folders': ['C:/libreria anterior'], 'folders': ['C:/segunda voz']})
         compat.close()
         dlg.close()
