@@ -7,9 +7,10 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
 # Keep the timezone/PCM proof independent of installation and rollback.
-$baselineVersion = '1.70.500-dev'
-$baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/ServiciosRadioBroadcaster_Setup_DEV.exe"
-$baseFile = $Baseline
+$baselines = @(
+    @{ Version = '1.70.503-dev'; Sha256 = '1948a3a09e4d7297cf7b19cc082a0477f7de83745f8dbc7d23fb8eb5f56f9495' },
+    @{ Version = '1.70.504-dev'; Sha256 = '7beac2b168c441d1def91d953d0eda85e63c07eb9002ca3c7a8f77da83983a71' }
+)
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
 Write-Host "Candidate SHA256: $nextHash"
@@ -115,21 +116,25 @@ try {
         $clockFailure = $_
         Write-Warning "Clock/PCM phase failed: $_"
     } finally { Set-TimeZone -Id $zone }
-    Write-Host 'BEGIN UPGRADE/ROLLBACK (installer only)'
-    Invoke-WebRequest -Uri $baselineUrl -OutFile $Baseline -TimeoutSec 120
-    $baselineHash = 'f2d57664cfacd837a0135963a22c3802b84755f80ab6f4ee75c6829043b15de1'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Baseline).Hash -ine $baselineHash) { throw 'Wrong 500 installer bytes' }
-    Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '500 with disposable existing presenter profile'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw '500 changed synthetic profile before upgrade' }
-    Install-Srb $nextFile $CandidateVersion
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
-    Start-VerifySrb 'Candidate after over-install'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
-    Install-Srb $baseFile $baselineVersion
-    Start-VerifySrb '500 rollback after candidate save'
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
-    Write-Host 'PASS UPGRADE/ROLLBACK: synthetic profile file preserved byte-for-byte across startup and upgrade.'
+    foreach ($entry in $baselines) {
+        $baselineVersion = $entry.Version
+        $baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/ServiciosRadioBroadcaster_Setup_DEV.exe"
+        $baseFile = "$Baseline.$baselineVersion.exe"
+        Write-Host "BEGIN UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion (installer only)"
+        Invoke-WebRequest -Uri $baselineUrl -OutFile $baseFile -TimeoutSec 120
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $baseFile).Hash -ine $entry.Sha256) { throw "Wrong installer bytes: $baselineVersion" }
+        Install-Srb $baseFile $baselineVersion
+        Start-VerifySrb "$baselineVersion with disposable existing presenter profile"
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw "$baselineVersion changed synthetic profile before upgrade" }
+        Install-Srb $nextFile $CandidateVersion
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
+        Start-VerifySrb "$CandidateVersion after over-install from $baselineVersion"
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
+        Install-Srb $baseFile $baselineVersion
+        Start-VerifySrb "$baselineVersion after rollback"
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
+        Write-Host "PASS UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion`: synthetic profile preserved byte-for-byte."
+    }
     if ($clockFailure) { throw "Clock/PCM did not pass: $clockFailure" }
 } finally {
     Remove-NetFirewallRule -DisplayName $rule

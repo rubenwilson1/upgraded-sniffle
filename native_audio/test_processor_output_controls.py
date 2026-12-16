@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import unittest
@@ -118,6 +119,8 @@ class ChainWiring(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.bus = m.BroadcastMasterBus.__new__(m.BroadcastMasterBus)
         cls.bus._procesor_engines = {}
+        cls.bus._procesor_lock = threading.RLock()
+        cls.bus._procesor_live_settings = None
         cls.bus._procesor_hook_cache = {}
         cls.bus._agc_engines = {}
         cls.bus._processor_master_override = None
@@ -268,9 +271,18 @@ class ChainWiring(unittest.TestCase):
             block = np.full((480, 2), .9, np.float32)
             hook = self.bus._procesor_hook('output:monitor')
             hook(block)  # crea el motor en marcha
-            self.bus._procesor_live_update({'shape': 'Dance', 'bands': [3, 2, 1.5, 2], 'gain': 6.0,
-                                            'protect': True, 'ceiling_db': -2.0})
-            peak = float(np.abs(hook(block)).max())
+            from unittest.mock import patch
+            engine = self.bus._procesor_engines['output:monitor']['engine']
+            with patch.object(engine, 'update_settings', wraps=engine.update_settings) as update:
+                self.bus._procesor_live_update({'shape': 'Dance', 'bands': [3, 2, 1.5, 2], 'gain': 6.0,
+                                                'protect': True, 'ceiling_db': -2.0})
+                update.assert_not_called()
+                peak = float(np.abs(hook(block)).max())
+                update.assert_called_once()
+                hook(block)
+                update.assert_called_once()
+            self.assertIs(engine, self.bus._procesor_engines['output:monitor']['engine'])
+            self.bus._procesor_live_settings = None
             self.assertLessEqual(peak, 10 ** (-2.0 / 20) + 1e-3)
             for e in self.bus._procesor_engines.values():
                 e['engine'].close()

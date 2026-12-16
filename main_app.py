@@ -344,21 +344,29 @@ def first_invalid_digits(fields):
 
 
 def _compose_preview(factories):
-    # Cadena de preescucha independiente: cada etapa se crea por reproducción.
-    def make(rate):
-        processors = [factory(rate) for factory in factories]
+    # Per-playback stages, optionally gated on each block by the master switch.
+    stages = tuple((item, None) if callable(item) else item for item in factories)
 
+    def make(rate):
         class _PreviewChain:
+            def __init__(self):
+                self.processors = [None] * len(stages)
+
             def process(self, block):
-                for processor in processors:
-                    block = processor.process(block)
+                for i, (factory, enabled) in enumerate(stages):
+                    if enabled is not None and not enabled():
+                        continue
+                    if self.processors[i] is None:
+                        self.processors[i] = factory(rate)
+                    block = self.processors[i].process(block)
                 return block
 
             def close(self):
-                for processor in processors:
+                for processor in self.processors:
                     close = getattr(processor, "close", None)
                     if close is not None:
                         close()
+                self.processors[:] = [None] * len(stages)
 
         return _PreviewChain()
 
@@ -1685,6 +1693,10 @@ class BroadcastMasterBus:
         self.remote_server_use_vst = False
         self.remote_server_use_procesor = False
         self._procesor_engines = {}
+        self._procesor_lock = threading.RLock()
+        self._procesor_live_settings = None
+        self._output_effect_hooks = {}
+        self._agc_live_settings = None
         self._procesor_hook_cache = {}
         self._agc_engines = {}
         self._processor_master_override = None
@@ -1995,44 +2007,59 @@ class BroadcastMasterBus:
     def _processor_ceiling_store(self):
         return os.path.join(DATA_DIR, "procesor-techo.json")
 
+    def _procesor_live_snapshot(self):
+        return self._procesor_live_settings
+
     def _procesor_engine(self, key):
-        # One editable configuration for every destination; each destination
-        # owns its engine state. The file is re-read at most once per second.
-        from processor_preview import read_settings
+        # Only the processing path may change a native instance. It holds the
+        # lock through lookup, reconfiguration, processing and replacement.
+        from pathlib import Path
+        from processor_preview import read_output_settings
         from processor_preview_engine import BlockProcessor
-        import native_mixer as _nm
+        import native_mixer
         now = time.monotonic()
         entry = self._procesor_engines.get(key)
-        if entry is not None and now < entry["check_after"]:
-            return entry["engine"]
-        try:
-            mtime = os.path.getmtime(self._procesor_store())
-        except OSError:
-            mtime = None
-        if entry is not None and entry["mtime"] == mtime and entry["rate"] == self.sample_rate:
-            entry["check_after"] = now + 1.0
-            return entry["engine"]
-        lib = _nm._lib
+        live = self._procesor_live_snapshot()
+        if entry is not None and entry["rate"] == self.sample_rate:
+            if live is not None:
+                if entry["live"] is not live:
+                    entry["engine"].update_settings(live)
+                    entry["live"] = live
+                return entry["engine"]
+            if now < entry["check_after"]:
+                return entry["engine"]
+        if live is None:
+            paths = (Path(self._procesor_store()), Path(self._processor_ceiling_store()))
+            def mtime(path):
+                try:
+                    return path.stat().st_mtime_ns
+                except FileNotFoundError:
+                    return None
+            versions = tuple(map(mtime, paths))
+            if entry is not None and entry["rate"] == self.sample_rate and entry["mtime"] == versions:
+                entry["check_after"] = now + 1.0
+                return entry["engine"]
+            settings = read_output_settings(*paths)
+        else:
+            versions, settings = None, live
+        lib = native_mixer._lib
         if getattr(lib, "srb_mb_create", None) is None:
             raise RuntimeError("La biblioteca nativa no incluye Servicios de Radio Procesor")
-        from pathlib import Path as _Path
-        from processor_preview import read_ceiling
-        settings = read_settings(_Path(self._procesor_store()))
-        settings['ceiling_db'] = read_ceiling(self._processor_ceiling_store())
         engine = BlockProcessor(lib, self.sample_rate, settings)
         if entry is not None:
             entry["engine"].close()
-        self._procesor_engines[key] = {"engine": engine, "mtime": mtime, "rate": self.sample_rate,
-                                       "check_after": now + 1.0}
+        self._procesor_engines[key] = {"engine": engine, "live": live, "mtime": versions,
+                                       "rate": self.sample_rate, "check_after": now + 1.0}
         return engine
 
     def _procesor_apply(self, key, block):
-        if not self._processor_master_enabled():
-            return block
         try:
-            return np.ascontiguousarray(self._procesor_engine(key).process(block), dtype=np.float32)
+            with self._procesor_lock:
+                if not self._processor_master_enabled():
+                    return block
+                return np.ascontiguousarray(self._procesor_engine(key).process(block), dtype=np.float32)
         except Exception:
-            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+            logging.getLogger(__name__).exception("Servicios de Radio Procesor: salida sin procesar")
             return block
 
     def _procesor_hook(self, key):
@@ -2080,43 +2107,52 @@ class BroadcastMasterBus:
             logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
 
     def _procesor_live_update(self, settings):
-        # Aplica los cambios en caliente sobre los motores en marcha, sin reiniciarlos.
-        try:
-            from processor_preview_engine import SHAPES
-            shape, _drive, _ceiling = SHAPES[settings["shape"]]
-            for entry in self._procesor_engines.values():
-                engine = entry["engine"]
-                for i, params in enumerate(shape):
-                    engine.lib.srb_mb_set_band(engine.handle, i, *params, settings["bands"][i])
-                engine.lib.srb_mb_set_output_gain_db(engine.handle, settings["gain"])
-                engine.lib.srb_mb_set_limiter_enabled(engine.handle, settings["protect"])
-                ceiling = settings.get("ceiling_db")
-                if isinstance(ceiling, (int, float)) and -60.0 <= ceiling <= 0.0:
-                    engine.lib.srb_mb_set_limiter_ceiling_db(engine.handle, float(ceiling))
-        except Exception:
-            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+        # Publish a new snapshot from the UI; do not touch a DSP instance here.
+        self._procesor_live_settings = dict(settings, bands=tuple(settings["bands"]))
+
+    def _physical_effect_hook(self, name, vst_hook, procesor_on, agc_on):
+        if not agc_on:
+            return self._procesor_hook("output:" + name) if procesor_on else vst_hook
+        # Cache one chain per output, so an unchanged route does not re-open the
+        # native cycle (its remote jitter buffers and fades must stay intact).
+        key = "output:" + name
+        config = (vst_hook, bool(procesor_on))
+        cached = self._output_effect_hooks.get(name)
+        if cached is None or cached[0] != config:
+            def process(block):
+                if vst_hook is not None:
+                    block = clip_audio(vst_hook(block))
+                block = self._agc_apply(key, block)
+                return self._procesor_apply(key, block) if procesor_on else block
+            cached = (config, process)
+            self._output_effect_hooks[name] = cached
+        return cached[1]
 
     def _agc_store(self):
         return os.path.join(DATA_DIR, "agc.json")
 
     def _agc_engine(self, key):
-        from pathlib import Path as _Path
         from agc import AgcProcessor, read_agc_settings
         now = time.monotonic()
+        live = self._agc_live_settings
         entry = self._agc_engines.get(key)
-        if entry is not None and now < entry["check_after"]:
-            return entry["engine"]
-        try:
-            mtime = os.path.getmtime(self._agc_store())
-        except OSError:
-            mtime = None
-        if entry is not None and entry["mtime"] == mtime:
-            entry["check_after"] = now + 1.0
-            return entry["engine"]
-        settings = read_agc_settings(_Path(self._agc_store()))
-        engine = AgcProcessor(self.sample_rate, settings) if settings["enabled"] else None
-        self._agc_engines[key] = {"engine": engine, "mtime": mtime, "check_after": now + 1.0}
-        return engine
+        if entry is not None and entry["rate"] == self.sample_rate:
+            if live is not None:
+                if entry["live"] is not live:
+                    entry["engine"].update_settings(live)
+                    entry["live"] = live
+                return entry["engine"] if live["enabled"] else None
+            if now < entry["check_after"]:
+                return entry["engine"] if entry["enabled"] else None
+        settings = live if live is not None else read_agc_settings(self._agc_store())
+        if entry is None or entry["rate"] != self.sample_rate:
+            engine = AgcProcessor(self.sample_rate, settings)
+        else:
+            engine = entry["engine"]
+            engine.update_settings(settings)
+        self._agc_engines[key] = {"engine": engine, "enabled": settings["enabled"], "live": live,
+                                  "rate": self.sample_rate, "check_after": now + 1.0}
+        return engine if settings["enabled"] else None
 
     def _agc_apply(self, key, block):
         try:
@@ -2129,25 +2165,26 @@ class BroadcastMasterBus:
             return block
 
     def _agc_live_update(self, settings):
-        for entry in self._agc_engines.values():
-            if entry["engine"] is not None:
-                entry["engine"].update_settings(settings)
+        from agc import AGC_START, read_agc_settings
+        try:
+            current = self._agc_live_settings or read_agc_settings(self._agc_store())
+        except (OSError, ValueError):
+            current = AGC_START
+        self._agc_live_settings = dict(current, **settings)
 
     def _agc_save(self, settings):
-        from agc import read_agc_settings, AGC_START
-        from pathlib import Path as _Path
+        from agc import AGC_START, read_agc_settings
+        from PySide6.QtCore import QIODevice, QSaveFile
         try:
-            current = read_agc_settings(_Path(self._agc_store()))
+            current = read_agc_settings(self._agc_store())
         except (OSError, ValueError):
-            current = dict(AGC_START)
-        current.update(settings)
-        try:
-            with open(self._agc_store(), "w", encoding="utf-8") as handle:
-                json.dump(current, handle, ensure_ascii=False, indent=2)
-        except OSError:
-            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+            current = AGC_START
+        payload = json.dumps(dict(current, **settings), ensure_ascii=False, indent=2).encode("utf-8")
+        stream = QSaveFile(self._agc_store())
+        if (not stream.open(QIODevice.OpenModeFlag.WriteOnly)
+                or stream.write(payload) != len(payload) or not stream.commit()):
             return False
-        self._agc_live_update(current)
+        self._agc_live_update(settings)
         return True
 
     def toggle_temporary_output_mute(self, name):
@@ -2438,8 +2475,12 @@ class BroadcastMasterBus:
             vmode = 1 if not processed else (0 if key == "both" else {"delay": 2, "reverb": 3, "none": 4}[key])
             hook = (self.vst_outputs[name].process
                     if (self.vst_enabled and effects.get("vst", False) and device != -2) else None)
-            if procesor_aplica(effects.get("vst", False), effects.get("procesor", False)) and device != -2:
-                hook = self._procesor_hook("output:" + name)
+            if device != -2:
+                proc = procesor_aplica(effects.get("vst", False), effects.get("procesor", False))
+                if effects.get("agc", False):
+                    hook = self._physical_effect_hook(name, hook, proc, True)
+                elif proc:
+                    hook = self._procesor_hook("output:" + name)
             routes = routes_for_output(audio_config, name)
             out_conf.append((name, physical_gain(name),
                              audio_config.mute_on_mic.get(name, False),
@@ -3215,6 +3256,9 @@ class BroadcastMasterBus:
                         key = "both" if effects["delay"] and effects["reverb"] else "delay" if effects["delay"] else "reverb" if effects["reverb"] else "none"
                         vmode = 1 if not processed else (0 if key == "both" else {"delay": 2, "reverb": 3, "none": 4}[key])
                         hook = self.vst_outputs[name].process if (self.vst_enabled and effects.get("vst", False) and device != -2) else None
+                        if device != -2:
+                            proc = _procesor_aplica(effects.get("vst", False), effects.get("procesor", False))
+                            hook = self._physical_effect_hook(name, hook, proc, effects.get("agc", False))
                         engine_outputs.append((name, audio_config.output_volumes[name] / 100.0,
                                                audio_config.mute_on_mic.get(name, False),
                                                name.startswith("monitor"), vmode, device == -2,
@@ -3269,7 +3313,7 @@ class BroadcastMasterBus:
                     native_out = native_blocks.get(name)
                     if (native_out is not None and name not in remote_outputs and name not in monitor_remote_outputs
                             and not (self.vst_enabled and effects.get("vst", False))
-                            and not effects.get("procesor", False)
+                            and not effects.get("procesor", False) and not effects.get("agc", False)
                             and not (name == "monitor" and getattr(self, "_temporary_output_mutes", {}).get(name, False))):
                         # Mezcla ya hecha por el bus C++ (volumen, silenciar con micro y recorte incluidos).
                         self._queue_physical_output(name, native_out)
@@ -6298,7 +6342,8 @@ class AudioSettingsDialog(QDialog):
                 master_enabled=parent._processor_master_enabled(),
                 on_master_toggle=parent._processor_set_master,
                 on_live_change=parent._procesor_live_update,
-                ceiling_store=parent._processor_ceiling_store())
+                ceiling_store=parent._processor_ceiling_store(),
+                initial_settings=parent.audio_engine.master_bus._procesor_live_snapshot())
             processor_page = QWidget()
             processor_page.setAccessibleName("Procesor")
             button_box = processor_dialog.findChild(QDialogButtonBox)
@@ -6309,7 +6354,7 @@ class AudioSettingsDialog(QDialog):
 
             from agc import read_agc_settings, AGC_START, TARGET_MIN, TARGET_MAX, BOOST_MIN, BOOST_MAX
             try:
-                agc_saved = read_agc_settings(parent._agc_store())
+                agc_saved = parent.audio_engine.master_bus._agc_live_settings or read_agc_settings(parent._agc_store())
             except (OSError, ValueError):
                 agc_saved = dict(AGC_START)
             agc_page = QWidget()
@@ -9255,17 +9300,17 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             factories.append(lambda rate, conf=agc_settings: AgcProcessor(rate, conf))
         if getattr(self, "_processor_preview_enabled", False):
-            from processor_preview import read_settings
+            from processor_preview import read_output_settings
             from processor_preview_engine import BlockProcessor
             library = self._processor_preview_library()
             try:
-                settings = read_settings(self._processor_preview_store())
+                settings = read_output_settings(self._processor_preview_store(), self._processor_ceiling_store())
             except (OSError, ValueError):
                 accessibility.speak_player("No se pudieron leer los ajustes del Procesor", interrupt=True)
-                return
-            from processor_preview import read_ceiling
-            settings['ceiling_db'] = read_ceiling(self._processor_ceiling_store())
-            factories.append(lambda rate, conf=settings, lib=library: BlockProcessor(lib, rate, conf))
+                settings = None  # a bad settings file must not block dry preview
+            if settings is not None and library is not None:
+                factories.append((lambda rate, conf=settings, lib=library: BlockProcessor(lib, rate, conf),
+                                  self._processor_master_enabled))
         if factories:
             options["preview_processor"] = _compose_preview(factories)
         deck.play_track(path, device, audio_config.output_volumes["preview"], engine=None, use_dsp=False, send_to_broadcast=False,

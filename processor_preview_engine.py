@@ -33,18 +33,20 @@ class BlockProcessor:
         if not self.handle:
             raise RuntimeError('No se pudo iniciar el motor nativo.')
         try:
-            shape, drive, ceiling = SHAPES[settings['shape']]
-            for i, params in enumerate(shape):
-                self.lib.srb_mb_set_band(self.handle, i, *params, settings['bands'][i])
-            self.lib.srb_mb_set_drive(self.handle, drive)
-            self.lib.srb_mb_set_output_gain_db(self.handle, settings['gain'])
-            self.lib.srb_mb_set_limiter_enabled(self.handle, settings['protect'])
-            ceiling = settings.get('ceiling_db', ceiling)
-            if isinstance(ceiling, (int, float)) and -60.0 <= ceiling <= 0.0:
-                self.lib.srb_mb_set_limiter_ceiling_db(self.handle, float(ceiling))
+            self.update_settings(settings)
         except Exception:
             self.close()
             raise
+
+    def update_settings(self, settings):
+        # Owner calls this between blocks, never alongside process() or close().
+        shape, drive, ceiling = SHAPES[settings['shape']]
+        for i, params in enumerate(shape):
+            self.lib.srb_mb_set_band(self.handle, i, *params, settings['bands'][i])
+        self.lib.srb_mb_set_drive(self.handle, drive)
+        self.lib.srb_mb_set_output_gain_db(self.handle, settings['gain'])
+        self.lib.srb_mb_set_limiter_enabled(self.handle, settings['protect'])
+        self.lib.srb_mb_set_limiter_ceiling_db(self.handle, settings.get('ceiling_db', ceiling))
 
     def process(self, frames):
         x = np.ascontiguousarray(frames, dtype=np.float32)

@@ -22,20 +22,44 @@ CEILING_DEFAULT = -0.5
 CEILING_MIN, CEILING_MAX = -3.0, 0.0
 
 
-def read_ceiling(store):
+def _read_extensions(store):
     try:
-        value = json.loads(Path(store).read_text(encoding='utf-8')).get('ceiling_db', CEILING_DEFAULT)
-    except (OSError, ValueError, AttributeError):
-        return CEILING_DEFAULT
+        value = json.loads(Path(store).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def read_ceiling(store):
+    value = _read_extensions(store).get('ceiling_db', CEILING_DEFAULT)
     if type(value) not in (int, float) or not CEILING_MIN <= value <= CEILING_MAX:
         return CEILING_DEFAULT
     return float(value)
 
 
-def write_ceiling(store, value):
+def write_ceiling(store, value, extended_gain=None):
     if type(value) not in (int, float) or not CEILING_MIN <= value <= CEILING_MAX:
         raise ValueError('El techo de protección debe estar entre -3,0 y 0,0 dB.')
-    Path(store).write_text(json.dumps({'ceiling_db': float(value)}), encoding='utf-8')
+    data = {'ceiling_db': float(value)}
+    if extended_gain is not None:
+        data['extended_gain_db'] = extended_gain
+    payload = json.dumps(data).encode('utf-8')
+    stream = QSaveFile(str(store))
+    if (not stream.open(QIODevice.OpenModeFlag.WriteOnly)
+            or stream.write(payload) != len(payload) or not stream.commit()):
+        raise OSError('No se guardaron los ajustes ampliados del Procesor.')
+
+
+def read_output_settings(store, extensions):
+    settings = read_settings(store)
+    aux = _read_extensions(extensions)
+    gain = aux.get('extended_gain_db')
+    if (type(gain) in (int, float) and 24 < abs(gain) <= 36
+            and settings['gain'] == (-24 if gain < 0 else 24)):
+        settings['gain'] = gain
+    value = aux.get('ceiling_db', CEILING_DEFAULT)
+    settings['ceiling_db'] = value if type(value) in (int, float) and CEILING_MIN <= value <= CEILING_MAX else CEILING_DEFAULT
+    return settings
 
 
 def read_settings(store):
@@ -54,7 +78,8 @@ def read_settings(store):
 
 class ProcessorDialog(QDialog):
     def __init__(self, store, library=None, *, parent=None, preview_enabled=None, on_preview_toggle=None,
-                 master_enabled=None, on_master_toggle=None, on_live_change=None, ceiling_store=None):
+                 master_enabled=None, on_master_toggle=None, on_live_change=None, ceiling_store=None,
+                 initial_settings=None):
         super().__init__(parent)
         self.store = store
         self.library = library
@@ -146,19 +171,24 @@ class ProcessorDialog(QDialog):
         close.button(QDialogButtonBox.StandardButton.Close).setText('&Cerrar')
         close.rejected.connect(self.reject)
         layout.addWidget(close)
-        self.load()
+        self._loading = True
+        self.load(initial_settings)
+        self._loading = False
         self.rows[0][1].setFocus()
         self.resize(660, 440)
 
-    def load(self):
+    def load(self, initial_settings=None):
         try:
-            data = read_settings(self.store)
+            data = initial_settings if initial_settings is not None else (
+                read_output_settings(self.store, self.ceiling_store)
+                if self.ceiling_store is not None else read_settings(self.store))
         except (OSError, ValueError):
             data = PREVIEW_START
             self.status.setText('No se pudieron leer los ajustes de prueba. Se muestran los valores iniciales.')
         for (_, ctrl), value in zip(self.rows, [*data['bands'], data['gain']]):
             ctrl.setValue(value)
         self.protect.setChecked(data['protect'])
+        self.ceiling.setValue(data.get('ceiling_db', CEILING_DEFAULT))
 
     def settings(self):
         values = [ctrl.value() for _, ctrl in self.rows]
@@ -166,7 +196,7 @@ class ProcessorDialog(QDialog):
                 'protect': self.protect.isChecked(), 'ceiling_db': float(self.ceiling.value())}
 
     def _live_change(self):
-        if self.on_live_change is not None:
+        if self.on_live_change is not None and not self._loading:
             self.on_live_change(self.settings())
 
     def save_current(self):
@@ -174,6 +204,11 @@ class ProcessorDialog(QDialog):
         data = self.settings()
         del data['shape']
         ceiling = data.pop('ceiling_db')
+        extended_gain = None
+        if self.ceiling_store is not None and abs(data['gain']) > 24:
+            # Keep the entire legacy config readable by 503-dev on rollback.
+            extended_gain = data['gain']
+            data['gain'] = -24 if extended_gain < 0 else 24
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
         if (not stream.open(QIODevice.OpenModeFlag.WriteOnly)
                 or stream.write(payload) != len(payload) or not stream.commit()):
@@ -181,7 +216,7 @@ class ProcessorDialog(QDialog):
             return
         if self.ceiling_store is not None:
             try:
-                write_ceiling(self.ceiling_store, ceiling)
+                write_ceiling(self.ceiling_store, ceiling, extended_gain)
             except (OSError, ValueError):
                 QMessageBox.warning(self, 'No se ha guardado', 'No se pudo guardar el techo de protección.')
                 return

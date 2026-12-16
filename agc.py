@@ -65,18 +65,22 @@ class AgcProcessor:
         # Seguidor de nivel: sube despacio, baja deprisa.
         coef = math.exp(-len(x) / (self.rate * (_ATTACK_S if level_db > self._level_db else _RELEASE_S)))
         self._level_db = level_db + (self._level_db - level_db) * coef
-        if self._level_db < _GATE_DB:
-            desired_db = 0.0  # pausa: mantener, no realzar silencio
+        if level_db < _GATE_DB:
+            desired_db = 0.0  # pausa: no realzar ruido de fondo
         else:
             desired_db = min(max(self.target_db - self._level_db, -_MAX_CUT_DB), self.max_boost_db)
         # Techo de pico: la ganancia no debe llevar los picos por encima del techo.
-        if peak > 1e-9:
-            peak_db = 20.0 * math.log10(peak)
-            desired_db = min(desired_db, _CEILING_DB - peak_db)
+        peak_gain_cap = (_CEILING_DB - 20.0 * math.log10(peak)) if peak > 1e-9 else math.inf
+        desired_db = min(desired_db, peak_gain_cap)
         # Rampa suave de la ganancia dentro del bloque para evitar clics.
         n = len(x)
         smooth = math.exp(-1.0 / (self.rate * _GAIN_SMOOTH_S))
         ramp = np.power(smooth, np.arange(1, n + 1, dtype=np.float64))
         gains_db = desired_db + (self._gain_db - desired_db) * ramp
+        # Do not let the attack ramp overshoot the configured peak headroom
+        # when a transient follows a soft passage. Recovery stays smoothed.
+        np.minimum(gains_db, peak_gain_cap, out=gains_db)
+        if level_db < _GATE_DB:
+            np.minimum(gains_db, 0.0, out=gains_db)
         self._gain_db = float(gains_db[-1])
         return x * np.power(10.0, gains_db / 20.0).astype(np.float32)[:, None]

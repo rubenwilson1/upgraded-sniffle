@@ -3,7 +3,9 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import unittest
 
 if sys.platform != 'win32':
@@ -149,6 +151,10 @@ class MasterSwitchAndBusWiring(unittest.TestCase):
     def bus(self):
         bus = m.BroadcastMasterBus.__new__(m.BroadcastMasterBus)
         bus._procesor_engines = {}
+        bus._procesor_lock = threading.RLock()
+        bus._procesor_live_settings = None
+        bus._agc_live_settings = None
+        bus._output_effect_hooks = {}
         bus._procesor_hook_cache = {}
         bus._agc_engines = {}
         bus._processor_master_override = None
@@ -196,7 +202,49 @@ class MasterSwitchAndBusWiring(unittest.TestCase):
             engine = bus._agc_engine('output:monitor')
             self.assertEqual(engine.target_db, -20.0)
             bus._agc_live_update({'target_db': -14.0, 'max_boost_db': 6.0})
+            self.assertEqual(engine.target_db, -20.0)
+            self.assertIs(bus._agc_engine('output:monitor'), engine)
             self.assertEqual(engine.target_db, -14.0)
+
+    def test_real_cpp_output_from_application_routing(self):
+        from types import SimpleNamespace
+        from native_engine import NativeEngine
+        bus = self.bus()
+        bus.block_size = 480
+        bus._ndriver = bus._ndriver_sig = None
+        bus._physical_queues = {}
+        bus._npump = False
+        bus.vst_enabled = False
+        bus.recorder = None
+        bus._agc_live_update({'enabled': True, 'target_db': -18.0, 'max_boost_db': 12.0})
+        cfg = m.AudioDevicesConfig()
+        cfg.output_device = lambda name: 0
+        cfg.output_volumes = dict.fromkeys(cfg.output_routes, 100)
+        cfg.output_effects['monitor']['agc'] = True
+        with patch.object(m, 'audio_config', cfg), patch.object(m, 'encoder_manager', SimpleNamespace(encoders=[])):
+            bus._native_cycle_setup()
+            drv = bus._ndriver
+            self.addCleanup(drv.close)
+            sid = 'deck_1_Principal'
+            drv.add_source(sid, NativeEngine._flags(sid, (), (), None))
+            t = np.arange(bus.block_size) / bus.sample_rate
+            sig = (.012 * np.sin(2*np.pi*441*t) + .008 * np.sin(2*np.pi*882*t)).astype(np.float32)
+            pcm = np.ascontiguousarray(np.column_stack((sig, sig)))
+            for _ in range(100):
+                for variant in range(5):
+                    drv.submit(sid, pcm, variant)
+                out = drv.run()
+            wet_db, dry_db = rms_db(out['monitor']), rms_db(out['monitor2'])
+            self.assertGreater(wet_db - dry_db, 10.0)
+            np.testing.assert_allclose(out['monitor2'], pcm, atol=1e-6)
+            print(f'AGC C++ PCM: monitor {wet_db:.2f} dBFS, monitor2 {dry_db:.2f} dBFS', flush=True)
+            bus._agc_live_update({'enabled': False})
+            bus._native_cycle_setup()
+            self.assertIs(bus._ndriver, drv)
+            for variant in range(5):
+                drv.submit(sid, pcm, variant)
+            out = drv.run()
+            np.testing.assert_allclose(out['monitor'], out['monitor2'], atol=1e-6)
 
 
 if __name__ == '__main__':

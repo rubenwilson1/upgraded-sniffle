@@ -59,11 +59,16 @@ class IsolatedProcessor(unittest.TestCase):
             self.addCleanup(dialog.close)
             self.assertEqual(dialog.ceiling.value(), -0.5)
             dialog.ceiling.setValue(-2.0)
+            dialog.rows[-1][1].setValue(36.0)
             dialog.save_button.click()
             saved = json.loads(store.read_text())
             self.assertEqual(set(saved), {'bands', 'gain', 'protect'})  # la 503 sigue validándolo
-            ui.read_settings(store)
+            self.assertEqual(ui.read_settings(store)['gain'], 24)
+            self.assertEqual(ui.read_output_settings(store, ceiling_store)['gain'], 36)
             self.assertEqual(ui.read_ceiling(ceiling_store), -2.0)
+            saved['gain'] = 3
+            store.write_text(json.dumps(saved))
+            self.assertEqual(ui.read_output_settings(store, ceiling_store)['gain'], 3)
 
     def test_ceiling_helpers_validate_and_default(self):
         with TemporaryDirectory() as folder:
@@ -125,6 +130,8 @@ class IsolatedProcessor(unittest.TestCase):
         obj.obj._processor_preview_library = lambda: self.lib
         obj.obj._processor_preview_store = lambda: Path(obj.files[1]).with_name('unused-settings.json')
         obj.obj._processor_ceiling_store = lambda: Path(obj.files[1]).with_name('unused-ceiling.json')
+        master = True
+        obj.obj._processor_master_enabled = lambda: master
         obj.focus_selection(obj.principal, 1)
         audio = []; done = threading.Event(); opened = []
         class LocalOnly:
@@ -151,9 +158,13 @@ class IsolatedProcessor(unittest.TestCase):
                 patch.object(player.sd,'OutputStream',LocalOnly), \
                 patch.object(player.NativeBlockingOutput,'open',lambda *a: None):
             dry, wet = play(False), play(True)
+            master = False
+            bypass = play(True)  # still armed, but master overrides the route
+            master = True
             appmod.audio_config.output_volumes["preview"] = 32
             half_wet = play(True)
-        self.assertEqual(opened,[8,8,8])
+        self.assertEqual(opened,[8,8,8,8])
+        np.testing.assert_allclose(bypass, dry, atol=2e-6)
         np.testing.assert_allclose(half_wet, wet * .5, atol=2e-6)
         self.assertEqual(dry.shape,wet.shape)
         self.assertGreater(float(np.max(np.abs(dry-wet))),.01)
