@@ -272,6 +272,41 @@ class ChainWiring(unittest.TestCase):
                 self.bus._procesor_engines.clear()
         np.testing.assert_array_equal(outputs[0], outputs[1])
 
+    def test_compressor_autosave_reaches_next_block_without_reopening_engine(self):
+        from processor_preview import ProcessorDialog, read_output_settings
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'procesor.json'
+            ext = Path(folder) / 'techo.json'
+            self._settings(path)
+            self.bus._procesor_store = lambda: str(path)
+            self.bus._processor_ceiling_store = lambda: str(ext)
+            self.bus._procesor_live_settings = None
+            drv = NativeCycleDriver.open(441, 44100)
+            self.addCleanup(drv.close)
+            drv.add_source('local')
+            drv.add_dest('monitor', KIND_PHYSICAL, volume=1.0, preview=True)
+            drv.set_hook('monitor', self.bus._procesor_hook('output:monitor'))
+            src = (.4 * np.sin(2 * np.pi * 500 * np.arange(441) / 44100)).astype(np.float32)
+            block = np.repeat(src[:, None], 2, axis=1)
+            def pump():
+                drv.submit('local', block)
+                return drv.run(auto_mask=0)['monitor'].copy()
+            for _ in range(36):
+                before = pump()
+            engine = self.bus._procesor_engines['output:monitor']['engine']
+            dialog = ProcessorDialog(path, ceiling_store=ext, on_live_change=self.bus._procesor_live_update)
+            self.addCleanup(dialog.close)
+            threshold = dialog.multiband.bands[1][0]
+            threshold.setValue(-35.0)
+            self.assertEqual(read_output_settings(path, ext)['compressor'][1][0], -35.0)
+            after = [pump() for _ in range(12)]
+            self.assertIs(self.bus._procesor_engines['output:monitor']['engine'], engine)
+            self.assertTrue(all(np.isfinite(x).all() and np.count_nonzero(x) for x in [before, *after]))
+            self.assertLess(float(np.linalg.norm(after[0])), float(np.linalg.norm(before)) * .85)
+            self.bus._procesor_live_settings = None
+            engine.close()
+            self.bus._procesor_engines.clear()
+
     def test_band_gain_live_update_reaches_running_engine(self):
         with TemporaryDirectory() as folder:
             store = Path(folder) / 'cfg.json'

@@ -89,10 +89,13 @@ class IsolatedProcessor(unittest.TestCase):
             store.write_text('{"ceiling_db": 5.0}')
             self.assertEqual(ui.read_ceiling(store), -0.5)
 
-    def test_multiband_tab_keyboard_save_and_round_trip(self):
+    def test_multiband_tab_keyboard_autosave_and_round_trip(self):
         with TemporaryDirectory() as folder:
             store = Path(folder) / 'cfg.json'
             ext = Path(folder) / 'extra.json'
+            old = {'bands': [3, 2, 1.5, 2], 'gain': 24, 'protect': True}
+            store.write_text(json.dumps(old), encoding='utf-8')
+            ext.write_text('{"ceiling_db":-2.0,"extended_gain_db":30.0}', encoding='utf-8')
             changes = []
             dialog = ui.ProcessorDialog(store, self.lib, ceiling_store=ext, on_live_change=changes.append)
             tabs = QTabWidget()
@@ -104,6 +107,7 @@ class IsolatedProcessor(unittest.TestCase):
             self.qt.processEvents()
             self.assertEqual(dialog.multiband.values(), DEFAULT_COMPRESSION)
             self.assertFalse(changes)
+            dialog.rows[-1][1].setValue(20)  # live but not saved in the other tab
             threshold, ratio = dialog.multiband.bands[0]
             self.assertEqual(threshold.suffix(), ' dBFS')
             for control, label in ((threshold, 'umbral'), (ratio, 'relación')):
@@ -113,17 +117,19 @@ class IsolatedProcessor(unittest.TestCase):
                 self.assertIn('Graves', access.text(QAccessible.Text.Name))
             threshold.setFocus()
             QTest.keyClick(threshold, Qt.Key.Key_Down)
+            self.assertEqual(ui.read_output_settings(store, ext)['compressor'][0][0], -14.5)
             QTest.keyClick(threshold, Qt.Key.Key_Tab)
             self.assertIs(self.qt.focusWidget(), ratio)
             QTest.keyClick(ratio, Qt.Key.Key_Up)
             expected = ((-14.5, 4.1), *DEFAULT_COMPRESSION[1:])
             self.assertEqual(changes[-1]['compressor'], expected)
             self.assertEqual(changes[-1]['bands'], list(ui.PREVIEW_START['bands']))
-            dialog.multiband.save_button.setFocus()
-            QTest.keyClick(dialog.multiband.save_button, Qt.Key.Key_Space)
-            self.assertEqual(dialog.multiband.status.text(), 'Ajustes guardados.')
+            self.assertFalse(hasattr(dialog.multiband, 'save_button'))
+            self.assertEqual(dialog.multiband.status.text(), 'Ajuste guardado.')
             self.assertEqual(ui.read_output_settings(store, ext)['compressor'], expected)
-            self.assertNotIn('compressor', json.loads(store.read_text()))
+            self.assertEqual(ui.read_output_settings(store, ext)['gain'], 30.0)
+            self.assertEqual(ui.read_ceiling(ext), -2.0)
+            self.assertEqual(json.loads(store.read_text()), old)
             reopened = ui.ProcessorDialog(store, self.lib, ceiling_store=ext)
             self.addCleanup(reopened.close)
             self.assertEqual(reopened.multiband.values(), expected)
@@ -146,17 +152,31 @@ class IsolatedProcessor(unittest.TestCase):
                 self.assertEqual((threshold.minimum(), threshold.maximum(), threshold.singleStep()), (-60, 0, .5))
                 threshold.setFocus()
                 QTest.keyClick(threshold, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+                old_values = ui.read_output_settings(store, ext)['compressor']
                 QTest.keyClicks(threshold, str(int(value)))
+                self.assertEqual(ui.read_output_settings(store, ext)['compressor'], old_values)
                 QTest.keyClick(threshold, Qt.Key.Key_Tab)
                 self.assertEqual(threshold.value(), value)
                 self.assertIs(self.qt.focusWidget(), ratio)
-            dialog.multiband.save_button.setFocus()
-            QTest.keyClick(dialog.multiband.save_button, Qt.Key.Key_Space)
             child = subprocess.run([sys.executable, '-c',
                 'from pathlib import Path; import json,sys; from processor_preview import read_output_settings; '
                 'print(json.dumps(read_output_settings(Path(sys.argv[1]),Path(sys.argv[2]))["compressor"]))',
                 str(store), str(ext)], capture_output=True, text=True, check=True)
             self.assertEqual([row[0] for row in json.loads(child.stdout)], list(chosen))
+
+    def test_failed_autosave_keeps_last_value_and_does_not_apply(self):
+        with TemporaryDirectory() as folder:
+            ext = Path(folder) / 'extra.json'
+            ext.write_bytes(b'{broken settings')
+            changes = []
+            dialog = ui.ProcessorDialog(Path(folder) / 'cfg.json', self.lib,
+                                        ceiling_store=ext, on_live_change=changes.append)
+            self.addCleanup(dialog.close)
+            dialog.multiband.bands[0][0].setValue(-35)
+            self.assertFalse(changes)
+            self.assertEqual(dialog.multiband.values(), DEFAULT_COMPRESSION)
+            self.assertEqual(ext.read_bytes(), b'{broken settings')
+            self.assertEqual(dialog.multiband.status.text(), 'No se pudo guardar. El ajuste no se aplicó.')
 
     def test_threshold_and_ratio_change_dynamics_in_the_selected_band(self):
         rate = 48000

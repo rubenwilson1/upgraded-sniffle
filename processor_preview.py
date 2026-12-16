@@ -12,7 +12,7 @@ from processor_preview_engine import (compression_settings, DEFAULT_COMPRESSION,
 from PySide6.QtCore import QIODevice, QSaveFile, Qt
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFormLayout,
     QGroupBox, QHBoxLayout, QLabel, QMessageBox,
-    QCheckBox, QSlider, QDoubleSpinBox, QGridLayout, QPushButton, QVBoxLayout, QWidget)
+    QCheckBox, QSlider, QDoubleSpinBox, QGridLayout, QVBoxLayout, QWidget)
 
 TITLE = 'Servicios de Radio Procesor'
 # Starting point for the isolated preview. No user-selectable sound families.
@@ -47,11 +47,31 @@ def write_ceiling(store, value, extended_gain=None, *, compressor=None):
     dynamics = compression_settings(compressor)
     if dynamics != DEFAULT_COMPRESSION:
         data['compressor'] = dynamics
+    _write_extensions(store, data)
+
+
+def _write_extensions(store, data):
     payload = json.dumps(data).encode('utf-8')
     stream = QSaveFile(str(store))
     if (not stream.open(QIODevice.OpenModeFlag.WriteOnly)
             or stream.write(payload) != len(payload) or not stream.commit()):
         raise OSError('No se guardaron los ajustes ampliados del Procesor.')
+
+
+def write_compression(store, values):
+    # Save only the compressor's settings. Do not commit unsaved gain/realce
+    # from the neighbouring tab or discard a damaged file silently.
+    try:
+        data = json.loads(Path(store).read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError('El archivo de ajustes ampliados del Procesor no es válido.')
+    canonical = compression_settings(values)
+    if canonical != values:
+        raise ValueError('Los ajustes del compresor multibanda no son válidos.')
+    data['compressor'] = canonical
+    _write_extensions(store, data)
 
 
 def read_output_settings(store, extensions):
@@ -85,12 +105,13 @@ BAND_NAMES = ('Graves', 'Cuerpo', 'Medios', 'Agudos')
 
 
 class MultibandPage(QWidget):
-    def __init__(self, changed, save, parent=None):
+    def __init__(self, changed, parent=None):
         super().__init__(parent)
         self.setAccessibleName('Compresor multibanda')
         layout = QVBoxLayout(self)
         explanation = QLabel('El umbral indica a partir de qué nivel comprime cada banda. '
-                             'La relación 1:1 no comprime. El realce sigue en la pestaña Procesor.')
+                             'La relación 1:1 no comprime. El realce sigue en Procesor. '
+                             'Los cambios válidos se guardan automáticamente.')
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
         fields = QGridLayout()
@@ -113,14 +134,14 @@ class MultibandPage(QWidget):
             ratio.setSuffix(':1')
             ratio.setAccessibleName(f'{band}, relación de compresión')
             for col, control in enumerate((threshold, ratio), start=1):
+                # Ignore partial text while the user is typing a number.
+                control.setKeyboardTracking(False)
                 control.valueChanged.connect(lambda _value: changed())
                 fields.addWidget(control, row, col)
             self.bands.append((threshold, ratio))
         layout.addLayout(fields)
-        self.save_button = QPushButton('&Guardar compresión')
-        self.save_button.clicked.connect(save)
-        layout.addWidget(self.save_button)
-        self.status = QLabel('')
+        self.status = QLabel('Guardado automático')
+        self.status.setWordWrap(True)
         self.status.setAccessibleName('Estado del guardado del compresor multibanda')
         layout.addWidget(self.status)
         layout.addStretch()
@@ -142,6 +163,7 @@ class ProcessorDialog(QDialog):
         self.store = store
         self.library = library
         self.ceiling_store = Path(ceiling_store) if ceiling_store is not None else None
+        self._compression_store = self.ceiling_store or Path(store).with_name(Path(store).stem + '-compresion.json')
         self.on_live_change = on_live_change
         self.setWindowTitle(TITLE)
         self.setAccessibleName(TITLE)
@@ -214,7 +236,7 @@ class ProcessorDialog(QDialog):
         close.rejected.connect(self.reject)
         layout.addWidget(close)
         self._loading = True
-        self.multiband = MultibandPage(self._live_change, self.save_current, self)
+        self.multiband = MultibandPage(self._change_compression, self)
         self._legacy_protect = PREVIEW_START['protect']
         self._legacy_ceiling = CEILING_DEFAULT
         self.load(initial_settings)
@@ -224,9 +246,7 @@ class ProcessorDialog(QDialog):
 
     def load(self, initial_settings=None):
         try:
-            data = initial_settings if initial_settings is not None else (
-                read_output_settings(self.store, self.ceiling_store)
-                if self.ceiling_store is not None else read_settings(self.store))
+            data = initial_settings if initial_settings is not None else read_output_settings(self.store, self._compression_store)
         except (OSError, ValueError):
             data = PREVIEW_START
             self.status.setText('No se pudieron leer los ajustes de prueba. Se muestran los valores iniciales.')
@@ -236,6 +256,7 @@ class ProcessorDialog(QDialog):
         self._legacy_protect = data['protect']
         self._legacy_ceiling = data.get('ceiling_db', CEILING_DEFAULT)
         self.multiband.load(data.get('compressor'))
+        self._saved_compression = self.multiband.values()
 
     def settings(self):
         values = [ctrl.value() for _, ctrl in self.rows]
@@ -246,6 +267,28 @@ class ProcessorDialog(QDialog):
     def _live_change(self):
         if self.on_live_change is not None and not self._loading:
             self.on_live_change(self.settings())
+
+    def _change_compression(self):
+        if self._loading:
+            return
+        values = self.multiband.values()
+        if values == self._saved_compression:
+            return
+        try:
+            write_compression(self._compression_store, values)
+        except (OSError, ValueError):
+            # If we cannot save, leave the audio and controls at the last
+            # saved values instead of silently applying a transient change.
+            self._loading = True
+            try:
+                self.multiband.load(self._saved_compression)
+            finally:
+                self._loading = False
+            self.multiband.status.setText('No se pudo guardar. El ajuste no se aplicó.')
+            return
+        self._saved_compression = values
+        self._live_change()
+        self.multiband.status.setText('Ajuste guardado.')
 
     def save_current(self):
         stream = QSaveFile(str(self.store))
@@ -270,7 +313,6 @@ class ProcessorDialog(QDialog):
                 QMessageBox.warning(self, 'No se ha guardado', 'No se pudieron guardar los datos de compatibilidad del Procesor.')
                 return
         self.status.setText('Ajustes de prueba guardados.')
-        self.multiband.status.setText('Ajustes guardados.')
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
