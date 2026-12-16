@@ -14349,6 +14349,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config.addAction(QAction("Gestionar perfiles...", self, shortcut=QKeySequence("Ctrl+N"), triggered=self._manage_profiles))
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
         menu_config.addAction(QAction("Publicidad, vista de prueba...", self, triggered=self._open_publicidad_preview))
+        menu_config.addAction(QAction("Rellenos, vista de prueba...", self, triggered=lambda: self._open_publicidad_preview("rellenos")))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
@@ -15191,7 +15192,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             layout.addWidget(button)
         dlg.exec()
 
-    def _open_publicidad_preview(self):
+    def _open_publicidad_preview(self, mode="publicidad"):
         """Vista de prueba: edita un borrador propio y calcula un orden simulado.
         No toca la playlist, el planificador ni el audio en el aire."""
         from publicidad_ui import PublicidadDialog
@@ -15205,7 +15206,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                                and isinstance(loaded["block"].get("actions"), list)) else None
         except (OSError, ValueError):
             draft = None
-        dialog = PublicidadDialog(self, draft)
+        dialog = PublicidadDialog(self, draft, mode if mode in ("publicidad", "rellenos") else "publicidad")
         dialog.exec()
         for key, field in dialog.jingles.items():
             dialog.draft["block"][key] = field.text()

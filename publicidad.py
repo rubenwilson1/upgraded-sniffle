@@ -270,3 +270,32 @@ def timed_closing_handoff(*, remaining, fade_seconds, fade_policy, hourly_active
     tone_at = 0.0 if fade_policy == 'end_at_zero' else -fade_seconds
     return dict(fade=remaining <= start_fade_at, tone=remaining <= tone_at and not hourly_active,
                 held_by_hourly=remaining <= tone_at and hourly_active)
+
+
+DAY_NAMES = ('lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo')
+
+
+def filler_sync(times, profiles):
+    """Para cada horario de publicidad y cada día, qué relleno estaría activo a su hora.
+
+    Solo lectura sobre el borrador: no abre la emisión ni toca la playlist."""
+    from datetime import datetime
+    reference_monday = date(2026, 1, 5)
+    rows = []
+    for row in times:
+        try:
+            at = time.fromisoformat(row['time'])
+            days = sorted({int(x) for x in str(row['days']).split(',') if x.strip()})
+        except (KeyError, ValueError):
+            rows.append(f"{row.get('name', '')}: horario no válido")
+            continue
+        for number in days:
+            if not 1 <= number <= 7:
+                continue
+            when = datetime.combine(reference_monday.replace(day=reference_monday.day + number - 1), at)
+            names = [p.get('name', '') for p in profiles
+                     if any(inside(when, w['days'], w['start'], w['end']) for w in p.get('windows', ()))]
+            folders = filler_folders(profiles, when)
+            tail = ('relleno ' + ', '.join(names) + ' (' + ' | '.join(folders) + ')') if names else 'sin relleno activo'
+            rows.append(f"{row.get('name', '')}, {DAY_NAMES[number - 1]} {at.isoformat()}: {tail}")
+    return rows

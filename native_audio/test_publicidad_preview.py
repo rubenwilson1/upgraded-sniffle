@@ -19,9 +19,21 @@ class PublicidadPreview(unittest.TestCase):
         dialog = publicidad_ui.PublicidadDialog(None, None)
         tabs = dialog.findChildren(QTabWidget)[0]
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                         ["Cuñas", "Horarios de publicidad", "Acciones", "Rellenos", "Apertura", "Vista previa"])
+                         ["Cuñas", "Horarios de publicidad", "Acciones", "Apertura", "Vista previa"])
         self.assertEqual(dialog.draft["spots"], [])
         self.assertEqual(dialog.draft["block"]["actions"], [])
+
+    def test_rellenos_is_its_own_view_synced_with_horarios(self):
+        draft = {"spots": [], "block": {"actions": []},
+                 "times": [{"name": "Bloque 10", "days": "1,2", "time": "10:00:00"}],
+                 "fillers": [{"name": "Mañana", "folders": ["C:/m"], "windows": [{"days": [0], "start": "08:00:00", "end": "12:00:00"}]}]}
+        dialog = publicidad_ui.PublicidadDialog(None, draft, "rellenos")
+        tabs = dialog.findChildren(QTabWidget)[0]
+        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ["Rellenos", "Sincronización con horarios"])
+        lines = [dialog.sync.item(i).text() for i in range(dialog.sync.count())]
+        self.assertEqual(len(lines), 2)
+        self.assertIn("lunes 10:00:00: relleno Mañana", lines[0])
+        self.assertIn("martes 10:00:00: sin relleno activo", lines[1])
 
     def test_draft_is_copied_not_shared(self):
         original = {"spots": [], "times": [], "block": {"actions": []}}

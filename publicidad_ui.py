@@ -70,17 +70,19 @@ class Table(QDialog):
 
 
 class PublicidadDialog(QDialog):
-    def __init__(self, parent=None, draft=None):
+    def __init__(self, parent=None, draft=None, mode='publicidad'):
         super().__init__(parent)
-        self.setWindowTitle('Publicidad, vista de prueba')
+        self.mode = mode
+        self.setWindowTitle('Publicidad, vista de prueba' if mode == 'publicidad' else 'Rellenos, vista de prueba')
         self.resize(790, 490)
         self.draft = deepcopy(draft or {'spots': [], 'times': [], 'block': {'actions': []}})
         self.draft.setdefault('fillers', [])
         root = QVBoxLayout(self)
-        root.addWidget(QLabel('Prueba de configuración. La publicidad no se añade a la playlist.', self))
+        root.addWidget(QLabel('Prueba de configuración. La publicidad no se añade a la playlist.' if mode == 'publicidad' else 'Prueba de configuración. Los rellenos no se añaden a la playlist ni suenan.', self))
         tabs = QTabWidget(self); tabs.setAccessibleName('Apartados de Publicidad'); root.addWidget(tabs)
         self.pages = {}
-        for key,label in (('spots','Cuñas'),('times','Horarios de publicidad'),('actions','Acciones'),('fillers','Rellenos')):
+        sections = (('spots','Cuñas'),('times','Horarios de publicidad'),('actions','Acciones')) if mode == 'publicidad' else (('fillers','Rellenos'),)
+        for key,label in sections:
             page = QWidget(tabs); layout = QVBoxLayout(page)
             listing = QListWidget(page); listing.setAccessibleName(label); layout.addWidget(listing)
             row=QHBoxLayout(); layout.addLayout(row)
@@ -88,20 +90,26 @@ class PublicidadDialog(QDialog):
                 b=QPushButton(title,page);b.setAccessibleName(f'{title}: {label}');row.addWidget(b)
                 b.clicked.connect(lambda checked=False, k=key, a=action:self.modify(k,a))
             tabs.addTab(page,label); self.pages[key]=listing
-        page=QWidget(tabs); form=QFormLayout(page)
         self.jingles = {}
-        for key,label in (('opening','Jingle de inicio'),('opening2','Segundo inicio (posición 1)')):
-            w=QLineEdit(self.draft['block'].get(key,''),page);w.setAccessibleName(label);form.addRow(label+':',w);self.jingles[key]=w
-        jingle_button=QPushButton('Jingles...',page);jingle_button.clicked.connect(self._manage_jingles);form.addRow(jingle_button)
-        tabs.addTab(page,'Apertura')
-        page=QWidget(tabs);layout=QVBoxLayout(page)
-        self.preview_at=QLineEdit(datetime.now().isoformat(timespec='minutes'),page);self.preview_at.setAccessibleName('Fecha y hora ficticias, formato ISO');layout.addWidget(self.preview_at)
-        b=QPushButton('Calcular orden de prueba',page);b.clicked.connect(self.render_preview);layout.addWidget(b)
-        self.hourly_voice=QCheckBox('Simular una locución horaria activa',page);layout.addWidget(self.hourly_voice)
-        self.playlist_playing=QCheckBox('Simular una canción de la playlist sonando',page);layout.addWidget(self.playlist_playing)
-        self.output=QListWidget(page);self.output.setAccessibleName('Orden de emisión simulado');layout.addWidget(self.output)
-        tabs.addTab(page,'Vista previa')
-        exclusions=QPushButton('Gestionar exclusiones de Publicidad',self);exclusions.clicked.connect(self._exclusions);root.addWidget(exclusions)
+        if mode == 'publicidad':
+            page=QWidget(tabs); form=QFormLayout(page)
+            for key,label in (('opening','Jingle de inicio'),('opening2','Segundo inicio (posición 1)')):
+                w=QLineEdit(self.draft['block'].get(key,''),page);w.setAccessibleName(label);form.addRow(label+':',w);self.jingles[key]=w
+            jingle_button=QPushButton('Jingles...',page);jingle_button.clicked.connect(self._manage_jingles);form.addRow(jingle_button)
+            tabs.addTab(page,'Apertura')
+            page=QWidget(tabs);layout=QVBoxLayout(page)
+            self.preview_at=QLineEdit(datetime.now().isoformat(timespec='minutes'),page);self.preview_at.setAccessibleName('Fecha y hora ficticias, formato ISO');layout.addWidget(self.preview_at)
+            b=QPushButton('Calcular orden de prueba',page);b.clicked.connect(self.render_preview);layout.addWidget(b)
+            self.hourly_voice=QCheckBox('Simular una locución horaria activa',page);layout.addWidget(self.hourly_voice)
+            self.playlist_playing=QCheckBox('Simular una canción de la playlist sonando',page);layout.addWidget(self.playlist_playing)
+            self.output=QListWidget(page);self.output.setAccessibleName('Orden de emisión simulado');layout.addWidget(self.output)
+            tabs.addTab(page,'Vista previa')
+            exclusions=QPushButton('Gestionar exclusiones de Publicidad',self);exclusions.clicked.connect(self._exclusions);root.addWidget(exclusions)
+        else:
+            page=QWidget(tabs);layout=QVBoxLayout(page)
+            self.sync=QListWidget(page);self.sync.setAccessibleName('Sincronización de rellenos con los horarios de publicidad');layout.addWidget(self.sync)
+            note=QLabel('Cada horario de publicidad con el relleno que estaría activo a su hora. Los horarios se editan en Publicidad.',page);note.setWordWrap(True);layout.addWidget(note)
+            tabs.addTab(page,'Sincronización con horarios')
         close=QPushButton('Cerrar',self);close.clicked.connect(self.reject);root.addWidget(close)
         self.refresh()
 
@@ -169,6 +177,10 @@ class PublicidadDialog(QDialog):
         return self.draft['block']['actions'] if key=='actions' else self.draft[key]
 
     def refresh(self):
+        if self.mode != 'publicidad':
+            self.sync.clear()
+            for line in publicidad.filler_sync(self.draft['times'],self.draft['fillers']):self.sync.addItem(line)
+            if not self.sync.count():self.sync.addItem('No hay horarios de publicidad definidos todavía.')
         for key,listing in self.pages.items():
             row=listing.currentRow();listing.clear()
             for item in self.items(key):
