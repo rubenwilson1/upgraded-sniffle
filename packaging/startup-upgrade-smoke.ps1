@@ -9,7 +9,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 # Keep the timezone/PCM proof independent of installation and rollback.
 $baselines = @(
     @{ Version = '1.70.503-dev'; Sha256 = '1948a3a09e4d7297cf7b19cc082a0477f7de83745f8dbc7d23fb8eb5f56f9495' },
-    @{ Version = '1.70.505-dev'; Sha256 = '769e487cf15f104f9e742b73fe646f04c035c683f38e532fdfe4e9b9e4d90d8a' }
+    @{ Version = '1.70.505-dev'; Sha256 = '769e487cf15f104f9e742b73fe646f04c035c683f38e532fdfe4e9b9e4d90d8a' },
+    @{ Version = '1.70.517-dev'; Sha256 = '091309d46b5ad91d827967f7abcb7477f046da92be60848856ef44534bd9e2fd' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -90,6 +91,29 @@ $state = @{
 }
 $state | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
 $cfgHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
+$audioProfiles = [ordered]@{
+    'procesor-preescucha.json' = '{"bands":[4,1,2,-1],"gain":2,"protect":true}'
+    'procesor-techo.json' = '{"ceiling_db":-2,"compressor":[[-32,4],[-16,2.5],[-7,2],[0,1]]}'
+    'procesor-techo-ecualizador.json' = '{"enabled":true,"bands":[[100,-8,3,-2],[850,-10,7,4],[8000,-12,12,0]]}'
+    'agc.json' = '{"enabled":true,"target_db":-6,"max_boost_db":12}'
+    'agc-respuesta.json' = '{"response_seconds":4,"target_db":0}'
+}
+$audioHashes = @{}
+foreach ($name in $audioProfiles.Keys) {
+    $profilePath = Join-Path $data $name
+    [System.IO.File]::WriteAllText($profilePath, $audioProfiles[$name])
+    $audioHashes[$name] = (Get-FileHash -Algorithm SHA256 -LiteralPath $profilePath).Hash
+}
+function Verify-AudioProfiles([string] $phase) {
+    foreach ($name in $audioHashes.Keys) {
+        $profilePath = Join-Path $data $name
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $profilePath).Hash -ne $audioHashes[$name]) {
+            throw "$phase changed disposable audio settings: $name"
+        }
+    }
+    Write-Host "PASS AUDIO SETTINGS $phase`: compressor, EQ, AGC and legacy settings preserved byte-for-byte."
+}
+
 $exe = Join-Path $bin 'ServiciosRadioBroadcaster.exe'
 $rule = 'SRB disposable upgrade no network ' + [Guid]::NewGuid().ToString('N')
 New-NetFirewallRule -DisplayName $rule -Direction Outbound -Program $exe -Action Block -Profile Any | Out-Null
@@ -130,6 +154,7 @@ try {
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
         Start-VerifySrb "$CandidateVersion after over-install from $baselineVersion"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
+        Verify-AudioProfiles "after upgrade from $baselineVersion"
         if ($baselineVersion -eq '1.70.505-dev') {
             $original = [System.IO.File]::ReadAllBytes($cfg)
             try {
@@ -149,6 +174,7 @@ try {
         Install-Srb $baseFile $baselineVersion
         Start-VerifySrb "$baselineVersion after rollback"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
+        Verify-AudioProfiles "after rollback to $baselineVersion"
         Write-Host "PASS UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion`: synthetic profile preserved byte-for-byte."
     }
     if ($clockFailure) { throw "Clock/PCM did not pass: $clockFailure" }
