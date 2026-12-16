@@ -60,7 +60,7 @@ class PriorityDispatchTests(unittest.TestCase):
                             _download_podcast_event=self.downloads.append)
         for name in _METHODS:
             setattr(obj, name, partial(g[name], obj))
-        for name in ('_finish_deferred_hourly_announcement', '_check_vst_peak_warnings',
+        for name in ('_finish_deferred_hourly_announcement', '_force_deferred_hourly_after_deadline', '_check_vst_peak_warnings',
                      '_check_event_recording', '_update_record_button', '_check_next_event_warning',
                      '_check_end_warning', '_check_ad_warnings', '_drop_hourly_fade_out_for_events',
                      '_automatic_remote_busy', '_cancel_remote_event_playback', '_finish_event_recording',

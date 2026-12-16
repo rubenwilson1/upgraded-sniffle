@@ -399,6 +399,7 @@ def make_tick_self(started_calls, pending=()):
         _m3u_prefetch_at=1e18,
         _prefetch_event_m3u=lambda: None,
         _finish_deferred_hourly_announcement=lambda: False,
+        _force_deferred_hourly_after_deadline=lambda: False,
         _check_vst_peak_warnings=lambda: None,
         _check_event_recording=lambda: None,
         _update_record_button=lambda: None,

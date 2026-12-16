@@ -1,5 +1,6 @@
 """Regression tests for programme playlist routing, without audio or Qt."""
 import ast
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from test_podcast_event import PodcastEventTests
 tree = ast.parse((Path(__file__).resolve().parents[1] / "main_app.py").read_text(encoding="utf-8-sig"))
 def method(name):
     node = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
-    ns = {'logging': Mock(), 'Qt': SimpleNamespace(UserRole=32)}
+    ns = {'logging': Mock(), 'Qt': SimpleNamespace(UserRole=32), 'time': time}
     exec(compile(ast.Module(body=[node], type_ignores=[]), "<programme>", "exec"), ns)
     if name == '_duck_ramp':
         native_tree = ast.parse((Path(__file__).resolve().parents[1] / 'native_mixer.py').read_text(encoding='utf-8-sig'))
@@ -182,6 +183,51 @@ class ProgrammeTests(unittest.TestCase):
         obj._start_automatic_hourly_announcement.assert_called_once_with(scheduled)
         self.assertIsNone(obj._deferred_hourly_announcement)
         self.assertIsNone(obj._deferred_hourly_time)
+
+    def test_deferred_hourly_forced_cut_after_margin(self):
+        deck = SimpleNamespace(_play_token=7, is_playing=True, deck_num=1, stop=Mock())
+        obj = SimpleNamespace(_deferred_hourly_announcement=(deck, 7),
+            _deferred_hourly_time=None, _deferred_hourly_deadline=0.0,
+            _start_automatic_hourly_announcement=Mock(return_value=True))
+        self.assertTrue(method("_force_deferred_hourly_after_deadline")(obj))
+        deck.stop.assert_called_once_with()
+        obj._start_automatic_hourly_announcement.assert_called_once_with(None)
+        self.assertIsNone(obj._deferred_hourly_announcement)
+        self.assertIsNone(obj._deferred_hourly_deadline)
+
+    def test_deferred_hourly_waits_before_deadline(self):
+        deck = SimpleNamespace(_play_token=7, is_playing=True, deck_num=1, stop=Mock())
+        obj = SimpleNamespace(_deferred_hourly_announcement=(deck, 7),
+            _deferred_hourly_time=None, _deferred_hourly_deadline=time.monotonic() + 60,
+            _start_automatic_hourly_announcement=Mock(return_value=True))
+        self.assertFalse(method("_force_deferred_hourly_after_deadline")(obj))
+        deck.stop.assert_not_called()
+        obj._start_automatic_hourly_announcement.assert_not_called()
+
+    def test_deferred_hourly_forced_without_deadline_keeps_waiting(self):
+        deck = SimpleNamespace(_play_token=7, is_playing=True, deck_num=1, stop=Mock())
+        obj = SimpleNamespace(_deferred_hourly_announcement=(deck, 7),
+            _deferred_hourly_time=None,
+            _start_automatic_hourly_announcement=Mock(return_value=True))
+        self.assertFalse(method("_force_deferred_hourly_after_deadline")(obj))
+        deck.stop.assert_not_called()
+
+    def test_deferred_hourly_forced_clears_stale_token(self):
+        deck = SimpleNamespace(_play_token=8, is_playing=False, deck_num=1, stop=Mock())
+        obj = SimpleNamespace(_deferred_hourly_announcement=(deck, 7),
+            _deferred_hourly_time=None, _deferred_hourly_deadline=0.0,
+            _start_automatic_hourly_announcement=Mock(return_value=True))
+        self.assertFalse(method("_force_deferred_hourly_after_deadline")(obj))
+        self.assertIsNone(obj._deferred_hourly_announcement)
+        obj._start_automatic_hourly_announcement.assert_not_called()
+
+    def test_deferred_hourly_finish_clears_deadline(self):
+        deck = SimpleNamespace(_play_token=7, is_playing=False)
+        obj = SimpleNamespace(_deferred_hourly_announcement=(deck, 7),
+            _deferred_hourly_time=None, _deferred_hourly_deadline=123.0,
+            _start_automatic_hourly_announcement=Mock(return_value=True))
+        self.assertTrue(method("_finish_deferred_hourly_announcement")(obj))
+        self.assertIsNone(obj._deferred_hourly_deadline)
 
     def test_hourly_filename_12_hour_midnight(self):
         import datetime

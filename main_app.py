@@ -11545,6 +11545,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _clock_due_events(self):
         """Devuelve True si ya tomó el turno de despacho de este tick."""
+        self._force_deferred_hourly_after_deadline()
         self._overlay_decks = [d for d in self._overlay_decks if d.is_playing]
         self._check_next_event_warning()
         self._check_end_warning()
@@ -11654,6 +11655,10 @@ class RadioAutomationMainWindow(QMainWindow):
             if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
                 self._deferred_hourly_announcement = tok
                 self._deferred_hourly_time = now
+                duration = getattr(tok[0], "duration_seconds", 0) or 0
+                position = getattr(tok[0], "position_seconds", 0) or 0
+                remaining = max(0.0, duration - position) if duration > 0 else 1.0
+                self._deferred_hourly_deadline = time.monotonic() + remaining + 0.5
                 time_ann_started = True
             else:
                 time_ann_started = self._start_automatic_hourly_announcement()
@@ -11851,10 +11856,38 @@ class RadioAutomationMainWindow(QMainWindow):
         deck, token = tok
         if deck._play_token != token:
             self._deferred_hourly_announcement = None
+            self._deferred_hourly_deadline = None
             return False
         if deck.is_playing:
             return False
         self._deferred_hourly_announcement = None
+        self._deferred_hourly_deadline = None
+        scheduled_time = getattr(self, "_deferred_hourly_time", None)
+        self._deferred_hourly_time = None
+        return self._start_automatic_hourly_announcement(scheduled_time)
+
+    def _force_deferred_hourly_after_deadline(self):
+        """Vencido el margen tras el fin esperado de los toks, corta el deck y
+        arranca la locución horaria: entra justo tras el tock, sin bache (Rubén,
+        dic 2026; el fin natural puede tardar segundos de más en un tirón)."""
+        tok = getattr(self, "_deferred_hourly_announcement", None)
+        if tok is None:
+            return False
+        deadline = getattr(self, "_deferred_hourly_deadline", None)
+        if deadline is None or time.monotonic() < deadline:
+            return False
+        deck, token = tok
+        if deck._play_token != token:
+            self._deferred_hourly_announcement = None
+            self._deferred_hourly_deadline = None
+            return False
+        if deck.is_playing:
+            logging.getLogger("programme").warning(
+                "Locución horaria diferida: fin de toks forzado tras el margen (deck=%s token=%s)",
+                deck.deck_num, token)
+            deck.stop()
+        self._deferred_hourly_announcement = None
+        self._deferred_hourly_deadline = None
         scheduled_time = getattr(self, "_deferred_hourly_time", None)
         self._deferred_hourly_time = None
         return self._start_automatic_hourly_announcement(scheduled_time)
