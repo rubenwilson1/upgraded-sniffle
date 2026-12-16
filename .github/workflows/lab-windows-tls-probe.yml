@@ -11,7 +11,7 @@ jobs:
       matrix:
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 5
     steps:
       - uses: actions/setup-python@v5
         with:
@@ -105,10 +105,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Verify bundled roots' }
           & .\dist\probe\probe.exe
           if ($LASTEXITCODE -ne 0) { throw 'Verify clean trust store' }
-          $cert = Import-Certificate -FilePath "$PWD\root.cer" -CertStoreLocation Cert:\CurrentUser\Root
+          # LocalMachine Root on an isolated CI VM avoids the interactive
+          # per-user trust prompt. No application or user machine is involved.
+          Write-Host 'Installing generated root in the disposable runner'
+          $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new("$PWD\root.cer")
+          $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
+          $store.Open('ReadWrite')
           try {
+            $store.Add($cert)
+            Write-Host 'Installed generated root; testing private trust'
             & .\dist\probe\probe.exe --private-root-installed
             if ($LASTEXITCODE -ne 0) { throw 'Verify enterprise root compatibility' }
           } finally {
-            Remove-Item "Cert:\CurrentUser\Root\$($cert.Thumbprint)" -ErrorAction Stop
+            $store.Remove($cert)
+            $store.Close()
           }
