@@ -7,24 +7,65 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
-      - name: Verificar token
-        env:
-          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
-        run: |
-          test -n "$GH_TOKEN" || { echo "::error::UPDATE_TOKEN no disponible"; exit 1; }
-          gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16941712598'
-          run-id: '49669212465'
+          artifact-ids: '17040162323'
+          run-id: '49878306729'
           github-token: ${{ github.token }}
           path: setup
-      - name: Publicar
+      - name: Verificar y publicar solo v1.70.526-dev
         env:
           GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
+        shell: bash
         run: |
-          file=$(find setup -type f -name '*.exe' -print -quit)
-          test -n "$file"
-          printf '%s  %s\n' 1948a3a09e4d7297cf7b19cc082a0477f7de83745f8dbc7d23fb8eb5f56f9495 "$file" | sha256sum -c
-          gh release create v1.70.503-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.503-dev" --notes "Servicios de Radio Procesor: procesador multibanda propio con pantalla accesible (menú Configuración), una sola configuración editable y casillas por salida, grabación, servidor remoto y encoder, excluyentes con el VST. La preescucha puede aplicarlo sin tocar la emisión. Además, Ctrl+M silencia solo la mezcla general de Monitor 1: el receptor remoto monitorizado sigue oyéndose aunque comparta salida física. Probado actualizando desde la 500-dev con el perfil intacto y reversión verificada." --prerelease --latest=false
+          set -euo pipefail
+          repo=rubenwilson1/ServiciosRadioBroadcaster-Updates
+          tag=v1.70.526-dev
+          name=ServiciosRadioBroadcaster_Setup_DEV.exe
+          digest=2ab85b9546b71d9cd1e9ad955dea7ee13da1f5e1e07d2c27e5c24363fdbe9a66
+          test -n "$GH_TOKEN"
+          mapfile -t matches < <(find setup -type f)
+          test "${#matches[@]}" -eq 1
+          asset=${matches[0]}
+          test "$(basename "$asset")" = "$name"
+          test "$(stat -c %s "$asset")" = 287182513
+          printf '%s  %s\n' "$digest" "$asset" | sha256sum -c
+          check_preserved() {
+            local endpoint=$1 version=$2 expected=$3 result
+            result=$(gh api "repos/$repo/releases/$endpoint")
+            jq -e --arg version "$version" --arg expected "sha256:$expected" \
+              '.tag_name==$version and (.draft|not) and any(.assets[]; .digest==$expected)' <<< "$result"
+          }
+          preserved() {
+            check_preserved latest v1.70.156 f9d1e03b3eb5de32227c1ff0876956baa5dbd1bf0c69a4db82c583edecdde7ab
+            check_preserved tags/v1.70.500-dev v1.70.500-dev f2d57664cfacd837a0135963a22c3802b84755f80ab6f4ee75c6829043b15de1
+            check_preserved tags/v1.70.503-dev v1.70.503-dev 1948a3a09e4d7297cf7b19cc082a0477f7de83745f8dbc7d23fb8eb5f56f9495
+            check_preserved tags/v1.70.504-dev v1.70.504-dev 7beac2b168c441d1def91d953d0eda85e63c07eb9002ca3c7a8f77da83983a71
+            check_preserved tags/v1.70.505-dev v1.70.505-dev 769e487cf15f104f9e742b73fe646f04c035c683f38e532fdfe4e9b9e4d90d8a
+            check_preserved tags/v1.70.508-dev v1.70.508-dev c32c7cd9b09a84a47ac4b6678555e37b392865640de9f8c574dba5ae1cfbf66e
+            check_preserved tags/v1.70.510-dev v1.70.510-dev 5adcd273b9ca445a9867ee3f2df8260f044af0cb53a37be86e322fdabe7fb1b2
+            check_preserved tags/v1.70.516-dev v1.70.516-dev 7c9024c42aec836cfd4cb3483b7b1adb192c9ea97fa708bd3cc321139ea1fbba
+            check_preserved tags/v1.70.517-dev v1.70.517-dev 091309d46b5ad91d827967f7abcb7477f046da92be60848856ef44534bd9e2fd
+            check_preserved tags/v1.70.519-dev v1.70.519-dev b5746bbabeae948d4c9afa85ad3eebba0627be6b185302cb85b74c7cf19a98d2
+            check_preserved tags/v1.70.520-dev v1.70.520-dev 7b45b290a299017702206c8fccd90cf952d500c1e25662438db487bb1f4cae45
+            check_preserved tags/v1.70.525-dev v1.70.525-dev 2afbeb4986e606d3f96b5e50c3e56675c1a233780f578915c103208d760e198c
+          }
+          verify_release() {
+            local draft=$1 result
+            result=$(gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,assets)
+            jq -e --argjson draft "$draft" --arg name "$name" --arg digest "sha256:$digest" \
+              '.isDraft==$draft and .isPrerelease and (.assets|length)==1 and .assets[0].name==$name and .assets[0].digest==$digest' <<< "$result"
+          }
+          preserved
+          releases=$(gh api "repos/$repo/releases?per_page=100")
+          jq -e --arg tag "$tag" 'all(.[]; .tag_name!=$tag)' <<< "$releases"
+          test "$(jq -r '[.[]|select((.draft|not) and .prerelease and (.tag_name|endswith("-dev")))][0].tag_name' <<< "$releases")" = v1.70.525-dev
+          gh release create "$tag" "$asset" --repo "$repo" --title "Servicios Radio Broadcaster v1.70.526-dev" --notes '' --draft --prerelease --latest=false
+          verify_release true
+          preserved
+          gh release edit "$tag" --repo "$repo" --draft=false --prerelease=true --latest=false
+          verify_release false
+          preserved
+          gh release view "$tag" --repo "$repo" --json url,isDraft,isPrerelease,assets
