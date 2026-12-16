@@ -79,14 +79,17 @@ def _due_seconds(second_key, previous_second):
 
 
 def _due_events_py(events, second_key, due_seconds):
-    """La regla original, tal cual aparece en el bucle de la app."""
+    """La regla del bucle de la app. Desde dic 2026 todos los eventos miran
+    toda la ventana de recuperación (hasta 60 s): antes solo los inmediatos lo
+    hacían y un evento normal atrapado en un tirón del hilo se perdía en
+    silencio (el evento del receptor de las 00:00:01 del 17 dic 2026)."""
     return [
         ev for ev in events
         if not ev.get("disabled", False) and any(
             any(stamp.strftime("%H:%M:%S") == (rule["time"] + ":00" if len(rule["time"]) == 5 else rule["time"])
                 and (stamp.date().isoformat() in ev["emission_dates"] if ev.get("emission_dates") else stamp.weekday() in rule["days"])
                 for rule in ev.get("schedules", [{"time": v, "days": ev.get("days", range(7))} for v in ev.get("times", [ev.get("time", "")])]))
-            for stamp in (due_seconds if ev.get("immediate") else [second_key]))
+            for stamp in due_seconds)
     ]
 
 

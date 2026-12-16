@@ -11673,7 +11673,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     queued_ev = dict(ev, _queued_at=time.monotonic(), _queued_wall=time.time())
                     if ev.get("action") == "Reproducir podcast (RSS)":
                         queued_ev["_podcast_event_key"] = key
-                    if ev.get("immediate") and len(due_seconds) > 1:
+                    if len(due_seconds) > 1:
                         # Recuperado tras un cuelgue: cuenta desde su segundo programado real.
                         for stamp in due_seconds:
                             if native_scheduler.due_events([ev], stamp, None):

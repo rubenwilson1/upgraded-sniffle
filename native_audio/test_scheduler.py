@@ -77,11 +77,26 @@ class DueEventsTargetedTests(unittest.TestCase):
         prev = at(7, 9, 59, 59)
         now = at(7, 10, 0, 5)
         self.assertEqual(self.check([ev], now, prev), [ev])
-        # Sin ser inmediato, un vencimiento dentro de la ventana se pierde.
+        # Desde dic 2026 un evento normal dentro de la ventana también sale:
+        # antes se perdía en silencio (evento del receptor, 17 dic 2026).
         plain = {"name": "b", "schedules": [{"time": "10:00:03", "days": range(7)}]}
-        self.assertEqual(self.check([plain], now, prev), [])
-        # Pero si coincide con el segundo actual, sí.
+        self.assertEqual(self.check([plain], now, prev), [plain])
+        # Y si coincide con el segundo actual, también.
         self.assertEqual(self.check([plain], at(7, 10, 0, 3), prev), [plain])
+
+    def test_plain_event_caught_in_stall_fires_late(self):
+        # El caso del 17 dic 2026: evento a las 00:00:01, tirón del hilo de
+        # 00:00:00 a 00:00:03; debe salir tarde en vez de perderse en silencio.
+        ev = {"name": "rubén lópez", "action": "Activar recepción remota",
+              "schedules": [{"time": "00:00:01", "days": range(7)}]}
+        prev = at(17, 0, 0, 0)
+        now = at(17, 0, 0, 3)
+        self.assertEqual(self.check([ev], now, prev), [ev])
+        # Fuera de la ventana de 60 s sigue perdiéndose (tirones mayores).
+        old_prev = at(16, 23, 58, 0)
+        self.assertEqual(self.check([ev], at(17, 0, 1, 2), old_prev), [])
+        # Y sin tirón sigue saliendo en su segundo exacto.
+        self.assertEqual(self.check([ev], at(17, 0, 0, 1), prev), [ev])
 
     def test_window_crossing_midnight(self):
         ev = {"name": "a", "immediate": True,

@@ -8,9 +8,10 @@
 //   la fecha ISO del instante esté entre ellas; si no, el weekday del
 //   instante esté en los días de la regla.
 //
-// Los eventos "immediate" comprueban todos los instantes de la ventana de
-// recuperación (due_seconds); el resto solo el último (second_key), que el
-// llamador coloca al final del array de instantes.
+// Todos los eventos comprueban todos los instantes de la ventana de
+// recuperación (due_seconds); el llamador coloca el segundo actual al final
+// del array de instantes. (Hasta dic 2026 solo los "immediate" miraban la
+// ventana y un evento normal atrapado en un tirón se perdía en silencio.)
 //
 // El desduplicado contra las colas de espera y la ejecución quedan en el
 // llamador: este núcleo solo responde "qué eventos vencen".
@@ -75,8 +76,8 @@ extern "C" SRB_EXPORT int32_t srb_events_due(
     int32_t found = 0;
     for (int32_t ev = 0; ev < n_events; ++ev) {
         if (disabled[ev]) continue;
-        // Los inmediatos miran toda la ventana; el resto solo el último instante.
-        const int32_t first_stamp = immediate[ev] ? 0 : (n_stamps ? n_stamps - 1 : 0);
+        // Todos los eventos miran toda la ventana de recuperación.
+        const int32_t first_stamp = 0;
         bool due = false;
         for (int32_t r = 0; r < n_rules && !due; ++r) {
             if (rules[r].event_index != ev) continue;
