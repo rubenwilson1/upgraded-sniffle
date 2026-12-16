@@ -16,8 +16,8 @@ jobs:
           gh api repos/rubenwilson1/ServiciosRadioBroadcaster-Updates --jq .full_name
       - uses: actions/download-artifact@v4
         with:
-          artifact-ids: '16941712598'
-          run-id: '49669212465'
+          artifact-ids: '16949356637'
+          run-id: '49682965711'
           github-token: ${{ github.token }}
           path: setup
       - name: Publicar
@@ -26,5 +26,5 @@ jobs:
         run: |
           file=$(find setup -type f -name '*.exe' -print -quit)
           test -n "$file"
-          printf '%s  %s\n' 1948a3a09e4d7297cf7b19cc082a0477f7de83745f8dbc7d23fb8eb5f56f9495 "$file" | sha256sum -c
-          gh release create v1.70.503-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.503-dev" --notes "Servicios de Radio Procesor: procesador multibanda propio con pantalla accesible (menú Configuración), una sola configuración editable y casillas por salida, grabación, servidor remoto y encoder, excluyentes con el VST. La preescucha puede aplicarlo sin tocar la emisión. Además, Ctrl+M silencia solo la mezcla general de Monitor 1: el receptor remoto monitorizado sigue oyéndose aunque comparta salida física. Probado actualizando desde la 500-dev con el perfil intacto y reversión verificada." --prerelease --latest=false
+          printf '%s  %s\n' 7beac2b168c441d1def91d953d0eda85e63c07eb9002ca3c7a8f77da83983a71 "$file" | sha256sum -c
+          gh release create v1.70.504-dev "$file" --repo rubenwilson1/ServiciosRadioBroadcaster-Updates --title "Servicios Radio Broadcaster v1.70.504-dev" --notes "La pantalla del Procesor pasa del menú Configuración a la pestaña Audio de Ajustes como «Servicios de Radio Procesor», con subpestañas Procesor y AGC. Nuevo interruptor general del Procesor con bypass total en vivo. Los controles del Procesor se oyen al moverlos, sin tener que guardar. Ganancia de salida ampliada a ±36 dB. AGC nuevo en tiempo real, opcional, antes del Procesor: nivel objetivo y realce máximo configurables, puerta en silencio, techo de pico y casillas por salida. Retirado el botón de procesar archivo WAV. Probado actualizando desde la 500-dev con el perfil intacto y reversión verificada." --prerelease --latest=false
