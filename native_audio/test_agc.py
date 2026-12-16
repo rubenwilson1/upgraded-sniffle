@@ -320,6 +320,85 @@ class MasterSwitchAndBusWiring(unittest.TestCase):
             np.testing.assert_allclose(out['encoder:1'], dry, atol=1e-6)
             np.testing.assert_allclose(out['recording'], dry, atol=1e-6)
 
+    def test_scheduled_remote_reaches_encoder_procesor_after_master_vst(self):
+        from types import SimpleNamespace as NS
+        from native_engine import NativeEngine
+        from remote_audio import RemoteAudioRouter
+        bus = self.bus()
+        bus.block_size = 480
+        bus._ndriver = bus._ndriver_sig = None
+        bus._physical_queues, bus._ndriver_drain_queues = {}, {}
+        bus._npump = False
+        bus.vst_enabled = True
+        bus.vst_encoders = {}
+        bus.recorder = None
+        bus.vst_chain = NS(process=lambda x: x * 2.0)
+        bus._procesor_live_update({'shape': 'Dance', 'bands': [3, 2, 1.5, 2], 'gain': 6.0, 'protect': True})
+        bus._agc_live_update({'enabled': True})
+        cfg = m.AudioDevicesConfig()
+        cfg.output_device = lambda name: 0
+        encoders = [NS(id=1, processed=False, procesor=True, agc=False, is_connected=True),
+                    NS(id=2, processed=False, procesor=False, agc=False, is_connected=True),
+                    NS(id=3, processed=True, procesor=False, agc=True, is_connected=True),
+                    NS(id=4, processed=True, procesor=False, agc=False, is_connected=True),
+                    NS(id=5, processed=False, procesor=True, agc=True, is_connected=True)]
+        with patch.object(m, 'audio_config', cfg), patch.object(m, 'encoder_manager', NS(encoders=encoders)), \
+                patch.object(m.NativeBusQueue, 'open', return_value=None):
+            bus._native_cycle_setup()
+            drv = bus._ndriver
+            self.addCleanup(drv.close)
+            receiver = RemoteAudioRouter().receivers[0]
+            receiver.buffer_ms = 100
+            receiver.enabled = receiver.automatic_active = True
+            receiver.muted = False
+            receiver.volume = 1.0
+            drv.receiver_config(0, receiver, [])
+            mask = drv.mask_of([f'encoder:{e.id}' for e in encoders])
+            t = np.arange(bus.block_size) / bus.sample_rate
+            sig = (.012 * np.sin(2*np.pi*441*t)).astype(np.float32)
+            pcm = np.ascontiguousarray(np.column_stack((sig, sig)))
+            for _ in range(1300):
+                drv.receiver_receive(0, pcm)
+                out = drv.run(auto_mask=mask, slot_order=())
+            np.testing.assert_allclose(out['encoder:2'], pcm, atol=1e-6)
+            # Master VST never doubles the automatic remote, with or without AGC.
+            np.testing.assert_allclose(out['encoder:4'], pcm, atol=1e-6)
+            self.assertGreater(rms_db(out['encoder:1']) - rms_db(pcm), 4.)
+            self.assertGreater(rms_db(out['encoder:3']) - rms_db(pcm), 10.)
+            # Trace PCM through the two real effects on the same route, not just
+            # whether the final block differs. Instrument only one stable block.
+            trace = []
+            orig_agc, orig_procesor = bus._agc_apply, bus._procesor_apply
+            def trace_stage(tag, effect):
+                def run_stage(key, block):
+                    result = effect(key, block)
+                    if key == 'encoder:5':
+                        trace.append((tag, block.copy(), result.copy()))
+                    return result
+                return run_stage
+            with patch.object(bus, '_agc_apply', trace_stage('agc', orig_agc)), \
+                    patch.object(bus, '_procesor_apply', trace_stage('procesor', orig_procesor)):
+                drv.receiver_receive(0, pcm)
+                out = drv.run(auto_mask=mask, slot_order=())
+            self.assertEqual([t[0] for t in trace], ['agc', 'procesor'])
+            np.testing.assert_allclose(trace[0][1], pcm, atol=1e-6)
+            self.assertGreater(rms_db(trace[0][2]) - rms_db(trace[0][1]), 10.0)
+            np.testing.assert_array_equal(trace[0][2], trace[1][1])
+            self.assertGreater(rms_db(trace[1][2]) - rms_db(trace[1][1]), 4.0)
+            np.testing.assert_allclose(out['encoder:5'], trace[1][2], atol=1e-6)
+            print('Automatic remote encoder: PCM AGC {:.2f} dB, then Procesor {:.2f} dB'.format(
+                rms_db(trace[0][2]) - rms_db(trace[0][1]), rms_db(trace[1][2]) - rms_db(trace[1][1])), flush=True)
+            bus._processor_master_override = False
+            bus._agc_live_update({'enabled': False})
+            drv.receiver_receive(0, pcm)
+            out = drv.run(auto_mask=mask, slot_order=())
+            np.testing.assert_allclose(out['encoder:1'], pcm, atol=1e-6)
+            np.testing.assert_allclose(out['encoder:3'], pcm, atol=1e-6)
+            np.testing.assert_allclose(out['encoder:5'], pcm, atol=1e-6)
+            drv.receiver_receive(0, pcm)
+            out = drv.run(auto_mask=mask, event_active=True, slot_order=())
+            np.testing.assert_allclose(out['encoder:1'], 0., atol=1e-6)
+
     def test_agc_precedes_procesor_only_in_marked_destination(self):
         bus = self.bus()
         block = np.ones((8, 2), np.float32) * .01

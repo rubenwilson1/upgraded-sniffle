@@ -63,6 +63,8 @@ struct Dest {
     const float* monitor = nullptr;
     SrbEngHook hook = nullptr;
     void* hook_user = nullptr;
+    SrbEngHook post_hook = nullptr;  // efectos de programa despues del remoto automatico
+    void* post_hook_user = nullptr;
     std::vector<float> acc;       // frames*2
     int has_block = 0;
 };
@@ -204,6 +206,7 @@ void finalize(Engine& e, Dest& d, int encoder_mode) {
         // Modo B: cadena maestra antes de sumar el remoto.
         if (d.hook) d.hook(d.hook_user, d.acc.data(), e.frames);
         if (d.remote && !e.event_active) mix_add_scalar(d.acc.data(), d.remote, samples, 1.0f);
+        if (d.post_hook) d.post_hook(d.post_hook_user, d.acc.data(), e.frames);
         gain_clip(d.acc.data(), samples, gain);
         if (d.monitor && !monitor_muted) mix_add_scalar(d.acc.data(), d.monitor, samples, 1.0f);
         if (d.monitor && !monitor_muted) gain_clip(d.acc.data(), samples, 1.0f);  // solo recorte
@@ -333,6 +336,13 @@ extern "C" SRB_EXPORT void srb_eng_set_hook(void* h, int dest, SrbEngHook fn, vo
     if (!e || dest < 0 || dest >= (int)e->dests.size()) return;
     e->dests[dest].hook = fn;
     e->dests[dest].hook_user = user;
+}
+
+extern "C" SRB_EXPORT void srb_eng_set_post_hook(void* h, int dest, SrbEngHook fn, void* user) {
+    Engine* e = eng(h);
+    if (!e || dest < 0 || dest >= (int)e->dests.size()) return;
+    e->dests[dest].post_hook = fn;
+    e->dests[dest].post_hook_user = user;
 }
 
 extern "C" SRB_EXPORT void srb_eng_finalize(void* h, int dest, int encoder_mode) {

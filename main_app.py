@@ -2473,12 +2473,17 @@ class BroadcastMasterBus:
                 self.vst_chain.process if vst_on else None)
             mode = 0 if chain is not None else 1
             procesor_on = procesor_aplica(enc.processed, getattr(enc, "procesor", False))
-            if getattr(enc, "agc", False):
-                hook = self._destination_effect_hook(f"encoder:{enc.id}", hook, procesor_on, True, clip_vst=chain is not None)
-            elif procesor_on:
-                hook = self._procesor_hook(f"encoder:{enc.id}")
-            enc_conf.append((f"encoder:{enc.id}", enc.processed or procesor_on, mode, hook))
-            sig.append(("enc", enc.id, enc.processed, procesor_on, mode, hook))
+            agc_on = getattr(enc, "agc", False)
+            name = f"encoder:{enc.id}"
+            post_hook = None
+            if mode == 1 and (agc_on or procesor_on):
+                # Keep the existing master VST on the local base only. The
+                # destination's AGC/Procesor needs the automatic remote too.
+                post_hook = self._destination_effect_hook(name, None, procesor_on, agc_on)
+            elif agc_on or procesor_on:
+                hook = self._destination_effect_hook(name, hook, procesor_on, agc_on, clip_vst=chain is not None)
+            enc_conf.append((name, enc.processed or procesor_on, mode, hook, post_hook))
+            sig.append(("enc", enc.id, enc.processed, procesor_on, mode, hook, post_hook))
         out_conf = []
         for name in audio_config.output_routes:
             device = audio_config.output_device(name)
@@ -2520,11 +2525,13 @@ class BroadcastMasterBus:
         fresh.add_dest("recording", KIND_RECORD, variant=0 if rec_processed else 1)
         if record_hook is not None:
             fresh.set_hook("recording", record_hook)
-        for name, processed, mode, hook in enc_conf:
+        for name, processed, mode, hook, post_hook in enc_conf:
             fresh.add_dest(name, KIND_ENCODER, variant=0 if processed else 1,
                            routes=encoder_routes, encoder_mode=mode)
             if hook is not None:
                 fresh.set_hook(name, hook)
+            if post_hook is not None:
+                fresh.set_encoder_post_hook(name, post_hook)
         for name, volume, mute, preview, vmode, minus2, routes, hook in out_conf:
             fresh.add_dest(name, KIND_PHYSICAL, volume=volume, mute_on_mic=mute,
                            preview=preview, variant=vmode, minus2=minus2, routes=routes)
@@ -3251,16 +3258,22 @@ class BroadcastMasterBus:
                     event_source = event_deck[0].source_id if event_active else None
                     tok_excl = getattr(self, "hourly_tok_exclusive", None)
                     tok_excl_active = tok_excl and tok_excl[0].is_playing and tok_excl[0]._play_token == tok_excl[1]
-                    engine_enc = []
+                    engine_enc, encoder_post_hooks = [], {}
                     for enc in encoder_manager.encoders:
                         if not enc.is_connected:
                             continue
                         proc = _procesor_aplica(enc.processed, getattr(enc, "procesor", False))
                         chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
                         vst = chain.process if chain is not None else (self.vst_chain.process if enc.processed and self.vst_enabled else None)
-                        hook = self._destination_effect_hook(f"encoder:{enc.id}", vst, proc,
-                                                             getattr(enc, "agc", False), clip_vst=chain is not None)
-                        engine_enc.append((f"encoder:{enc.id}", enc.processed or proc, 0 if chain is not None else 1, hook))
+                        name = f"encoder:{enc.id}"
+                        agc_on = getattr(enc, "agc", False)
+                        if chain is None:
+                            hook = vst
+                            if agc_on or proc:
+                                encoder_post_hooks[name] = self._destination_effect_hook(name, None, proc, agc_on)
+                        else:
+                            hook = self._destination_effect_hook(name, vst, proc, agc_on, clip_vst=True)
+                        engine_enc.append((name, enc.processed or proc, 0 if chain is not None else 1, hook))
                     rec_vst = bool(getattr(self.recorder, "processed", True) and getattr(self.recorder, "use_vst", False))
                     rec_proc = _procesor_aplica(rec_vst, getattr(self.recorder, "use_procesor", False))
                     rec_hook = self._destination_effect_hook(
@@ -3294,7 +3307,7 @@ class BroadcastMasterBus:
                         record_processed=bool(getattr(self.recorder, "processed", True) or rec_proc),
                         record_hook=rec_hook,
                         master_hook=(self.vst_chain.process if self.vst_enabled else None),
-                        encoders=engine_enc,
+                        encoders=engine_enc, encoder_post_hooks=encoder_post_hooks,
                         outputs=engine_outputs, variants=variants, mic_open=mic_open_now)
                 except Exception:
                     logging.getLogger(__name__).exception("Motor nativo: error al componer; vuelvo a Python")
@@ -3406,34 +3419,33 @@ class BroadcastMasterBus:
                             event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
                             remote = None if event_active else remote_outputs.get(f"encoder:{enc.id}")
                             manual_remote = monitor_remote_outputs.get(f"encoder:{enc.id}")
-                            if manual_remote is not None:
-                                if remote is None:
-                                    remote = manual_remote
-                                else:
-                                    remote = remote.copy()
-                                    if not native_mix_add(remote, manual_remote, 1.0):
-                                        remote += manual_remote
                             vst_on = enc.processed and self.vst_enabled and not getattr(enc, "procesor", False)
                             chain = self.vst_encoders.get(enc.id) if vst_on else None
+                            if chain is None and vst_on:
+                                # Existing master VST handles only the local base.
+                                base = self.vst_chain.process(base)
+                            if remote is not None:
+                                base = base.copy()
+                                if not native_mix_add(base, remote, 1.0):
+                                    base += remote
                             if chain is not None:
-                                if remote is not None:
-                                    if not native_mix_add(base, remote, 1.0):
-                                        base += remote
-                                base = clip_audio(chain.process(base))
-                                if getattr(enc, "agc", False):
-                                    base = self._agc_apply(f"encoder:{enc.id}", base)
-                            else:
-                                if vst_on:
-                                    base = self.vst_chain.process(base)
-                                if getattr(enc, "agc", False):
-                                    base = self._agc_apply(f"encoder:{enc.id}", base)
-                                if _procesor_aplica(enc.processed, getattr(enc, "procesor", False)):
-                                    base = clip_audio(self._procesor_apply(f"encoder:{enc.id}", base))
-                                if remote is not None:
-                                    # VST may return a shared buffer; preserve its ownership.
+                                # Keep the established fallback mix for an encoder
+                                # that has VST but neither destination effect.
+                                if manual_remote is not None and not getattr(enc, "agc", False):
                                     base = base.copy()
-                                    if not native_mix_add(base, remote, 1.0):
-                                        base += remote
+                                    if not native_mix_add(base, manual_remote, 1.0):
+                                        base += manual_remote
+                                    manual_remote = None
+                                base = clip_audio(chain.process(base))
+                            if getattr(enc, "agc", False):
+                                base = self._agc_apply(f"encoder:{enc.id}", base)
+                            if _procesor_aplica(enc.processed, getattr(enc, "procesor", False)):
+                                base = self._procesor_apply(f"encoder:{enc.id}", base)
+                            # Manual monitor stays independent and out of the programme effects.
+                            if manual_remote is not None:
+                                base = clip_audio(base).copy()
+                                if not native_mix_add(base, manual_remote, 1.0):
+                                    base += manual_remote
                             enc.send_audio(clip_audio(base))
                     else:
                         encoder_manager.send_audio(mix, dry=dry_mix)

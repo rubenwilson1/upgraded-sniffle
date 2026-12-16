@@ -25,6 +25,7 @@ _SIG = {
     "srb_eng_put_remote": (None, [ctypes.c_void_p, _I, _F]),
     "srb_eng_put_monitor": (None, [ctypes.c_void_p, _I, _F]),
     "srb_eng_set_hook": (None, [ctypes.c_void_p, _I, _HOOK, ctypes.c_void_p]),
+    "srb_eng_set_post_hook": (None, [ctypes.c_void_p, _I, _HOOK, ctypes.c_void_p]),
     "srb_eng_finalize": (None, [ctypes.c_void_p, _I, _I]),
     "srb_eng_pull": (_I, [ctypes.c_void_p, _I, _F, _SZ]),
 }
@@ -110,7 +111,8 @@ class NativeEngine:
     def cycle(self, wet, dry, encoder_routes, *, duck_sources, toks_music_sources, toks_intro_source,
               tok_active, event_active, event_source, pisador_duck, previous_gain, toks_gain, duck_gain,
               remote_outputs, monitor_remote_outputs, record_active, record_hook, master_hook,
-              encoders, outputs=(), variants=None, mic_open=False, record_processed=True):
+              encoders, outputs=(), variants=None, mic_open=False, record_processed=True,
+              encoder_post_hooks=None):
         """Devuelve {"master": arr, "dry": arr|None, "recording": arr|None, "encoder:<id>": arr,
         "<salida>": arr}. encoders: (nombre, processed, mode 0=A/1=B, hook).
         outputs: (nombre, volumen 0..1, mute_on_mic, preview, variant_mode, device_minus2, rutas, hook);
@@ -202,6 +204,8 @@ class NativeEngine:
             for name, _, mode, hook in encoders:
                 if hook is not None:
                     self._l.srb_eng_set_hook(eng, dests[name], self._make_hook(hook), None)
+            for name, hook in (encoder_post_hooks or {}).items():
+                self._l.srb_eng_set_post_hook(eng, dests[name], self._make_hook(hook), None)
             for name, hook in out_names:
                 if hook is not None:
                     self._l.srb_eng_set_hook(eng, dests[name], self._make_hook(hook), None)

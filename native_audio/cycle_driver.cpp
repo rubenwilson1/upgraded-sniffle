@@ -89,6 +89,7 @@ extern "C" void srb_eng_put(void*, int, int, const float*);
 extern "C" void srb_eng_put_remote(void*, int, const float*);
 extern "C" void srb_eng_put_monitor(void*, int, const float*);
 extern "C" void srb_eng_set_hook(void*, int, SrbEngHook, void*);
+extern "C" void srb_eng_set_post_hook(void*, int, SrbEngHook, void*);
 extern "C" void srb_eng_finalize(void*, int, int);
 extern "C" int srb_eng_pull(void*, int, float*, std::size_t);
 extern "C" void srb_eng_set_duck(void*, const float*, double);
@@ -117,6 +118,8 @@ struct CycDest {
     std::vector<std::pair<int, int>> routes;  // (slot de fuente, permitida)
     SrbEngHook hook = nullptr;
     void* hook_user = nullptr;
+    SrbEngHook post_hook = nullptr;
+    void* post_hook_user = nullptr;
     void* oq = nullptr;  // cola de salida fisica acoplada (H11c), prestada
 };
 
@@ -395,6 +398,11 @@ extern "C" SRB_EXPORT void srb_cyc_set_hook(void* h, int dest, SrbEngHook fn, vo
     auto* d = drv(h);
     if (!d || dest < 0 || dest >= (int)d->dests.size()) return;
     d->dests[dest].hook = fn; d->dests[dest].hook_user = user;
+}
+extern "C" SRB_EXPORT void srb_cyc_set_post_hook(void* h, int dest, SrbEngHook fn, void* user) {
+    auto* d = drv(h);
+    if (!d || dest < 0 || dest >= (int)d->dests.size()) return;
+    d->dests[dest].post_hook = fn; d->dests[dest].post_hook_user = user;
 }
 extern "C" SRB_EXPORT void srb_cyc_set_server_hook(void* h, SrbEngHook fn, void* user) {
     auto* d = drv(h);
@@ -798,6 +806,7 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
         if (has_remote[t]) srb_eng_put_remote(eng, ed[t], d->route_acc[t].data());
         if (has_monitor[t]) srb_eng_put_monitor(eng, ed[t], d->mon_acc[t].data());
         if (d->dests[t].hook) srb_eng_set_hook(eng, ed[t], d->dests[t].hook, d->dests[t].hook_user);
+        if (d->dests[t].post_hook) srb_eng_set_post_hook(eng, ed[t], d->dests[t].post_hook, d->dests[t].post_hook_user);
     }
     for (int t = 0; t < ndest; ++t)
         srb_eng_finalize(eng, ed[t], d->dests[t].kind == 3 ? d->dests[t].encoder_mode : 0);
