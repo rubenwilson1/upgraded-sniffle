@@ -2111,21 +2111,25 @@ class BroadcastMasterBus:
         self._procesor_live_settings = dict(settings, bands=tuple(settings["bands"]))
 
     def _physical_effect_hook(self, name, vst_hook, procesor_on, agc_on):
+        return self._destination_effect_hook("output:" + name, vst_hook, procesor_on, agc_on, clip_vst=True)
+
+    def _destination_effect_hook(self, key, vst_hook, procesor_on, agc_on, *, clip_vst=False):
         if not agc_on:
-            return self._procesor_hook("output:" + name) if procesor_on else vst_hook
+            return self._procesor_hook(key) if procesor_on else vst_hook
         # Cache one chain per output, so an unchanged route does not re-open the
         # native cycle (its remote jitter buffers and fades must stay intact).
-        key = "output:" + name
-        config = (vst_hook, bool(procesor_on))
-        cached = self._output_effect_hooks.get(name)
+        config = (vst_hook, bool(procesor_on), bool(clip_vst))
+        cached = self._output_effect_hooks.get(key)
         if cached is None or cached[0] != config:
             def process(block):
                 if vst_hook is not None:
-                    block = clip_audio(vst_hook(block))
+                    block = vst_hook(block)
+                    if clip_vst:
+                        block = clip_audio(block)
                 block = self._agc_apply(key, block)
                 return self._procesor_apply(key, block) if procesor_on else block
             cached = (config, process)
-            self._output_effect_hooks[name] = cached
+            self._output_effect_hooks[key] = cached
         return cached[1]
 
     def _agc_store(self):
@@ -2448,7 +2452,9 @@ class BroadcastMasterBus:
         record_hook = (self.vst_recording.process
                        if (self.recorder and rec_vst
                            and self.vst_enabled and self.vst_recording.has_active()) else None)
-        if rec_procesor:
+        if getattr(self.recorder, "use_agc", False):
+            record_hook = self._destination_effect_hook("recording", record_hook, rec_procesor, True)
+        elif rec_procesor:
             record_hook = self._procesor_hook("recording")
         want_dry = any(not (enc.processed or getattr(enc, "procesor", False)) for enc in encoders)
         sig = [("enc_routes", tuple(sorted(encoder_routes.items()))),
@@ -2461,7 +2467,9 @@ class BroadcastMasterBus:
                 self.vst_chain.process if vst_on else None)
             mode = 0 if chain is not None else 1
             procesor_on = procesor_aplica(enc.processed, getattr(enc, "procesor", False))
-            if procesor_on:
+            if getattr(enc, "agc", False):
+                hook = self._destination_effect_hook(f"encoder:{enc.id}", hook, procesor_on, True, clip_vst=chain is not None)
+            elif procesor_on:
                 hook = self._procesor_hook(f"encoder:{enc.id}")
             enc_conf.append((f"encoder:{enc.id}", enc.processed or procesor_on, mode, hook))
             sig.append(("enc", enc.id, enc.processed, procesor_on, mode, hook))
@@ -3241,12 +3249,17 @@ class BroadcastMasterBus:
                     for enc in encoder_manager.encoders:
                         if not enc.is_connected:
                             continue
+                        proc = _procesor_aplica(enc.processed, getattr(enc, "procesor", False))
                         chain = self.vst_encoders.get(enc.id) if enc.processed and self.vst_enabled else None
-                        if chain is not None:
-                            engine_enc.append((f"encoder:{enc.id}", True, 0, chain.process))
-                        else:
-                            engine_enc.append((f"encoder:{enc.id}", enc.processed, 1,
-                                               self.vst_chain.process if enc.processed and self.vst_enabled else None))
+                        vst = chain.process if chain is not None else (self.vst_chain.process if enc.processed and self.vst_enabled else None)
+                        hook = self._destination_effect_hook(f"encoder:{enc.id}", vst, proc,
+                                                             getattr(enc, "agc", False), clip_vst=chain is not None)
+                        engine_enc.append((f"encoder:{enc.id}", enc.processed or proc, 0 if chain is not None else 1, hook))
+                    rec_vst = bool(getattr(self.recorder, "processed", True) and getattr(self.recorder, "use_vst", False))
+                    rec_proc = _procesor_aplica(rec_vst, getattr(self.recorder, "use_procesor", False))
+                    rec_hook = self._destination_effect_hook(
+                        "recording", self.vst_recording.process if rec_vst and self.vst_enabled and self.vst_recording.has_active() else None,
+                        rec_proc, getattr(self.recorder, "use_agc", False))
                     mic_open_now = any(getattr(audio_config, f"mic{i}_active", False) for i in range(1, INPUT_COUNT + 1))
                     engine_outputs = []
                     for name in audio_config.output_routes:
@@ -3272,9 +3285,8 @@ class BroadcastMasterBus:
                         duck_gain=duck_gain,
                         remote_outputs=remote_outputs, monitor_remote_outputs=monitor_remote_outputs,
                         record_active=bool(self.recorder and self.recorder.is_recording),
-                        record_processed=bool(getattr(self.recorder, "processed", True)),
-                        record_hook=(self.vst_recording.process if (self.recorder and getattr(self.recorder, "processed", True) and getattr(self.recorder, "use_vst", False)
-                                     and self.vst_enabled and self.vst_recording.has_active()) else None),
+                        record_processed=bool(getattr(self.recorder, "processed", True) or rec_proc),
+                        record_hook=rec_hook,
                         master_hook=(self.vst_chain.process if self.vst_enabled else None),
                         encoders=engine_enc,
                         outputs=engine_outputs, variants=variants, mic_open=mic_open_now)
@@ -3346,7 +3358,9 @@ class BroadcastMasterBus:
                             self.recorder.write_audio(engine_out["recording"])
                         record_mix = None
                     else:
-                        record_mix = mix_sources(wet if getattr(self.recorder, "processed", True) else dry, destination="recording")
+                        rec_vst = bool(getattr(self.recorder, "processed", True) and getattr(self.recorder, "use_vst", False))
+                        rec_proc = _procesor_aplica(rec_vst, getattr(self.recorder, "use_procesor", False))
+                        record_mix = mix_sources(wet if getattr(self.recorder, "processed", True) or rec_proc else dry, destination="recording")
                     if record_mix is not None:
                         if "recording" in remote_outputs and not event_active:
                             if not native_mix_add(record_mix, remote_outputs["recording"], 1.0):
@@ -3356,8 +3370,9 @@ class BroadcastMasterBus:
                                 record_mix += monitor_remote_outputs["recording"]
                         if getattr(self.recorder, "processed", True) and self.recorder.use_vst and self.vst_enabled and self.vst_recording.has_active():
                             record_mix = self.vst_recording.process(record_mix)
-                        if _procesor_aplica(getattr(self.recorder, "processed", True) and getattr(self.recorder, "use_vst", False),
-                                            getattr(self.recorder, "use_procesor", False)):
+                        if getattr(self.recorder, "use_agc", False):
+                            record_mix = self._agc_apply("recording", record_mix)
+                        if rec_proc:
                             record_mix = self._procesor_apply("recording", record_mix)
                         self.recorder.write_audio(clip_audio(record_mix))
                 except Exception as exc:
@@ -3372,7 +3387,8 @@ class BroadcastMasterBus:
                     elif any(not (enc.processed or getattr(enc, "procesor", False)) for enc in connected):
                         dry_mix = mix_sources(dry, encoder_routes)
                         gain_clip_inplace(dry_mix, 1.0)
-                    if self.vst_encoders or remote_outputs or monitor_remote_outputs or (ndriver_active and engine_out is not None):
+                    if (self.vst_encoders or remote_outputs or monitor_remote_outputs or engine_out is not None
+                            or any(getattr(enc, "agc", False) or getattr(enc, "procesor", False) for enc in connected)):
                         for enc in connected:
                             if engine_out is not None:
                                 if f"encoder:{enc.id}" in self._ndriver_out_attached:
@@ -3398,9 +3414,13 @@ class BroadcastMasterBus:
                                     if not native_mix_add(base, remote, 1.0):
                                         base += remote
                                 base = clip_audio(chain.process(base))
+                                if getattr(enc, "agc", False):
+                                    base = self._agc_apply(f"encoder:{enc.id}", base)
                             else:
                                 if vst_on:
                                     base = self.vst_chain.process(base)
+                                if getattr(enc, "agc", False):
+                                    base = self._agc_apply(f"encoder:{enc.id}", base)
                                 if _procesor_aplica(enc.processed, getattr(enc, "procesor", False)):
                                     base = clip_audio(self._procesor_apply(f"encoder:{enc.id}", base))
                                 if remote is not None:
@@ -3794,6 +3814,7 @@ class MultiDeckAudioEngine:
         self.recorder = LocalRecorder()
         self.recorder.use_vst = True
         self.recorder.use_procesor = False
+        self.recorder.use_agc = False
         self.recorder.processed = True
         self.dsp = ChannelEffectsBank()
         self.dtmf = DTMFGenerator()
@@ -4216,6 +4237,7 @@ class ConfigManager:
                 "bitrate": audio_engine.recorder.bitrate,
                 "use_vst": audio_engine.recorder.use_vst,
                 "use_procesor": getattr(audio_engine.recorder, "use_procesor", False),
+                "use_agc": getattr(audio_engine.recorder, "use_agc", False),
                 "processed": getattr(audio_engine.recorder, "processed", True),
                 "split_enabled": audio_engine.recorder.split_enabled,
                 "split_interval_minutes": audio_engine.recorder.split_interval_minutes,
@@ -4385,6 +4407,7 @@ class ConfigManager:
         audio_engine.recorder.processed = audio_engine.recorder.use_vst = bool(
             rec.get("processed", True) and rec.get("use_vst", True))
         audio_engine.recorder.use_procesor = bool(rec.get("use_procesor", False))
+        audio_engine.recorder.use_agc = bool(rec.get("use_agc", False))
         audio_engine.recorder.split_enabled = bool(rec.get("split_enabled", audio_engine.recorder.split_enabled))
         audio_engine.recorder.split_interval_minutes = int(rec.get("split_interval_minutes", audio_engine.recorder.split_interval_minutes))
 
@@ -6544,10 +6567,15 @@ class AudioSettingsDialog(QDialog):
         self.chk_rec_procesor.setAccessibleDescription("Marcada: grabación procesada con Servicios de Radio Procesor. Desmarcada: no se aplica el Procesor a la grabación.")
         self.chk_rec_procesor.setChecked(bool(getattr(rec, "use_procesor", False)) and not getattr(rec, "use_vst", False))
         l_rec.addRow(self.chk_rec_procesor)
-        self.chk_rec_vst.setAccessibleDescription("Marcada: grabación procesada con VST. Desmarcada: grabación plana, sin efectos. Excluyente: al marcarla se desmarca Servicios de Radio Procesor.")
+        self.chk_rec_vst.setAccessibleDescription("Activa el VST para la grabación. Al marcarla se desmarca Servicios de Radio Procesor; no cambia la casilla del AGC.")
         self.chk_rec_vst.toggled.connect(lambda checked: self.chk_rec_procesor.setChecked(False) if checked else None)
         self.chk_rec_procesor.toggled.connect(lambda checked: self.chk_rec_vst.setChecked(False) if checked else None)
-        rec_note = QLabel("Desmarcada: grabación plana, sin efectos. Para usar VST, activa el puente y configura la cadena de Grabación.")
+        self.chk_rec_agc = QCheckBox("Grabar con AGC")
+        self.chk_rec_agc.setAccessibleName(self.chk_rec_agc.text())
+        self.chk_rec_agc.setAccessibleDescription("Aplica el AGC a la grabación local cuando el interruptor general del AGC está activado.")
+        self.chk_rec_agc.setChecked(bool(getattr(rec, "use_agc", False)))
+        l_rec.addRow(self.chk_rec_agc)
+        rec_note = QLabel("Para grabar sin estos efectos, deja las tres casillas desmarcadas. Para usar VST, activa el puente y configura la cadena de Grabación.")
         rec_note.setWordWrap(True)
         l_rec.addRow(rec_note)
         l_rec.addRow(self.chk_split)
@@ -8109,6 +8137,7 @@ class AudioSettingsDialog(QDialog):
             audio_engine.recorder.bitrate = self.combo_rec_bitrate.currentData()
         audio_engine.recorder.processed = audio_engine.recorder.use_vst = self.chk_rec_vst.isChecked()
         audio_engine.recorder.use_procesor = self.chk_rec_procesor.isChecked()
+        audio_engine.recorder.use_agc = self.chk_rec_agc.isChecked()
         audio_engine.recorder.split_enabled = self.chk_split.isChecked()
         audio_engine.recorder.split_interval_minutes = self.spin_split_mins.value()
 
@@ -15224,10 +15253,29 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
     def _show_at_startup(self):
         if self.audio_engine.system_settings.get("start_minimized", False):
             self.showMinimized()
+            if sys.platform == "win32":
+                # En Windows el lanzador puede imponer la primera llamada a
+                # ShowWindow (STARTUPINFO). Comprueba el HWND real tras mostrar.
+                self._ensure_windows_start_minimized()
             return
         self.show()
         self.activateWindow()
         self.deck_principal_list.setFocus(Qt.OtherFocusReason)
+
+    def _ensure_windows_start_minimized(self):
+        import ctypes
+        from ctypes import wintypes
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.IsIconic.argtypes = [wintypes.HWND]
+            user32.IsIconic.restype = wintypes.BOOL
+            user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.ShowWindow.restype = wintypes.BOOL
+            hwnd = int(self.winId())
+            if not user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 7)  # SW_SHOWMINNOACTIVE
+        except (OSError, AttributeError):
+            logging.getLogger(__name__).exception("No se pudo comprobar la minimización al arrancar")
 
     def _minimize_main_window(self):
         if not self.isVisible() or self.isMinimized() or not self.isActiveWindow():

@@ -89,7 +89,7 @@ class Encoder:
                  user="source", password="hackme", codec="MP3", bitrate=128,
                  max_listeners=100, http_auth_enabled=False, http_auth_users=None,
                  bind_host="0.0.0.0", enc_id=None, sample_rate=44100,
-                 auto_connect=False, processed=True, channels=2, send_metadata=True, volume=100, procesor=False):
+                 auto_connect=False, processed=True, channels=2, send_metadata=True, volume=100, procesor=False, agc=False):
         self.id = enc_id or str(uuid.uuid4())
         self.name = name
         self.server_type = server_type
@@ -104,6 +104,7 @@ class Encoder:
         self.auto_connect = bool(auto_connect)
         self.processed = bool(processed)
         self.procesor = bool(procesor)
+        self.agc = bool(agc)
         self.volume = max(0, min(200, int(volume)))
         self.channels = 1 if channels == 1 else 2
         self.send_metadata = bool(send_metadata)
@@ -152,6 +153,7 @@ class Encoder:
             "auto_connect": bool(self.auto_connect),
             "processed": self.processed,
             "procesor": self.procesor,
+            "agc": self.agc,
             "volume": self.volume,
             "channels": self.channels,
             "send_metadata": self.send_metadata,
@@ -186,6 +188,7 @@ class Encoder:
             auto_connect=bool(data.get("auto_connect", False)),
             processed=bool(data.get("processed", True)),
             procesor=bool(data.get("procesor", False)),
+            agc=bool(data.get("agc", False)),
             volume=data.get("volume", 100),
             channels=data.get("channels", 2),
             send_metadata=data.get("send_metadata", True),
@@ -1025,6 +1028,11 @@ class EncoderEditDialog(QDialog):
         self.chk_procesor.setAccessibleName("Activar Servicios de Radio Procesor en este encoder")
         self.chk_procesor.setChecked(getattr(encoder, "procesor", False))
         self.form.addRow(self.chk_procesor)
+        self.chk_agc = QCheckBox("Activar Servicios de Radio AGC en este encoder")
+        self.chk_agc.setAccessibleName(self.chk_agc.text())
+        self.chk_agc.setAccessibleDescription("Aplica el AGC a este encoder cuando el interruptor general del AGC está activado.")
+        self.chk_agc.setChecked(getattr(encoder, "agc", False))
+        self.form.addRow(self.chk_agc)
         self.encoder_volume = QSlider(Qt.Horizontal)
         self.encoder_volume.setRange(0, 200)
         self.encoder_volume.setValue(getattr(encoder, "volume", 100))
@@ -1226,6 +1234,7 @@ class EncoderEditDialog(QDialog):
         enc.auto_connect = self.chk_auto_connect.isChecked()
         enc.processed = self.chk_processed.isChecked()
         enc.procesor = self.chk_procesor.isChecked()
+        enc.agc = self.chk_agc.isChecked()
         enc.volume = self.encoder_volume.value()
         enc.send_metadata = self.chk_metadata.isChecked()
         if was_connected and previous != enc.to_dict():

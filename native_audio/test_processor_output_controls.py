@@ -112,6 +112,39 @@ class ControlsAndUpgrade(unittest.TestCase):
         self.assertTrue(stream_encoder.Encoder.from_dict(enc.to_dict()).procesor)
         self.assertFalse(stream_encoder.Encoder.from_dict(enc.to_dict() | {"procesor": False}).procesor)
 
+    def test_encoder_and_recording_agc_save_separately_and_old_profiles_default_off(self):
+        old = stream_encoder.Encoder.from_dict({"name": "Antena", "processed": False})
+        self.assertFalse(old.agc)
+        old.agc = True
+        restored = stream_encoder.Encoder.from_dict(old.to_dict())
+        self.assertTrue(restored.agc)
+        self.assertFalse(restored.processed)
+        self.assertFalse(restored.procesor)
+        src = (ROOT / 'main_app.py').read_text(encoding='utf-8')
+        tree = ast.parse(src)
+        cm = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'ConfigManager')
+        load = next(n for n in cm.body if isinstance(n, ast.FunctionDef) and n.name == 'load')
+        setting = next(n for n in load.body if ast.unparse(n).startswith('audio_engine.recorder.use_agc = '))
+        code = compile(ast.Module(body=[setting], type_ignores=[]), 'rec_agc', 'exec')
+        rec = SimpleNamespace(use_vst=True, use_procesor=False)
+        for stored, expected in (({}, False), ({'use_agc': True}, True), ({'use_agc': False}, False)):
+            exec(code, dict(audio_engine=SimpleNamespace(recorder=rec), rec=stored))
+            self.assertIs(rec.use_agc, expected)
+            self.assertTrue(rec.use_vst)
+            self.assertFalse(rec.use_procesor)
+        self.assertIn('QCheckBox("Grabar con AGC")', src)
+        self.assertIn('"use_agc": getattr(audio_engine.recorder, "use_agc", False)', src)
+        self.assertIn('audio_engine.recorder.use_agc = self.chk_rec_agc.isChecked()', src)
+        dialog = stream_encoder.EncoderEditDialog(restored)
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog.chk_agc.accessibleName(), 'Activar Servicios de Radio AGC en este encoder')
+        self.assertTrue(dialog.chk_agc.isChecked())
+        dialog.chk_procesor.setChecked(True)
+        self.assertTrue(dialog.chk_agc.isChecked())
+        dialog.chk_processed.setChecked(True)
+        self.assertFalse(dialog.chk_procesor.isChecked())
+        self.assertTrue(dialog.chk_agc.isChecked())
+
 
 class ChainWiring(unittest.TestCase):
     @classmethod

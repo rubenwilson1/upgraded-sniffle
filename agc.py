@@ -17,9 +17,14 @@ BOOST_MIN, BOOST_MAX = 0.0, 24.0
 _MAX_CUT_DB = 24.0
 _GATE_DB = -60.0          # por debajo se considera pausa: no se realza
 _CEILING_DB = -1.0        # techo de pico tras aplicar la ganancia
-_ATTACK_S = 2.0           # subida lenta del nivel
-_RELEASE_S = 0.4          # bajada mas rapida para controlar picos de nivel
-_GAIN_SMOOTH_S = 0.05     # rampa de la ganancia dentro del bloque
+_LEVEL_RISE_S = 3.0       # detecta secciones sostenidas, no el golpe de una nota
+_LEVEL_FALL_S = 10.0      # no persigue valles entre notas o compases
+_GAIN_DEADBAND_DB = 1.0
+_BOOST_DB_PER_S = 1.0
+_CUT_DB_PER_S = 1.5
+_PEAK_DECAY_DB_PER_S = 1.0
+_PEAK_MARGIN_DB = 0.75
+_GATE_REOPEN_DB = -57.0
 
 
 def read_agc_settings(store):
@@ -46,8 +51,11 @@ class AgcProcessor:
         self.rate = rate
         self.target_db = float(settings['target_db'])
         self.max_boost_db = float(settings['max_boost_db'])
-        self._level_db = _GATE_DB
+        self._level_db = None
         self._gain_db = 0.0
+        self._peak_db = -180.0
+        self._gate_open = False
+        self._ramp = None
 
     def update_settings(self, settings):
         self.target_db = float(settings['target_db'])
@@ -62,25 +70,34 @@ class AgcProcessor:
             return x
         rms = float(np.sqrt(np.mean(x * x)))
         level_db = 20.0 * math.log10(max(rms, 1e-9))
-        # Seguidor de nivel: sube despacio, baja deprisa.
-        coef = math.exp(-len(x) / (self.rate * (_ATTACK_S if level_db > self._level_db else _RELEASE_S)))
-        self._level_db = level_db + (self._level_db - level_db) * coef
-        if level_db < _GATE_DB:
-            desired_db = 0.0  # pausa: no realzar ruido de fondo
-        else:
-            desired_db = min(max(self.target_db - self._level_db, -_MAX_CUT_DB), self.max_boost_db)
-        # Techo de pico: la ganancia no debe llevar los picos por encima del techo.
-        peak_gain_cap = (_CEILING_DB - 20.0 * math.log10(peak)) if peak > 1e-9 else math.inf
-        desired_db = min(desired_db, peak_gain_cap)
-        # Rampa suave de la ganancia dentro del bloque para evitar clics.
         n = len(x)
-        smooth = math.exp(-1.0 / (self.rate * _GAIN_SMOOTH_S))
-        ramp = np.power(smooth, np.arange(1, n + 1, dtype=np.float64))
-        gains_db = desired_db + (self._gain_db - desired_db) * ramp
-        # Do not let the attack ramp overshoot the configured peak headroom
-        # when a transient follows a soft passage. Recovery stays smoothed.
-        np.minimum(gains_db, peak_gain_cap, out=gains_db)
-        if level_db < _GATE_DB:
+        dt = n / self.rate
+        self._gate_open = level_db >= (_GATE_DB if self._gate_open else _GATE_REOPEN_DB)
+        peak_db = 20.0 * math.log10(max(peak, 1e-9))
+        self._peak_db = max(peak_db, self._peak_db - _PEAK_DECAY_DB_PER_S * dt)
+        if self._gate_open:
+            if self._level_db is None:
+                self._level_db = level_db
+            else:
+                tau = _LEVEL_RISE_S if level_db > self._level_db else _LEVEL_FALL_S
+                self._level_db += (level_db - self._level_db) * -math.expm1(-dt / tau)
+            target = min(max(self.target_db - self._level_db, -_MAX_CUT_DB), self.max_boost_db)
+            if abs(target - self._gain_db) <= _GAIN_DEADBAND_DB and self._gain_db <= self.max_boost_db:
+                target = self._gain_db
+            # Keep some headroom, and hold past peaks instead of releasing the
+            # gain as soon as one block of a drum beat ends.
+            target = min(target, _CEILING_DB - _PEAK_MARGIN_DB - self._peak_db)
+        else:
+            # Freeze the programme estimate through silence; do not amplify it.
+            target = 0.0
+        delta = min(max(target - self._gain_db, -_CUT_DB_PER_S * dt), _BOOST_DB_PER_S * dt)
+        if self._ramp is None or len(self._ramp) != n:
+            self._ramp = np.arange(1, n + 1, dtype=np.float32) / n
+        gains_db = self._gain_db + delta * self._ramp
+        # Catch a new peak immediately if the slow programme gain would pass
+        # the existing ceiling. This is separate from the normal gain ride.
+        np.minimum(gains_db, _CEILING_DB - peak_db, out=gains_db)
+        if not self._gate_open:
             np.minimum(gains_db, 0.0, out=gains_db)
         self._gain_db = float(gains_db[-1])
-        return x * np.power(10.0, gains_db / 20.0).astype(np.float32)[:, None]
+        return x * np.power(10.0, gains_db / 20.0)[:, None]

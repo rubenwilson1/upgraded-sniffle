@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QFormLayout, QLabel, QWid
 
 
 class RecordingModeUiTests(unittest.TestCase):
-    def test_single_checkbox_and_legacy_migration(self):
+    def test_separate_processing_checkboxes_and_legacy_migration(self):
         app = QApplication.instance() or QApplication([])
         self.assertIsNotNone(app)
         source = Path(__file__).resolve().parents[1] / 'main_app.py'
@@ -48,11 +48,15 @@ class RecordingModeUiTests(unittest.TestCase):
                           QLabel=QLabel, audio_engine=engine)
                 exec(make, ns)
                 self.assertEqual(ui.chk_rec_vst.isChecked(), enabled)
-                self.assertIn('grabación plana', ui.chk_rec_vst.accessibleDescription())
+                self.assertEqual(ui.chk_rec_agc.accessibleName(), 'Grabar con AGC')
+                self.assertFalse(ui.chk_rec_agc.isChecked())
+                ui.chk_rec_agc.setChecked(True)
+                self.assertIn('no cambia la casilla del AGC', ui.chk_rec_vst.accessibleDescription())
                 for value in (True, False):
                     ui.chk_rec_vst.setChecked(value)
                     exec(save_flags, ns)
                     self.assertEqual((settings.processed, settings.use_vst), (value, value))
+                    self.assertTrue(ui.chk_rec_agc.isChecked())
                 if os.environ.get('SRB_RECORDING_PREVIEW'):
                     pane.resize(470, 95)
                     pane.show()

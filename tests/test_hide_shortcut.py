@@ -127,14 +127,14 @@ class WiringTests(unittest.TestCase):
     def test_inicio_minimizado_con_o_sin_recuperacion_local(self):
         for preference in (True, False):
             calls = []
-            g = {"Qt": SimpleNamespace(OtherFocusReason=0)}
+            g = {"Qt": SimpleNamespace(OtherFocusReason=0), "sys": SimpleNamespace(platform="win32")}
             exec(extract("_show_at_startup"), g)
             obj = SimpleNamespace(audio_engine=SimpleNamespace(system_settings={"start_minimized": preference}),
-                                  showMinimized=lambda: calls.append("minimize"),
+                                  showMinimized=lambda: calls.append("minimize"), _ensure_windows_start_minimized=lambda: calls.append("verify"),
                                   show=lambda: calls.append("show"), activateWindow=lambda: calls.append("activate"),
                                   deck_principal_list=SimpleNamespace(setFocus=lambda reason: calls.append("focus")))
             g["_show_at_startup"](obj)
-            self.assertEqual(calls, ["minimize"] if preference else ["show", "activate", "focus"])
+            self.assertEqual(calls, ["minimize", "verify"] if preference else ["show", "activate", "focus"])
 
     def test_cierre_guarda_y_conserva_salida_real(self):
         body = self._method("closeEvent")

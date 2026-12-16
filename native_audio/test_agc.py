@@ -104,6 +104,22 @@ class AgcEngine(unittest.TestCase):
             self.assertLess(float(steps.max()), 0.01)
             prev = cur
 
+    def test_short_level_changes_do_not_pull_gain_up_and_down(self):
+        proc = AgcProcessor(self.rate, dict(AGC_START))
+        quiet = self.block(10 ** (-27 / 20), .02)
+        louder = self.block(10 ** (-18 / 20), .02)
+        for _ in range(600):
+            proc.process(quiet)
+        gain = []
+        for i in range(400):
+            sample = quiet if (i // 12) % 2 else louder
+            out = proc.process(sample)
+            gain.append(rms_db(out) - rms_db(sample))
+        self.assertLess(max(abs(np.diff(gain))), .05)
+        self.assertLess(np.ptp(gain[-100:]), 2.0)
+        quiet_noise = np.full((960, 2), .0001, np.float32)
+        np.testing.assert_allclose(proc.process(quiet_noise), quiet_noise, atol=1e-8)
+
     def test_update_settings_changes_behaviour(self):
         proc = AgcProcessor(self.rate, {'enabled': True, 'target_db': -18.0, 'max_boost_db': 12.0})
         proc.update_settings({'target_db': -12.0, 'max_boost_db': 20.0})
@@ -230,7 +246,7 @@ class MasterSwitchAndBusWiring(unittest.TestCase):
             t = np.arange(bus.block_size) / bus.sample_rate
             sig = (.012 * np.sin(2*np.pi*441*t) + .008 * np.sin(2*np.pi*882*t)).astype(np.float32)
             pcm = np.ascontiguousarray(np.column_stack((sig, sig)))
-            for _ in range(100):
+            for _ in range(1300):
                 for variant in range(5):
                     drv.submit(sid, pcm, variant)
                 out = drv.run()
@@ -245,6 +261,66 @@ class MasterSwitchAndBusWiring(unittest.TestCase):
                 drv.submit(sid, pcm, variant)
             out = drv.run()
             np.testing.assert_allclose(out['monitor'], out['monitor2'], atol=1e-6)
+
+    def test_native_encoder_and_recorder_agc_are_independent_and_default_dry(self):
+        from types import SimpleNamespace as NS
+        from native_engine import NativeEngine
+        bus = self.bus()
+        bus.block_size = 480
+        bus._ndriver = bus._ndriver_sig = None
+        bus._physical_queues = {}
+        bus._ndriver_drain_queues = {}
+        bus._npump = False
+        bus.vst_enabled = False
+        bus.recorder = NS(processed=False, use_vst=False, use_agc=True)
+        bus.vst_encoders = {}
+        bus._agc_live_update({'enabled': True})
+        cfg = m.AudioDevicesConfig()
+        cfg.output_device = lambda name: 0
+        cfg.output_volumes = dict.fromkeys(cfg.output_routes, 100)
+        encoders = [NS(id=i, processed=False, procesor=False, agc=i == 1, is_connected=True) for i in (1, 2)]
+        with patch.object(m, 'audio_config', cfg), patch.object(m, 'encoder_manager', NS(encoders=encoders)), \
+                patch.object(m.NativeBusQueue, 'open', return_value=None):
+            bus._native_cycle_setup()
+            drv = bus._ndriver
+            self.addCleanup(drv.close)
+            sid = 'deck_1_Principal'
+            drv.add_source(sid, NativeEngine._flags(sid, (), (), None))
+            t = np.arange(bus.block_size) / bus.sample_rate
+            sig = (.008 * np.sin(2*np.pi*441*t)).astype(np.float32)
+            dry = np.ascontiguousarray(np.column_stack((sig, sig)))
+            wet = dry * 3
+            def cycle():
+                drv.submit(sid, wet, 0)
+                drv.submit(sid, dry, 1)
+                return drv.run()
+            for _ in range(1300):
+                out = cycle()
+            np.testing.assert_allclose(out['encoder:2'], dry, atol=1e-6)
+            self.assertGreater(rms_db(out['encoder:1']) - rms_db(dry), 10)
+            self.assertGreater(rms_db(out['recording']) - rms_db(dry), 10)
+            self.assertNotEqual(id(bus._agc_engines['recording']['engine']), id(bus._agc_engines['encoder:1']['engine']))
+            bus._agc_live_update({'enabled': False})
+            out = cycle()
+            np.testing.assert_allclose(out['encoder:1'], dry, atol=1e-6)
+            np.testing.assert_allclose(out['recording'], dry, atol=1e-6)
+
+    def test_agc_precedes_procesor_only_in_marked_destination(self):
+        bus = self.bus()
+        block = np.ones((8, 2), np.float32) * .01
+        seen = []
+        def agc(key, pcm):
+            seen.append(('agc', key))
+            return pcm * 2
+        def procesor(key, pcm):
+            seen.append(('procesor', key))
+            return pcm + .1
+        bus._agc_apply = agc
+        bus._procesor_apply = procesor
+        hook = bus._destination_effect_hook('recording', None, True, True)
+        self.assertIs(hook, bus._destination_effect_hook('recording', None, True, True))
+        np.testing.assert_allclose(hook(block), block * 2 + .1)
+        self.assertEqual(seen, [('agc', 'recording'), ('procesor', 'recording')])
 
 
 if __name__ == '__main__':

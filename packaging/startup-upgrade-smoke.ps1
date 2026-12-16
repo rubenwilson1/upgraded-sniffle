@@ -9,7 +9,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 # Keep the timezone/PCM proof independent of installation and rollback.
 $baselines = @(
     @{ Version = '1.70.503-dev'; Sha256 = '1948a3a09e4d7297cf7b19cc082a0477f7de83745f8dbc7d23fb8eb5f56f9495' },
-    @{ Version = '1.70.504-dev'; Sha256 = '7beac2b168c441d1def91d953d0eda85e63c07eb9002ca3c7a8f77da83983a71' }
+    @{ Version = '1.70.505-dev'; Sha256 = '769e487cf15f104f9e742b73fe646f04c035c683f38e532fdfe4e9b9e4d90d8a' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -130,6 +130,22 @@ try {
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
         Start-VerifySrb "$CandidateVersion after over-install from $baselineVersion"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate startup changed synthetic profile' }
+        if ($baselineVersion -eq '1.70.505-dev') {
+            $original = [System.IO.File]::ReadAllBytes($cfg)
+            try {
+                $state.system.start_minimized = $true
+                $state | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
+                $minimizedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
+                Write-Host "BEGIN START MINIMIZED: $CandidateVersion, profile start_minimized=true"
+                python packaging/diagnostics/windows-start-minimized.py $exe
+                if ($LASTEXITCODE -ne 0) { throw 'Installed candidate did not start minimized' }
+                if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $minimizedHash) { throw 'Minimized startup changed synthetic profile' }
+                Write-Host "PASS START MINIMIZED: $CandidateVersion honored saved setting under SW_SHOWNORMAL"
+            } finally {
+                [System.IO.File]::WriteAllBytes($cfg, $original)
+                $state.system.Remove('start_minimized')
+            }
+        }
         Install-Srb $baseFile $baselineVersion
         Start-VerifySrb "$baselineVersion after rollback"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
