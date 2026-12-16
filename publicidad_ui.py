@@ -1,4 +1,4 @@
-"""Editor de prueba, sin conexiones al planificador ni al bus de emisión."""
+"""Pestañas de Publicidad y Rellenos dentro de Configuración > Locuciones."""
 from copy import deepcopy
 from datetime import datetime, date, time
 import re
@@ -70,18 +70,26 @@ class Table(QDialog):
         self.accept()
 
 
-class PublicidadDialog(QDialog):
-    def __init__(self, parent=None, draft=None, mode='publicidad'):
+class PublicidadPanel(QWidget):
+    """Edita la configuración viva; cada cambio se guarda al momento con on_change."""
+    def __init__(self, parent, config, on_change, mode='publicidad', *, enabled=True, on_enabled=None):
         super().__init__(parent)
         self.mode = mode
-        self.setWindowTitle('Publicidad, vista de prueba' if mode == 'publicidad' else 'Rellenos, vista de prueba')
-        self.resize(790, 490)
-        self.draft = deepcopy(draft or {'spots': [], 'times': [], 'block': {'actions': []}})
+        self.on_change = on_change
+        self.on_enabled = on_enabled
+        self.draft = config if isinstance(config, dict) else {'spots': [], 'times': [], 'block': {'actions': []}}
         self.draft.setdefault('fillers', [])
         self.draft.setdefault('general', [])
         self.draft['general']=self.draft['general'][:1]
         root = QVBoxLayout(self)
-        root.addWidget(QLabel('Prueba de configuración. La publicidad no se añade a la playlist.' if mode == 'publicidad' else 'Prueba de configuración. Los rellenos no se añaden a la playlist ni suenan.', self))
+        if mode == 'publicidad':
+            self.enabled_box = QCheckBox('Activar Publicidad', self)
+            self.enabled_box.setChecked(bool(enabled))
+            self.enabled_box.toggled.connect(self._enabled_toggled)
+            root.addWidget(self.enabled_box)
+            root.addWidget(QLabel('Con Publicidad activada, cada horario suena en antena con sus cuñas, jingles, acciones y rellenos. La vista previa solo simula el orden.', self))
+        else:
+            root.addWidget(QLabel('Rellenos de los bloques de Publicidad. Suenan solo cuando falta tiempo en el bloque y coinciden día, hora, fecha y bloque; si no aplica ninguno, suena el relleno general, y si no hay, silencio.', self))
         tabs = QTabWidget(self); tabs.setAccessibleName('Apartados de Publicidad'); root.addWidget(tabs)
         self.pages = {}
         sections = (('spots','Cuñas'),('times','Horarios de publicidad'),('actions','Acciones')) if mode == 'publicidad' else (('fillers','Rellenos'),)
@@ -98,6 +106,7 @@ class PublicidadDialog(QDialog):
             page=QWidget(tabs); form=QFormLayout(page)
             for key,label in (('opening','Jingle de inicio'),('opening2','Segundo inicio (posición 1)')):
                 w=QLineEdit(self.draft['block'].get(key,''),page);w.setAccessibleName(label);form.addRow(label+':',w);self.jingles[key]=w
+                w.textChanged.connect(lambda text, k=key: (self.draft['block'].__setitem__(k, text), self._changed()))
             jingle_button=QPushButton('Jingles...',page);jingle_button.clicked.connect(self._manage_jingles);form.addRow(jingle_button)
             tabs.addTab(page,'Apertura')
             page=QWidget(tabs);layout=QVBoxLayout(page)
@@ -119,13 +128,21 @@ class PublicidadDialog(QDialog):
             self.general_field.textChanged.connect(self._general_changed)
             form.addRow('Carpeta del relleno general (se usa solo si falta tiempo y ningún relleno específico aplica; vacío = silencio):',self.general_field)
             tabs.addTab(page,'Relleno general')
-        close=QPushButton('Cerrar',self);close.clicked.connect(self.reject);root.addWidget(close)
         self.refresh()
+
+    def _enabled_toggled(self, checked):
+        if self.on_enabled is not None:
+            self.on_enabled(bool(checked))
+
+    def _changed(self):
+        if self.on_change is not None:
+            self.on_change()
 
     def _general_changed(self,text):
         folder=text.strip()
         self.draft['general']=[folder] if folder else []
         self.refresh()
+        self._changed()
 
     def _manage_jingles(self):
         dialog = QDialog(self)
@@ -180,12 +197,15 @@ class PublicidadDialog(QDialog):
         buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel,dialog)
         buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject);root.addWidget(buttons)
         refresh()
-        if dialog.exec()==QDialog.Accepted:self.draft['block']['jingles']=working
+        if dialog.exec()==QDialog.Accepted:
+            self.draft['block']['jingles']=working
+            self._changed()
 
     def _exclusions(self):
         dialog=ExclusionsDialog(self, 'Publicidad', self.draft['block'].get('exclusions',{}))
         if dialog.exec()==QDialog.Accepted:
             self.draft['block']['exclusions']=dialog.result_config
+            self._changed()
 
     def items(self,key):
         return self.draft['block']['actions'] if key=='actions' else self.draft[key]
@@ -205,7 +225,7 @@ class PublicidadDialog(QDialog):
         items=self.items(key);index=self.pages[key].currentRow()
         if action!='add' and index<0:return
         if action=='remove':
-            items.pop(index);self.refresh();return
+            items.pop(index);self.refresh();self._changed();return
         old=dict(items[index]) if action=='edit' else {}
         if key=='spots':
             if old:
@@ -265,10 +285,18 @@ class PublicidadDialog(QDialog):
                 if value['time'] and not re.fullmatch(r'\d+:[0-5]\d',value['time']):raise ValueError()
                 return dict(value,kind=k,after=destination)
         dialog=Table(self,self.pages[key].accessibleName(),fields,old,parse)
+        if key=='actions' and 'after' in dialog.fields and 'time' in dialog.fields:
+            # El tiempo solo aplica a la última posición del bloque: fuera de ella queda deshabilitado (Rubén, dic 2026).
+            after_field, time_field = dialog.fields['after'], dialog.fields['time']
+            def sync_time(*_):
+                time_field.setEnabled(after_field.text().strip().casefold()=='cierre')
+            after_field.textChanged.connect(sync_time)
+            sync_time()
         if dialog.exec()==QDialog.Accepted:
             if action=='add':items.append(dialog.result_item)
             else:items[index]=dialog.result_item
             self.refresh()
+            self._changed()
 
     def render_preview(self):
         self.output.clear()

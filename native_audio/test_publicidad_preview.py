@@ -17,7 +17,7 @@ class PublicidadPreview(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_sections_and_accessible_names(self):
-        dialog = publicidad_ui.PublicidadDialog(None, None)
+        dialog = publicidad_ui.PublicidadPanel(None, {'spots': [], 'times': [], 'block': {'actions': []}}, lambda: None)
         tabs = dialog.findChildren(QTabWidget)[0]
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
                          ["Cuñas", "Horarios de publicidad", "Acciones", "Apertura", "Vista previa"])
@@ -28,7 +28,7 @@ class PublicidadPreview(unittest.TestCase):
         draft = {"spots": [], "block": {"actions": []},
                  "times": [{"name": "Bloque 10", "days": "1,2", "time": "10:00:00"}],
                  "fillers": [{"name": "Mañana", "folders": ["C:/m"], "blocks": ["Bloque 10"], "windows": [{"days": [0], "start": "08:00:00", "end": "12:00:00"}]}]}
-        dialog = publicidad_ui.PublicidadDialog(None, draft, "rellenos")
+        dialog = publicidad_ui.PublicidadPanel(None, draft, lambda: None, "rellenos")
         tabs = dialog.findChildren(QTabWidget)[0]
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ["Rellenos", "Sincronización con horarios", "Relleno general"])
         lines = [dialog.sync.item(i).text() for i in range(dialog.sync.count())]
@@ -39,27 +39,32 @@ class PublicidadPreview(unittest.TestCase):
     def test_general_filler_field_updates_draft_and_sync(self):
         draft = {"spots": [], "block": {"actions": []}, "fillers": [],
                  "times": [{"name": "Bloque 10", "days": "1", "time": "10:00:00"}]}
-        dialog = publicidad_ui.PublicidadDialog(None, draft, "rellenos")
+        dialog = publicidad_ui.PublicidadPanel(None, draft, lambda: None, "rellenos")
         self.assertEqual(dialog.sync.item(0).text(), "Bloque 10, lunes 10:00:00: sin relleno activo")
         dialog.general_field.setText("C:/Musica/general")
         self.assertEqual(dialog.draft["general"], ["C:/Musica/general"])
         self.assertIn("relleno general (C:/Musica/general)", dialog.sync.item(0).text())
-        old = publicidad_ui.PublicidadDialog(None, {"spots": [], "times": [], "block": {"actions": []}, "general": ["a", "b"]}, "rellenos")
+        old = publicidad_ui.PublicidadPanel(None, {"spots": [], "times": [], "block": {"actions": []}, "general": ["a", "b"]}, lambda: None, "rellenos")
         self.assertEqual(old.draft["general"], ["a"])
-        self.assertNotIn("general", draft)
+        self.assertEqual(draft["general"], ["C:/Musica/general"])
 
-    def test_draft_is_copied_not_shared(self):
+    def test_live_config_saves_hot_on_every_change(self):
+        saved = []
         original = {"spots": [], "times": [], "block": {"actions": []}}
-        dialog = publicidad_ui.PublicidadDialog(None, original)
-        dialog.draft["block"]["opening"] = "x.mp3"
-        self.assertNotIn("opening", original["block"])
+        dialog = publicidad_ui.PublicidadPanel(None, original, lambda: saved.append(1))
+        dialog.jingles["opening"].setText("x.mp3")
+        self.assertEqual(original["block"]["opening"], "x.mp3")
+        self.assertTrue(saved)
+        self.assertTrue(dialog.enabled_box.isChecked())
 
-    def test_menu_entry_exists_and_does_not_touch_playlist(self):
+    def test_panels_live_inside_locuciones_and_build_block_does_not_touch_playlist(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "main_app.py"), encoding="utf-8") as stream:
             source = stream.read()
-        self.assertIn('"Publicidad, vista de prueba..."', source)
-        body = source.split("def _open_publicidad_preview", 1)[1].split("    def _open_settings", 1)[0]
-        for forbidden in ("list_tracks", "_priority_queue", "audio_engine", "scheduler"):
+        self.assertNotIn("vista de prueba", source)
+        self.assertIn('publicidad_tabs.addTab(self.rellenos_panel, "Rellenos")', source)
+        self.assertIn('locuciones_tabs.addTab(publicidad_tabs, "Publicidad")', source)
+        body = source.split("def _publicidad_build_block", 1)[1].split("def _execute_publicidad_event", 1)[0]
+        for forbidden in ("list_tracks", "_priority_queue", "scheduler"):
             self.assertNotIn(forbidden, body)
 
 

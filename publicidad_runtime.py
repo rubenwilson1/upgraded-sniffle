@@ -1,0 +1,141 @@
+"""Motor de los bloques de Publicidad: cuñas, jingles, tonos y rellenos hasta el cierre.
+
+El llamante da play/interrupt/clock; el bloque suena como evento oculto en el
+deck principal y el programa se reanuda solo cuando el bloque termina.
+"""
+from collections import deque
+
+from publicidad import closing_timer, detector_ad_request, filler_handoff
+
+
+class AdvertisingRuntime:
+    def __init__(self, play, interrupt, clock, *, prepare=None, hourly_active=None):
+        self.play = play
+        self.interrupt = interrupt
+        self.clock = clock
+        self.prepare = prepare
+        self.hourly_active = hourly_active or (lambda: False)
+        self.pending = deque()
+        self.requested = False
+        self.state = None
+        self.current = None
+        self.actions = deque()
+        self.block = None
+        self.sequence = deque()
+
+    def offer(self, schedule, block):
+        self.pending.append((dict(schedule), block, self.clock()))
+
+    def trigger(self, action, now, *, hourly_voice, exclusions):
+        if self.state is not None:
+            return False
+        descriptors = [row[0] for row in self.pending]
+        _, chosen = detector_ad_request(action, descriptors, hourly_voice=False,
+                                        now=now, exclusions=exclusions,
+                                        elapsed=lambda candidate: next(self.clock() - t for desc, _, t in self.pending if desc is candidate))
+        if chosen is None:
+            self.requested = False
+            return False
+        if hourly_voice:
+            self.requested = True
+            return False
+        index = next(i for i, (desc, _, _) in enumerate(self.pending) if desc is chosen)
+        _, block, _ = self.pending[index]
+        del self.pending[index]
+        self.requested = False
+        if not block['sequence'] and not block.get('closing'):
+            return False
+        self.state = {'actual_start': None, 'close_at': block.get('close_at'), 'spots_completed': 0,
+                      'spots_remaining': bool(block['sequence']), 'position_actions_pending': False}
+        self.block = block
+        self.sequence = deque(block['sequence'])
+        self._next(now)
+        return True
+
+    def abort(self):
+        """Detiene el bloque en curso y descarta los pendientes (Publicidad desactivada)."""
+        if self.current:
+            self.interrupt(self.current[0])
+            self.current = None
+        self.pending.clear()
+        self.requested = False
+        self.sequence.clear()
+        self.actions.clear()
+        self.state = None
+        self.block = None
+
+    def started(self, token):
+        if self.current and self.current[0] == token and self.state and self.state['actual_start'] is None:
+            self.state['actual_start'] = self.clock()
+
+    def finished(self, token, now):
+        if not self.current or self.current[0] != token or not self.state:
+            return
+        _, kind = self.current
+        self.current = None
+        if kind == 'cuña':
+            self.state['spots_completed'] += 1
+        self._next(now)
+
+    def timer(self, now):
+        """Tick periódico mientras hay bloque; devuelve False cuando terminó."""
+        if not self.state:
+            return False
+        if not self.state.get('closed'):
+            left = closing_timer(self.state['close_at'], actual_start=self.state['actual_start'], monotonic_now=self.clock())
+            if left == 0:
+                self._close(now)
+                return self.state is not None
+        if self.current is None:
+            self._next(now)
+        return self.state is not None
+
+    def _play(self, kind, filepath):
+        if self.prepare and kind != 'cierre' and self.state.get('actual_start') is not None:
+            room = closing_timer(self.state['close_at'], actual_start=self.state['actual_start'], monotonic_now=self.clock())
+            if room is not None:
+                if room <= 0:
+                    return
+                filepath = self.prepare(filepath, room)
+        self.current = (self.play(filepath), kind)
+
+    def _close(self, now):
+        self.state['closed'] = True
+        if self.current:
+            self.interrupt(self.current[0])
+            self.current = None
+        self.sequence.clear()
+        self.actions = deque(self.block.get('closing', ()))
+        self._next(now)
+
+    def _next(self, now):
+        if self.state.get('closed'):
+            if self.hourly_active():
+                return
+            if self.actions:
+                self._play('cierre', self.actions.popleft())
+            else:
+                self.state = None
+                self.block = None
+            return
+        left = closing_timer(self.state['close_at'], actual_start=self.state['actual_start'], monotonic_now=self.clock())
+        if left == 0:
+            self._close(now)
+            return
+        if self.sequence:
+            kind, path = self.sequence.popleft()
+            self.state['spots_remaining'] = bool(self.sequence)
+            self._play(kind, path)
+            return
+        active = self.current[1] if self.current else None
+        decision, payload = filler_handoff(self.state, self.block.get('fillers', ()), now,
+                                           block=self.block.get('name'), general=self.block.get('general', ()),
+                                           monotonic_now=self.clock(), active_kind=active)
+        if decision == 'play':
+            self._play('relleno', payload[0])
+        elif decision == 'close':
+            self._close(now)
+        elif decision == 'none':
+            self.state = None
+            self.block = None
+        # 'wait' y 'continue': el temporizador reintenta hasta el cierre

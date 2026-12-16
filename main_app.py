@@ -6787,6 +6787,20 @@ class AudioSettingsDialog(QDialog):
             self, parent.audio_engine.presenter_settings.setdefault("pisadores", []), _presenter_saved,
             lambda text: accessibility.speak_player(text, interrupt=True))
         locuciones_tabs.addTab(self.auto_pisadores_panel, "Pisadores automáticos")
+        from publicidad_ui import PublicidadPanel
+        publicidad_config = parent._publicidad_config_data()
+        def _publicidad_saved():
+            parent._publicidad_config_saved(publicidad_config)
+        self.publicidad_panel = PublicidadPanel(
+            self, publicidad_config, _publicidad_saved, mode="publicidad",
+            enabled=bool(parent.audio_engine.system_settings.get("publicidad_enabled", True)),
+            on_enabled=parent._publicidad_set_enabled)
+        self.rellenos_panel = PublicidadPanel(self, publicidad_config, _publicidad_saved, mode="rellenos")
+        publicidad_tabs = QTabWidget(self)
+        publicidad_tabs.setAccessibleName("Subpestañas de Publicidad")
+        publicidad_tabs.addTab(self.publicidad_panel, "Bloques de publicidad")
+        publicidad_tabs.addTab(self.rellenos_panel, "Rellenos")
+        locuciones_tabs.addTab(publicidad_tabs, "Publicidad")
         self.locuciones_tabs = locuciones_tabs
         self.tabs.addTab(locuciones_tabs, "Locuciones")
         access_tab = QWidget()
@@ -8516,6 +8530,14 @@ class RadioAutomationMainWindow(QMainWindow):
         self._silence_timer = QTimer(self)
         self._silence_timer.setSingleShot(True)
         self._silence_timer.timeout.connect(lambda: self._on_deck_track_finished(self.audio_engine.player_principal.deck_num))
+        self._publicidad_runtime = None
+        self._publicidad_fired = set()
+        self._publicidad_cache = None
+        self._publicidad_playing_deck = None
+        self._publicidad_cuts = []
+        self._publicidad_timer = QTimer(self)
+        self._publicidad_timer.setInterval(250)
+        self._publicidad_timer.timeout.connect(self._publicidad_tick)
         self._programme_deck = 1
         self._playing_row = -1
         self._playing_start_dt = None
@@ -9488,6 +9510,12 @@ class RadioAutomationMainWindow(QMainWindow):
             engine = self.audio_engine
             deck = next((d for d in [*engine.principal_decks, engine.player_sintonias, engine.player_auxiliar] if d.deck_num == deck_num), None)
             if deck is None or deck._play_token != play_token:
+                return
+        runtime = getattr(self, "_publicidad_runtime", None)
+        if (runtime is not None and play_token is not None and runtime.current is not None
+                and runtime.current[0] == play_token and deck is getattr(self, "_publicidad_playing_deck", None)):
+            runtime.finished(play_token, native_clock.now())
+            if runtime.state is not None:
                 return
         if getattr(self, "_immediate_fade_active", False):
             return
@@ -11515,6 +11543,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._finish_deferred_hourly_announcement()
         self._check_vst_peak_warnings()
         self._check_event_recording()
+        publicidad_clock = getattr(self, "_publicidad_clock", None)
+        if publicidad_clock is not None:
+            publicidad_clock()
         self._update_record_button()
         if not self.audio_engine.scheduler_paused and not self._protected_hourly_in_progress():
             for pending_queue in (self._pending_scheduled_events, self._dtmf_events):
@@ -12422,6 +12453,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if not overlay and self._event_lock:
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
+            return
+        if ev.get("_publicidad"):
+            self._execute_publicidad_event(ev)
             return
         action = ev.get("action", "")
         if not overlay and ("Reproducir Archivo" in action or "Locución Horaria" in action
@@ -14368,8 +14402,6 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config = menu_bar.addMenu("&Configuración")
         menu_config.addAction(QAction("Gestionar perfiles...", self, shortcut=QKeySequence("Ctrl+N"), triggered=self._manage_profiles))
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
-        menu_config.addAction(QAction("Publicidad, vista de prueba...", self, triggered=self._open_publicidad_preview))
-        menu_config.addAction(QAction("Rellenos, vista de prueba...", self, triggered=lambda: self._open_publicidad_preview("rellenos")))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
@@ -15212,31 +15244,284 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             layout.addWidget(button)
         dlg.exec()
 
-    def _open_publicidad_preview(self, mode="publicidad"):
-        """Vista de prueba: edita un borrador propio y calcula un orden simulado.
-        No toca la playlist, el planificador ni el audio en el aire."""
-        from publicidad_ui import PublicidadDialog
+    def _publicidad_config_data(self):
         path = os.path.join(DATA_DIR, "publicidad-borrador.json")
-        draft = None
         try:
             with open(path, "r", encoding="utf-8") as stream:
                 loaded = json.load(stream)
-            draft = loaded if (isinstance(loaded, dict) and isinstance(loaded.get("spots"), list)
-                               and isinstance(loaded.get("times"), list) and isinstance(loaded.get("block"), dict)
-                               and isinstance(loaded["block"].get("actions"), list)) else None
+            if (isinstance(loaded, dict) and isinstance(loaded.get("spots", []), list)
+                    and isinstance(loaded.get("times", []), list) and isinstance(loaded.get("block", {}), dict)
+                    and isinstance(loaded.get("block", {}).get("actions", []), list)):
+                return loaded
         except (OSError, ValueError):
-            draft = None
-        dialog = PublicidadDialog(self, draft, mode if mode in ("publicidad", "rellenos") else "publicidad")
-        dialog.exec()
-        for key, field in dialog.jingles.items():
-            dialog.draft["block"][key] = field.text()
+            pass
+        return {"spots": [], "times": [], "block": {"actions": []}, "fillers": [], "general": []}
+
+    def _publicidad_config_saved(self, config):
+        path = os.path.join(DATA_DIR, "publicidad-borrador.json")
         try:
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as stream:
-                json.dump(dialog.draft, stream, ensure_ascii=False, indent=1)
+                json.dump(config, stream, ensure_ascii=False, indent=1)
             os.replace(tmp, path)
         except (OSError, TypeError, ValueError):
-            logging.getLogger("programme").exception("Publicidad: no se guardó el borrador")
+            logging.getLogger("programme").exception("Publicidad: no se guardó la configuración")
+        self._publicidad_cache = None
+
+    def _publicidad_set_enabled(self, checked):
+        self.audio_engine.system_settings["publicidad_enabled"] = bool(checked)
+        ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
+        accessibility.speak_player("Publicidad activada" if checked else "Publicidad desactivada", interrupt=True)
+        if not checked:
+            self._publicidad_abort()
+
+    def _publicidad_config(self):
+        path = os.path.join(DATA_DIR, "publicidad-borrador.json")
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return None
+        cached = getattr(self, "_publicidad_cache", None)
+        if cached is None or cached[0] != mtime:
+            self._publicidad_cache = (mtime, self._publicidad_config_data())
+        return self._publicidad_cache[1]
+
+    def _publicidad_runtime_get(self):
+        runtime = getattr(self, "_publicidad_runtime", None)
+        if runtime is None:
+            from publicidad_runtime import AdvertisingRuntime
+            runtime = AdvertisingRuntime(self._publicidad_play, self._publicidad_interrupt, time.monotonic,
+                                         prepare=self._publicidad_prepare,
+                                         hourly_active=self._protected_hourly_in_progress)
+            self._publicidad_runtime = runtime
+        return runtime
+
+    def _publicidad_abort(self):
+        runtime = getattr(self, "_publicidad_runtime", None)
+        if runtime is not None:
+            runtime.abort()
+        self._publicidad_timer.stop()
+
+    def _publicidad_tick(self):
+        runtime = getattr(self, "_publicidad_runtime", None)
+        if runtime is None or not runtime.timer(native_clock.now()):
+            self._publicidad_timer.stop()
+
+    def _publicidad_started(self, deck):
+        runtime = getattr(self, "_publicidad_runtime", None)
+        if runtime is not None and deck is getattr(self, "_publicidad_playing_deck", None):
+            runtime.started(deck._play_token)
+
+    def _publicidad_play(self, path):
+        e = self.audio_engine
+        deck = e.player_principal
+        self._publicidad_playing_deck = deck
+        deck.play_track(path, -2, audio_config.principal_volume, engine=e,
+                        use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
+                        on_started=lambda deck=deck: self._publicidad_started(deck))
+        self._mark_hidden_event()
+        if "principal" in getattr(self, "_event_recording_owners", {}):
+            self._event_recording_owners["principal"] = self._hidden_event_playback
+        return deck._play_token
+
+    def _publicidad_interrupt(self, token):
+        deck = getattr(self, "_publicidad_playing_deck", None)
+        if deck is not None and deck._play_token == token and deck.is_playing:
+            deck.stop()
+
+    def _publicidad_prepare(self, path, room):
+        """Recorta el audio al hueco hasta el cierre, con fundido que llega a cero justo en el cierre (Rubén, dic 2026)."""
+        try:
+            import numpy as np
+            import soundfile as sf
+            info = sf.info(path)
+            if info.duration <= room:
+                return path
+            folder = os.path.join(DATA_DIR, "publicidad-cortes")
+            os.makedirs(folder, exist_ok=True)
+            samples, rate = sf.read(path, always_2d=True, dtype="float32",
+                                    frames=max(1, int(room * info.samplerate)))
+            ramp = min(len(samples), int(.25 * rate))
+            if ramp > 1:
+                samples[-ramp:] *= np.linspace(1, 0, ramp)[:, None]
+            target = os.path.join(folder, "corte-" + uuid.uuid4().hex + ".wav")
+            sf.write(target, samples, rate)
+            self._publicidad_cuts.append(target)
+            return target
+        except Exception:
+            logging.getLogger(__name__).exception("Publicidad: no se pudo recortar %s", path)
+            return path
+
+    def _publicidad_tone_wav(self, action):
+        """WAV del tono de una acción DTMF o MF, por todas las salidas como la inserción del Planificador."""
+        kind = str(action.get("kind", "DTMF")).upper()
+        value = str(action.get("value", "")).strip().upper()
+        folder = os.path.join(DATA_DIR, "tonos_dtmf")
+        os.makedirs(folder, exist_ok=True)
+        if kind == "MF":
+            import numpy as np
+            try:
+                frequencies = [float(v.strip().replace(",", ".")) for v in value.split(";") if v.strip()]
+                if not frequencies or len(frequencies) > 16 or any(not 5 <= f <= 100 for f in frequencies):
+                    raise ValueError()
+            except ValueError:
+                raise ValueError("Secuencia MF inválida")
+            path = os.path.join(folder, "publicidad_mf_" + uuid.uuid5(uuid.NAMESPACE_OID, value).hex + ".wav")
+            if not os.path.isfile(path):
+                rate = 44100
+                t = np.arange(rate * 3) / rate
+                parts = []
+                for f in frequencies:
+                    if parts:
+                        parts.append(np.zeros(rate, dtype=np.float32))
+                    parts.append(np.sin(2 * np.pi * f * t).astype(np.float32))
+                pcm = (np.clip(np.concatenate(parts), -1, 1) * 32767).astype("<i2").tobytes()
+                with wave.open(path, "wb") as wav:
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(rate)
+                    wav.writeframes(pcm)
+            return path
+        gen = DTMFGenerator()
+        if not value or len(value) > 128 or any(c not in gen.key_mapping for c in value):
+            raise ValueError("Secuencia DTMF inválida")
+        path = os.path.join(folder, "publicidad_" + uuid.uuid5(uuid.NAMESPACE_OID, value).hex + ".wav")
+        if not os.path.isfile(path):
+            with wave.open(path, "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(gen.sample_rate)
+                wav.writeframes(gen.sequence_pcm(value))
+        return path
+
+    def _publicidad_build_block(self, config, schedule, now):
+        """Secuencia viva del bloque: jingles, apertura, cuñas, tonos, rellenos y cierre."""
+        import publicidad
+        block_cfg = config.get("block", {})
+        rotation = getattr(self, "_publicidad_rotation", None)
+        if rotation is None:
+            rotation = self._publicidad_rotation = {}
+        spots = publicidad.expand_spots(config.get("spots", ()), now, rotation=rotation)
+        if not spots:
+            return None
+        entries = list(block_cfg.get("jingles", ()))
+        actions = list(block_cfg.get("actions", ()))
+        sequence = []
+
+        def jingle_path(entry):
+            try:
+                return publicidad.choose_jingle(entry)
+            except Exception:
+                logging.getLogger(__name__).exception("Publicidad: no se pudo elegir jingle %s", entry.get("name"))
+                return None
+
+        def add_jingles(anchor, target="__cualquiera__"):
+            for entry in entries:
+                if entry.get("anchor") == anchor and (target == "__cualquiera__" or entry.get("target") == target):
+                    path = jingle_path(entry)
+                    if path:
+                        sequence.append(("jingle", path))
+
+        def tone_path(action):
+            try:
+                return self._publicidad_tone_wav(action)
+            except ValueError as exc:
+                accessibility.speak_player(f"Publicidad: acción descartada: {exc}", interrupt=False)
+                return None
+
+        add_jingles("opening")
+        if block_cfg.get("opening"):
+            sequence.append(("apertura", block_cfg["opening"]))
+        position = 0
+        if block_cfg.get("opening2"):
+            position += 1
+            sequence.append(("apertura", block_cfg["opening2"]))
+        for spot in spots:
+            position += 1
+            sequence.append(("cuña", spot["path"]))
+            add_jingles("after-position", position)
+            for action in actions:
+                if action.get("after") == position:
+                    add_jingles("before-tone", action.get("value"))
+                    path = tone_path(action)
+                    if path:
+                        sequence.append(("tono", path))
+                    add_jingles("after-tone", action.get("value"))
+        add_jingles("after-last-spot")
+        closing = []
+        for action in actions:
+            if action.get("after") != "closing":
+                continue
+            for entry in entries:
+                if entry.get("anchor") == "before-tone" and entry.get("target") == action.get("value"):
+                    path = jingle_path(entry)
+                    if path:
+                        closing.append(path)
+            path = tone_path(action)
+            if path:
+                closing.append(path)
+            for entry in entries:
+                if entry.get("anchor") == "after-tone" and entry.get("target") == action.get("value"):
+                    path = jingle_path(entry)
+                    if path:
+                        closing.append(path)
+        close_times = [a["time"] for a in actions if a.get("after") == "closing" and a.get("time")]
+        close_at = min(close_times, key=publicidad.closing_seconds) if close_times else None
+        return {"name": schedule.get("name"), "sequence": sequence, "close_at": close_at,
+                "closing": closing, "fillers": config.get("fillers", ()),
+                "general": config.get("general", ()), "exclusions": block_cfg.get("exclusions", {})}
+
+    def _execute_publicidad_event(self, ev):
+        import publicidad
+        if not self.audio_engine.system_settings.get("publicidad_enabled", True):
+            return
+        now = native_clock.now()
+        config = self._publicidad_config_data()
+        block = self._publicidad_build_block(config, ev, now)
+        if block is None:
+            accessibility.speak_player(f"Publicidad {ev.get('name', '')}: sin cuñas aptas; no suena el bloque", interrupt=False)
+            return
+        for old in getattr(self, "_publicidad_cuts", []):
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+        self._publicidad_cuts = []
+        runtime = self._publicidad_runtime_get()
+        runtime.offer(ev, block)
+        if runtime.trigger(publicidad.PLAY_ADVERTISING, now, hourly_voice=self._protected_hourly_in_progress(),
+                           exclusions=block.get("exclusions", {})):
+            logging.getLogger("programme").warning("Publicidad: empieza el bloque %s", ev.get("name"))
+            self._publicidad_timer.start()
+
+    def _publicidad_clock(self):
+        try:
+            if not self.audio_engine.system_settings.get("publicidad_enabled", True):
+                return
+            import publicidad
+            now = native_clock.now()
+            config = self._publicidad_config()
+            if not config:
+                return
+            block_cfg = config.get("block", {})
+            today = now.date().isoformat()
+            self._publicidad_fired = {key for key in self._publicidad_fired if key[1] == today}
+            for schedule in publicidad.eligible_schedules(config.get("times", ()), now, block_cfg.get("exclusions", {})):
+                key = (schedule.get("name"), today, schedule.get("time"))
+                if not schedule.get("name") or key in self._publicidad_fired:
+                    continue
+                self._publicidad_fired.add(key)
+                ev = publicidad.hidden_event(schedule, schedule["name"])
+                ev["_publicidad"] = True
+                self._pending_scheduled_events.append(ev)
+                logging.getLogger("programme").warning("Publicidad: horario %s en cola", schedule.get("name"))
+            runtime = getattr(self, "_publicidad_runtime", None)
+            if runtime is not None and runtime.pending and runtime.state is None:
+                runtime.trigger(publicidad.PLAY_ADVERTISING, now,
+                                hourly_voice=self._protected_hourly_in_progress(),
+                                exclusions=block_cfg.get("exclusions", {}))
+        except Exception:
+            logging.getLogger(__name__).exception("Publicidad: error en el reloj de bloques")
 
     def _open_settings(self):
         if getattr(self, "_settings_opening", False):
