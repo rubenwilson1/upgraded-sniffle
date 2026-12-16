@@ -26,7 +26,7 @@ class PublicidadPreview(unittest.TestCase):
     def test_rellenos_is_its_own_view_synced_with_horarios(self):
         draft = {"spots": [], "block": {"actions": []},
                  "times": [{"name": "Bloque 10", "days": "1,2", "time": "10:00:00"}],
-                 "fillers": [{"name": "Mañana", "folders": ["C:/m"], "windows": [{"days": [0], "start": "08:00:00", "end": "12:00:00"}]}]}
+                 "fillers": [{"name": "Mañana", "folders": ["C:/m"], "blocks": ["Bloque 10"], "windows": [{"days": [0], "start": "08:00:00", "end": "12:00:00"}]}]}
         dialog = publicidad_ui.PublicidadDialog(None, draft, "rellenos")
         tabs = dialog.findChildren(QTabWidget)[0]
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ["Rellenos", "Sincronización con horarios"])

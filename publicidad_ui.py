@@ -223,12 +223,15 @@ class PublicidadDialog(QDialog):
             if old:
                 old['windows'] = describe_windows(old['windows'])
                 old['folders'] = ' | '.join(old['folders'])
+                old['blocks'] = ' | '.join(old.get('blocks', ()))
             fields=(('name','Nombre del relleno',''),('folders','Carpetas de música, separadas por barra vertical',''),
-                    ('windows','Días 1 a 7 y horas (ejemplo: 1,2@08:00-12:00)',''))
+                    ('windows','Días 1 a 7 y horas (ejemplo: 1,2@08:00-12:00)',''),
+                    ('blocks','Solo en estos bloques (nombres de horario separados por barra vertical; vacío = todos)',''))
             def parse(value):
                 dirs=[d.strip() for d in value['folders'].split('|') if d.strip()]
                 if not value['name'] or not dirs:raise ValueError()
-                return dict(value,folders=list(dict.fromkeys(dirs)),windows=windows(value['windows']))
+                blocks=[b.strip() for b in value.get('blocks','').split('|') if b.strip()]
+                return dict(value,folders=list(dict.fromkeys(dirs)),windows=windows(value['windows']),blocks=list(dict.fromkeys(blocks)))
         else:
             if old.get('after')=='closing':old['after']='cierre'
             fields=(('kind','Tipo (DTMF o MF)','DTMF'),('value','Secuencia de prueba',''),('after','Después de la posición o cierre','1'),('time','Cierre desde el inicio real del bloque (MM:SS, opcional)',''))
@@ -268,7 +271,9 @@ class PublicidadDialog(QDialog):
                 self.output.addItem(f'Cierre {timing}: {name}, {value}')
             else:
                 self.output.addItem(f'{kind.capitalize()} {position}: {name}, {value}')
-        folders = publicidad.filler_folders(self.draft['fillers'],now)
+        names = [row['name'] for row in self.draft['times']
+                 if row['time'] == now.time().isoformat() and str(now.weekday()+1) in row['days'].split(',')]
+        folders = publicidad.filler_folders(self.draft['fillers'],now,names[0] if names else None)
         if folders:
             self.output.addItem('Relleno después de la última cuña, con tantas pistas como hagan falta hasta el cierre: ' + ', '.join(folders))
         for action in pending:

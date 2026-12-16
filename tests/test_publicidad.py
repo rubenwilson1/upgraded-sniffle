@@ -51,6 +51,29 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(at(1060, playing='informativo'),(False,list(enumerate(closing))))
         self.assertEqual(at(1090, fired={0,1}),(True,[(2,block['actions'][2])]))
 
+    def test_filler_bound_to_blocks_never_falls_back_to_other_music(self):
+        saturday=dt.datetime(2026,12,19,14,0)  # sábado, weekday 5
+        latin=dict(name='Latino',folders=['latin'],blocks=['Bloque 14'],windows=[dict(days=[5],start='00:00',end='23:59')])
+        other=dict(name='Variado',folders=['mix'],windows=[dict(days=[0],start='00:00',end='23:59')])
+        fillers=[latin,other]
+        self.assertEqual(p.filler_folders(fillers,saturday,'Bloque 14'),['latin'])
+        self.assertEqual(p.filler_folders(fillers,saturday,'Bloque 20'),[])
+        self.assertEqual(p.filler_folders(fillers,saturday,None),[])
+        tracks=lambda d:{'latin':['l1','l2'],'mix':['m1']}.get(d,[])
+        def decide(block):
+            return p.choose_filler(fillers,saturday,block=block,actual_start=10,monotonic_now=100,close_at='02:00',
+                                   spots_remaining=False,spots_completed=1,previous=None,list_tracks=tracks,choose=lambda x:x[0])
+        self.assertEqual(decide('Bloque 14'),('l1',30))
+        self.assertIsNone(decide('Bloque 20'))
+        self.assertIsNone(decide(None))
+
+    def test_several_folders_in_one_filler_are_pooled(self):
+        now=dt.datetime(2026,12,19,14,0)
+        f=[dict(name='Latino',folders=['a','b'],windows=[dict(days=[5],start='00:00',end='23:59')])]
+        got=p.choose_filler(f,now,actual_start=10,monotonic_now=100,close_at='02:00',spots_remaining=False,spots_completed=1,
+                            previous='a1',list_tracks=lambda d:{'a':['a1'],'b':['b1']}[d],choose=lambda x:x[0])
+        self.assertEqual(got,('b1',30))
+
     def test_fillers_choose_from_current_folders_only_and_yield_at_closing(self):
         f=[dict(folders=['night'],windows=[dict(days=[0],start='22:00',end='02:00')]),
            dict(folders=['morning'],windows=[dict(days=[1],start='02:00',end='12:00')])]

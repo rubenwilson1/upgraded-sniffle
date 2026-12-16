@@ -130,14 +130,22 @@ def clip_for_timed_close(block, *, actual_start, monotonic_now, active_kind, fir
     return active_kind in ('cuña', 'relleno'), [(index, action) for _, index, action in due]
 
 
-def filler_folders(profiles, now):
-    """Carpetas de música de las franjas que estén activas ahora."""
+def filler_applies(profile, now, block=None):
+    """Un relleno vale si su franja incluye ahora y, si lista bloques, este es uno de ellos."""
+    blocks = [b for b in profile.get('blocks', ()) if b]
+    if blocks and block not in blocks:
+        return False
+    return any(inside(now,w['days'],w['start'],w['end']) for w in profile.get('windows', ()))
+
+
+def filler_folders(profiles, now, block=None):
+    """Carpetas de música de los rellenos que valgan ahora para este bloque."""
     return list(dict.fromkeys(folder for profile in profiles
-        if any(inside(now,w['days'],w['start'],w['end']) for w in profile.get('windows', ()))
+        if filler_applies(profile, now, block)
         for folder in profile.get('folders', ()) if folder))
 
 
-def choose_filler(profiles, now, *, actual_start, monotonic_now, close_at,
+def choose_filler(profiles, now, *, block=None, actual_start, monotonic_now, close_at,
                   spots_remaining, spots_completed, spot_playing=False, position_actions_pending=False,
                   previous=None, list_tracks=None, choose=None):
     """Simulación: relleno solo si hay hueco hasta un cierre programado."""
@@ -148,7 +156,7 @@ def choose_filler(profiles, now, *, actual_start, monotonic_now, close_at,
         from presentador import list_audio as list_tracks
     if choose is None:
         from random import choice as choose
-    files = list(dict.fromkeys(track for folder in filler_folders(profiles, now)
+    files = list(dict.fromkeys(track for folder in filler_folders(profiles, now, block)
                               for track in list_tracks(folder)))
     if not files:
         return None
@@ -210,7 +218,7 @@ def detector_ad_request(action, pending_blocks, *, hourly_voice, now, exclusions
     return 'bloque de publicidad pendiente', pending_blocks[0]
 
 
-def filler_handoff(state, profiles, now, *, monotonic_now, active_kind=None, natural_end=False,
+def filler_handoff(state, profiles, now, *, block=None, monotonic_now, active_kind=None, natural_end=False,
                    list_tracks=None, choose=None):
     """Siguiente paso del relleno después de la última cuña; no reproduce audio.
 
@@ -227,7 +235,7 @@ def filler_handoff(state, profiles, now, *, monotonic_now, active_kind=None, nat
         return ('close', {'cut_filler': active_kind == 'relleno' and not natural_end})
     if active_kind == 'relleno' and not natural_end:
         return ('continue', left)
-    candidate = choose_filler(profiles, now, actual_start=state['actual_start'], monotonic_now=monotonic_now,
+    candidate = choose_filler(profiles, now, block=block, actual_start=state['actual_start'], monotonic_now=monotonic_now,
                               close_at=state['close_at'], spots_remaining=state.get('spots_remaining',False),
                               spots_completed=state.get('spots_completed',0), spot_playing=active_kind=='cuña',
                               position_actions_pending=state.get('position_actions_pending',False),
@@ -293,9 +301,8 @@ def filler_sync(times, profiles):
             if not 1 <= number <= 7:
                 continue
             when = datetime.combine(reference_monday.replace(day=reference_monday.day + number - 1), at)
-            names = [p.get('name', '') for p in profiles
-                     if any(inside(when, w['days'], w['start'], w['end']) for w in p.get('windows', ()))]
-            folders = filler_folders(profiles, when)
+            names = [p.get('name', '') for p in profiles if filler_applies(p, when, row.get('name'))]
+            folders = filler_folders(profiles, when, row.get('name'))
             tail = ('relleno ' + ', '.join(names) + ' (' + ' | '.join(folders) + ')') if names else 'sin relleno activo'
             rows.append(f"{row.get('name', '')}, {DAY_NAMES[number - 1]} {at.isoformat()}: {tail}")
     return rows
