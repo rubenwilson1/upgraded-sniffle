@@ -15,7 +15,8 @@ RESPONSE_MIN, RESPONSE_MAX = 1.0, 12.0
 AGC_START = {'enabled': False, 'target_db': -18.0, 'max_boost_db': 12.0, 'response_seconds': RESPONSE_DEFAULT}
 AGC_LEGACY_FIELDS = {'enabled', 'target_db', 'max_boost_db'}
 
-TARGET_MIN, TARGET_MAX = -30.0, -6.0
+TARGET_MIN, TARGET_MAX = -30.0, 0.0
+LEGACY_TARGET_MAX = -6.0
 BOOST_MIN, BOOST_MAX = 0.0, 24.0
 _MAX_CUT_DB = 24.0
 _GATE_DB = -60.0          # por debajo se considera pausa: no se realza
@@ -34,14 +35,14 @@ def response_path(store):
     return path.with_name(path.stem + '-respuesta.json')
 
 
-def read_response_seconds(store):
+def _read_options(store):
     try:
-        value = json.loads(response_path(store).read_text(encoding='utf-8')).get('response_seconds')
-        if type(value) in (int, float) and RESPONSE_MIN <= value <= RESPONSE_MAX:
-            return float(value)
-    except (OSError, ValueError, AttributeError):
+        options = json.loads(response_path(store).read_text(encoding='utf-8'))
+        if isinstance(options, dict):
+            return options
+    except (OSError, ValueError):
         pass
-    return RESPONSE_DEFAULT
+    return {}
 
 
 def read_agc_settings(store):
@@ -52,12 +53,21 @@ def read_agc_settings(store):
     if (not isinstance(saved, dict) or set(saved) != AGC_LEGACY_FIELDS
             or type(saved['enabled']) is not bool
             or not (type(saved['target_db']) in (int, float)
-                    and TARGET_MIN <= saved['target_db'] <= TARGET_MAX)
+                    and TARGET_MIN <= saved['target_db'] <= LEGACY_TARGET_MAX)
             or not (type(saved['max_boost_db']) in (int, float)
                     and BOOST_MIN <= saved['max_boost_db'] <= BOOST_MAX)):
         raise ValueError('Los ajustes de AGC no son válidos.')
-    # Keep agc.json byte-schema compatible with 504/505 on rollback.
-    return dict(saved, response_seconds=read_response_seconds(store))
+    # Older versions still read agc.json and use -6 if the new target is
+    # higher. The existing response sidecar carries only the extended target.
+    options = _read_options(store)
+    target = options.get('target_db')
+    if (saved['target_db'] == LEGACY_TARGET_MAX and type(target) in (int, float)
+            and LEGACY_TARGET_MAX < target <= TARGET_MAX):
+        saved['target_db'] = float(target)
+    response = options.get('response_seconds')
+    if not (type(response) in (int, float) and RESPONSE_MIN <= response <= RESPONSE_MAX):
+        response = RESPONSE_DEFAULT
+    return dict(saved, response_seconds=float(response))
 
 
 class AgcProcessor:

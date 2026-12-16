@@ -2178,7 +2178,7 @@ class BroadcastMasterBus:
         self._agc_live_settings = dict(current, **settings)
 
     def _agc_save(self, settings):
-        from agc import AGC_LEGACY_FIELDS, AGC_START, read_agc_settings, response_path
+        from agc import AGC_LEGACY_FIELDS, AGC_START, LEGACY_TARGET_MAX, read_agc_settings, response_path
         from PySide6.QtCore import QIODevice, QSaveFile
         store = self._agc_store()
         try:
@@ -2191,10 +2191,16 @@ class BroadcastMasterBus:
             stream = QSaveFile(str(path))
             return (stream.open(QIODevice.OpenModeFlag.WriteOnly)
                     and stream.write(payload) == len(payload) and stream.commit())
-        if not save_at(store, {key: updated[key] for key in sorted(AGC_LEGACY_FIELDS)}):
+        legacy = {key: updated[key] for key in sorted(AGC_LEGACY_FIELDS)}
+        legacy['target_db'] = min(legacy['target_db'], LEGACY_TARGET_MAX)
+        if not save_at(store, legacy):
             return False
-        if 'response_seconds' in settings and not save_at(response_path(store), {'response_seconds': updated['response_seconds']}):
-            return False
+        if {'target_db', 'response_seconds'} & settings.keys():
+            options = {'response_seconds': updated['response_seconds']}
+            if updated['target_db'] > LEGACY_TARGET_MAX:
+                options['target_db'] = updated['target_db']
+            if not save_at(response_path(store), options):
+                return False
         self._agc_live_update(settings)
         return True
 
