@@ -1,6 +1,8 @@
 """Private Procesor acceptance: no device, network, encoder or programme output."""
 import json
 import os
+import subprocess
+import sys
 import threading
 import wave
 from pathlib import Path
@@ -127,6 +129,34 @@ class IsolatedProcessor(unittest.TestCase):
             self.assertEqual(reopened.multiband.values(), expected)
             if os.environ.get('SRB_MULTIBAND_CAPTURE'):
                 self.assertTrue(tabs.grab().save(os.environ['SRB_MULTIBAND_CAPTURE']))
+
+    def test_all_thresholds_are_keyboard_editable_and_reload_in_new_process(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder) / 'cfg.json'
+            ext = Path(folder) / 'extra.json'
+            dialog = ui.ProcessorDialog(store, self.lib, ceiling_store=ext)
+            tabs = QTabWidget()
+            self.addCleanup(dialog.close)
+            self.addCleanup(tabs.close)
+            tabs.addTab(dialog.multiband, 'Compresor multibanda')
+            tabs.show()
+            self.qt.processEvents()
+            chosen = (-60.0, -35.0, -7.0, 0.0)
+            for (threshold, ratio), value in zip(dialog.multiband.bands, chosen):
+                self.assertEqual((threshold.minimum(), threshold.maximum(), threshold.singleStep()), (-60, 0, .5))
+                threshold.setFocus()
+                QTest.keyClick(threshold, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+                QTest.keyClicks(threshold, str(int(value)))
+                QTest.keyClick(threshold, Qt.Key.Key_Tab)
+                self.assertEqual(threshold.value(), value)
+                self.assertIs(self.qt.focusWidget(), ratio)
+            dialog.multiband.save_button.setFocus()
+            QTest.keyClick(dialog.multiband.save_button, Qt.Key.Key_Space)
+            child = subprocess.run([sys.executable, '-c',
+                'from pathlib import Path; import json,sys; from processor_preview import read_output_settings; '
+                'print(json.dumps(read_output_settings(Path(sys.argv[1]),Path(sys.argv[2]))["compressor"]))',
+                str(store), str(ext)], capture_output=True, text=True, check=True)
+            self.assertEqual([row[0] for row in json.loads(child.stdout)], list(chosen))
 
     def test_threshold_and_ratio_change_dynamics_in_the_selected_band(self):
         rate = 48000
