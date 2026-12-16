@@ -1,0 +1,84 @@
+name: Isolated Windows file-lock semantics
+on:
+  push:
+    branches: [lab-windows-tls-probe]
+    paths: [.github/workflows/lab-windows-file-locks.yml]
+permissions: {}
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify locks on disposable NTFS files
+        shell: pwsh
+        run: |
+          @'
+          import os
+          from pathlib import Path
+          import sys
+          import tempfile
+
+          root = Path(sys.argv[1])
+          target = root / 'snapshot.json'
+          old_stage = root / 'snapshot.json.tmp'
+
+          def replace_new_stage():
+              fd, name = tempfile.mkstemp(prefix='stage-', dir=root)
+              try:
+                  with os.fdopen(fd, 'wb') as f:
+                      f.write(b'{"state":"second"}')
+                  os.replace(name, target)
+              finally:
+                  Path(name).unlink(missing_ok=True)
+
+          def expect_denied(callback):
+              try:
+                  callback()
+              except PermissionError as exc:
+                  print('Real exclusive lock refused this operation; errno:', exc.errno, 'winerror:', getattr(exc,'winerror',None))
+              else:
+                  raise AssertionError('The exclusive lock was not enforced')
+
+          if sys.argv[2] == 'stage-locked':
+              expect_denied(lambda: old_stage.write_bytes(b'colliding writer'))
+              replace_new_stage()
+              assert target.read_bytes() == b'{"state":"second"}'
+              print('PASS unique sibling stage can commit while a fixed sibling is held open')
+          elif sys.argv[2] == 'target-locked':
+              expect_denied(replace_new_stage)
+              assert not list(root.glob('stage-*'))
+              print('PASS actual destination lock is reported; disposable staging file cleaned')
+          else:
+              assert target.read_bytes() == b'{"state":"first"}'
+              assert old_stage.read_bytes() == b'original stage'
+              assert not list(root.glob('stage-*'))
+              print('PASS original destination bytes remain after an actual failed replacement')
+          '@ | Set-Content lock_probe.py -Encoding utf8
+          $root = Join-Path $env:RUNNER_TEMP ('lock-probe-' + [guid]::NewGuid().ToString())
+          $null = New-Item -Type Directory $root
+          $target = Join-Path $root 'snapshot.json'
+          $fixed = Join-Path $root 'snapshot.json.tmp'
+          [System.IO.File]::WriteAllText($target, '{"state":"first"}')
+          [System.IO.File]::WriteAllText($fixed, 'original stage')
+          try {
+            $lock = [System.IO.File]::Open($fixed, 'Open', 'ReadWrite', 'None')
+            try {
+              python lock_probe.py $root stage-locked
+              if ($LASTEXITCODE -ne 0) { throw 'Staging lock case failed' }
+            } finally { $lock.Dispose() }
+            [System.IO.File]::WriteAllText($target, '{"state":"first"}')
+            $lock = [System.IO.File]::Open($target, 'Open', 'ReadWrite', 'None')
+            try {
+              python lock_probe.py $root target-locked
+              if ($LASTEXITCODE -ne 0) { throw 'Target lock case failed' }
+            } finally { $lock.Dispose() }
+            python lock_probe.py $root verify-prior
+            if ($LASTEXITCODE -ne 0) { throw 'Prior bytes changed' }
+          } finally { Remove-Item -Recurse -Force $root }
