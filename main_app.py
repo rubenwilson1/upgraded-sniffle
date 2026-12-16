@@ -12372,7 +12372,22 @@ class RadioAutomationMainWindow(QMainWindow):
             self._queue_pending_events([ev])
             return
         if ev.get("action") in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
+            # La casilla de grabar también vale para recepciones remotas: la
+            # grabación dura lo que dure la recepción (Rubén, dic 2026).
+            self._finish_event_recording("principal")
+            self._start_event_recording(ev)
             self._execute_event_action(ev)
+            if ev.get("record_event") and getattr(self, "_event_recording_owned", False):
+                activate = ev.get("action", "").startswith("Activar")
+                receivers = self.audio_engine.master_bus.remote_audio.receivers
+                try:
+                    indices = range(10) if "todas" in ev.get("action", "") else (int(ev.get("param")) - 1,)
+                except (TypeError, ValueError):
+                    indices = ()
+                for index in indices:
+                    if activate and 0 <= index < 10 and receivers[index].automatic_active:
+                        self._event_recording_owners[("remote", index)] = index
+            self._check_event_recording()
             return
         if ev.get("immediate") and not ev.get("_immediate_dispatch"):
             self._execute_immediate_event(ev)
@@ -12479,6 +12494,8 @@ class RadioAutomationMainWindow(QMainWindow):
         for key, state in list(owners.items()):
             if key == "relay":
                 alive = state is self.relay.thread and state.is_alive() and not self.relay.stop_event.is_set()
+            elif isinstance(key, tuple):
+                alive = self.audio_engine.master_bus.remote_audio.receivers[state].automatic_active
             else:
                 deck, token = state
                 alive = deck.is_playing and deck._play_token == token
@@ -13784,6 +13801,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if active and not router.receivers[index].enabled:
             router.set_receiver_automatic(index, False)
             return
+        if not active and getattr(self, "_event_recording_owned", False):
+            # Al acabar la recepción termina también su grabación (Rubén, dic 2026).
+            self._finish_event_recording(("remote", index))
         try:
             self._refresh_remote_monitor_buttons()
         except Exception:
