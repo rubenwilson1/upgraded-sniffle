@@ -40,9 +40,11 @@ class PublicidadPreview(unittest.TestCase):
                  "times": [{"name": "Bloque 10", "days": "1", "time": "10:00:00"}]}
         dialog = publicidad_ui.PublicidadDialog(None, draft, "rellenos")
         self.assertEqual(dialog.sync.item(0).text(), "Bloque 10, lunes 10:00:00: sin relleno activo")
-        dialog.general_field.setText("C:/Musica/general | C:/Musica/otra")
-        self.assertEqual(dialog.draft["general"], ["C:/Musica/general", "C:/Musica/otra"])
-        self.assertIn("relleno general (C:/Musica/general | C:/Musica/otra)", dialog.sync.item(0).text())
+        dialog.general_field.setText("C:/Musica/general")
+        self.assertEqual(dialog.draft["general"], ["C:/Musica/general"])
+        self.assertIn("relleno general (C:/Musica/general)", dialog.sync.item(0).text())
+        old = publicidad_ui.PublicidadDialog(None, {"spots": [], "times": [], "block": {"actions": []}, "general": ["a", "b"]}, "rellenos")
+        self.assertEqual(old.draft["general"], ["a"])
         self.assertNotIn("general", draft)
 
     def test_draft_is_copied_not_shared(self):

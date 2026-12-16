@@ -79,6 +79,7 @@ class PublicidadDialog(QDialog):
         self.draft = deepcopy(draft or {'spots': [], 'times': [], 'block': {'actions': []}})
         self.draft.setdefault('fillers', [])
         self.draft.setdefault('general', [])
+        self.draft['general']=self.draft['general'][:1]
         root = QVBoxLayout(self)
         root.addWidget(QLabel('Prueba de configuración. La publicidad no se añade a la playlist.' if mode == 'publicidad' else 'Prueba de configuración. Los rellenos no se añaden a la playlist ni suenan.', self))
         tabs = QTabWidget(self); tabs.setAccessibleName('Apartados de Publicidad'); root.addWidget(tabs)
@@ -113,16 +114,17 @@ class PublicidadDialog(QDialog):
             note=QLabel('Cada horario de publicidad con el relleno que estaría activo a su hora. Los horarios se editan en Publicidad.',page);note.setWordWrap(True);layout.addWidget(note)
             tabs.addTab(page,'Sincronización con horarios')
             page=QWidget(tabs);form=QFormLayout(page)
-            self.general_field=QLineEdit(' | '.join(self.draft.get('general',[])),page)
-            self.general_field.setAccessibleName('Carpetas del relleno general, separadas por barra vertical')
+            self.general_field=QLineEdit((self.draft.get('general') or [''])[0],page)
+            self.general_field.setAccessibleName('Carpeta del relleno general')
             self.general_field.textChanged.connect(self._general_changed)
-            form.addRow('Carpetas del relleno general (barra vertical; vacío = sin relleno si ninguno aplica):',self.general_field)
+            form.addRow('Carpeta del relleno general (se usa solo si falta tiempo y ningún relleno específico aplica; vacío = silencio):',self.general_field)
             tabs.addTab(page,'Relleno general')
         close=QPushButton('Cerrar',self);close.clicked.connect(self.reject);root.addWidget(close)
         self.refresh()
 
     def _general_changed(self,text):
-        self.draft['general']=list(dict.fromkeys(f.strip() for f in text.split('|') if f.strip()))
+        folder=text.strip()
+        self.draft['general']=[folder] if folder else []
         self.refresh()
 
     def _manage_jingles(self):
