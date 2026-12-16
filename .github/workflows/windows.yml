@@ -17,7 +17,9 @@ jobs:
       - name: Verificar Auto intros
         run: python -m unittest discover -s tests -p "test_autointro*.py" -v
       - name: Verificar reglas del Presentador
-        run: python -m unittest discover -s tests -p "test_presentador.py" -v
+        run: |
+          python -m pip install --quiet numpy soundfile
+          python -m unittest discover -s tests -p "test_presentador.py" -v
       - name: Verificar reproducción y cola
         run: python -m unittest discover -s tests -p test_programme_routing.py -v
   build:
