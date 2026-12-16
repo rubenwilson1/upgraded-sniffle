@@ -1,6 +1,7 @@
 """PCM characterization of automatic Principal handoffs, with an isolated profile."""
 from argparse import ArgumentParser
 from pathlib import Path
+import logging
 import os
 import sys
 import tempfile
@@ -178,4 +179,17 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
             assert all(row[1][0] < .04 for row in peak),(peak,log)
         print('BEFORE VOICE',a.scenario,a.ramp,'music (10 ms)',detected,'pairs (maximum second diff, ms after incoming-song marker) [handoff, delay/silent, gap]',peak,'trace',log,flush=True)
     finally:
-        encoder_manager.encoders=[]; e.shutdown()
+        encoder_manager.encoders = []
+        try:
+            e.shutdown()
+            print('PASS Presenter PCM fixture engine shutdown', flush=True)
+        finally:
+            # Windows cannot delete the temporary profile while this fixture's
+            # RotatingFileHandler still holds error.log. Detach it first, so a
+            # late log record cannot reopen it as the context deletes the folder.
+            logger = logging.getLogger()
+            for handler in tuple(logger.handlers):
+                filename = getattr(handler, 'baseFilename', None)
+                if filename and Path(filename).resolve().is_relative_to(root.resolve()):
+                    logger.removeHandler(handler)
+                    handler.close()

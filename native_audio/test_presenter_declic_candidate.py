@@ -21,4 +21,5 @@ class PresenterDeclicCandidate(unittest.TestCase):
                                         capture_output=True, text=True, timeout=55)
                 self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
                 self.assertIn('BEFORE VOICE ' + scenario, result.stdout)
+                self.assertIn('PASS Presenter PCM fixture engine shutdown', result.stdout)
                 print(result.stdout.strip(), flush=True)
