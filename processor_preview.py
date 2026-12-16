@@ -6,6 +6,7 @@ import tempfile
 import sys
 import wave
 
+from processor_equalizer_ui import EqualizerPage, equalizer_path, read_equalizer
 from processor_preview_engine import (compression_settings, DEFAULT_COMPRESSION,
                                       RATIO_RANGE, THRESHOLD_RANGE_DBFS, render)
 
@@ -84,6 +85,9 @@ def read_output_settings(store, extensions):
     value = aux.get('ceiling_db', CEILING_DEFAULT)
     settings['ceiling_db'] = value if type(value) in (int, float) and CEILING_MIN <= value <= CEILING_MAX else CEILING_DEFAULT
     settings['compressor'] = compression_settings(aux.get('compressor'))
+    eq_enabled, eq_bands = read_equalizer(equalizer_path(extensions))
+    if eq_enabled:
+        settings['equalizer'] = eq_bands
     return settings
 
 
@@ -158,7 +162,7 @@ class MultibandPage(QWidget):
 class ProcessorDialog(QDialog):
     def __init__(self, store, library=None, *, parent=None, preview_enabled=None, on_preview_toggle=None,
                  master_enabled=None, on_master_toggle=None, on_live_change=None, ceiling_store=None,
-                 initial_settings=None):
+                 initial_settings=None, sample_rate=44100):
         super().__init__(parent)
         self.store = store
         self.library = library
@@ -240,6 +244,9 @@ class ProcessorDialog(QDialog):
         self._legacy_protect = PREVIEW_START['protect']
         self._legacy_ceiling = CEILING_DEFAULT
         self.load(initial_settings)
+        self.equalizer = EqualizerPage(equalizer_path(self._compression_store), sample_rate,
+                                       self._equalizer_changed, self)
+        self._equalizer_changed()
         self._loading = False
         self.rows[0][1].setFocus()
         self.resize(660, 440)
@@ -260,9 +267,18 @@ class ProcessorDialog(QDialog):
 
     def settings(self):
         values = [ctrl.value() for _, ctrl in self.rows]
-        return {'shape': PREVIEW_START['shape'], 'bands': values[:-1], 'gain': values[-1],
-                'protect': self._legacy_protect, 'ceiling_db': self._legacy_ceiling,
-                'compressor': self.multiband.values()}
+        result = {'shape': PREVIEW_START['shape'], 'bands': values[:-1], 'gain': values[-1],
+                  'protect': self._legacy_protect, 'ceiling_db': self._legacy_ceiling,
+                  'compressor': self.multiband.values()}
+        if self.equalizer.enabled:
+            result['equalizer'] = self.equalizer.bands
+        return result
+
+    def _equalizer_changed(self):
+        for slider, spin in self.rows[:-1]:
+            slider.setEnabled(not self.equalizer.enabled)
+            spin.setEnabled(not self.equalizer.enabled)
+        self._live_change()
 
     def _live_change(self):
         if self.on_live_change is not None and not self._loading:
@@ -296,6 +312,7 @@ class ProcessorDialog(QDialog):
         del data['shape']
         ceiling = data.pop('ceiling_db')
         compressor = data.pop('compressor')
+        data.pop('equalizer', None)  # Saved independently by the equalizer tab.
         extended_gain = None
         if self.ceiling_store is not None and abs(data['gain']) > 24:
             # Keep the entire legacy config readable by 503-dev on rollback.

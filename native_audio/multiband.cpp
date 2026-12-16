@@ -5,6 +5,7 @@
 // Sin reservas de memoria en el camino de audio. MBprocess es solo la
 // referencia estetica; aqui no hay codigo de terceros.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <new>
@@ -12,6 +13,9 @@
 namespace {
 
 constexpr int kBandas = 4;
+constexpr int kEqBands = 31;
+constexpr double kEqMaxDb = 36.0;
+constexpr double kEqQ = 1.4;
 constexpr double kCortes[kBandas - 1] = {120.0, 2000.0, 7000.0};
 constexpr double kTechoDb = -0.5;
 
@@ -24,6 +28,15 @@ struct Biquad {
         z1 = b1 * x - a1 * y + z2;
         z2 = b2 * x - a2 * y;
         return y;
+    }
+};
+
+struct Equalizer {
+    std::array<std::array<Biquad, 2>, kEqBands> filters{};
+    int count = 0;
+    double run(double value, int channel) {
+        for (int i = 0; i < count; ++i) value = filters[i][channel].run(value);
+        return value;
     }
 };
 
@@ -42,6 +55,8 @@ struct Motor {
     bool limitador_activo = true;     // proteccion de picos, desactivable
     double env[kBandas] = {0, 0, 0, 0};
     double ganancia_lim[2] = {1.0, 1.0};
+    Equalizer eq{}, previous_eq{};
+    bool eq_transition = false;
 };
 
 double coef_suavizado(double ms, int rate) {
@@ -91,6 +106,8 @@ SRB_MB_EXPORT void srb_mb_reset(void* ptr) {
         for (auto& corte : seccion)
             for (auto& canal : corte) canal = Biquad{canal.b0, canal.b1, canal.b2, canal.a1, canal.a2, 0.0, 0.0};
     for (double& e : motor->env) e = 0.0;
+    for (auto& band : motor->eq.filters) for (auto& channel : band) channel.z1 = channel.z2 = 0.0;
+    motor->eq_transition = false;
     motor->ganancia_lim[0] = motor->ganancia_lim[1] = 1.0;
 }
 
@@ -126,11 +143,38 @@ SRB_MB_EXPORT void srb_mb_set_limiter_ceiling_db(void* ptr, double db) {
     if (motor && std::isfinite(db) && db <= 0.0 && db >= -60.0) motor->techo_db = db;
 }
 
+// Parametric equalizer after compression: its bands are independent from
+// the four compressor bands, and inactive zero-gain stages are bit-neutral.
+SRB_MB_EXPORT int srb_mb_set_equalizer(void* ptr, const double* frequencies,
+                                      const double* gains, int count) {
+    Motor* motor = static_cast<Motor*>(ptr);
+    if (!motor || count < 0 || count > kEqBands || (count && (!frequencies || !gains))) return 0;
+    Equalizer next{};
+    for (int i = 0; i < count; ++i) {
+        const double frequency = frequencies[i], gain = gains[i];
+        if (!std::isfinite(frequency) || frequency < 1.0 || frequency >= motor->rate * .5 ||
+            !std::isfinite(gain) || std::fabs(gain) > kEqMaxDb) return 0;
+        if (gain == 0.0) continue;
+        const double a = std::pow(10.0, gain / 40.0);
+        const double w = 2.0 * 3.14159265358979323846 * frequency / motor->rate;
+        const double alpha = std::sin(w) / (2.0 * kEqQ);
+        const double c = -2.0 * std::cos(w), norm = 1.0 / (1.0 + alpha / a);
+        Biquad filter{(1.0 + alpha * a) * norm, c * norm, (1.0 - alpha * a) * norm,
+                      c * norm, (1.0 - alpha / a) * norm};
+        next.filters[next.count++] = {filter, filter};
+    }
+    motor->previous_eq = motor->eq;
+    motor->eq = next;
+    motor->eq_transition = motor->eq.count > 0 || motor->previous_eq.count > 0;
+    return 1;
+}
+
 // Bloques estereo entrelazados float32; el calculo interno es double como el prototipo.
 SRB_MB_EXPORT void srb_mb_process(void* ptr, const float* entrada, float* salida, int frames) {
     Motor* motor = static_cast<Motor*>(ptr);
     if (!motor || !entrada || !salida || frames <= 0) return;
     const double techo = std::pow(10.0, motor->techo_db / 20.0);
+    const int eq_ramp_frames = std::min(frames, std::max(1, motor->rate / 100));
     const double recuperacion = coef_suavizado(60.0, motor->rate);
     const double ganancia = std::pow(10.0, motor->ganancia_salida_db / 20.0);
     double ataques[kBandas], recuperaciones[kBandas];
@@ -168,7 +212,13 @@ SRB_MB_EXPORT void srb_mb_process(void* ptr, const float* entrada, float* salida
         }
         // Caracter (clip suave), luego ganancia final y al final la proteccion.
         for (int canal = 0; canal < 2; ++canal) {
-            double y = (motor->drive > 0.0 ? std::tanh(out[canal] * motor->drive) : out[canal]) * ganancia;
+            double shaped = motor->eq.run(out[canal], canal);
+            if (motor->eq_transition && eq_ramp_frames > 1 && k < eq_ramp_frames) {
+                const double old = motor->previous_eq.run(out[canal], canal);
+                const double mix = double(k) / double(eq_ramp_frames - 1);
+                shaped = old + (shaped - old) * mix;
+            }
+            double y = (motor->drive > 0.0 ? std::tanh(shaped * motor->drive) : shaped) * ganancia;
             if (motor->limitador_activo) {
                 const double objetivo = std::min(1.0, techo / std::max(std::fabs(y), 1e-9));
                 double cur = motor->ganancia_lim[canal];
@@ -180,6 +230,7 @@ SRB_MB_EXPORT void srb_mb_process(void* ptr, const float* entrada, float* salida
             salida[2 * k + canal] = static_cast<float>(y);
         }
     }
+    motor->eq_transition = false;
 }
 
 }  // extern "C"

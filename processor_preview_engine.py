@@ -26,6 +26,27 @@ def compression_settings(source):
     return tuple(result)
 
 
+EQ_MAX_BANDS = 31
+EQ_MAX_GAIN_DB = 36.0
+DEFAULT_EQ = ((60, -12.0, 12.0, 0.0), (500, -12.0, 12.0, 0.0),
+              (4000, -12.0, 12.0, 0.0), (12000, -12.0, 12.0, 0.0))
+
+
+def normalize_eq(source):
+    if not isinstance(source, (list, tuple)) or not 1 <= len(source) <= EQ_MAX_BANDS:
+        return ()
+    result = []
+    for row in source:
+        if not isinstance(row, (list, tuple)) or len(row) != 4 or any(type(v) not in (int, float) for v in row):
+            return ()
+        center, low, high, gain = row
+        if not (1 <= center <= 95999 and center == int(center)
+                and -EQ_MAX_GAIN_DB <= low <= 0 <= high <= EQ_MAX_GAIN_DB and low <= gain <= high):
+            return ()
+        result.append((int(center), float(low), float(high), float(gain)))
+    return tuple(result)
+
+
 def _prepare_library(library):
     lib = library if isinstance(library, ctypes.CDLL) else ctypes.CDLL(str(Path(library).resolve(strict=True)))
     ptr, integer, double = ctypes.c_void_p, ctypes.c_int, ctypes.c_double
@@ -45,6 +66,8 @@ class BlockProcessor:
     """A fresh, per-playback processor; input blocks are never modified."""
     def __init__(self, library, rate, settings):
         self.lib = _prepare_library(library)
+        self.rate = rate
+        self._equalizer = ()
         self.handle = self.lib.srb_mb_create(rate)
         if not self.handle:
             raise RuntimeError('No se pudo iniciar el motor nativo.')
@@ -58,13 +81,33 @@ class BlockProcessor:
         # Owner calls this between blocks, never alongside process() or close().
         shape, drive, _legacy_ceiling = SHAPES[settings['shape']]
         dynamics = compression_settings(settings.get('compressor'))
+        equalizer = normalize_eq(settings.get('equalizer'))
+        # If the device negotiates a lower rate, keep applicable bands and
+        # ignore impossible centers (do not revive the previous fixed EQ).
+        self._update_equalizer(tuple((center, gain) for center, _, _, gain in equalizer
+                                     if center < self.rate / 2 and gain != 0.0))
         for i, ((_, _, attack, release), (threshold, ratio)) in enumerate(zip(shape, dynamics)):
-            self.lib.srb_mb_set_band(self.handle, i, threshold, ratio, attack, release, settings['bands'][i])
+            self.lib.srb_mb_set_band(self.handle, i, threshold, ratio, attack, release,
+                                     0.0 if equalizer else settings['bands'][i])
         self.lib.srb_mb_set_drive(self.handle, drive)
         self.lib.srb_mb_set_output_gain_db(self.handle, settings['gain'])
         # The Procesor retains four-band compression and soft clipping. The
         # final peak limiter is no longer used, even by older saved profiles.
         self.lib.srb_mb_set_limiter_enabled(self.handle, 0)
+
+    def _update_equalizer(self, settings):
+        if settings == self._equalizer:
+            return
+        fn = self.lib.srb_mb_set_equalizer
+        ptr = ctypes.POINTER(ctypes.c_double)
+        fn.argtypes = [ctypes.c_void_p, ptr, ptr, ctypes.c_int]
+        fn.restype = ctypes.c_int
+        size = len(settings)
+        array = ctypes.c_double * size
+        if not fn(self.handle, array(*(row[0] for row in settings)),
+                  array(*(row[1] for row in settings)), size):
+            raise ValueError('El motor no pudo aplicar las bandas del ecualizador.')
+        self._equalizer = settings
 
     def process(self, frames):
         x = np.ascontiguousarray(frames, dtype=np.float32)
