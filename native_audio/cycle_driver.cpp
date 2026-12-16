@@ -85,6 +85,7 @@ extern "C" int srb_eng_add_source(void*, const char*, unsigned);
 extern "C" int srb_eng_add_dest(void*, const char*, int, double, int, int, int, int, int);
 extern "C" void srb_eng_set_route(void*, int, int, int);
 extern "C" void srb_eng_begin(void*, int, int, int, int, int, double, double, double, const float*, double);
+extern "C" void srb_eng_set_pad_from(void*, double);
 extern "C" void srb_eng_put(void*, int, int, const float*);
 extern "C" void srb_eng_put_remote(void*, int, const float*);
 extern "C" void srb_eng_put_monitor(void*, int, const float*);
@@ -203,6 +204,9 @@ struct CycleDriver {
     double duck_auto_floor = 1.0, duck_adown = 0.0, duck_aup = 0.0;
     std::vector<std::pair<int, int>> duck_voice_slots;  // (slot fuente, activo) del ciclo
     std::vector<float> duck_env_buf;
+    std::vector<float> pad_env_buf;      // declic del pad del pisador en la mezcla del servidor
+    float server_pad_prev = 1.0f;
+    float eng_pad_prev = 1.0f;
     // Bomba nativa (H12): hilo con reloj propio que ejecuta ciclos. La config
     // llega por valor bajo m; duck_now lo pone la bomba con steady_clock.
     std::thread pump_thread;
@@ -213,6 +217,7 @@ struct CycleDriver {
 
     CycleDriver(std::size_t f, double r) : frames(f), rate(r) {
         duck_env_buf.assign(f, 1.0f);
+        pad_env_buf.assign(f, 1.0f);
         server_buf.assign(f * 2, 0.0f);
         rr = srb_rr_create();
         rm = srb_rm_create(f, 64);
@@ -693,6 +698,8 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     double duck_scalar_use = duck_internal ? 1.0 : duck_scalar;
     srb_eng_begin(eng, tok_active, event_active, remote_program, mic_open, event_slot,
                   pisador, previous_gain, toks_gain, duck_env_use, duck_scalar_use);
+    srb_eng_set_pad_from(eng, d->eng_pad_prev);
+    d->eng_pad_prev = static_cast<float>(pisador);
 
     // 4. Extraccion por fuente: un bloque por capa, en orden de alta de la fuente.
     // El motor guarda el PUNTERO hasta finalize: los bloques viven en cycle_blocks.
@@ -758,6 +765,9 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     // como mix_for_server / NativeRemoteMix.server. Sin el pad aqui la
     // emision no bajaba la musica bajo el presentador aunque los monitores si.
     if (server_out || d->server_q) {
+        // Declic: conserva el pad del ciclo anterior para repartir el cambio.
+        const float server_pad_prev = d->server_pad_prev;
+        d->server_pad_prev = static_cast<float>(pisador);
         float* server_dst = server_out ? server_out : d->server_buf.data();
         if (!d->server_enabled) {
             std::memset(server_dst, 0, frames * 2 * sizeof(float));
@@ -771,11 +781,31 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
                     const float pad = (d->sources[s].flags & 1u)
                                           ? static_cast<float>(pisador)
                                           : 1.0f;
+                    const float pad0 = (d->sources[s].flags & 1u)
+                                           ? server_pad_prev
+                                           : 1.0f;
                     const bool duck_scale = (d->sources[s].flags & 2u) && !unity_duck;
-                    if (duck_scale || pad != 1.0f) {
+                    // Declic: un cambio de pad se reparte linealmente dentro
+                    // del bloque; un salto de una muestra chasquea.
+                    const bool pad_ramp = pad0 != pad;
+                    if (duck_scale || pad != 1.0f || pad_ramp) {
                         scaled_store.emplace_back(frames * 2);
                         float* dst = scaled_store.back().data();
-                        if (duck_scale) {
+                        if (pad_ramp) {
+                            const float denom = frames > 1 ? static_cast<float>(frames - 1) : 1.0f;
+                            for (std::size_t f = 0; f < frames; ++f)
+                                d->pad_env_buf[f] = pad0 + (pad - pad0) * (static_cast<float>(f) / denom);
+                            if (duck_scale) {
+                                if (duck_env_use) {
+                                    for (std::size_t f = 0; f < frames; ++f)
+                                        d->pad_env_buf[f] *= duck_env_use[f];
+                                } else {
+                                    for (std::size_t f = 0; f < frames; ++f)
+                                        d->pad_env_buf[f] *= static_cast<float>(duck_scalar_use);
+                                }
+                            }
+                            srb_scale_envelope(dst, wet_ptrs[s], d->pad_env_buf.data(), frames);
+                        } else if (duck_scale) {
                             if (duck_env_use) srb_scale_envelope(dst, wet_ptrs[s], duck_env_use, frames);
                             else srb_scale_float(dst, wet_ptrs[s], frames * 2, static_cast<float>(duck_scalar_use));
                             if (pad != 1.0f) srb_scale_float(dst, dst, frames * 2, pad);

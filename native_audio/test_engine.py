@@ -48,15 +48,23 @@ class Ref:
         self.duck_sources = duck_sources
         self.toks_music = toks_music
         self.toks_intro = toks_intro
+        self.prev_pad = None  # como pad_from_valid del motor: sin valor previo no hay rampa
 
     def gains(self, pisador, previous, toks, duck):
         out = {}
+        prev_pad = self.prev_pad
+        self.prev_pad = pisador
+        ramp_ok = prev_pad is not None
         for sid in self.sids:
             pad = pisador if sid in LOCAL_PROG else 1.0
             prev = previous if sid in LOCAL_PROG or sid == "relay" else 1.0
             tok = toks if sid in self.toks_music or sid == self.toks_intro or sid == "relay" else 1.0
             d = duck if sid in self.duck_sources else 1.0
-            out[sid] = pad * prev * tok * d
+            if sid in LOCAL_PROG and ramp_ok and prev_pad != pisador:
+                ramp = np.linspace(prev_pad, pisador, FRAMES)
+                out[sid] = ramp * np.asarray(prev * tok * d).reshape(FRAMES) if np.ndim(d) else ramp * prev * tok * d
+            else:
+                out[sid] = pad * prev * tok * d
         return out
 
     @staticmethod

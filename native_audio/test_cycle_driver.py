@@ -533,6 +533,10 @@ class CycleDriverTest(unittest.TestCase):
         drv.submit(sid, np.full((FRAMES, 2), 0.5, dtype=np.float32))
         drv.submit("deck_6_AutoIntro", np.full((FRAMES, 2), 0.25, dtype=np.float32))
         drv.run(pisador_duck=0.1)
+        q.get(timeout=1.0)  # primer bloque: declic 1.0 -> 0.1 repartido en el bloque
+        drv.submit(sid, np.full((FRAMES, 2), 0.5, dtype=np.float32))
+        drv.submit("deck_6_AutoIntro", np.full((FRAMES, 2), 0.25, dtype=np.float32))
+        drv.run(pisador_duck=0.1)
         # La musica baja al 10% (0.05); la voz del presentador pasa intacta (0.25).
         np.testing.assert_allclose(q.get(timeout=1.0), 0.05 + 0.25, atol=1e-6)
         drv.close()

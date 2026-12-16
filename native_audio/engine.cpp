@@ -76,7 +76,8 @@ struct Engine {
     // Parametros del ciclo
     int tok_active = 0, event_active = 0, remote_program = 0, mic_open = 0;
     int event_src = -1;
-    float pisador_duck = 1.0f, previous_gain = 1.0f, toks_gain = 1.0f;
+    float pisador_duck = 1.0f, pisador_from = 1.0f, previous_gain = 1.0f, toks_gain = 1.0f;
+    int pad_from_valid = 0;  // sin valor anterior conocido no hay rampa de declic
     const float* duck_env = nullptr;  // frames valores, o nulo
     float duck_scalar = 1.0f;
     int put_counter[kLayers] = {0, 0, 0, 0, 0};
@@ -106,20 +107,28 @@ void source_gain(Engine& e, Source& s) {
     if (s.gain_valid) return;
     s.gain_valid = 1;
     const float pad = (s.flags & kSrcLocalProgramme) ? e.pisador_duck : 1.0f;
+    const float pad_from = (s.flags & kSrcLocalProgramme) ? e.pisador_from : 1.0f;
     const float previous = (s.flags & (kSrcLocalProgramme | kSrcRelay)) ? e.previous_gain : 1.0f;
     const float toks = (s.flags & (kSrcToksMusic | kSrcToksIntro | kSrcRelay)) ? e.toks_gain : 1.0f;
     const float flat = pad * previous * toks;
-    if (s.flags & kSrcDuck) {
-        if (e.duck_env) {
-            s.gain_env.resize(e.frames);
-            for (std::size_t f = 0; f < e.frames; ++f) s.gain_env[f] = flat * e.duck_env[f];
-            s.gain_scalar = 1.0f;
-            return;
+    const float flat_from = pad_from * previous * toks;
+    // Declic del pad del pisador: si cambió desde el bloque anterior, el cambio
+    // se reparte linealmente a lo largo de ESTE bloque en lugar de saltar en la
+    // primera muestra. Un bloque (~10 ms) no se oye como fundido y no chasquea.
+    const float span = flat - flat_from;
+    const float duck_flat = (s.flags & kSrcDuck) ? e.duck_scalar : 1.0f;
+    const int use_duck_env = (s.flags & kSrcDuck) && e.duck_env;
+    if (use_duck_env || span != 0.0f) {
+        s.gain_env.resize(e.frames);
+        const float denom = e.frames > 1 ? (float)(e.frames - 1) : 1.0f;
+        for (std::size_t f = 0; f < e.frames; ++f) {
+            const float base = span != 0.0f ? flat_from + span * ((float)f / denom) : flat;
+            s.gain_env[f] = base * (use_duck_env ? e.duck_env[f] : duck_flat);
         }
-        s.gain_scalar = flat * e.duck_scalar;
-    } else {
-        s.gain_scalar = flat;
+        s.gain_scalar = 1.0f;
+        return;
     }
+    s.gain_scalar = flat * duck_flat;
     s.gain_env.clear();
 }
 
@@ -293,6 +302,10 @@ extern "C" SRB_EXPORT void srb_eng_begin(void* h, int tok_active, int event_acti
     e->remote_program = remote_program;
     e->mic_open = mic_open;
     e->event_src = event_src;
+    // Declic: con valor anterior conocido (begin previo o set_pad_from) el cambio
+    // se reparte en el bloque; un motor nuevo arranca sin rampa.
+    e->pisador_from = e->pad_from_valid ? e->pisador_duck : (float)pisador_duck;
+    e->pad_from_valid = 1;
     e->pisador_duck = (float)pisador_duck;
     e->previous_gain = (float)previous_gain;
     e->toks_gain = (float)toks_gain;
@@ -309,6 +322,15 @@ extern "C" SRB_EXPORT void srb_eng_begin(void* h, int tok_active, int event_acti
         d.monitor = nullptr;
         d.has_block = 0;
     }
+}
+
+// Declic del pad: el ciclo indica el pad del bloque anterior (el motor se
+// crea por ciclo y no lo recuerda). srb_eng_begin deja 1.0 por defecto.
+extern "C" SRB_EXPORT void srb_eng_set_pad_from(void* h, double pad_from) {
+    Engine* e = eng(h);
+    if (!e) return;
+    e->pisador_from = (float)pad_from;
+    e->pad_from_valid = 1;
 }
 
 extern "C" SRB_EXPORT void srb_eng_put(void* h, int src, int layer, const float* block) {
