@@ -1,6 +1,7 @@
 """Editor de prueba, sin conexiones al planificador ni al bus de emisión."""
 from copy import deepcopy
 from datetime import datetime, date, time
+import re
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 import publicidad
@@ -224,14 +225,21 @@ class PublicidadDialog(QDialog):
                 old['windows'] = describe_windows(old['windows'])
                 old['folders'] = ' | '.join(old['folders'])
                 old['blocks'] = ' | '.join(old.get('blocks', ()))
+                old['dates'] = ', '.join(old.get('dates', ()))
             fields=(('name','Nombre del relleno',''),('folders','Carpetas de música, separadas por barra vertical',''),
-                    ('windows','Días 1 a 7 y horas (ejemplo: 1,2@08:00-12:00)',''),
+                    ('windows','Días 1 a 7 y horas (ejemplo: 1,2@08:00-12:00; vacío = siempre)',''),
+                    ('dates','Fechas de emisión (AAAA-MM-DD, o MM-DD para cada año; separadas por coma; vacío = todas)',''),
                     ('blocks','Solo en estos bloques (nombres de horario separados por barra vertical; vacío = todos)',''))
             def parse(value):
                 dirs=[d.strip() for d in value['folders'].split('|') if d.strip()]
                 if not value['name'] or not dirs:raise ValueError()
                 blocks=[b.strip() for b in value.get('blocks','').split('|') if b.strip()]
-                return dict(value,folders=list(dict.fromkeys(dirs)),windows=windows(value['windows']),blocks=list(dict.fromkeys(blocks)))
+                dates=[d.strip() for d in value.get('dates','').replace(';',',').split(',') if d.strip()]
+                for d in dates:
+                    if re.fullmatch(r'\d{2}-\d{2}',d):date.fromisoformat('2024-'+d)
+                    elif date.fromisoformat(d).isoformat()!=d:raise ValueError()
+                return dict(value,folders=list(dict.fromkeys(dirs)),windows=windows(value['windows']) if value['windows'].strip() else [],
+                            blocks=list(dict.fromkeys(blocks)),dates=sorted(set(dates)))
         else:
             if old.get('after')=='closing':old['after']='cierre'
             fields=(('kind','Tipo (DTMF o MF)','DTMF'),('value','Secuencia de prueba',''),('after','Después de la posición o cierre','1'),('time','Cierre desde el inicio real del bloque (MM:SS, opcional)',''))

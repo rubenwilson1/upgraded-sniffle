@@ -67,6 +67,21 @@ class Publicidad(unittest.TestCase):
         self.assertIsNone(decide('Bloque 20'))
         self.assertIsNone(decide(None))
 
+    def test_filler_dates_combine_with_slots_and_blocks(self):
+        xmas=dict(name='Navidad',folders=['navidad'],dates=['12-24','2026-12-31'],blocks=['Bloque 14'],
+                  windows=[dict(days=[0,1,2,3,4,5,6],start='00:00',end='23:59')])
+        usual=dict(name='Normal',folders=['normal'],windows=[dict(days=[0,1,2,3,4,5,6],start='00:00',end='23:59')])
+        eve=dt.datetime(2027,12,24,14,0)  # cada año por MM-DD
+        nye=dt.datetime(2026,12,31,14,0)
+        plain=dt.datetime(2026,12,23,14,0)
+        self.assertEqual(p.filler_folders([xmas,usual],eve,'Bloque 14'),['navidad','normal'])
+        self.assertEqual(p.filler_folders([xmas,usual],nye,'Bloque 14'),['navidad','normal'])
+        self.assertEqual(p.filler_folders([xmas,usual],plain,'Bloque 14'),['normal'])
+        self.assertEqual(p.filler_folders([xmas],eve,'Bloque 20'),[])
+        self.assertEqual(p.filler_folders([xmas],dt.datetime(2027,12,31,14,0),'Bloque 14'),[])  # AAAA-MM-DD exacta solo ese año
+        always=dict(name='Siempre',folders=['x'])  # sin franjas ni fechas ni bloques
+        self.assertEqual(p.filler_folders([always],plain),['x'])
+
     def test_several_folders_in_one_filler_are_pooled(self):
         now=dt.datetime(2026,12,19,14,0)
         f=[dict(name='Latino',folders=['a','b'],windows=[dict(days=[5],start='00:00',end='23:59')])]

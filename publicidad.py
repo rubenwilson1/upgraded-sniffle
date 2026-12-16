@@ -130,12 +130,27 @@ def clip_for_timed_close(block, *, actual_start, monotonic_now, active_kind, fir
     return active_kind in ('cuña', 'relleno'), [(index, action) for _, index, action in due]
 
 
+def filler_date_matches(dates, now):
+    """Fechas AAAA-MM-DD exactas o MM-DD que se repiten cada año; vacío vale todos los días."""
+    values = [d for d in dates if d]
+    if not values:
+        return True
+    return now.date().isoformat() in values or now.strftime('%m-%d') in values
+
+
 def filler_applies(profile, now, block=None):
-    """Un relleno vale si su franja incluye ahora y, si lista bloques, este es uno de ellos."""
+    """Un relleno vale si coinciden fecha, franja de día y hora, y bloque.
+
+    Sin fechas vale todos los días; sin franjas, todo el día; sin bloques, todos."""
     blocks = [b for b in profile.get('blocks', ()) if b]
     if blocks and block not in blocks:
         return False
-    return any(inside(now,w['days'],w['start'],w['end']) for w in profile.get('windows', ()))
+    if not filler_date_matches(profile.get('dates', ()), now):
+        return False
+    windows = profile.get('windows', ())
+    if not windows:
+        return True
+    return any(inside(now,w['days'],w['start'],w['end']) for w in windows)
 
 
 def filler_folders(profiles, now, block=None):
@@ -301,8 +316,10 @@ def filler_sync(times, profiles):
             if not 1 <= number <= 7:
                 continue
             when = datetime.combine(reference_monday.replace(day=reference_monday.day + number - 1), at)
-            names = [p.get('name', '') for p in profiles if filler_applies(p, when, row.get('name'))]
-            folders = filler_folders(profiles, when, row.get('name'))
+            undated = [dict(p, dates=()) for p in profiles]
+            names = [p.get('name', '') + (' [solo fechas: ' + ', '.join(p['dates']) + ']' if p.get('dates') else '')
+                     for p in profiles if filler_applies(dict(p, dates=()), when, row.get('name'))]
+            folders = filler_folders(undated, when, row.get('name'))
             tail = ('relleno ' + ', '.join(names) + ' (' + ' | '.join(folders) + ')') if names else 'sin relleno activo'
             rows.append(f"{row.get('name', '')}, {DAY_NAMES[number - 1]} {at.isoformat()}: {tail}")
     return rows
