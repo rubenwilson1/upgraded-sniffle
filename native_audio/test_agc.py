@@ -1,0 +1,171 @@
+"""AGC en tiempo real y interruptor maestro del Procesor."""
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+if sys.platform != 'win32':
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import numpy as np
+from PySide6.QtWidgets import QApplication
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import main_app as m
+from agc import AgcProcessor, read_agc_settings, AGC_START
+
+
+def rms_db(block):
+    return 20 * np.log10(max(float(np.sqrt(np.mean(block * block))), 1e-9))
+
+
+def run(processor, block, seconds, rate):
+    out = []
+    for _ in range(int(seconds * rate / len(block))):
+        out.append(processor.process(block))
+    return np.concatenate(out)
+
+
+class AgcSettings(unittest.TestCase):
+    def test_defaults_on_missing_file_and_roundtrip(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder) / 'agc.json'
+            self.assertEqual(read_agc_settings(store), AGC_START)
+            store.write_text(json.dumps({'enabled': True, 'target_db': -20.0, 'max_boost_db': 9.0}))
+            self.assertEqual(read_agc_settings(store), {'enabled': True, 'target_db': -20.0, 'max_boost_db': 9.0})
+
+    def test_invalid_values_rejected(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder) / 'agc.json'
+            for bad in ({'enabled': 'sí', 'target_db': -18.0, 'max_boost_db': 12.0},
+                        {'enabled': True, 'target_db': -50.0, 'max_boost_db': 12.0},
+                        {'enabled': True, 'target_db': -18.0, 'max_boost_db': 99.0},
+                        {'enabled': True, 'target_db': -18.0},
+                        {'enabled': True, 'target_db': -18.0, 'max_boost_db': 12.0, 'extra': 1}):
+                store.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):
+                    read_agc_settings(store)
+
+
+class AgcEngine(unittest.TestCase):
+    rate = 48000
+
+    def block(self, rms_amplitude, seconds_blocks=0.1):
+        t = np.arange(int(self.rate * seconds_blocks)) / self.rate
+        wave = rms_amplitude * np.sqrt(2) * np.sin(2 * np.pi * 220 * t)
+        return np.stack([wave, wave], axis=1).astype(np.float32)
+
+    def test_quiet_programme_rises_toward_target_capped_by_max_boost(self):
+        proc = AgcProcessor(self.rate, {'enabled': True, 'target_db': -18.0, 'max_boost_db': 12.0})
+        out = run(proc, self.block(10 ** (-36 / 20)), 12, self.rate)
+        final = rms_db(out[-4800:])
+        # Objetivo -18 con realce máximo +12 desde -36: converge a -24, no más.
+        self.assertGreater(final, -26.0)
+        self.assertLess(final, -22.0)
+
+    def test_loud_programme_is_reduced_toward_target(self):
+        proc = AgcProcessor(self.rate, {'enabled': True, 'target_db': -18.0, 'max_boost_db': 12.0})
+        out = run(proc, self.block(10 ** (-6 / 20)), 12, self.rate)
+        final = rms_db(out[-4800:])
+        self.assertGreater(final, -20.0)
+        self.assertLess(final, -16.0)
+
+    def test_silence_gate_does_not_boost_noise(self):
+        proc = AgcProcessor(self.rate, {'enabled': True, 'target_db': -18.0, 'max_boost_db': 12.0})
+        run(proc, self.block(10 ** (-36 / 20)), 12, self.rate)
+        silence = np.zeros((4800, 2), np.float32)
+        out = run(proc, silence, 6, self.rate)
+        self.assertEqual(float(np.abs(out).max()), 0.0)
+        # Tras la pausa la ganancia vuelve a 0 dB: no realza lo que entre después de golpe.
+        tail = run(proc, self.block(10 ** (-36 / 20)), 1, self.rate)
+        self.assertLess(rms_db(tail[:480]), -33.0)
+
+    def test_peak_ceiling_limits_boost(self):
+        proc = AgcProcessor(self.rate, {'enabled': True, 'target_db': -18.0, 'max_boost_db': 24.0})
+        # RMS bajo (-30 dB) con picos a -2 dBFS: el techo -1 dBFS solo admite +1 dB.
+        block = self.block(10 ** (-30 / 20))
+        block[::2400] = 10 ** (-2 / 20)
+        out = run(proc, block, 12, self.rate)
+        self.assertLessEqual(float(np.abs(out).max()), 10 ** (-1 / 20) * 1.02)
+
+    def test_gain_ramp_has_no_steps(self):
+        proc = AgcProcessor(self.rate, {'enabled': True, 'target_db': -18.0, 'max_boost_db': 12.0})
+        block = self.block(10 ** (-36 / 20))
+        prev = proc.process(block)
+        for _ in range(4):
+            cur = proc.process(block)
+            joint = np.concatenate([prev[-64:], cur[:64]])
+            steps = np.abs(np.diff(joint[:, 0]))
+            self.assertLess(float(steps.max()), 0.01)
+            prev = cur
+
+    def test_update_settings_changes_behaviour(self):
+        proc = AgcProcessor(self.rate, {'enabled': True, 'target_db': -18.0, 'max_boost_db': 12.0})
+        proc.update_settings({'target_db': -12.0, 'max_boost_db': 20.0})
+        self.assertEqual(proc.target_db, -12.0)
+        self.assertEqual(proc.max_boost_db, 20.0)
+
+
+class MasterSwitchAndBusWiring(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def bus(self):
+        bus = m.BroadcastMasterBus.__new__(m.BroadcastMasterBus)
+        bus._procesor_engines = {}
+        bus._procesor_hook_cache = {}
+        bus._agc_engines = {}
+        bus._processor_master_override = None
+        bus._processor_master_cache = {"mtime": None, "value": True, "check_after": 0.0}
+        bus.sample_rate = 44100
+        return bus
+
+    def test_master_off_bypasses_processing(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder) / 'cfg.json'
+            store.write_text(json.dumps({"bands": [3, 2, 1.5, 2], "gain": 12, "protect": True}))
+            bus = self.bus()
+            bus._procesor_store = lambda: str(store)
+            master = Path(folder) / 'procesor-activo.json'
+            bus._processor_master_store = lambda: str(master)
+            block = np.full((256, 2), .2, np.float32)
+            processed = bus._procesor_apply('output:monitor', block)
+            self.assertFalse(np.array_equal(processed, block))
+            master.write_text(json.dumps({"enabled": False}))
+            bus._processor_master_cache = {"mtime": None, "value": True, "check_after": 0.0}
+            clean = bus._procesor_apply('output:monitor', block)
+            self.assertTrue(np.array_equal(clean, block))
+
+    def test_agc_disabled_bypasses_and_enabled_processes(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder) / 'agc.json'
+            bus = self.bus()
+            bus._agc_store = lambda: str(store)
+            block = np.full((4800, 2), .01, np.float32)
+            store.write_text(json.dumps({'enabled': False, 'target_db': -18.0, 'max_boost_db': 12.0}))
+            self.assertTrue(np.array_equal(bus._agc_apply('output:monitor', block), block))
+            store.write_text(json.dumps({'enabled': True, 'target_db': -18.0, 'max_boost_db': 12.0}))
+            bus._agc_engines = {}  # fuerza relectura (en producción tarda como mucho 1 s)
+            out = bus._agc_apply('output:monitor', block)
+            self.assertGreater(float(np.abs(out).max()), float(np.abs(block).max()))
+
+    def test_agc_save_roundtrip_and_live_update(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder) / 'agc.json'
+            bus = self.bus()
+            bus._agc_store = lambda: str(store)
+            self.assertTrue(bus._agc_save({'enabled': True, 'target_db': -20.0, 'max_boost_db': 8.0}))
+            saved = json.loads(store.read_text())
+            self.assertEqual(saved, {'enabled': True, 'target_db': -20.0, 'max_boost_db': 8.0})
+            engine = bus._agc_engine('output:monitor')
+            self.assertEqual(engine.target_db, -20.0)
+            bus._agc_live_update({'target_db': -14.0, 'max_boost_db': 6.0})
+            self.assertEqual(engine.target_db, -14.0)
+
+
+if __name__ == '__main__':
+    unittest.main()

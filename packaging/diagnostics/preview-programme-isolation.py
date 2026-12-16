@@ -127,27 +127,36 @@ def run(temp, check_processor=False):
             wait_for(lambda: any(np.max(np.abs(x)) > .15 for x in main_pcm), 'no signal on isolated programme mix')
             if check_processor:
                 from PySide6.QtCore import QTimer
-                from processor_preview import ProcessorDialog
-                settings_menu = next(a.menu() for a in w.menuBar().actions() if a.text() == "&Configuración")
-                item = next(a for a in settings_menu.actions() if a.text() == "Servicios de Radio Procesor...")
+                from PySide6.QtWidgets import QTabWidget, QCheckBox
                 observed = []
-                def inspect_dialog():
+                def inspect_settings():
                     dialog = a.activeModalWidget()
-                    if isinstance(dialog, ProcessorDialog):
-                        empty = not dialog.preview_toggle.isChecked()
-                        path = os.environ.get('SRB_PROCESSOR_CAPTURE')
-                        screenshot_ok = not path or dialog.grab().save(path)
-                        dialog.preview_toggle.setFocus()
-                        QTest.keyClick(dialog.preview_toggle, Qt.Key_Space)
-                        observed.append((empty,dialog.preview_toggle.isChecked(),screenshot_ok))
-                        dialog.reject()
-                QTimer.singleShot(50, inspect_dialog)
-                QTimer.singleShot(1000, lambda: a.activeModalWidget().reject() if a.activeModalWidget() else None)
-                item.trigger()
-                assert observed == [(True,True,True)], observed
+                    if dialog is None:
+                        QTimer.singleShot(100, inspect_settings)
+                        return
+                    tabs = dialog.findChildren(QTabWidget)
+                    audio = next(t for t in tabs if any(t.tabText(i) == "Servicios de Radio Procesor" for i in range(t.count())))
+                    audio.setCurrentIndex(next(i for i in range(audio.count()) if audio.tabText(i) == "Servicios de Radio Procesor"))
+                    a.processEvents()
+                    page = audio.currentWidget()
+                    sub_tabs = [page.tabText(i) for i in range(page.count())]
+                    assert sub_tabs == ['Procesor', 'AGC'], sub_tabs
+                    toggle = next(c for c in dialog.findChildren(QCheckBox)
+                                  if c.accessibleName() == "Aplicar Servicios de Radio Procesor a la preescucha independiente")
+                    empty = not toggle.isChecked()
+                    path = os.environ.get('SRB_PROCESSOR_CAPTURE')
+                    screenshot_ok = not path or page.grab().save(path)
+                    toggle.setFocus()
+                    QTest.keyClick(toggle, Qt.Key_Space)
+                    observed.append((empty, toggle.isChecked(), screenshot_ok, page.accessibleName()))
+                    dialog.reject()
+                QTimer.singleShot(150, inspect_settings)
+                QTimer.singleShot(2000, lambda: a.activeModalWidget().reject() if a.activeModalWidget() else None)
+                w._open_settings()
+                assert observed == [(True, True, True, 'Servicios de Radio Procesor')], observed
                 assert w._processor_preview_enabled
                 w.activateWindow(); a.setActiveWindow(w); a.processEvents()
-                print('Procesor: menú real, opción de preescucha inicialmente desmarcada y activada con Espacio', flush=True)
+                print('Procesor: pestaña propia en Audio, opción de preescucha inicialmente desmarcada y activada con Espacio', flush=True)
 
             with patch.object(player.native_audio_io, 'HAS_NATIVE', False), \
                  patch.object(player.sd, 'query_devices', lambda *args, **kwargs: {'default_samplerate': 44100, 'max_output_channels': 2}), \

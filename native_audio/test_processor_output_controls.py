@@ -29,12 +29,14 @@ class ControlsAndUpgrade(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_every_output_has_two_distinct_checkboxes_and_defaults_off(self):
+    def test_every_output_has_effect_checkboxes_and_defaults_off(self):
         for name in ('principal', 'master2', 'monitor', 'monitor2'):
             fx = m.audio_config.output_effects[name]
             self.assertIn('vst', fx)
             self.assertIn('procesor', fx)
             self.assertFalse(fx['procesor'])
+            self.assertIn('agc', fx)
+            self.assertFalse(fx['agc'])
         src = (ROOT / 'main_app.py').read_text(encoding='utf-8')
         tree = ast.parse(src)
         dlg = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'AudioSettingsDialog')
@@ -44,7 +46,7 @@ class ControlsAndUpgrade(unittest.TestCase):
                              and isinstance(t.elts[0], ast.Constant) and t.elts[0].value == 'procesor'
                              for t in n.elts))
         labels = [t.elts[1].value for t in table.elts]
-        self.assertEqual(labels[-2:], ['VST', 'Servicios de Radio Procesor'])
+        self.assertEqual(labels[-3:], ['VST', 'Servicios de Radio Procesor', 'AGC'])
 
     def test_upgrade_from_500_keeps_every_procesor_flag_off(self):
         # Saved config from 500 has no procesor keys anywhere.
@@ -52,6 +54,7 @@ class ControlsAndUpgrade(unittest.TestCase):
         for name in m.audio_config.output_routes:
             m.audio_config.output_effects[name].update(saved.get(name, {}))
             self.assertFalse(m.audio_config.output_effects[name]['procesor'])
+            self.assertFalse(m.audio_config.output_effects[name]['agc'])
         enc = stream_encoder.Encoder.from_dict({"name": "Antena", "processed": True})
         self.assertFalse(enc.procesor)
         self.assertTrue(enc.processed)
@@ -116,6 +119,9 @@ class ChainWiring(unittest.TestCase):
         cls.bus = m.BroadcastMasterBus.__new__(m.BroadcastMasterBus)
         cls.bus._procesor_engines = {}
         cls.bus._procesor_hook_cache = {}
+        cls.bus._agc_engines = {}
+        cls.bus._processor_master_override = None
+        cls.bus._processor_master_cache = {"mtime": None, "value": True, "check_after": 0.0}
         cls.bus.sample_rate = 44100
         cls.tmp = TemporaryDirectory()
         cls.addCleanupClass = None

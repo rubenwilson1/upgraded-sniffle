@@ -886,7 +886,7 @@ class AudioDevicesConfig:
         self.output_processed = {name: True for name in self.output_routes}
         self.output_volumes = {name: 100 for name in (*self.output_routes, "preview")}
         self.mute_on_mic = {"principal": False, "master2": False}
-        self.output_effects = {name: {"delay": True, "reverb": True, "vst": False, "procesor": False} for name in self.output_routes}
+        self.output_effects = {name: {"delay": True, "reverb": True, "vst": False, "procesor": False, "agc": False} for name in self.output_routes}
 
 
         self.principal_volume = 100
@@ -1664,6 +1664,9 @@ class BroadcastMasterBus:
         self.remote_server_use_procesor = False
         self._procesor_engines = {}
         self._procesor_hook_cache = {}
+        self._agc_engines = {}
+        self._processor_master_override = None
+        self._processor_master_cache = {"mtime": None, "value": True, "check_after": 0.0}
         self.vst_encoders = {}
         self.vst_outputs = {name: VSTChain() for name in audio_config.output_routes}
         self.vst_enabled = False
@@ -1997,6 +2000,8 @@ class BroadcastMasterBus:
         return engine
 
     def _procesor_apply(self, key, block):
+        if not self._processor_master_enabled():
+            return block
         try:
             return np.ascontiguousarray(self._procesor_engine(key).process(block), dtype=np.float32)
         except Exception:
@@ -2010,6 +2015,110 @@ class BroadcastMasterBus:
                 return self._procesor_apply(key, block)
             self._procesor_hook_cache[key] = fn
         return fn
+
+    def _processor_master_store(self):
+        return os.path.join(DATA_DIR, "procesor-activo.json")
+
+    def _processor_master_enabled(self):
+        if self._processor_master_override is not None:
+            return self._processor_master_override
+        now = time.monotonic()
+        cache = self._processor_master_cache
+        if now < cache["check_after"]:
+            return cache["value"]
+        try:
+            mtime = os.path.getmtime(self._processor_master_store())
+        except OSError:
+            mtime = None
+        if mtime != cache["mtime"]:
+            value = True
+            if mtime is not None:
+                try:
+                    with open(self._processor_master_store(), encoding="utf-8") as handle:
+                        value = bool(json.load(handle).get("enabled", True))
+                except (OSError, ValueError):
+                    value = True
+            cache["mtime"] = mtime
+            cache["value"] = value
+        cache["check_after"] = now + 1.0
+        return cache["value"]
+
+    def _processor_set_master(self, enabled):
+        enabled = bool(enabled)
+        self._processor_master_override = enabled
+        try:
+            with open(self._processor_master_store(), "w", encoding="utf-8") as handle:
+                json.dump({"enabled": enabled}, handle)
+        except OSError:
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+
+    def _procesor_live_update(self, settings):
+        # Aplica los cambios en caliente sobre los motores en marcha, sin reiniciarlos.
+        try:
+            from processor_preview_engine import SHAPES
+            shape, _drive, _ceiling = SHAPES[settings["shape"]]
+            for entry in self._procesor_engines.values():
+                engine = entry["engine"]
+                for i, params in enumerate(shape):
+                    engine.lib.srb_mb_set_band(engine.handle, i, *params, settings["bands"][i])
+                engine.lib.srb_mb_set_output_gain_db(engine.handle, settings["gain"])
+                engine.lib.srb_mb_set_limiter_enabled(engine.handle, settings["protect"])
+        except Exception:
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+
+    def _agc_store(self):
+        return os.path.join(DATA_DIR, "agc.json")
+
+    def _agc_engine(self, key):
+        from pathlib import Path as _Path
+        from agc import AgcProcessor, read_agc_settings
+        now = time.monotonic()
+        entry = self._agc_engines.get(key)
+        if entry is not None and now < entry["check_after"]:
+            return entry["engine"]
+        try:
+            mtime = os.path.getmtime(self._agc_store())
+        except OSError:
+            mtime = None
+        if entry is not None and entry["mtime"] == mtime:
+            entry["check_after"] = now + 1.0
+            return entry["engine"]
+        settings = read_agc_settings(_Path(self._agc_store()))
+        engine = AgcProcessor(self.sample_rate, settings) if settings["enabled"] else None
+        self._agc_engines[key] = {"engine": engine, "mtime": mtime, "check_after": now + 1.0}
+        return engine
+
+    def _agc_apply(self, key, block):
+        try:
+            engine = self._agc_engine(key)
+            if engine is None:
+                return block
+            return np.ascontiguousarray(engine.process(block), dtype=np.float32)
+        except Exception:
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+            return block
+
+    def _agc_live_update(self, settings):
+        for entry in self._agc_engines.values():
+            if entry["engine"] is not None:
+                entry["engine"].update_settings(settings)
+
+    def _agc_save(self, settings):
+        from agc import read_agc_settings, AGC_START
+        from pathlib import Path as _Path
+        try:
+            current = read_agc_settings(_Path(self._agc_store()))
+        except (OSError, ValueError):
+            current = dict(AGC_START)
+        current.update(settings)
+        try:
+            with open(self._agc_store(), "w", encoding="utf-8") as handle:
+                json.dump(current, handle, ensure_ascii=False, indent=2)
+        except OSError:
+            logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
+            return False
+        self._agc_live_update(current)
+        return True
 
     def toggle_temporary_output_mute(self, name):
         with self._temporary_output_lock:
@@ -3147,6 +3256,8 @@ class BroadcastMasterBus:
                     monitor_muted = mic_open and audio_config.mute_on_mic.get(name, False)
                     if self.vst_enabled and effects.get("vst", False) and audio_config.output_device(name) != -2:
                         output = clip_audio(self.vst_outputs[name].process(output))
+                    if effects.get("agc", False) and audio_config.output_device(name) != -2:
+                        output = self._agc_apply("output:" + name, output)
                     if _procesor_aplica(effects.get("vst", False), effects.get("procesor", False)) and audio_config.output_device(name) != -2:
                         output = self._procesor_apply("output:" + name, output)
                     self._finish_physical_mix(name, output, monitor_remote_outputs.get(name), monitor_muted)
@@ -5973,7 +6084,7 @@ class AudioSettingsDialog(QDialog):
                         self.monitor_effect_only_checks[name][sid] = only
                         form.addRow(only)
             self.effect_checks[name] = {}
-            for effect, title in (("delay", "Delay"), ("reverb", "Reverb"), ("vst", "VST"), ("procesor", "Servicios de Radio Procesor")):
+            for effect, title in (("delay", "Delay"), ("reverb", "Reverb"), ("vst", "VST"), ("procesor", "Servicios de Radio Procesor"), ("agc", "AGC")):
                 fx = QCheckBox(f"Incluir {title} en {label}")
                 fx.setChecked(audio_config.output_effects[name][effect])
                 self.effect_checks[name][effect] = fx
@@ -6144,6 +6255,81 @@ class AudioSettingsDialog(QDialog):
         audio_tabs.setAccessibleName("Apartados de Audio")
         audio_tabs.addTab(entradas_tabs, "Entradas")
         audio_tabs.addTab(output_tabs, "Salidas")
+        # Servicios de Radio Procesor como pestaña propia dentro de Audio
+        # (pedido de Ruben, 16 dic 2026): misma pantalla y controles, con
+        # subpestañas Procesor y AGC dentro de la misma pantalla.
+        library = parent._processor_preview_library() if parent is not None else None
+        if library is not None:
+            from processor_preview import ProcessorDialog
+            processor_dialog = ProcessorDialog(
+                parent._processor_preview_store(), library, parent=self,
+                preview_enabled=getattr(parent, "_processor_preview_enabled", False),
+                on_preview_toggle=lambda value: setattr(parent, "_processor_preview_enabled", value),
+                master_enabled=parent._processor_master_enabled(),
+                on_master_toggle=parent._processor_set_master,
+                on_live_change=parent._procesor_live_update)
+            processor_page = QWidget()
+            processor_page.setAccessibleName("Procesor")
+            button_box = processor_dialog.findChild(QDialogButtonBox)
+            if button_box is not None and button_box.button(QDialogButtonBox.StandardButton.Close) is not None:
+                button_box.button(QDialogButtonBox.StandardButton.Close).hide()  # En una pestaña no hay diálogo que cerrar.
+            processor_page.setLayout(processor_dialog.layout())
+            self._processor_dialog = processor_dialog
+
+            from agc import read_agc_settings, AGC_START, TARGET_MIN, TARGET_MAX, BOOST_MIN, BOOST_MAX
+            try:
+                agc_saved = read_agc_settings(parent._agc_store())
+            except (OSError, ValueError):
+                agc_saved = dict(AGC_START)
+            agc_page = QWidget()
+            agc_page.setAccessibleName("AGC")
+            agc_form = QFormLayout(agc_page)
+            agc_intro = QLabel('Nivela el volumen del programa hacia el objetivo, antes del Procesor. '
+                               'Se aplica en cada salida donde actives su casilla de AGC. '
+                               'Los cambios se oyen al momento; guarda los ajustes para conservarlos.')
+            agc_intro.setWordWrap(True)
+            agc_form.addRow(agc_intro)
+            agc_enable = QCheckBox('&Activar AGC')
+            agc_enable.setAccessibleName('Activar AGC')
+            agc_enable.setAccessibleDescription('Interruptor general del AGC. Al desactivarlo, las salidas con casilla de AGC pasan el audio sin nivelar.')
+            agc_enable.setChecked(agc_saved['enabled'])
+            agc_enable.toggled.connect(lambda value: parent._agc_save({'enabled': bool(value)}))
+            agc_form.addRow(agc_enable)
+            agc_target = QDoubleSpinBox()
+            agc_target.setRange(TARGET_MIN, TARGET_MAX)
+            agc_target.setSingleStep(.5)
+            agc_target.setDecimals(1)
+            agc_target.setSuffix(' dB')
+            agc_target.setValue(agc_saved['target_db'])
+            agc_target.setAccessibleName('Nivel objetivo del AGC, en decibelios')
+            agc_target.valueChanged.connect(lambda value: parent._agc_live_update({'target_db': float(value), 'max_boost_db': agc_boost.value()}))
+            agc_form.addRow('Nivel objetivo', agc_target)
+            agc_boost = QDoubleSpinBox()
+            agc_boost.setRange(BOOST_MIN, BOOST_MAX)
+            agc_boost.setSingleStep(.5)
+            agc_boost.setDecimals(1)
+            agc_boost.setSuffix(' dB')
+            agc_boost.setValue(agc_saved['max_boost_db'])
+            agc_boost.setAccessibleName('Realce máximo del AGC, en decibelios')
+            agc_boost.valueChanged.connect(lambda value: parent._agc_live_update({'target_db': agc_target.value(), 'max_boost_db': float(value)}))
+            agc_form.addRow('Realce máximo', agc_boost)
+            agc_status = QLabel('')
+            agc_status.setAccessibleName('Estado de la configuración del AGC')
+            agc_save = QPushButton('&Guardar ajustes de AGC')
+            def _save_agc():
+                ok = parent._agc_save({'enabled': agc_enable.isChecked(),
+                                       'target_db': float(agc_target.value()),
+                                       'max_boost_db': float(agc_boost.value())})
+                agc_status.setText('Ajustes de AGC guardados.' if ok else 'No se pudieron guardar los ajustes de AGC.')
+            agc_save.clicked.connect(_save_agc)
+            agc_form.addRow(agc_save)
+            agc_form.addRow(agc_status)
+
+            processor_tabs = QTabWidget()
+            processor_tabs.setAccessibleName("Servicios de Radio Procesor")
+            processor_tabs.addTab(processor_page, "Procesor")
+            processor_tabs.addTab(agc_page, "AGC")
+            audio_tabs.addTab(processor_tabs, "Servicios de Radio Procesor")
         self.tabs.addTab(audio_tabs, "Audio")
 
         tab_performance = QWidget()
@@ -8938,18 +9124,23 @@ class RadioAutomationMainWindow(QMainWindow):
         from pathlib import Path
         return Path(DATA_DIR) / "procesor-preescucha.json"
 
-    def _open_processor_preview(self):
-        from processor_preview import ProcessorDialog
-        library = self._processor_preview_library()
-        if library is None:
-            return
-        dialog = ProcessorDialog(self._processor_preview_store(), library, parent=self,
-                                 preview_enabled=getattr(self, "_processor_preview_enabled", False),
-                                 on_preview_toggle=lambda value: setattr(self, "_processor_preview_enabled", value))
-        try:
-            dialog.exec()
-        finally:
-            dialog.deleteLater()
+    def _processor_master_enabled(self):
+        return self.audio_engine.master_bus._processor_master_enabled()
+
+    def _processor_set_master(self, enabled):
+        self.audio_engine.master_bus._processor_set_master(enabled)
+
+    def _procesor_live_update(self, settings):
+        self.audio_engine.master_bus._procesor_live_update(settings)
+
+    def _agc_store(self):
+        return self.audio_engine.master_bus._agc_store()
+
+    def _agc_save(self, settings):
+        return self.audio_engine.master_bus._agc_save(settings)
+
+    def _agc_live_update(self, settings):
+        self.audio_engine.master_bus._agc_live_update(settings)
 
     def _toggle_playlist_preview(self):
         deck = self.audio_engine.player_preview
@@ -14008,8 +14199,6 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config = menu_bar.addMenu("&Configuración")
         menu_config.addAction(QAction("Gestionar perfiles...", self, shortcut=QKeySequence("Ctrl+N"), triggered=self._manage_profiles))
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
-        if self._processor_preview_library() is not None:
-            menu_config.addAction(QAction("Servicios de Radio Procesor...", self, triggered=self._open_processor_preview))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))

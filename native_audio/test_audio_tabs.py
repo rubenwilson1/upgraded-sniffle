@@ -25,16 +25,20 @@ class AudioTabsTests(unittest.TestCase):
                     'audio_tabs.addTab(', 'self.tabs.addTab(audio_tabs,', 'self.tabs.addTab(system_tabs,',
                     'self.tabs.tabBar().moveTab(')
         relevant = [n for n in init.body if ast.unparse(n).startswith(prefixes)]
+        relevant += [ast.fix_missing_locations(ast.Expr(value=n)) for n in ast.walk(init)
+                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                     and n.func.attr == 'addTab' and isinstance(n.func.value, ast.Name)
+                     and n.func.value.id == 'audio_tabs' and n not in relevant]
         top = QTabWidget()
-        scope = {name: QTabWidget() for name in ('output_tabs', 'entradas_tabs', 'system_tabs')}
-        scope.update({name: QWidget() for name in ('tab_outputs', 'routing', 'preview_tab', 'tab_mics', 'tab_lines')})
+        scope = {name: QTabWidget() for name in ('output_tabs', 'entradas_tabs', 'system_tabs', 'processor_tabs')}
+        scope.update({name: QWidget() for name in ('tab_outputs', 'routing', 'preview_tab', 'tab_mics', 'tab_lines', 'processor_page')})
         scope.update(QTabWidget=QTabWidget, self=SimpleNamespace(tabs=top))
         exec(compile(ast.Module(body=relevant, type_ignores=[]), 'settings_tabs', 'exec'), scope)
         audio, inputs, outputs = (scope[n] for n in ('audio_tabs', 'entradas_tabs', 'output_tabs'))
         def labels(tabs):
             return [tabs.tabText(i) for i in range(tabs.count())]
         self.assertEqual(labels(top), ['Sistema', 'Audio'])
-        self.assertEqual(labels(audio), ['Entradas', 'Salidas'])
+        self.assertEqual(labels(audio), ['Entradas', 'Salidas', 'Servicios de Radio Procesor'])
         self.assertEqual(labels(inputs), ['Micrófonos', 'Líneas de Entrada'])
         self.assertEqual(labels(outputs), ['Dispositivos', 'Enrrutado', 'Preescucha'])
         self.assertEqual(audio.accessibleName(), 'Apartados de Audio')

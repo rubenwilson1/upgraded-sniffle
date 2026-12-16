@@ -9,9 +9,9 @@ import wave
 from processor_preview_engine import render
 
 from PySide6.QtCore import QIODevice, QSaveFile, Qt
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFormLayout,
     QGroupBox, QHBoxLayout, QLabel, QMessageBox,
-    QPushButton, QCheckBox, QSlider, QDoubleSpinBox, QVBoxLayout, QWidget)
+    QCheckBox, QSlider, QDoubleSpinBox, QVBoxLayout, QWidget)
 
 TITLE = 'Servicios de Radio Procesor'
 # Starting point for the isolated preview. No user-selectable sound families.
@@ -27,17 +27,19 @@ def read_settings(store):
     if (not isinstance(saved, dict) or set(saved) != {'bands', 'gain', 'protect'}
             or not isinstance(saved['bands'], list) or len(saved['bands']) != 4
             or not all(type(x) in (int, float) and -12 <= x <= 12 for x in saved['bands'])
-            or not (type(saved['gain']) in (int, float) and -24 <= saved['gain'] <= 24)
+            or not (type(saved['gain']) in (int, float) and -36 <= saved['gain'] <= 36)
             or type(saved['protect']) is not bool):
         raise ValueError('Los ajustes de Procesor no son válidos.')
     return {**saved, 'shape': PREVIEW_START['shape']}
 
 
 class ProcessorDialog(QDialog):
-    def __init__(self, store, library=None, *, parent=None, preview_enabled=None, on_preview_toggle=None):
+    def __init__(self, store, library=None, *, parent=None, preview_enabled=None, on_preview_toggle=None,
+                 master_enabled=None, on_master_toggle=None, on_live_change=None):
         super().__init__(parent)
         self.store = store
         self.library = library
+        self.on_live_change = on_live_change
         self.setWindowTitle(TITLE)
         self.setAccessibleName(TITLE)
         layout = QVBoxLayout(self)
@@ -47,14 +49,25 @@ class ProcessorDialog(QDialog):
         emphasis.setPointSize(emphasis.pointSize() + 3)
         heading.setFont(emphasis)
         layout.addWidget(heading)
-        intro = QLabel('Prueba con archivos WAV. No cambia la emisión ni reproduce audio por sí sola.' if preview_enabled is None else 'Una sola configuración. Se aplica en cada salida donde actives su casilla de Servicios de Radio Procesor; la preescucha independiente tiene su casilla abajo. Guarda los cambios para la siguiente preescucha.')
+        intro = QLabel('Una sola configuración. No cambia la emisión ni reproduce audio por sí sola.' if preview_enabled is None else 'Una sola configuración. Se aplica en cada salida donde actives su casilla de Servicios de Radio Procesor; la preescucha independiente tiene su casilla abajo. Los cambios se oyen al momento; guarda los ajustes para conservarlos.')
         intro.setWordWrap(True)
         layout.addWidget(intro)
+        if master_enabled is not None:
+            self.master_toggle = QCheckBox('&Activar Servicios de Radio Procesor')
+            self.master_toggle.setAccessibleName('Activar Servicios de Radio Procesor')
+            self.master_toggle.setAccessibleDescription('Interruptor general. Al desactivarlo, el audio pasa limpio en todas las salidas aunque sus casillas estén marcadas.')
+            self.master_toggle.setChecked(master_enabled)
+            if on_master_toggle is not None:
+                self.master_toggle.toggled.connect(on_master_toggle)
+            layout.addWidget(self.master_toggle)
         settings = QGroupBox('Ajustes de sonido')
+        settings.setEnabled(master_enabled is not False)
+        if master_enabled is not None:
+            self.master_toggle.toggled.connect(settings.setEnabled)
         form = QFormLayout(settings)
         self.rows = []
         for label, bound in [('Graves', 24), ('Cuerpo', 24), ('Medios', 24),
-                             ('Agudos', 24), ('Ganancia de salida', 48)]:
+                             ('Agudos', 24), ('Ganancia de salida', 72)]:
             # Values in half-decibel steps. The spin box gives exact value + unit by keyboard.
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(-bound, bound)
@@ -68,6 +81,7 @@ class ProcessorDialog(QDialog):
             value.setAccessibleName(label + ', valor en decibelios')
             slider.valueChanged.connect(lambda n, target=value: target.setValue(n/2))
             value.valueChanged.connect(lambda n, target=slider: target.setValue(round(2*n)))
+            value.valueChanged.connect(lambda _n: self._live_change())
             row = QWidget()
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
@@ -77,6 +91,7 @@ class ProcessorDialog(QDialog):
             self.rows.append((slider, value))
         self.protect = QCheckBox('&Protección de picos')
         self.protect.setAccessibleName('Protección de picos')
+        self.protect.toggled.connect(lambda _checked: self._live_change())
         form.addRow(self.protect)
         warning = QLabel('Sin protección, un nivel demasiado alto puede saturar la salida.')
         warning.setWordWrap(True)
@@ -89,10 +104,6 @@ class ProcessorDialog(QDialog):
             self.preview_toggle.toggled.connect(on_preview_toggle)
             layout.addWidget(self.preview_toggle)
 
-        if library is not None:
-            export = QPushButton('Procesar archivo &WAV…')
-            export.clicked.connect(self.export_file)
-            layout.addWidget(export)
         self.status = QLabel('')
         self.status.setAccessibleName('Estado de la configuración')
         layout.addWidget(self.status)
@@ -121,6 +132,10 @@ class ProcessorDialog(QDialog):
         values = [ctrl.value() for _, ctrl in self.rows]
         return {'shape': PREVIEW_START['shape'], 'bands': values[:-1], 'gain': values[-1], 'protect': self.protect.isChecked()}
 
+    def _live_change(self):
+        if self.on_live_change is not None:
+            self.on_live_change(self.settings())
+
     def save_current(self):
         stream = QSaveFile(str(self.store))
         data = self.settings()
@@ -131,28 +146,6 @@ class ProcessorDialog(QDialog):
             QMessageBox.warning(self, 'No se ha guardado', 'No se pudieron guardar los ajustes de prueba.')
             return
         self.status.setText('Ajustes de prueba guardados.')
-
-    def export_file(self):
-        source, _ = QFileDialog.getOpenFileName(self, 'Elegir archivo de entrada', '', 'Archivos WAV (*.wav)')
-        if not source:
-            return
-        target, _ = QFileDialog.getSaveFileName(self, 'Guardar una copia procesada',
-            str(Path(source).with_name(Path(source).stem + '-procesado.wav')), 'Archivos WAV (*.wav)')
-        if not target:
-            return
-        try:
-            clips = render(self.library, source, target, self.settings())
-        except FileExistsError:
-            QMessageBox.warning(self, 'No se ha guardado', 'El archivo de destino ya existe. Elige un nombre nuevo.')
-        except (FileNotFoundError, OSError, ValueError, wave.Error, AttributeError, RuntimeError) as exc:
-            QMessageBox.warning(self, 'No se ha guardado', 'No se pudo procesar el archivo. ' + str(exc))
-        else:
-            status = 'Copia procesada guardada. El archivo de entrada no ha cambiado.'
-            if clips:
-                status += f' Se recortaron {clips} muestras por superar el rango PCM.'
-            self.status.setText(status)
-            QMessageBox.information(self, 'Copia guardada', status)
-
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)

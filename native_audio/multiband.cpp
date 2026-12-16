@@ -38,7 +38,7 @@ struct Motor {
     BandParams bandas[kBandas];
     double drive = 1.0;
     double techo_db = kTechoDb;
-    double ganancia_salida_db = 0.0;  // ganancia final editable (-24 a +24 dB)
+    double ganancia_salida_db = 0.0;  // ganancia final editable (-36 a +36 dB)
     bool limitador_activo = true;     // proteccion de picos, desactivable
     double env[kBandas] = {0, 0, 0, 0};
     double ganancia_lim[2] = {1.0, 1.0};
@@ -111,7 +111,7 @@ SRB_MB_EXPORT void srb_mb_set_drive(void* ptr, double drive) {
 SRB_MB_EXPORT void srb_mb_set_output_gain_db(void* ptr, double db) {
     Motor* motor = static_cast<Motor*>(ptr);
     if (!motor || !std::isfinite(db)) return;
-    motor->ganancia_salida_db = std::min(24.0, std::max(-24.0, db));
+    motor->ganancia_salida_db = std::min(36.0, std::max(-36.0, db));
 }
 
 SRB_MB_EXPORT void srb_mb_set_limiter_enabled(void* ptr, int activo) {
