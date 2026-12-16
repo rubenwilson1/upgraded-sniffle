@@ -12,7 +12,7 @@ import numpy as np
 import soundfile as sf
 from PySide6.QtWidgets import QApplication
 
-p = ArgumentParser(description='Isolated presenter on/off control against 495')
+p = ArgumentParser(description='Isolated presenter handoff and PCM discontinuity check')
 p.add_argument('scenario', choices=('off','missing','invalid','silent','not-yet-audible'))
 p.add_argument('--ramp', type=int, default=1000)
 p.add_argument('--up', type=int)
@@ -80,7 +80,9 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                 pcm_voice[:round(4.35*fs)] = 0
                 sf.write(snd/file.name,pcm_voice,fs)
         now=dt.datetime(2026,12,15,14)
-        r=presentador.new_rule('Fixture presenter');r['schedules']=[dict(days=[now.weekday()],start='13:00',end='15:00')]
+        r=presentador.new_rule('Fixture presenter')
+        r['schedules'] = [dict(days=[now.weekday()], start='13:00', end='15:00',
+                               profile={'music_folders': [str(root)]})]
         r['songs'].update(folder=str(snd),own_folder=str(snd),level=30,down_ms=a.ramp,up_ms=a.ramp if a.up is None else a.up)
         if a.bed:
             bed=root/'background';bed.mkdir()
@@ -167,12 +169,12 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
                 imax=int(np.argmax(d))
                 row.append((round(float(d[imax]),5),round(10*l+1000*imax/fs)))
             peak.append(row)
-        if a.scenario != "not-yet-audible":
+        if a.expected_clean or a.scenario != "not-yet-audible":
             assert all(row[0][0] < .04 for row in peak),(peak,log)
         if a.bed:
             assert len([item for item in log if item[1]=="bed end"]) == len(playlist),log
         # Con el declic del pad ningún escenario chasquea ya, ni con rampa 0 ms.
-        if a.scenario != 'not-yet-audible':
+        if a.expected_clean or a.scenario != 'not-yet-audible':
             assert all(row[1][0] < .04 for row in peak),(peak,log)
         print('BEFORE VOICE',a.scenario,a.ramp,'music (10 ms)',detected,'pairs (maximum second diff, ms after incoming-song marker) [handoff, delay/silent, gap]',peak,'trace',log,flush=True)
     finally:
