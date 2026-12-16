@@ -233,6 +233,49 @@ class ChainWiring(unittest.TestCase):
         self.assertLessEqual(peaks[True], ceiling + 1e-3)
         self.assertGreater(peaks[False], peaks[True])
 
+    def test_configurable_ceiling_holds_peaks_at_its_value(self):
+        frames = 480
+        block = np.full((frames, 2), .9, np.float32)
+        for ceiling_db in (-0.5, -2.0):
+            with TemporaryDirectory() as folder:
+                store = Path(folder) / 'cfg.json'
+                ceiling_store = Path(folder) / 'techo.json'
+                self._settings(store, protect=True, gain=6.0)
+                if ceiling_db != -0.5:
+                    ceiling_store.write_text(json.dumps({'ceiling_db': ceiling_db}))
+                self.bus._procesor_store = lambda: str(store)
+                self.bus._processor_ceiling_store = lambda: str(ceiling_store)
+                drv = NativeCycleDriver.open(frames, 44100)
+                drv.add_source('local')
+                drv.add_dest('monitor', KIND_PHYSICAL, volume=1.0, preview=True)
+                drv.set_hook('monitor', self.bus._procesor_hook('output:monitor'))
+                drv.submit('local', block)
+                peak = float(np.abs(drv.run(auto_mask=0)['monitor']).max())
+                drv.close()
+                expect = 10 ** (ceiling_db / 20)
+                self.assertLessEqual(peak, expect + 1e-3)
+                self.assertGreater(peak, expect * 0.85)  # el limitador trabaja hasta su techo
+                for e in self.bus._procesor_engines.values():
+                    e['engine'].close()
+                self.bus._procesor_engines.clear()
+                del self.bus._processor_ceiling_store
+
+    def test_ceiling_live_update_reaches_running_engine(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder) / 'cfg.json'
+            self._settings(store, protect=True, gain=6.0)
+            self.bus._procesor_store = lambda: str(store)
+            block = np.full((480, 2), .9, np.float32)
+            hook = self.bus._procesor_hook('output:monitor')
+            hook(block)  # crea el motor en marcha
+            self.bus._procesor_live_update({'shape': 'Dance', 'bands': [3, 2, 1.5, 2], 'gain': 6.0,
+                                            'protect': True, 'ceiling_db': -2.0})
+            peak = float(np.abs(hook(block)).max())
+            self.assertLessEqual(peak, 10 ** (-2.0 / 20) + 1e-3)
+            for e in self.bus._procesor_engines.values():
+                e['engine'].close()
+            self.bus._procesor_engines.clear()
+
 
 if __name__ == '__main__':
     unittest.main()

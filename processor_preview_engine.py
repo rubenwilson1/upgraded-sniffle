@@ -39,7 +39,9 @@ class BlockProcessor:
             self.lib.srb_mb_set_drive(self.handle, drive)
             self.lib.srb_mb_set_output_gain_db(self.handle, settings['gain'])
             self.lib.srb_mb_set_limiter_enabled(self.handle, settings['protect'])
-            self.lib.srb_mb_set_limiter_ceiling_db(self.handle, ceiling)
+            ceiling = settings.get('ceiling_db', ceiling)
+            if isinstance(ceiling, (int, float)) and -60.0 <= ceiling <= 0.0:
+                self.lib.srb_mb_set_limiter_ceiling_db(self.handle, float(ceiling))
         except Exception:
             self.close()
             raise

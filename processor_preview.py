@@ -18,6 +18,25 @@ TITLE = 'Servicios de Radio Procesor'
 # Keep the previous preview's first sound unchanged until factory tuning is agreed.
 PREVIEW_START = {'shape': 'Dance', 'bands': (3, 2, 1.5, 2), 'gain': 0, 'protect': True}
 
+CEILING_DEFAULT = -0.5
+CEILING_MIN, CEILING_MAX = -3.0, 0.0
+
+
+def read_ceiling(store):
+    try:
+        value = json.loads(Path(store).read_text(encoding='utf-8')).get('ceiling_db', CEILING_DEFAULT)
+    except (OSError, ValueError, AttributeError):
+        return CEILING_DEFAULT
+    if type(value) not in (int, float) or not CEILING_MIN <= value <= CEILING_MAX:
+        return CEILING_DEFAULT
+    return float(value)
+
+
+def write_ceiling(store, value):
+    if type(value) not in (int, float) or not CEILING_MIN <= value <= CEILING_MAX:
+        raise ValueError('El techo de protección debe estar entre -3,0 y 0,0 dB.')
+    Path(store).write_text(json.dumps({'ceiling_db': float(value)}), encoding='utf-8')
+
 
 def read_settings(store):
     try:
@@ -35,10 +54,11 @@ def read_settings(store):
 
 class ProcessorDialog(QDialog):
     def __init__(self, store, library=None, *, parent=None, preview_enabled=None, on_preview_toggle=None,
-                 master_enabled=None, on_master_toggle=None, on_live_change=None):
+                 master_enabled=None, on_master_toggle=None, on_live_change=None, ceiling_store=None):
         super().__init__(parent)
         self.store = store
         self.library = library
+        self.ceiling_store = Path(ceiling_store) if ceiling_store is not None else None
         self.on_live_change = on_live_change
         self.setWindowTitle(TITLE)
         self.setAccessibleName(TITLE)
@@ -93,6 +113,18 @@ class ProcessorDialog(QDialog):
         self.protect.setAccessibleName('Protección de picos')
         self.protect.toggled.connect(lambda _checked: self._live_change())
         form.addRow(self.protect)
+        self.ceiling = QDoubleSpinBox()
+        self.ceiling.setRange(CEILING_MIN, CEILING_MAX)
+        self.ceiling.setSingleStep(.1)
+        self.ceiling.setDecimals(1)
+        self.ceiling.setSuffix(' dB')
+        self.ceiling.setValue(read_ceiling(self.ceiling_store) if self.ceiling_store is not None else CEILING_DEFAULT)
+        self.ceiling.setAccessibleName('Techo de la protección de picos, en decibelios')
+        self.ceiling.setAccessibleDescription('Lo más alto que deja pasar la protección. 0 es el máximo digital; valores más bajos suenan más controlados.')
+        self.ceiling.valueChanged.connect(lambda _n: self._live_change())
+        self.ceiling.setEnabled(self.protect.isChecked())
+        self.protect.toggled.connect(self.ceiling.setEnabled)
+        form.addRow('Techo de protección', self.ceiling)
         warning = QLabel('Sin protección, un nivel demasiado alto puede saturar la salida.')
         warning.setWordWrap(True)
         form.addRow(warning)
@@ -130,7 +162,8 @@ class ProcessorDialog(QDialog):
 
     def settings(self):
         values = [ctrl.value() for _, ctrl in self.rows]
-        return {'shape': PREVIEW_START['shape'], 'bands': values[:-1], 'gain': values[-1], 'protect': self.protect.isChecked()}
+        return {'shape': PREVIEW_START['shape'], 'bands': values[:-1], 'gain': values[-1],
+                'protect': self.protect.isChecked(), 'ceiling_db': float(self.ceiling.value())}
 
     def _live_change(self):
         if self.on_live_change is not None:
@@ -140,11 +173,18 @@ class ProcessorDialog(QDialog):
         stream = QSaveFile(str(self.store))
         data = self.settings()
         del data['shape']
+        ceiling = data.pop('ceiling_db')
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8')
         if (not stream.open(QIODevice.OpenModeFlag.WriteOnly)
                 or stream.write(payload) != len(payload) or not stream.commit()):
             QMessageBox.warning(self, 'No se ha guardado', 'No se pudieron guardar los ajustes de prueba.')
             return
+        if self.ceiling_store is not None:
+            try:
+                write_ceiling(self.ceiling_store, ceiling)
+            except (OSError, ValueError):
+                QMessageBox.warning(self, 'No se ha guardado', 'No se pudo guardar el techo de protección.')
+                return
         self.status.setText('Ajustes de prueba guardados.')
 
 def main(argv=None):

@@ -1,4 +1,5 @@
 """Private Procesor acceptance: no device, network, encoder or programme output."""
+import json
 import os
 import threading
 import wave
@@ -49,6 +50,32 @@ class IsolatedProcessor(unittest.TestCase):
             self.assertFalse(other.preview_toggle.isChecked())
             self.assertEqual(profile.read_bytes(), b'{"emission_fixture": true}')
 
+    def test_ceiling_saved_apart_and_main_schema_unchanged(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder) / 'procesor-preescucha.json'
+            ceiling_store = Path(folder) / 'procesor-techo.json'
+            dialog = ui.ProcessorDialog(store, self.lib, preview_enabled=False,
+                                        on_preview_toggle=lambda v: None, ceiling_store=ceiling_store)
+            self.addCleanup(dialog.close)
+            self.assertEqual(dialog.ceiling.value(), -0.5)
+            dialog.ceiling.setValue(-2.0)
+            dialog.save_button.click()
+            saved = json.loads(store.read_text())
+            self.assertEqual(set(saved), {'bands', 'gain', 'protect'})  # la 503 sigue validándolo
+            ui.read_settings(store)
+            self.assertEqual(ui.read_ceiling(ceiling_store), -2.0)
+
+    def test_ceiling_helpers_validate_and_default(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder) / 'techo.json'
+            self.assertEqual(ui.read_ceiling(store), -0.5)
+            ui.write_ceiling(store, -3.0)
+            self.assertEqual(ui.read_ceiling(store), -3.0)
+            with self.assertRaises(ValueError):
+                ui.write_ceiling(store, 0.5)
+            store.write_text('{"ceiling_db": 5.0}')
+            self.assertEqual(ui.read_ceiling(store), -0.5)
+
     def test_shared_native_processor_copies_audio_and_rejects_programme_routing(self):
         source = np.full((64, 2), .14, dtype=np.float32)
         control = BlockProcessor(self.lib, 48000, ui.PREVIEW_START)
@@ -97,6 +124,7 @@ class IsolatedProcessor(unittest.TestCase):
         obj.obj.audio_engine.player_preview = deck
         obj.obj._processor_preview_library = lambda: self.lib
         obj.obj._processor_preview_store = lambda: Path(obj.files[1]).with_name('unused-settings.json')
+        obj.obj._processor_ceiling_store = lambda: Path(obj.files[1]).with_name('unused-ceiling.json')
         obj.focus_selection(obj.principal, 1)
         audio = []; done = threading.Event(); opened = []
         class LocalOnly:

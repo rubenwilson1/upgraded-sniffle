@@ -1992,6 +1992,9 @@ class BroadcastMasterBus:
     def _procesor_store(self):
         return os.path.join(DATA_DIR, "procesor-preescucha.json")
 
+    def _processor_ceiling_store(self):
+        return os.path.join(DATA_DIR, "procesor-techo.json")
+
     def _procesor_engine(self, key):
         # One editable configuration for every destination; each destination
         # owns its engine state. The file is re-read at most once per second.
@@ -2013,7 +2016,9 @@ class BroadcastMasterBus:
         if getattr(lib, "srb_mb_create", None) is None:
             raise RuntimeError("La biblioteca nativa no incluye Servicios de Radio Procesor")
         from pathlib import Path as _Path
+        from processor_preview import read_ceiling
         settings = read_settings(_Path(self._procesor_store()))
+        settings['ceiling_db'] = read_ceiling(self._processor_ceiling_store())
         engine = BlockProcessor(lib, self.sample_rate, settings)
         if entry is not None:
             entry["engine"].close()
@@ -2085,6 +2090,9 @@ class BroadcastMasterBus:
                     engine.lib.srb_mb_set_band(engine.handle, i, *params, settings["bands"][i])
                 engine.lib.srb_mb_set_output_gain_db(engine.handle, settings["gain"])
                 engine.lib.srb_mb_set_limiter_enabled(engine.handle, settings["protect"])
+                ceiling = settings.get("ceiling_db")
+                if isinstance(ceiling, (int, float)) and -60.0 <= ceiling <= 0.0:
+                    engine.lib.srb_mb_set_limiter_ceiling_db(engine.handle, float(ceiling))
         except Exception:
             logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
 
@@ -6289,7 +6297,8 @@ class AudioSettingsDialog(QDialog):
                 on_preview_toggle=lambda value: setattr(parent, "_processor_preview_enabled", value),
                 master_enabled=parent._processor_master_enabled(),
                 on_master_toggle=parent._processor_set_master,
-                on_live_change=parent._procesor_live_update)
+                on_live_change=parent._procesor_live_update,
+                ceiling_store=parent._processor_ceiling_store())
             processor_page = QWidget()
             processor_page.setAccessibleName("Procesor")
             button_box = processor_dialog.findChild(QDialogButtonBox)
@@ -9160,6 +9169,9 @@ class RadioAutomationMainWindow(QMainWindow):
     def _procesor_live_update(self, settings):
         self.audio_engine.master_bus._procesor_live_update(settings)
 
+    def _processor_ceiling_store(self):
+        return self.audio_engine.master_bus._processor_ceiling_store()
+
     def _agc_store(self):
         return self.audio_engine.master_bus._agc_store()
 
@@ -9251,6 +9263,8 @@ class RadioAutomationMainWindow(QMainWindow):
             except (OSError, ValueError):
                 accessibility.speak_player("No se pudieron leer los ajustes del Procesor", interrupt=True)
                 return
+            from processor_preview import read_ceiling
+            settings['ceiling_db'] = read_ceiling(self._processor_ceiling_store())
             factories.append(lambda rate, conf=settings, lib=library: BlockProcessor(lib, rate, conf))
         if factories:
             options["preview_processor"] = _compose_preview(factories)
