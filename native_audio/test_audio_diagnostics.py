@@ -61,11 +61,11 @@ class AudioDiagnosticsTests(unittest.TestCase):
         receiver = RemoteAudioRouter().receivers[0]
         receiver.enabled = True
         drv.receiver_config(0, receiver, [])
-        self.assertEqual(receiver.buffer_ms, 100)
+        self.assertEqual(receiver.buffer_ms, 200)
         drv.run()
         self.assertEqual(native_drain(drv._l, 'srb_cyc_take_rx_diag', drv._h), ([], 0))
-        drv.receiver_receive(0, np.ones((5000, 2), dtype='f'))
-        for _ in range(6):
+        drv.receiver_receive(0, np.ones((9500, 2), dtype='f'))
+        for _ in range(10):
             drv.run()
         events, lost = native_drain(drv._l, 'srb_cyc_take_rx_diag', drv._h)
         self.assertEqual(lost, 0)
