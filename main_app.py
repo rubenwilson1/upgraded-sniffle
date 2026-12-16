@@ -10104,6 +10104,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 if self._pending_scheduled_events:
                     logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=token cambiado o deck desconocido (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
                 return
+        runtime = getattr(self, "_publicidad_runtime", None)
+        if (runtime is not None and play_token is not None and runtime.current is not None
+                and runtime.current[0] == play_token and deck is getattr(self, "_publicidad_playing_deck", None)):
+            runtime.finished(play_token, native_clock.now())
+            if runtime.state is not None:
+                return
         if deck_num == 2 and getattr(self, "_programme_deck", 1) != 2:
             return
         if deck_num in (1, 2, 5) and any(r.automatic_active for r in self.audio_engine.master_bus.remote_audio.receivers):
