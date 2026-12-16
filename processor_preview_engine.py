@@ -81,6 +81,9 @@ class BlockProcessor:
         # Owner calls this between blocks, never alongside process() or close().
         shape, drive, _legacy_ceiling = SHAPES[settings['shape']]
         dynamics = compression_settings(settings.get('compressor'))
+        if settings.get('compressor_enabled', True) is False:
+            # Relación 1:1: no comprime. Se conservan los umbrales para volver a activarlo.
+            dynamics = tuple((threshold, 1.0) for threshold, _ in dynamics)
         equalizer = normalize_eq(settings.get('equalizer'))
         # If the device negotiates a lower rate, keep applicable bands and
         # ignore impossible centers (do not revive the previous fixed EQ).

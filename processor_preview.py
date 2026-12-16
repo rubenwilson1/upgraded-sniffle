@@ -39,7 +39,7 @@ def read_ceiling(store):
     return float(value)
 
 
-def write_ceiling(store, value, extended_gain=None, *, compressor=None):
+def write_ceiling(store, value, extended_gain=None, *, compressor=None, compressor_enabled=True):
     if type(value) not in (int, float) or not CEILING_MIN <= value <= CEILING_MAX:
         raise ValueError('El techo de protección debe estar entre -3,0 y 0,0 dB.')
     data = {'ceiling_db': float(value)}
@@ -48,6 +48,8 @@ def write_ceiling(store, value, extended_gain=None, *, compressor=None):
     dynamics = compression_settings(compressor)
     if dynamics != DEFAULT_COMPRESSION:
         data['compressor'] = dynamics
+    if compressor_enabled is False:
+        data['compressor_enabled'] = False
     _write_extensions(store, data)
 
 
@@ -59,7 +61,7 @@ def _write_extensions(store, data):
         raise OSError('No se guardaron los ajustes ampliados del Procesor.')
 
 
-def write_compression(store, values):
+def write_compression(store, values, enabled=True):
     # Save only the compressor's settings. Do not commit unsaved gain/realce
     # from the neighbouring tab or discard a damaged file silently.
     try:
@@ -72,6 +74,10 @@ def write_compression(store, values):
     if canonical != values:
         raise ValueError('Los ajustes del compresor multibanda no son válidos.')
     data['compressor'] = canonical
+    if enabled is False:
+        data['compressor_enabled'] = False
+    else:
+        data.pop('compressor_enabled', None)
     _write_extensions(store, data)
 
 
@@ -85,6 +91,7 @@ def read_output_settings(store, extensions):
     value = aux.get('ceiling_db', CEILING_DEFAULT)
     settings['ceiling_db'] = value if type(value) in (int, float) and CEILING_MIN <= value <= CEILING_MAX else CEILING_DEFAULT
     settings['compressor'] = compression_settings(aux.get('compressor'))
+    settings['compressor_enabled'] = aux.get('compressor_enabled') is not False
     eq_enabled, eq_bands = read_equalizer(equalizer_path(extensions))
     if eq_enabled:
         settings['equalizer'] = eq_bands
@@ -118,6 +125,12 @@ class MultibandPage(QWidget):
                              'Los cambios válidos se guardan automáticamente.')
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
+        self.enable = QCheckBox('&Activar el compresor multibanda')
+        self.enable.setAccessibleName('Activar el compresor multibanda')
+        self.enable.setAccessibleDescription('Desmarcada, el compresor no actúa y se conservan los umbrales y relaciones. El cambio se guarda al momento.')
+        self.enable.setChecked(True)
+        self.enable.toggled.connect(lambda _checked: changed())
+        layout.addWidget(self.enable)
         fields = QGridLayout()
         fields.addWidget(QLabel('Banda'), 0, 0)
         fields.addWidget(QLabel('Umbral'), 0, 1)
@@ -153,7 +166,11 @@ class MultibandPage(QWidget):
     def values(self):
         return tuple((threshold.value(), ratio.value()) for threshold, ratio in self.bands)
 
-    def load(self, values):
+    def is_enabled(self):
+        return self.enable.isChecked()
+
+    def load(self, values, enabled=True):
+        self.enable.setChecked(enabled is not False)
         for (threshold, ratio), (threshold_db, ratio_value) in zip(self.bands, compression_settings(values)):
             threshold.setValue(threshold_db)
             ratio.setValue(ratio_value)
@@ -266,14 +283,14 @@ class ProcessorDialog(QDialog):
         # Keep these legacy values on disk for rollback. They do not affect audio.
         self._legacy_protect = data['protect']
         self._legacy_ceiling = data.get('ceiling_db', CEILING_DEFAULT)
-        self.multiband.load(data.get('compressor'))
-        self._saved_compression = self.multiband.values()
+        self.multiband.load(data.get('compressor'), data.get('compressor_enabled', True))
+        self._saved_compression = (self.multiband.values(), self.multiband.is_enabled())
 
     def settings(self):
         values = [ctrl.value() for _, ctrl in self.rows]
         result = {'shape': PREVIEW_START['shape'], 'bands': values[:-1], 'gain': values[-1],
                   'protect': self._legacy_protect, 'ceiling_db': self._legacy_ceiling,
-                  'compressor': self.multiband.values()}
+                  'compressor': self.multiband.values(), 'compressor_enabled': self.multiband.is_enabled()}
         if self.equalizer.enabled:
             result['equalizer'] = self.equalizer.bands
         return result
@@ -295,23 +312,24 @@ class ProcessorDialog(QDialog):
         if self._loading:
             return
         values = self.multiband.values()
-        if values == self._saved_compression:
+        enabled = self.multiband.is_enabled()
+        if (values, enabled) == self._saved_compression:
             return
         try:
-            write_compression(self._compression_store, values)
+            write_compression(self._compression_store, values, enabled)
         except (OSError, ValueError):
             # If we cannot save, leave the audio and controls at the last
             # saved values instead of silently applying a transient change.
             self._loading = True
             try:
-                self.multiband.load(self._saved_compression)
+                self.multiband.load(*self._saved_compression)
             finally:
                 self._loading = False
             self.multiband.status.setText('No se pudo guardar. El ajuste no se aplicó.')
             return
-        self._saved_compression = values
+        self._saved_compression = (values, enabled)
         self._live_change()
-        self.multiband.status.setText('Ajuste guardado.')
+        self.multiband.status.setText('Ajuste guardado.' if enabled else 'Compresor desactivado. Guardado.')
 
     def save_current(self):
         stream = QSaveFile(str(self.store))
@@ -319,6 +337,7 @@ class ProcessorDialog(QDialog):
         del data['shape']
         ceiling = data.pop('ceiling_db')
         compressor = data.pop('compressor')
+        compressor_enabled = data.pop('compressor_enabled', True)
         data.pop('equalizer', None)  # Saved independently by the equalizer tab.
         extended_gain = None
         if self.ceiling_store is not None and abs(data['gain']) > 24:
@@ -332,7 +351,7 @@ class ProcessorDialog(QDialog):
             return
         if self.ceiling_store is not None:
             try:
-                write_ceiling(self.ceiling_store, ceiling, extended_gain, compressor=compressor)
+                write_ceiling(self.ceiling_store, ceiling, extended_gain, compressor=compressor, compressor_enabled=compressor_enabled)
             except (OSError, ValueError):
                 QMessageBox.warning(self, 'No se ha guardado', 'No se pudieron guardar los datos de compatibilidad del Procesor.')
                 return
