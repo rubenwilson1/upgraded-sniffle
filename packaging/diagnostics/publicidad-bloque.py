@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 assert len(spot_on) and len(dtmf_on), ('faltan la cuña o el tono', spot_on[:3], dtmf_on[:3])
                 gap = .02 * (dtmf_on[0] - spot_on[0])
                 filler_before_close = filler_a[max(0, dtmf_on[0] - 30):dtmf_on[0]]
-                print('PUBLICIDAD spot→cierre', round(float(gap), 2), 's; relleno antes del cierre',
+                print('PUBLICIDAD spot->cierre', round(float(gap), 2), 's; relleno antes del cierre',
                       np.round(filler_before_close[::5], 3).tolist(), flush=True)
                 assert .8 < gap < 1.6, ('el cierre no cayó a ~1 s del inicio real', gap)
                 assert np.any(filler_before_close > .04), 'el relleno no sonó entre la cuña y el cierre'
