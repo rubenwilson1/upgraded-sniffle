@@ -16,6 +16,8 @@ jobs:
           python-version: '3.11'
       - name: Verificar Auto intros
         run: python -m unittest discover -s tests -p "test_autointro*.py" -v
+      - name: Verificar reglas del Presentador
+        run: python -m unittest discover -s tests -p "test_presentador.py" -v
       - name: Verificar reproducción y cola
         run: python -m unittest discover -s tests -p test_programme_routing.py -v
   build:
