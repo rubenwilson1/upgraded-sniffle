@@ -1,0 +1,203 @@
+import datetime as dt
+import unittest
+import publicidad as p
+
+class Publicidad(unittest.TestCase):
+    def test_priority_and_visible_positions(self):
+        now=dt.datetime(2026,12,14,23,58)
+        window=dict(days=[0],start='22:00',end='02:00')
+        def spot(name,priority,**kw): return dict(name=name,path=name+'.wav',priority=priority,windows=[window],**kw)
+        spots=[spot('primera en lista',1),spot('fuera por fecha',99,expires='2026-12-13'),
+               spot('quinta prioridad',5,starts='2026-12-14')]
+        block=dict(opening='start.wav',opening2='second.wav',actions=[dict(kind='DTMF',value='12',after=1),
+                 dict(kind='MF',value='55',after=2),dict(kind='DTMF',value='3',after=8),
+                 dict(kind='MF',value='42',after='closing',time='02:30')])
+        steps, pending=p.preview(block,spots,now)
+        self.assertEqual([(x[0],x[1],x[2]) for x in steps],[('audio',0,'Jingle de inicio'),
+            ('audio',1,'Segundo inicio'),('acción',1,'DTMF'),('audio',2,'quinta prioridad'),
+            ('acción',2,'MF'),('audio',3,'primera en lista'),('cierre','02:30','MF')])
+        self.assertEqual(pending,[block['actions'][2]])
+        self.assertTrue(p.eligible(spots[0],dt.datetime(2026,12,15,1,59)))
+        self.assertFalse(p.eligible(spots[0],dt.datetime(2026,12,15,2)))
+    def test_empty_block_has_no_actions(self):
+        block=dict(opening='start.wav',actions=[dict(kind='DTMF',value='A',after=1)])
+        self.assertEqual(p.preview(block,[],dt.datetime(2026,12,14)),([],block['actions']))
+
+    def test_start_choice_never_bypasses_hourly_announcement(self):
+        self.assertEqual(p.first_action({'immediate':True},hourly_voice=True,busy=True),
+                         'Espera a que termine la locución horaria')
+        self.assertEqual(p.first_action({'immediate':True},busy=True),'Inicio inmediato')
+        self.assertEqual(p.first_action({},busy=True),'Espera a que termine lo que está sonando')
+
+    def test_closing_clock_uses_actual_playback_start_not_scheduled_time(self):
+        self.assertIsNone(p.closing_timer('02:30',actual_start=None,monotonic_now=900))
+        self.assertEqual(p.closing_timer('02:30',actual_start=910,monotonic_now=910),150)
+        self.assertEqual(p.closing_timer('02:30',actual_start=910,monotonic_now=1059.5),.5)
+        self.assertEqual(p.closing_timer('02:30',actual_start=910,monotonic_now=1061),0)
+        self.assertIsNone(p.closing_timer('',actual_start=910,monotonic_now=1061))
+
+    def test_expiry_cuts_active_spot_then_emits_actions_once_in_configured_order(self):
+        closing = [dict(kind='MF',value='55',after='closing',time='02:30'),
+                   dict(kind='DTMF',value='12',after='closing',time='02:30')]
+        block={'actions': closing + [dict(kind='MF',value='25',after='closing',time='03:00')]}
+        def at(now, playing='cuña', fired=()):
+            return p.clip_for_timed_close(block, actual_start=910, monotonic_now=now,
+                                          active_kind=playing, fired=fired)
+        self.assertEqual(at(1059.999),(False,[]))
+        cut, actions = at(1060)
+        self.assertTrue(cut)
+        self.assertEqual(actions,list(enumerate(closing)))
+        self.assertEqual(at(1060, fired={i for i,_ in actions}),(False,[]))
+        self.assertEqual(at(1060, playing='informativo'),(False,list(enumerate(closing))))
+        self.assertEqual(at(1090, fired={0,1}),(True,[(2,block['actions'][2])]))
+
+    def test_fillers_choose_from_current_folders_only_and_yield_at_closing(self):
+        f=[dict(folders=['night'],windows=[dict(days=[0],start='22:00',end='02:00')]),
+           dict(folders=['morning'],windows=[dict(days=[1],start='02:00',end='12:00')])]
+        def decide(wall, t, remaining=False, **state):
+            return p.choose_filler(f,wall,actual_start=10,monotonic_now=t,close_at='02:00',
+                                   spots_remaining=remaining, spots_completed=state.pop('spots_completed',1), previous='n1', **state,
+                                   list_tracks=lambda d:['n1','n2'] if d=='night' else ['m1'], choose=lambda x:x[0])
+        self.assertEqual(decide(dt.datetime(2026,12,15,1,59),100),('n2',30))
+        self.assertEqual(decide(dt.datetime(2026,12,15,2),110),('m1',20))
+        self.assertIsNone(decide(dt.datetime(2026,12,15,2),110,True))
+        boundary = dt.datetime(2026,12,15,2)
+        self.assertIsNone(decide(boundary,110,spot_playing=True))
+        self.assertIsNone(decide(boundary,110,position_actions_pending=True))
+        self.assertIsNone(decide(boundary,110,spots_completed=0))
+        self.assertEqual(decide(boundary,110,spot_playing=False,position_actions_pending=False),('m1',20))
+        self.assertIsNone(decide(dt.datetime(2026,12,15,2),130))
+        self.assertIsNone(decide(dt.datetime(2026,12,15,18),110))
+        b={'actions':[dict(after='closing',time='02:00',kind='MF',value='1')]}
+        self.assertTrue(p.clip_for_timed_close(b,actual_start=10,monotonic_now=130,active_kind='relleno',fired=set())[0])
+
+    def test_publicidad_does_not_change_playlist_and_keeps_start_modes(self):
+        self.assertEqual(p.first_action({'immediate':True}, playlist_playing=True),'Inicio inmediato')
+        self.assertEqual(p.first_action({}, playlist_playing=True),'Espera a que termine lo que está sonando')
+        self.assertEqual(p.first_action({'immediate':True}, playlist_playing=True,hourly_voice=True),
+                         'Espera a que termine la locución horaria')
+
+        original=['Canción que suena', 'Siguiente canción']
+        b={'opening':'cabecera.wav','opening2':'segundo.wav',
+           'actions':[{'kind':'DTMF','value':'4','after':1}]}
+        spots=[dict(name='Mi cuña',path='cuña.wav',windows=[dict(days=[0],start='08:00',end='20:00')])]
+        result=p.preview_hidden_playlist(original,b,spots,dt.datetime(2026,12,14,12))
+        self.assertEqual(result['visible_playlist'],tuple(original))
+        self.assertEqual(original,['Canción que suena', 'Siguiente canción'])
+        self.assertEqual([item[0] for item in result['publicidad']],['audio','audio','acción','audio'])
+
+    def test_hidden_block_descriptor_matches_scheduler(self):
+        import native_scheduler
+        when=dt.datetime(2026,12,14,12)
+        for mode in (True,False):
+            value=p.hidden_event(dict(name='Pausa',time='12:00:00',days='1',immediate=mode),'test.m3u')
+            self.assertEqual(native_scheduler.due_events([value],when),[value])
+            self.assertIs(value['immediate'],mode)
+            self.assertIs(value['m3u_principal'],False)
+            self.assertEqual(value['kind'],'Normal')
+
+    def test_excluded_weekdays_and_dates_do_not_play_any_ads(self):
+        spot=dict(name='Cuña',path='cuña.wav',windows=[dict(days=list(range(7)),start='08:00',end='20:00')])
+        b=dict(opening='jingle.wav',exclusions=dict(days=[0],dates=['2026-12-17'],hours=[13]))
+        self.assertEqual(p.preview(b,[spot],dt.datetime(2026,12,18,13,59)),([],[]))
+        for day in (14,17):
+            self.assertEqual(p.preview(b,[spot],dt.datetime(2026,12,day,12)),([],[]))
+        self.assertEqual(len(p.preview(b,[spot],dt.datetime(2026,12,18,12))[0]),2)
+
+    def test_excluded_immediate_pass_does_not_become_pending(self):
+        rows=[dict(name='Excluido',immediate=True,days='1',time='13:59:59'),
+              dict(name='Permitido',immediate=False,days='1',time='14:00:00')]
+        first=dt.datetime(2026,12,14,13,59,59);second=dt.datetime(2026,12,14,14)
+        queued=p.eligible_schedules(rows,first,{'hours':[13]})
+        self.assertEqual(queued,[])
+        queued.extend(p.eligible_schedules(rows,second,{'hours':[13]}))
+        self.assertEqual([x['name'] for x in queued],['Permitido'])
+
+    def test_detector_routes_only_advertising_and_leaves_pending_events_untouched(self):
+        when=dt.datetime(2026,12,14,12)
+        ads=[{'id':'ads1'}]; events=[{'id':'news1'}]; visible=['track1']
+        req=lambda action, active=False, cfg={}:p.detector_ad_request(action,ads,hourly_voice=active,now=when,exclusions=cfg)
+        self.assertEqual(req(p.PLAY_ADVERTISING),('bloque de publicidad pendiente',ads[0]))
+        self.assertEqual(req('Ejecutar eventos pendientes'),('otra acción',None))
+        self.assertEqual(req(p.PLAY_ADVERTISING,True),('locución horaria en curso',None))
+        self.assertEqual(req(p.PLAY_ADVERTISING,cfg={'hours':[12]}),('publicidad excluida',None))
+        self.assertEqual(events,[{'id':'news1'}]); self.assertEqual(visible,['track1']); self.assertEqual(len(ads),1)
+
+    def test_detector_never_starts_an_unscheduled_block_or_breaks_relay(self):
+        when=dt.datetime(2026,12,14,12)
+        for voice in (False,True):
+            decision=p.detector_ad_request(p.PLAY_ADVERTISING, [], hourly_voice=voice,now=when,exclusions={})
+            self.assertEqual(decision,('sin bloque de publicidad pendiente',None))
+
+    def test_delayed_wait_is_maximum_from_due_time_not_a_minimum_delay(self):
+        when=dt.datetime(2026,12,14,12)
+        cfg=dict(name='Retardado',days='1',time='12:00:00',wait_minutes=1,wait_seconds=5)
+        def selection(age):
+            return p.detector_ad_request(p.PLAY_ADVERTISING,[cfg],hourly_voice=False,now=when,
+                                         exclusions={},elapsed=lambda block:age)[1]
+        self.assertIs(selection(0),cfg)
+        self.assertIs(selection(64.999),cfg)
+        self.assertIsNone(selection(65))
+        self.assertFalse(p.wait_expired({'wait_minutes':0},100000))
+        self.assertEqual(p.hidden_event(cfg,'test.m3u')['wait_seconds'],5)
+        self.assertEqual(p.hidden_event(dict(cfg,immediate=True),'test.m3u')['wait_seconds'],0)
+
+    def test_filler_uses_as_many_tracks_as_fit_and_timer_wins_on_boundary(self):
+        wall=dt.datetime(2026,12,14,12)
+        pfs=[dict(folders=['music'],windows=[dict(days=[0],start='00:00',end='00:00')])]
+        def initial(): return dict(actual_start=100, close_at='01:00', spots_completed=2)
+        def run(state,t,kind=None,end=False):
+            return p.filler_handoff(state,pfs,wall,monotonic_now=t,active_kind=kind,natural_end=end,
+                                    list_tracks=lambda _:['a','b','c'],choose=lambda items:items[0])
+        st=initial()
+        self.assertEqual(run(st,120),('play',('a',40)))
+        self.assertEqual(run(st,122,'relleno'),('continue',38))
+        self.assertEqual(run(st,130,'relleno',True),('play',('b',30)))
+        self.assertEqual(run(st,140,'relleno',True),('play',('a',20)))
+        self.assertEqual(run(st,150,'relleno',True),('play',('b',10)))
+        self.assertEqual(run(st,160,'relleno',True),('close',{'cut_filler':False}))
+        self.assertEqual(run(st,160,'relleno',True),('none',None))
+        self.assertEqual(run(initial(),160,'relleno'),('close',{'cut_filler':True}))
+        self.assertEqual(p.filler_handoff(initial(),[],wall,monotonic_now=152),('wait',8))
+
+    def test_unlimited_jingles_use_explicit_anchors_without_stealing_tones(self):
+        entries=[dict(name=str(i),folders=['j'],anchor='after-position',target=2) for i in range(30)]
+        entries += [dict(name='last',folders=['j'],anchor='after-last-spot',target=None),
+                    dict(name='before',folders=['j'],anchor='before-tone',target='t1'),
+                    dict(name='missing',folders=['j'],anchor='after-tone',target='missing')]
+        placed,bad=p.jingle_placement(entries,positions=[1,2],actions=['t1'])
+        self.assertEqual(placed[('after-position',2)],entries[:30])
+        self.assertEqual(placed['before-tone','t1'][0]['name'],'before')
+        self.assertEqual(bad,[entries[-1]])
+        self.assertEqual(p.choose_jingle(entries[0],list_tracks=lambda f:['a','b'],choose=lambda v:v[-1]),'b')
+
+    def test_timed_closing_fade_options_keep_hourly_voice_protected(self):
+        def state(t,policy='end_at_zero',hourly=False):
+            return p.timed_closing_handoff(remaining=t,fade_seconds=.25,fade_policy=policy,hourly_active=hourly)
+        self.assertEqual(state(.30),dict(fade=False,tone=False,held_by_hourly=False))
+        self.assertEqual(state(.25),dict(fade=True,tone=False,held_by_hourly=False))
+        self.assertEqual(state(0),dict(fade=True,tone=True,held_by_hourly=False))
+        self.assertEqual(state(0,hourly=True),dict(fade=True,tone=False,held_by_hourly=True))
+        self.assertEqual(state(0,'start_at_zero'),dict(fade=True,tone=False,held_by_hourly=False))
+        self.assertEqual(state(-.25,'start_at_zero'),dict(fade=True,tone=True,held_by_hourly=False))
+
+    def test_one_folder_spot_per_occurrence_rotates_through_the_whole_folder(self):
+        import json
+        now=dt.datetime(2026,12,14,12)
+        w=[dict(days=[0],start='00:00',end='00:00')]
+        folder=dict(id='news-ads',name='folder',path='local',windows=w,priority=3,kind='folder',quantity=8)
+        spots=[dict(name='single',path='solo.wav',windows=w,priority=1),folder]
+        block={'actions':[dict(kind='DTMF',value='11',after=2)]}
+        rotation={}
+        library=lambda _: ['a','b','b','c']
+        sample=lambda items,k:list(reversed(items))[:k]
+        got=[]
+        for i in range(4):
+            ordered,_=p.preview(block,spots,now,list_tracks=library,sample=sample,rotation=rotation)
+            picked=p.expand_spots(spots,now,list_tracks=library,sample=sample,rotation=rotation)
+            self.assertEqual([x[3] for x in ordered if x[0]=='audio'],[picked[0]['path'],'solo.wav'])
+            self.assertEqual(ordered[-1],('acción',2,'DTMF','11'))
+            got.append(picked[0]['path'])
+            rotation=json.loads(json.dumps(rotation))
+        self.assertEqual(got,['c','b','a','c'])
+        self.assertEqual([x['path'] for x in p.expand_spots(spots,now,list_tracks=lambda _:[])],['solo.wav'])

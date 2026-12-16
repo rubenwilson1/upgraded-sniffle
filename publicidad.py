@@ -1,0 +1,272 @@
+"""Vistas previas de publicidad; este módulo no abre la salida de emisión."""
+from datetime import date, time
+from programme_exclusions import excluded
+
+
+def inside(now, days, start, end):
+    start, end = time.fromisoformat(start), time.fromisoformat(end)
+    t, day = now.time(), now.weekday()
+    if start == end:
+        return day in days
+    if start < end:
+        return day in days and start <= t < end
+    return (day in days and t >= start) or ((day - 1) % 7 in days and t < end)
+
+
+def eligible(spot, now):
+    if not spot.get('enabled', True):
+        return False
+    first, last = spot.get('starts'), spot.get('expires')
+    today = now.date()
+    if (first and today < date.fromisoformat(first)) or (last and today > date.fromisoformat(last)):
+        return False
+    return any(inside(now, window['days'], window['start'], window['end'])
+               for window in spot.get('windows', ()))
+
+
+def expand_spots(spots, now, *, list_tracks=None, sample=None, rotation=None):
+    """Una selección por ocurrencia; el estado será del perfil, no del bloque."""
+    if list_tracks is None:
+        from presentador import list_audio as list_tracks
+    if sample is None:
+        from random import sample
+    if rotation is None:
+        rotation = {}
+    entries = sorted(enumerate(spots), key=lambda pair: -int(pair[1].get('priority',0)))
+    result = []
+    for index, entry in entries:
+        if not eligible(entry, now):
+            continue
+        if entry.get('kind') != 'folder':
+            result.append(entry)
+            continue
+        library = list(dict.fromkeys(list_tracks(entry['path'])))
+        if not library:
+            continue
+        key = entry.get('id') or f"{index}:{entry['path']}"
+        state = rotation.setdefault(key, {'played':[], 'last':None})
+        available = [path for path in library if path not in state['played']]
+        if not available:
+            state['played'] = []
+            available = [path for path in library if path != state['last']] or library
+        path = sample(available, 1)[0]
+        state['played'].append(path)
+        state['last'] = path
+        result.append(dict(entry, kind='file', path=path))
+    return result
+
+
+def preview(block, spots, now, *, list_tracks=None, sample=None, rotation=None):
+    if excluded(now, block.get("exclusions", {})):
+        return [], []
+    from copy import deepcopy
+    active = expand_spots(spots, now, list_tracks=list_tracks, sample=sample, rotation=deepcopy(rotation))
+    if not active:
+        return [], list(block.get('actions', ()))
+    steps, unresolved = [], []
+    def append_position(position, name, path):
+        steps.append(('audio', position, name, path))
+        steps.extend(('acción', position, a['kind'], a['value']) for a in block.get('actions', ()) if a.get('after') == position)
+    if block.get('opening'):
+        steps.append(('audio', 0, 'Jingle de inicio', block['opening']))
+    position = 0
+    if block.get('opening2'):
+        position += 1
+        append_position(position, 'Segundo inicio', block['opening2'])
+    for spot in active:
+        position += 1
+        append_position(position, spot['name'], spot['path'])
+    for action in block.get('actions', ()):
+        after = action.get('after')
+        if isinstance(after, int) and not 1 <= after <= position:
+            unresolved.append(action)
+        elif after == 'closing':
+            steps.append(('cierre', action.get('time',''), action['kind'], action['value']))
+    return steps, unresolved
+
+
+def first_action(schedule, *, hourly_voice=False, busy=False, playlist_playing=False):
+    if hourly_voice:
+        return 'Espera a que termine la locución horaria'
+    if (busy or playlist_playing) and not schedule.get('immediate'):
+        return 'Espera a que termine lo que está sonando'
+    return 'Inicio inmediato' if schedule.get('immediate') else 'Inicio cuando quede libre'
+
+
+def closing_seconds(value):
+    """Tiempo transcurrido desde el primer audio real del bloque, no de reloj."""
+    if not value:
+        return None
+    minutes, seconds = map(int, value.split(':'))
+    if minutes < 0 or not 0 <= seconds < 60:
+        raise ValueError('Tiempo de cierre inválido')
+    return 60 * minutes + seconds
+
+
+def closing_timer(value, *, actual_start, monotonic_now):
+    seconds = closing_seconds(value)
+    if seconds is None or actual_start is None:
+        return None
+    return max(0, seconds - max(0, monotonic_now - actual_start))
+
+
+def clip_for_timed_close(block, *, actual_start, monotonic_now, active_kind, fired):
+    """Plan de cierre del prototipo; no opera reproductores.
+
+    Las acciones del mismo instante van juntas, en el orden configurado.
+    El llamante conserva los índices ejecutados para no duplicar tonos.
+    """
+    if actual_start is None:
+        return False, []
+    due = []
+    for index, action in enumerate(block.get('actions', ())):
+        if index in fired or action.get('after') != 'closing' or not action.get('time'):
+            continue
+        if closing_timer(action['time'], actual_start=actual_start, monotonic_now=monotonic_now) == 0:
+            due.append((closing_seconds(action['time']), index, action))
+    if not due:
+        return False, []
+    due.sort()
+    return active_kind in ('cuña', 'relleno'), [(index, action) for _, index, action in due]
+
+
+def filler_folders(profiles, now):
+    """Carpetas de música de las franjas que estén activas ahora."""
+    return list(dict.fromkeys(folder for profile in profiles
+        if any(inside(now,w['days'],w['start'],w['end']) for w in profile.get('windows', ()))
+        for folder in profile.get('folders', ()) if folder))
+
+
+def choose_filler(profiles, now, *, actual_start, monotonic_now, close_at,
+                  spots_remaining, spots_completed, spot_playing=False, position_actions_pending=False,
+                  previous=None, list_tracks=None, choose=None):
+    """Simulación: relleno solo si hay hueco hasta un cierre programado."""
+    time_left = closing_timer(close_at, actual_start=actual_start, monotonic_now=monotonic_now)
+    if not spots_completed or spots_remaining or spot_playing or position_actions_pending or not time_left:
+        return None
+    if list_tracks is None:
+        from presentador import list_audio as list_tracks
+    if choose is None:
+        from random import choice as choose
+    files = list(dict.fromkeys(track for folder in filler_folders(profiles, now)
+                              for track in list_tracks(folder)))
+    if not files:
+        return None
+    alternatives = [track for track in files if track != previous]
+    return choose(alternatives or files), time_left
+
+
+def preview_hidden_playlist(playlist, block, spots, now):
+    """La vista previa sólo devuelve el orden interno. No escribe en la lista."""
+    steps, unresolved = preview(block, spots, now)
+    return {'visible_playlist': tuple(playlist), 'publicidad': steps, 'unresolved': unresolved}
+
+
+def hidden_event(schedule, block_file):
+    """Descriptor del Planificador; no inserta ni reemplaza la playlist."""
+    weekdays = schedule['days']
+    if isinstance(weekdays, str):
+        weekdays = [int(value)-1 for value in weekdays.split(',')]
+    return {'name': schedule['name'], 'action': 'Reproducir Archivo de Audio...',
+            'param': block_file, 'kind': 'Normal', 'm3u_principal': False,
+            'schedules': [{'days': weekdays, 'time': schedule['time']}],
+            'immediate': bool(schedule.get('immediate')),
+            'wait_minutes': 0 if schedule.get('immediate') else int(schedule.get('wait_minutes',0)),
+            'wait_seconds': 0 if schedule.get('immediate') else int(schedule.get('wait_seconds',0))}
+
+
+def eligible_schedules(schedules, scheduled_at, exclusions):
+    """Una exclusión descarta el pase antes de convertirlo en evento pendiente."""
+    from datetime import time
+    if excluded(scheduled_at, exclusions):
+        return []
+    return [row for row in schedules if time.fromisoformat(row['time']) == scheduled_at.time()
+            and scheduled_at.weekday() in (tuple(int(d)-1 for d in row['days'].split(','))
+                                          if isinstance(row['days'],str) else row['days'])]
+
+
+def wait_expired(schedule, elapsed):
+    """Simula el vencimiento del Planificador, sin retener antes del plazo."""
+    if schedule.get('immediate'):
+        return False
+    seconds = int(schedule.get('wait_minutes',0))*60 + int(schedule.get('wait_seconds',0))
+    return seconds > 0 and elapsed >= seconds
+
+
+PLAY_ADVERTISING = 'Reproducir publicidad'
+
+
+def detector_ad_request(action, pending_blocks, *, hourly_voice, now, exclusions, elapsed=lambda block: 0):
+    """Simula solo el ruteo del detector, no toca colas ni la retransmisión."""
+    if action != PLAY_ADVERTISING:
+        return 'otra acción', None
+    if excluded(now, exclusions):
+        return 'publicidad excluida', None
+    pending_blocks = [block for block in pending_blocks if not wait_expired(block, elapsed(block))]
+    if not pending_blocks:
+        return 'sin bloque de publicidad pendiente', None
+    if hourly_voice:
+        return 'locución horaria en curso', None
+    return 'bloque de publicidad pendiente', pending_blocks[0]
+
+
+def filler_handoff(state, profiles, now, *, monotonic_now, active_kind=None, natural_end=False,
+                   list_tracks=None, choose=None):
+    """Siguiente paso del relleno después de la última cuña; no reproduce audio.
+
+    Conserva el inicio y el límite del bloque aunque acabe una canción de
+    relleno. Al coincidir el fin natural con el límite, gana el cierre.
+    """
+    if state.get('closed') or state.get('actual_start') is None:
+        return ('none', None)
+    left = closing_timer(state['close_at'], actual_start=state['actual_start'], monotonic_now=monotonic_now)
+    if left is None:
+        return ('none', None)
+    if left == 0:
+        state['closed'] = True
+        return ('close', {'cut_filler': active_kind == 'relleno' and not natural_end})
+    if active_kind == 'relleno' and not natural_end:
+        return ('continue', left)
+    candidate = choose_filler(profiles, now, actual_start=state['actual_start'], monotonic_now=monotonic_now,
+                              close_at=state['close_at'], spots_remaining=state.get('spots_remaining',False),
+                              spots_completed=state.get('spots_completed',0), spot_playing=active_kind=='cuña',
+                              position_actions_pending=state.get('position_actions_pending',False),
+                              previous=state.get('last_filler'), list_tracks=list_tracks, choose=choose)
+    if candidate is None:
+        return ('wait', left)
+    state['last_filler'] = candidate[0]
+    return ('play', candidate)
+
+
+def jingle_placement(entries, *, positions, actions):
+    """Build an editable placement map; reject missing anchors without moving audio."""
+    placed, invalid = {}, []
+    for item in entries:
+        anchor = item.get('anchor')
+        ref = item.get('target')
+        if (anchor == 'after-position' and ref in positions or
+            anchor in ('before-tone','after-tone') and ref in actions or
+            anchor in ('after-last-spot','opening')) and item.get('folders'):
+            placed.setdefault((anchor,ref),[]).append(item)
+        else:
+            invalid.append(item)
+    return placed, invalid
+
+
+def choose_jingle(entry, *, list_tracks=None, choose=None):
+    if list_tracks is None:
+        from presentador import list_audio as list_tracks
+    if choose is None:
+        from random import choice as choose
+    available = list(dict.fromkeys(track for folder in entry['folders'] for track in list_tracks(folder)))
+    return choose(available) if available else None
+
+
+def timed_closing_handoff(*, remaining, fade_seconds, fade_policy, hourly_active):
+    """Simula ambas políticas de fundido; el editor no selecciona una por su cuenta."""
+    if fade_policy not in ('end_at_zero', 'start_at_zero'):
+        raise ValueError('Hace falta confirmar cómo se sincroniza el fundido con el cierre')
+    start_fade_at = fade_seconds if fade_policy == 'end_at_zero' else 0.0
+    tone_at = 0.0 if fade_policy == 'end_at_zero' else -fade_seconds
+    return dict(fade=remaining <= start_fade_at, tone=remaining <= tone_at and not hourly_active,
+                held_by_hourly=remaining <= tone_at and hourly_active)

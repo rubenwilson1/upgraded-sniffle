@@ -14348,6 +14348,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config = menu_bar.addMenu("&Configuración")
         menu_config.addAction(QAction("Gestionar perfiles...", self, shortcut=QKeySequence("Ctrl+N"), triggered=self._manage_profiles))
         menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
+        menu_config.addAction(QAction("Publicidad, vista de prueba...", self, triggered=self._open_publicidad_preview))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
@@ -15189,6 +15190,32 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             button.clicked.connect(callback)
             layout.addWidget(button)
         dlg.exec()
+
+    def _open_publicidad_preview(self):
+        """Vista de prueba: edita un borrador propio y calcula un orden simulado.
+        No toca la playlist, el planificador ni el audio en el aire."""
+        from publicidad_ui import PublicidadDialog
+        path = os.path.join(DATA_DIR, "publicidad-borrador.json")
+        draft = None
+        try:
+            with open(path, "r", encoding="utf-8") as stream:
+                loaded = json.load(stream)
+            draft = loaded if (isinstance(loaded, dict) and isinstance(loaded.get("spots"), list)
+                               and isinstance(loaded.get("times"), list) and isinstance(loaded.get("block"), dict)
+                               and isinstance(loaded["block"].get("actions"), list)) else None
+        except (OSError, ValueError):
+            draft = None
+        dialog = PublicidadDialog(self, draft)
+        dialog.exec()
+        for key, field in dialog.jingles.items():
+            dialog.draft["block"][key] = field.text()
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as stream:
+                json.dump(dialog.draft, stream, ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
+        except (OSError, TypeError, ValueError):
+            logging.getLogger("programme").exception("Publicidad: no se guardó el borrador")
 
     def _open_settings(self):
         if getattr(self, "_settings_opening", False):
