@@ -23,6 +23,104 @@ from remote_users import RemoteUsers
 
 @unittest.skipUnless(shutil.which('openssl'), 'needs OpenSSL to generate an ephemeral loopback certificate')
 class PcmLoopback(unittest.TestCase):
+    def test_server_agc_pcm_is_shared_by_direct_and_tunnel(self):
+        from agc import AGC_START
+        from main_app import BroadcastMasterBus
+        from native_cycle import NativeCycleDriver, KIND_MASTER
+        from native_engine import NativeEngine
+        rate, frames = 48000, 480
+        bus = BroadcastMasterBus.__new__(BroadcastMasterBus)
+        bus.sample_rate = rate
+        bus.vst_enabled = bus.remote_server_use_vst = False
+        bus.remote_server_use_procesor = False
+        bus.remote_server_use_agc = False
+        bus._output_effect_hooks = {}
+        bus._agc_engines = {}
+        bus._agc_live_settings = dict(AGC_START, enabled=True)
+        bus._procesor_engines = {}
+        bus._procesor_lock = threading.RLock()
+        bus._processor_master_override = True
+        bus._procesor_live_settings = {'shape':'Dance','bands':[3,2,1.5,2],'gain':3.,'protect':True}
+        with tempfile.TemporaryDirectory() as temp:
+            key, crt = Path(temp,'key.pem'), Path(temp,'crt.pem')
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+                            '-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1',
+                            '-keyout',str(key),'-out',str(crt)], check=True, capture_output=True)
+            srv_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            srv_context.load_cert_chain(str(crt), str(key))
+            cli_context = ssl.create_default_context(cafile=str(crt))
+            store = RemoteUsers(str(Path(temp,'users.json')))
+            store.put('fixture','test-only', maximum=1536000,create=True)
+            bus.remote_send_queue = queue.Queue()
+            bus.remote_audio = RemoteAudioRouter()
+            receive = (queue.Queue(), queue.Queue())
+            dst = SimpleNamespace(sample_rate=rate, remote_audio=RemoteAudioRouter(),
+                set_remote_receiver=lambda index, value: None,
+                submit_remote_audio=lambda i, block, sr, detect: receive[i].put(block.copy()))
+            origin, receiver = RemoteAudioController(bus), RemoteAudioController(dst)
+            tx, rx = socket.socketpair()
+            conn = {'host':'fixture.invalid','port':8766,'room':'test-room-123456'}
+            sockets = {'send': tx, 'receive': rx}
+            drv = NativeCycleDriver.open(frames, rate)
+            self.assertIsNotNone(drv)
+            sid = 'deck_1_Principal'
+            drv.add_source(sid, NativeEngine._flags(sid, (), (), None))
+            drv.add_dest('master', KIND_MASTER)
+            drv.server_config(True, [sid], [])
+            dry = np.ascontiguousarray(np.tile([.013, .008], (frames, 1)), dtype=np.float32)
+            def cycle():
+                drv.submit(sid, dry)
+                return drv.run()['server']
+            try:
+                self.assertIsNone(bus._server_send_effect_hook())  # unmarked routes stay dry
+                np.testing.assert_allclose(cycle(), dry)
+                bus.remote_server_use_agc = True
+                bus.remote_server_use_procesor = True
+                stages = []
+                apply_agc, apply_procesor = bus._agc_apply, bus._procesor_apply
+                def tapped(name, method):
+                    def run(k, pcm):
+                        out = method(k, pcm)
+                        stages[:] = (stages + [(name, pcm.copy(), out.copy())])[-2:]
+                        return out
+                    return run
+                with patch.object(bus, '_agc_apply', tapped('agc',apply_agc)), patch.object(bus,'_procesor_apply',tapped('procesor',apply_procesor)):
+                    drv.set_server_hook(bus._server_send_effect_hook())
+                    for _ in range(1300):
+                        processed = cycle()
+                self.assertEqual([s[0] for s in stages], ['agc','procesor'])
+                np.testing.assert_array_equal(stages[0][2], stages[1][1])
+                self.assertGreater(np.max(np.abs(stages[0][2])), .038)
+                self.assertGreater(np.max(np.abs(stages[1][2]-stages[1][1])), .01)
+                np.testing.assert_allclose(processed, stages[1][2])
+                origin.start_server('127.0.0.1', 0, srv_context, store)
+                end = time.monotonic() + 5
+                while origin.server.listener is None and time.monotonic() < end:
+                    time.sleep(.01)
+                port = origin.server.listener.getsockname()[1]
+                a, b = threading.Event(), threading.Event()
+                pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(crt.read_text())).hexdigest()
+                with patch('remote_bridge_client.connect_bridge', side_effect=lambda *, role, **kw: sockets.pop(role)):
+                    origin.start_bridge_sender(conn)
+                    receiver.start_receiver(0,'127.0.0.1',port,'test-only',context=cli_context,
+                        username='fixture',bitrate=1536000,on_state=lambda state: a.set() if state.startswith('conectada') else None)
+                    receiver.start_receiver(1,'',8765,'test-only',fingerprint=pin,bridge=conn,
+                        username='fixture',bitrate=1536000,on_state=lambda state: b.set() if state.startswith('conectada') else None)
+                    self.assertTrue(a.wait(5) and b.wait(5))
+                    for _ in range(10):
+                        bus.remote_send_queue.put(processed)
+                    actual = [np.concatenate([q.get(timeout=5) for _ in range(5)]) for q in receive]
+                    np.testing.assert_allclose(actual[0], actual[1], atol=1e-5)
+                    np.testing.assert_allclose(np.mean(actual[0],axis=0), np.mean(processed,axis=0), atol=1e-3)
+                    print('Remote server PCM: AGC then Procesor; direct and bridge received identical PCM', flush=True)
+            finally:
+                receiver.close()
+                origin.close()
+                drv.close()
+                for entry in bus._procesor_engines.values():
+                    entry['engine'].close()
+                tx.close(); rx.close()
+
     def test_matched_origin_receiver_all_18_modes_and_legacy_rejection(self):
         logger = logging.getLogger('remote_transport')
         previous_level = logger.level

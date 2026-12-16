@@ -1692,6 +1692,7 @@ class BroadcastMasterBus:
         self.vst_remote_server = VSTChain()
         self.remote_server_use_vst = False
         self.remote_server_use_procesor = False
+        self.remote_server_use_agc = False
         self._procesor_engines = {}
         self._procesor_lock = threading.RLock()
         self._procesor_live_settings = None
@@ -2675,6 +2676,18 @@ class BroadcastMasterBus:
         """Cadena VST del envío al servidor como gancho del motor nativo (bomba)."""
         return clip_audio(self.vst_remote_server.process(block))
 
+    def _server_send_effect_hook(self):
+        vst_on = (getattr(self, "remote_server_use_vst", False) and self.vst_enabled
+                  and self.vst_remote_server.has_active())
+        return self._destination_effect_hook(
+            "server", self._vst_server_chain if vst_on else None,
+            getattr(self, "remote_server_use_procesor", False),
+            getattr(self, "remote_server_use_agc", False))
+
+    def _process_server_send(self, block):
+        effect = self._server_send_effect_hook()
+        return effect(block) if effect is not None else block
+
     def _native_pump_sync(self, wet, dry, variants, remote_raw, duck_sources,
                           toks_gain, previous_gain):
         """Modo bomba (H12): el driver corre solo con su reloj; Python solo
@@ -2684,12 +2697,8 @@ class BroadcastMasterBus:
         # VST del envío al servidor: con la bomba en marcha lo aplica el propio
         # motor C++ como gancho; sin VST activo se retira para no pagar el salto
         # a Python por bloque. Si un gancho falló en caliente, fuera de la bomba.
-        server_vst = (getattr(self, "remote_server_use_vst", False) and self.vst_enabled
-                      and self.vst_remote_server.has_active())
-        server_chain = self._vst_server_chain if server_vst else None
-        if getattr(self, "remote_server_use_procesor", False):
-            server_chain = self._procesor_hook("server")
-        if server_chain is not getattr(drv, "_server_hook_fn", None):
+        server_chain = self._server_send_effect_hook()
+        if server_chain != getattr(drv, "_server_hook_fn", None):
             drv.set_server_hook(server_chain)
             drv._server_hook_fn = server_chain
             drv._server_hook_on = server_chain is not None
@@ -2903,10 +2912,7 @@ class BroadcastMasterBus:
             send = out.pop("server", None)
             if send is None:
                 send = np.zeros((self.block_size, 2), dtype=np.float32)
-            if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
-                send = clip_audio(self.vst_remote_server.process(send))
-            if getattr(self, "remote_server_use_procesor", False):
-                send = self._procesor_apply("server", send)
+            send = self._process_server_send(send)
             if isinstance(self.remote_send_queue, NativeBusQueue):
                 self.remote_send_queue.push_latest(send)
             else:
@@ -3188,10 +3194,7 @@ class BroadcastMasterBus:
                                 send = None
                         if send is None:
                             send = self.remote_audio.mix_for_server(server_sources, self.block_size)
-                        if self.remote_server_use_vst and self.vst_enabled and self.vst_remote_server.has_active():
-                            send = clip_audio(self.vst_remote_server.process(send))
-                        if getattr(self, "remote_server_use_procesor", False):
-                            send = self._procesor_apply("server", send)
+                        send = self._process_server_send(send)
                         if isinstance(self.remote_send_queue, NativeBusQueue):
                             self.remote_send_queue.push_latest(send)
                         else:
@@ -14028,6 +14031,11 @@ class RadioAutomationMainWindow(QMainWindow):
         use_procesor = QCheckBox("Enviar señal procesada por Servicios de Radio Procesor")
         use_procesor.setChecked(bool(config.get("use_procesor", False)) and not bool(config.get("use_vst", False)))
         form.addRow(use_procesor)
+        use_agc = QCheckBox("Enviar señal procesada por AGC")
+        use_agc.setAccessibleName(use_agc.text())
+        use_agc.setAccessibleDescription("Aplica el AGC de Broadcaster al envío directo y al puente cuando su interruptor general está activado.")
+        use_agc.setChecked(bool(config.get("use_agc", False)))
+        form.addRow(use_agc)
         use_vst.toggled.connect(lambda checked: use_procesor.setChecked(False) if checked else None)
         use_procesor.toggled.connect(lambda checked: use_vst.setChecked(False) if checked else None)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -14040,6 +14048,7 @@ class RadioAutomationMainWindow(QMainWindow):
             config["port"] = port.value()
             config["use_vst"] = use_vst.isChecked()
             config["use_procesor"] = use_procesor.isChecked()
+            config["use_agc"] = use_agc.isChecked()
             if not ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items()):
                 config.clear()
                 config.update(previous)
@@ -14047,6 +14056,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             engine = self.audio_engine
             engine.master_bus.remote_server_use_vst = config["use_vst"]
+            engine.master_bus.remote_server_use_agc = config["use_agc"]
             engine.master_bus.remote_server_use_procesor = _procesor_aplica(config["use_vst"], config["use_procesor"])
             controller = engine.remote_controller
             if not config["enabled"]:
@@ -15414,6 +15424,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         import ssl
         config = self.audio_engine.system_settings.get("remote_server", {})
         self.audio_engine.master_bus.remote_server_use_vst = bool(config.get("use_vst", False))
+        self.audio_engine.master_bus.remote_server_use_agc = bool(config.get("use_agc", False))
         self.audio_engine.master_bus.remote_server_use_procesor = _procesor_aplica(config.get("use_vst", False), config.get("use_procesor", False))
         if not config.get("enabled", False):
             return

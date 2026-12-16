@@ -407,6 +407,7 @@ extern "C" SRB_EXPORT void srb_cyc_set_post_hook(void* h, int dest, SrbEngHook f
 extern "C" SRB_EXPORT void srb_cyc_set_server_hook(void* h, SrbEngHook fn, void* user) {
     auto* d = drv(h);
     if (!d) return;
+    std::lock_guard<std::mutex> lock(d->m);
     d->server_hook = fn; d->server_hook_user = user;
 }
 
@@ -797,9 +798,16 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
             srb_rm_server(server_dst, in.empty() ? nullptr : in.data(), nullptr, nullptr,
                           static_cast<int>(in.size()), frames);
         }
-        // Gancho VST del envio: transforma la mezcla del servidor en el sitio,
-        // antes de entregarla (cola en modo bomba o borrador en modo directo).
-        if (d->server_hook) d->server_hook(d->server_hook_user, server_dst, frames);
+        // Toma el par del gancho de forma coherente si cambia con la bomba
+        // activa. No mantengas d->m al llamar a Python.
+        SrbEngHook server_hook;
+        void* server_hook_user;
+        {
+            std::lock_guard<std::mutex> lock(d->m);
+            server_hook = d->server_hook;
+            server_hook_user = d->server_hook_user;
+        }
+        if (server_hook) server_hook(server_hook_user, server_dst, frames);
         if (d->server_q) srb_bus_queue_push(d->server_q, server_dst);
     }
     for (int t = 0; t < ndest; ++t) {
