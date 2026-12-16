@@ -27,6 +27,7 @@ class WindowCommandsTests(unittest.TestCase):
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
                    and node.name == "RadioAutomationMainWindow")
         names = {"_setup_window_actions", "_show_at_startup", "_ensure_windows_start_minimized", "_show_from_hide",
+                 "_reassert_startup_minimized",
                  "_setup_show_server", "_serve_show_requests", "_exit_application", "_focus_principal_list",
                  "_minimize_main_window", "_system_tray_available", "_show_minimized_tray_icon",
                  "_on_minimized_tray_activated", "nativeEvent", "closeEvent"}
@@ -199,6 +200,29 @@ class WindowCommandsTests(unittest.TestCase):
         self.assertTrue(self.window.isMinimized())
         self.assertEqual(self.closed, [])
         self.window.showNormal()
+        self.assertFalse(self.window.isMinimized())
+
+    def test_startup_minimized_is_reasserted_until_user_opens_it(self):
+        # La shell de Windows puede normalizar la ventana al iniciar sesión:
+        # la reafirmación la minimiza de nuevo, pero respeta que él la abra.
+        self.window.audio_engine.system_settings['start_minimized'] = True
+        self.window._show_at_startup()
+        self.app.processEvents()
+        self.assertTrue(self.window.isMinimized())
+        # La shell la normaliza sin acción suya: la reafirmación la minimiza.
+        self.window.showNormal()
+        self.assertFalse(self.window.isMinimized())
+        self.window._reassert_startup_minimized()
+        self.app.processEvents()
+        self.assertTrue(self.window.isMinimized())
+        # Él la abre a propósito: la reafirmación queda desactivada.
+        self.window.showNormal()
+        self.window._show_from_hide()
+        self.assertFalse(self.window.isMinimized())
+        self.window.showMinimized()
+        self.window.showNormal()
+        self.window._reassert_startup_minimized()
+        self.app.processEvents()
         self.assertFalse(self.window.isMinimized())
 
     def test_windows_classifies_only_exact_alt_f4_and_swallows_repeat(self):

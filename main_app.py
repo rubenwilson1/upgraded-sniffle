@@ -15297,10 +15297,34 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 # En Windows el lanzador puede imponer la primera llamada a
                 # ShowWindow (STARTUPINFO). Comprueba el HWND real tras mostrar.
                 self._ensure_windows_start_minimized()
+            # Al arrancar con Windows la shell puede no estar lista y normalizar
+            # la ventana segundos después: reafirma el minimizado dos veces. Si
+            # él abre la ventana a propósito (_show_from_hide), se desactiva.
+            self._startup_minimized_done = False
+            logging.getLogger("programme").warning(
+                "Arranque minimizado: ajuste activado; ventana mostrada minimizada")
+            QTimer.singleShot(4000, self._reassert_startup_minimized)
+            QTimer.singleShot(12000, self._reassert_startup_minimized)
             return
         self.show()
         self.activateWindow()
         self.deck_principal_list.setFocus(Qt.OtherFocusReason)
+
+    def _reassert_startup_minimized(self):
+        """Reafirma el minimizado del arranque si la ventana volvió a verse sin
+        que él la abriera (la shell de Windows la normaliza al iniciar sesión).
+        """
+        if getattr(self, "_startup_minimized_done", True):
+            return
+        if not self.audio_engine.system_settings.get("start_minimized", False):
+            return
+        if self.isMinimized() or not self.isVisible():
+            return
+        logging.getLogger("programme").warning(
+            "Arranque minimizado: la ventana apareció visible sin acción suya; se minimiza de nuevo")
+        self.showMinimized()
+        if sys.platform == "win32":
+            self._ensure_windows_start_minimized()
 
     def _ensure_windows_start_minimized(self):
         import ctypes
@@ -15366,6 +15390,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 self._show_from_hide()
 
     def _show_from_hide(self):
+        self._startup_minimized_done = True  # la abrió él: no reafirmar el minimizado
         if getattr(self, "_tray_restore_maximized", False):
             self.showMaximized()
         else:
