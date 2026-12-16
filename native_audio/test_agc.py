@@ -109,6 +109,38 @@ class AgcEngine(unittest.TestCase):
         self.assertEqual(proc.max_boost_db, 20.0)
 
 
+class PreviewChain(unittest.TestCase):
+    def test_preview_chain_runs_agc_before_procesor(self):
+        calls = []
+
+        class Fake:
+            def __init__(self, name):
+                self.name = name
+
+            def process(self, block):
+                calls.append(self.name)
+                return block
+
+            def close(self):
+                calls.append(self.name + '.close')
+
+        make = m._compose_preview([lambda rate: Fake('agc'), lambda rate: Fake('procesor')])
+        chain = make(48000)
+        block = np.zeros((8, 2), np.float32)
+        self.assertIs(chain.process(block), block)
+        self.assertEqual(calls, ['agc', 'procesor'])
+        chain.close()
+        self.assertEqual(calls, ['agc', 'procesor', 'agc.close', 'procesor.close'])
+
+    def test_real_agc_stage_in_preview_chain(self):
+        from agc import AgcProcessor
+        make = m._compose_preview([lambda rate: AgcProcessor(rate, {'enabled': True, 'target_db': -12.0, 'max_boost_db': 18.0})])
+        chain = make(48000)
+        quiet = np.full((4800, 2), .01, np.float32)
+        out = chain.process(quiet)
+        self.assertGreater(float(np.abs(out).max()), float(np.abs(quiet).max()))
+
+
 class MasterSwitchAndBusWiring(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

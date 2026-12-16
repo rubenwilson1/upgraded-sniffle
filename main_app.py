@@ -343,6 +343,28 @@ def first_invalid_digits(fields):
     return next((f for f in fields if not f.is_valid()), None)
 
 
+def _compose_preview(factories):
+    # Cadena de preescucha independiente: cada etapa se crea por reproducción.
+    def make(rate):
+        processors = [factory(rate) for factory in factories]
+
+        class _PreviewChain:
+            def process(self, block):
+                for processor in processors:
+                    block = processor.process(block)
+                return block
+
+            def close(self):
+                for processor in processors:
+                    close = getattr(processor, "close", None)
+                    if close is not None:
+                        close()
+
+        return _PreviewChain()
+
+    return make
+
+
 def _procesor_aplica(vst_marcado, procesor_marcado):
     """Exclusividad por salida (Rubén, 15 dic 2026): una salida usa el VST o
     Servicios de Radio Procesor, nunca los dos a la vez. Si un perfil editado a
@@ -6313,6 +6335,11 @@ class AudioSettingsDialog(QDialog):
             agc_boost.setAccessibleName('Realce máximo del AGC, en decibelios')
             agc_boost.valueChanged.connect(lambda value: parent._agc_live_update({'target_db': agc_target.value(), 'max_boost_db': float(value)}))
             agc_form.addRow('Realce máximo', agc_boost)
+            agc_preview = QCheckBox('Aplicar AGC a la &preescucha independiente')
+            agc_preview.setAccessibleName('Aplicar AGC a la preescucha independiente')
+            agc_preview.setChecked(getattr(parent, "_agc_preview_enabled", False))
+            agc_preview.toggled.connect(lambda value: setattr(parent, "_agc_preview_enabled", value))
+            agc_form.addRow(agc_preview)
             agc_status = QLabel('')
             agc_status.setAccessibleName('Estado de la configuración del AGC')
             agc_save = QPushButton('&Guardar ajustes de AGC')
@@ -9206,6 +9233,15 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player("Seleccione un archivo de audio para preescuchar", interrupt=True)
             return
         options = {}
+        factories = []
+        if getattr(self, "_agc_preview_enabled", False):
+            from agc import read_agc_settings, AgcProcessor
+            try:
+                agc_settings = read_agc_settings(self._agc_store())
+            except (OSError, ValueError):
+                accessibility.speak_player("No se pudieron leer los ajustes del AGC", interrupt=True)
+                return
+            factories.append(lambda rate, conf=agc_settings: AgcProcessor(rate, conf))
         if getattr(self, "_processor_preview_enabled", False):
             from processor_preview import read_settings
             from processor_preview_engine import BlockProcessor
@@ -9215,7 +9251,9 @@ class RadioAutomationMainWindow(QMainWindow):
             except (OSError, ValueError):
                 accessibility.speak_player("No se pudieron leer los ajustes del Procesor", interrupt=True)
                 return
-            options["preview_processor"] = lambda rate: BlockProcessor(library, rate, settings)
+            factories.append(lambda rate, conf=settings, lib=library: BlockProcessor(lib, rate, conf))
+        if factories:
+            options["preview_processor"] = _compose_preview(factories)
         deck.play_track(path, device, audio_config.output_volumes["preview"], engine=None, use_dsp=False, send_to_broadcast=False,
                         on_error=lambda _error: accessibility.speak_player("No se pudo reproducir el archivo en preescucha", interrupt=True), **options)
         accessibility.speak_player("Preescucha: " + format_track_display(path), interrupt=True)

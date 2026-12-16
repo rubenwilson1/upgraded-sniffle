@@ -148,15 +148,23 @@ def run(temp, check_processor=False):
                     screenshot_ok = not path or page.grab().save(path)
                     toggle.setFocus()
                     QTest.keyClick(toggle, Qt.Key_Space)
-                    observed.append((empty, toggle.isChecked(), screenshot_ok, page.accessibleName()))
+                    procesor_seen = (empty, toggle.isChecked(), screenshot_ok, page.accessibleName())
+                    page.setCurrentIndex(1)  # subpestaña AGC
+                    a.processEvents()
+                    agc_toggle = next(c for c in dialog.findChildren(QCheckBox)
+                                      if c.accessibleName() == "Aplicar AGC a la preescucha independiente")
+                    agc_empty = not agc_toggle.isChecked()
+                    agc_toggle.setFocus()
+                    QTest.keyClick(agc_toggle, Qt.Key_Space)
+                    observed.append((procesor_seen, agc_empty, agc_toggle.isChecked(), page.tabText(1)))
                     dialog.reject()
                 QTimer.singleShot(150, inspect_settings)
                 QTimer.singleShot(2000, lambda: a.activeModalWidget().reject() if a.activeModalWidget() else None)
                 w._open_settings()
-                assert observed == [(True, True, True, 'Servicios de Radio Procesor')], observed
-                assert w._processor_preview_enabled
+                assert observed == [((True, True, True, 'Servicios de Radio Procesor'), True, True, 'AGC')], observed
+                assert w._processor_preview_enabled and w._agc_preview_enabled
                 w.activateWindow(); a.setActiveWindow(w); a.processEvents()
-                print('Procesor: pestaña propia en Audio, opción de preescucha inicialmente desmarcada y activada con Espacio', flush=True)
+                print('Procesor y AGC: pestaña propia en Audio, preescuchas independientes desmarcadas y activadas con Espacio', flush=True)
 
             with patch.object(player.native_audio_io, 'HAS_NATIVE', False), \
                  patch.object(player.sd, 'query_devices', lambda *args, **kwargs: {'default_samplerate': 44100, 'max_output_channels': 2}), \
