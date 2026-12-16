@@ -1,6 +1,7 @@
 """Verify the installed Windows GUI starts minimized without an after-launch command."""
 import argparse
 import ctypes
+import os
 from ctypes import wintypes
 from pathlib import Path
 import subprocess
@@ -40,11 +41,33 @@ def check(exe, *, require_minimized):
                     return True
                 user32.EnumWindows(scan, 0)
                 return found[0] if found else None
+            log_path = Path(os.environ.get('LOCALAPPDATA', '')) / 'ServiciosRadioBroadcaster' / 'error.log'
+            tray_marker = 'arranca en la bandeja del sistema'
+            tray_seen_at = None
+
+            def tray_logged():
+                try:
+                    return tray_marker in log_path.read_text(encoding='utf-8', errors='replace')
+                except OSError:
+                    return False
+
             end = time.monotonic() + 45
             while time.monotonic() < end:
                 if proc.poll() is not None:
                     raise AssertionError(f'Broadcaster exited ({proc.returncode})')
                 hwnd = find_main()
+                if not hwnd and tray_logged():
+                    # Directo a la bandeja: no debe haber ninguna ventana visible entre las demás.
+                    tray_seen_at = tray_seen_at or time.monotonic()
+                    if time.monotonic() - tray_seen_at >= 5:
+                        if proc.poll() is not None:
+                            raise AssertionError('Broadcaster exited while in the tray')
+                        print('Installed startup from launcher SW_SHOWNORMAL: started directly in the notification area, no visible window', flush=True)
+                        if not require_minimized:
+                            return
+                        return
+                    time.sleep(.15)
+                    continue
                 if hwnd:
                     time.sleep(.15)  # allow the initial native notification to settle
                     first = bool(user32.IsIconic(hwnd))
