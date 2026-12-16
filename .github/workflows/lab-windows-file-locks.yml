@@ -86,3 +86,5 @@ jobs:
           foreach ($name in 'libssl-3-x64.dll','libcrypto-3-x64.dll') { Copy-Item "$env:SRB_OPENSSL_ROOT\bin\$name" . }
       - name: Probar grabacion de eventos
         run: python -m unittest native_audio.test_event_recording_windows -v
+      - name: Probar bloque funcional de Publicidad
+        run: python -m unittest native_audio.test_publicidad_windows -v
