@@ -1,0 +1,114 @@
+name: Isolated Windows TLS probe
+on:
+  push:
+    branches: [lab-windows-tls-probe]
+    paths: [.github/workflows/lab-windows-tls-probe.yml]
+permissions: {}
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compare TLS policies in a temporary runner
+        shell: pwsh
+        run: |
+          @'
+          import ssl
+          import sys
+          import threading
+          import urllib.error
+          import urllib.request
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          from pathlib import Path
+          
+          import certifi
+          import truststore
+          
+          
+          def verify(url, context=None):
+              with urllib.request.urlopen(url, context=context, timeout=15) as r:
+                  assert r.status == 200
+          
+          
+          def expect_rejected(url, context):
+              try:
+                  verify(url, context)
+              except urllib.error.URLError as exc:
+                  assert isinstance(exc.reason, ssl.SSLCertVerificationError), exc
+              else:
+                  raise AssertionError('Untrusted or wrong-name certificate passed')
+          
+          
+          def native():
+              ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+              assert ctx.check_hostname and ctx.verify_mode == ssl.CERT_REQUIRED
+              return ctx
+          
+          
+          if __name__ == '__main__':
+              assert Path(certifi.where()).is_file()
+              public = ssl.create_default_context(cafile=certifi.where())
+              verify('https://api.github.com/', public)
+              verify('https://api.github.com/', native())
+              print('PASS verified public TLS with packaged public and Windows native trust; frozen:', getattr(sys, 'frozen', False))
+          
+              class Handler(BaseHTTPRequestHandler):
+                  def do_GET(self):
+                      self.send_response(200)
+                      self.end_headers()
+          
+              server = HTTPServer(('127.0.0.1', 0), Handler)
+              listener = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+              listener.load_cert_chain('leaf.pem', 'leaf.key')
+              server.socket = listener.wrap_socket(server.socket, server_side=True)
+              threading.Thread(target=server.serve_forever, daemon=True).start()
+              try:
+                  port = server.server_port
+                  url = f'https://127.0.0.1:{port}'
+                  if '--private-root-installed' in sys.argv:
+                      verify(url)
+                      verify(url, native())
+                      expect_rejected(url, public)
+                      print('PASS Windows native preserves an explicitly trusted private root; bundle-only does not')
+                      expect_rejected(f'https://localhost:{port}', native())
+                      print('PASS Windows native rejects wrong hostname')
+                  else:
+                      expect_rejected(url, native())
+                      expect_rejected(url, public)
+                      print('PASS both policies reject a private root that is not trusted')
+              finally:
+                  server.shutdown()
+                  server.server_close()
+          '@ | Set-Content probe.py -Encoding utf8
+          python -m pip install certifi==2026.11.20 truststore==0.10.5 pyinstaller==6.22.3
+          if ($LASTEXITCODE -ne 0) { throw 'Dependencies' }
+          $openssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe"
+          & $openssl req -newkey rsa:2048 -nodes -x509 -keyout root.key -out root.pem -days 1 -subj '/CN=Ephemeral TLS probe root' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign'
+          if ($LASTEXITCODE -ne 0) { throw 'Generate temporary root' }
+          & $openssl req -new -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj '/CN=127.0.0.1'
+          if ($LASTEXITCODE -ne 0) { throw 'Generate temporary leaf key' }
+          @('subjectAltName=IP:127.0.0.1','extendedKeyUsage=serverAuth') | Set-Content leaf.ext -Encoding ascii
+          & $openssl x509 -req -in leaf.csr -CA root.pem -CAkey root.key -CAcreateserial -out leaf.pem -days 1 -extfile leaf.ext
+          if ($LASTEXITCODE -ne 0) { throw 'Issue temporary leaf certificate' }
+          & $openssl x509 -in root.pem -outform DER -out root.cer
+          if ($LASTEXITCODE -ne 0) { throw 'Export temporary root' }
+          python -m PyInstaller --noconfirm --clean --onedir --collect-data certifi probe.py
+          if ($LASTEXITCODE -ne 0) { throw 'Freeze probe' }
+          python -c "import pathlib, certifi; assert pathlib.Path('dist/probe/_internal/certifi/cacert.pem').read_bytes() == pathlib.Path(certifi.where()).read_bytes()"
+          if ($LASTEXITCODE -ne 0) { throw 'Verify bundled roots' }
+          & .\dist\probe\probe.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Verify clean trust store' }
+          $cert = Import-Certificate -FilePath "$PWD\root.cer" -CertStoreLocation Cert:\CurrentUser\Root
+          try {
+            & .\dist\probe\probe.exe --private-root-installed
+            if ($LASTEXITCODE -ne 0) { throw 'Verify enterprise root compatibility' }
+          } finally {
+            Remove-Item "Cert:\CurrentUser\Root\$($cert.Thumbprint)" -ErrorAction Stop
+          }
