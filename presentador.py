@@ -304,7 +304,9 @@ def _is_copy(candidate, track_path):
 
 
 def find_song_locution(rule, track_path, weekday=None, minutes=None, *, single_voice=False, slot=None):
-    """Busca el mismo nombre, primero en locuciones propias y luego del locutor."""
+    """Busca el mismo nombre, primero en locuciones propias y luego del locutor.
+    Con un solo locutor al aire solo se usan las locuciones propias: la segunda
+    biblioteca queda guardada para regresar a una versión anterior."""
     stem = os.path.splitext(os.path.basename(track_path))[0]
     songs = rule.get("songs", {})
     me = os.path.normcase(os.path.realpath(track_path))
