@@ -1,5 +1,5 @@
 """Synthetic audio and Qt checks for the configurable equalizer."""
-import ctypes
+import textwrap
 import json
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget, QTabWidget
 
 import native_mixer
 from processor_equalizer_ui import EqualizerSetup, equalizer_path, read_equalizer
@@ -81,6 +81,38 @@ class EqualizerTests(unittest.TestCase):
             self.assertEqual(read_output_settings(store, ext), before)
             self.assertEqual(read_equalizer(equalizer_path(ext))[1][0][-1], 5.0)
             self.assertEqual(json.loads(store.read_text()), saved)
+
+    def test_visible_and_accessible_tabs_name_the_actual_controls(self):
+        text = (Path(__file__).resolve().parents[1] / 'main_app.py').read_text(encoding='utf-8')
+        a = text.index('            processor_tabs = QTabWidget()')
+        b = text.index('            audio_tabs.addTab(processor_tabs', a)
+        with TemporaryDirectory() as folder:
+            dialog = ProcessorDialog(Path(folder, 'cfg.json'), self.lib)
+            self.addCleanup(dialog.close)
+            page = QWidget()
+            page.setAccessibleName('Ecualizador')
+            page.setLayout(dialog.layout())
+            scope = dict(globals(), equalizer_page=page, processor_dialog=dialog, agc_page=QWidget())
+            exec(textwrap.dedent(text[a:b]), scope)
+            tabs = scope['processor_tabs']
+            self.addCleanup(tabs.close)
+            tabs.resize(760, 690)
+            tabs.show()
+            self.app.processEvents()
+            self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ['Ecualizador', 'Compresor multibanda', 'AGC'])
+            self.assertEqual(QAccessible.queryAccessibleInterface(page).text(QAccessible.Text.Name), 'Ecualizador')
+            self.assertTrue(dialog.rows[0][1].isVisible())
+            self.assertFalse(dialog.equalizer.gain_scroll.isVisible())
+            if os.environ.get('SRB_EQ_LEGACY_CAPTURE'):
+                self.assertTrue(tabs.grab().save(os.environ['SRB_EQ_LEGACY_CAPTURE']))
+            dialog.equalizer.toggle.click()
+            self.app.processEvents()
+            self.assertFalse(dialog.rows[0][1].isVisible())
+            self.assertTrue(dialog.equalizer.gain_scroll.isVisible())
+            if os.environ.get('SRB_EQ_ACTIVE_CAPTURE'):
+                self.assertTrue(tabs.grab().save(os.environ['SRB_EQ_ACTIVE_CAPTURE']))
+            dialog.equalizer.toggle.click()
+            self.assertTrue(dialog.rows[0][1].isVisible())
 
     def test_narrowing_range_does_not_change_actual_gain(self):
         d = EqualizerSetup(((150, -10, 12, 8),), 22049)

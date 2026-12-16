@@ -6381,7 +6381,7 @@ class AudioSettingsDialog(QDialog):
         audio_tabs.addTab(output_tabs, "Salidas")
         # Servicios de Radio Procesor como pestaña propia dentro de Audio
         # (pedido de Ruben, 16 dic 2026): misma pantalla y controles, con
-        # subpestañas Procesor, Ecualizador, Compresor multibanda y AGC.
+        # subpestañas Ecualizador, Compresor multibanda y AGC.
         library = parent._processor_preview_library() if parent is not None else None
         if library is not None:
             from processor_preview import ProcessorDialog
@@ -6395,12 +6395,12 @@ class AudioSettingsDialog(QDialog):
                 ceiling_store=parent._processor_ceiling_store(),
                 initial_settings=parent.audio_engine.master_bus._procesor_live_snapshot(),
                 sample_rate=parent.audio_engine.master_bus.sample_rate)
-            processor_page = QWidget()
-            processor_page.setAccessibleName("Procesor")
+            equalizer_page = QWidget()
+            equalizer_page.setAccessibleName("Ecualizador")
             button_box = processor_dialog.findChild(QDialogButtonBox)
             if button_box is not None and button_box.button(QDialogButtonBox.StandardButton.Close) is not None:
                 button_box.button(QDialogButtonBox.StandardButton.Close).hide()  # En una pestaña no hay diálogo que cerrar.
-            processor_page.setLayout(processor_dialog.layout())
+            equalizer_page.setLayout(processor_dialog.layout())
             self._processor_dialog = processor_dialog
 
             from agc import (read_agc_settings, AGC_START, TARGET_MIN, TARGET_MAX, BOOST_MIN, BOOST_MAX,
@@ -6471,8 +6471,7 @@ class AudioSettingsDialog(QDialog):
 
             processor_tabs = QTabWidget()
             processor_tabs.setAccessibleName("Servicios de Radio Procesor")
-            processor_tabs.addTab(processor_page, "Procesor")
-            processor_tabs.addTab(processor_dialog.equalizer, "Ecualizador")
+            processor_tabs.addTab(equalizer_page, "Ecualizador")
             processor_tabs.addTab(processor_dialog.multiband, "Compresor multibanda")
             processor_tabs.addTab(agc_page, "AGC")
             audio_tabs.addTab(processor_tabs, "Servicios de Radio Procesor")

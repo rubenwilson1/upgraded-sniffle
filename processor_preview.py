@@ -114,7 +114,7 @@ class MultibandPage(QWidget):
         self.setAccessibleName('Compresor multibanda')
         layout = QVBoxLayout(self)
         explanation = QLabel('El umbral indica a partir de qué nivel comprime cada banda. '
-                             'La relación 1:1 no comprime. El realce sigue en Procesor. '
+                             'La relación 1:1 no comprime. El realce está en Ecualizador. '
                              'Los cambios válidos se guardan automáticamente.')
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
@@ -172,7 +172,7 @@ class ProcessorDialog(QDialog):
         self.setWindowTitle(TITLE)
         self.setAccessibleName(TITLE)
         layout = QVBoxLayout(self)
-        heading = QLabel(TITLE)
+        heading = QLabel("Ecualizador")
         emphasis = heading.font()
         emphasis.setBold(True)
         emphasis.setPointSize(emphasis.pointSize() + 3)
@@ -189,11 +189,13 @@ class ProcessorDialog(QDialog):
             if on_master_toggle is not None:
                 self.master_toggle.toggled.connect(on_master_toggle)
             layout.addWidget(self.master_toggle)
-        settings = QGroupBox('Realce de bandas y ganancia')
+        settings = QGroupBox('Realce de bandas y ganancia de salida')
+        self._gain_controls = settings
         settings.setEnabled(master_enabled is not False)
         if master_enabled is not None:
             self.master_toggle.toggled.connect(settings.setEnabled)
         form = QFormLayout(settings)
+        self._gain_form = form
         self.rows = []
         for label, bound in [*((f'Realce de {band.lower()}', 24) for band in BAND_NAMES),
                              ('Ganancia de salida', 72)]:
@@ -229,6 +231,7 @@ class ProcessorDialog(QDialog):
             self.preview_toggle.toggled.connect(on_preview_toggle)
             layout.addWidget(self.preview_toggle)
 
+        layout.addStretch(1)
         self.status = QLabel('')
         self.status.setAccessibleName('Estado de la configuración')
         layout.addWidget(self.status)
@@ -246,6 +249,7 @@ class ProcessorDialog(QDialog):
         self.load(initial_settings)
         self.equalizer = EqualizerPage(equalizer_path(self._compression_store), sample_rate,
                                        self._equalizer_changed, self)
+        layout.insertWidget(layout.indexOf(settings), self.equalizer)
         self._equalizer_changed()
         self._loading = False
         self.rows[0][1].setFocus()
@@ -275,9 +279,12 @@ class ProcessorDialog(QDialog):
         return result
 
     def _equalizer_changed(self):
-        for slider, spin in self.rows[:-1]:
-            slider.setEnabled(not self.equalizer.enabled)
-            spin.setEnabled(not self.equalizer.enabled)
+        configurable = self.equalizer.enabled
+        self._gain_controls.setTitle('Salida digital' if configurable else 'Realce de bandas y ganancia de salida')
+        for row, (slider, spin) in enumerate(self.rows[:-1]):
+            self._gain_form.setRowVisible(row, not configurable)
+            slider.setEnabled(not configurable)
+            spin.setEnabled(not configurable)
         self._live_change()
 
     def _live_change(self):

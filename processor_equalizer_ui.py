@@ -140,10 +140,10 @@ class EqualizerPage(QWidget):
         self.max_frequency = (int(rate) - 1) // 2
         self.changed = changed
         self.enabled, self.bands = read_equalizer(path)
-        self.setAccessibleName('Ecualizador')
+        self.setAccessibleName('Modo del ecualizador')
         layout = QVBoxLayout(self)
-        note = QLabel('Al activarlo, usa estas bandas en vez de los cuatro realces originales del Procesor. '
-                      'El compresor conserva sus cuatro bandas. Al desactivarlo recuperas el sonido anterior.')
+        note = QLabel('El modo configurable sustituye los cuatro realces fijos. '
+                      'Al desactivarlo recuperas el ecualizador fijo. El compresor no cambia.')
         note.setWordWrap(True)
         layout.addWidget(note)
         self.toggle = QCheckBox('&Usar ecualizador configurable')
@@ -155,8 +155,9 @@ class EqualizerPage(QWidget):
         setup.clicked.connect(self.open_setup)
         layout.addWidget(setup)
         scroll = QScrollArea()
+        self.gain_scroll = scroll
         scroll.setWidgetResizable(True)
-        scroll.setAccessibleName('Ganancias de las bandas del ecualizador')
+        scroll.setAccessibleName('Ganancias de las bandas del ecualizador configurable')
         self.body = QWidget()
         self.form = QFormLayout(self.body)
         scroll.setWidget(self.body)
@@ -168,6 +169,7 @@ class EqualizerPage(QWidget):
         self.status.setAccessibleName('Estado del ecualizador')
         layout.addWidget(self.status)
         self.redraw()
+        self.gain_scroll.setVisible(self.enabled)
 
     def redraw(self):
         while self.form.rowCount():
@@ -180,6 +182,7 @@ class EqualizerPage(QWidget):
             control.valueChanged.connect(lambda value, row=i: self.set_gain(row, value))
             self.form.addRow(name, control)
             self.gains.append(control)
+        self.gain_scroll.setMaximumHeight(min(285, max(85, self.body.sizeHint().height() + 8)))
 
     def set_active(self, enabled):
         if not self.commit(enabled, self.bands):
@@ -211,6 +214,7 @@ class EqualizerPage(QWidget):
             self.status.setText('No se pudieron guardar los ajustes. No se aplicó el cambio.')
             return False
         self.enabled, self.bands = enabled, bands
+        self.gain_scroll.setVisible(enabled)
         self.changed()
         self.status.setText('Ajuste guardado.')
         return True
