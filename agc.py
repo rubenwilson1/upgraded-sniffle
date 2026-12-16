@@ -10,15 +10,17 @@ from pathlib import Path
 
 import numpy as np
 
-AGC_START = {'enabled': False, 'target_db': -18.0, 'max_boost_db': 12.0}
+RESPONSE_DEFAULT = 3.0
+RESPONSE_MIN, RESPONSE_MAX = 1.0, 12.0
+AGC_START = {'enabled': False, 'target_db': -18.0, 'max_boost_db': 12.0, 'response_seconds': RESPONSE_DEFAULT}
+AGC_LEGACY_FIELDS = {'enabled', 'target_db', 'max_boost_db'}
 
 TARGET_MIN, TARGET_MAX = -30.0, -6.0
 BOOST_MIN, BOOST_MAX = 0.0, 24.0
 _MAX_CUT_DB = 24.0
 _GATE_DB = -60.0          # por debajo se considera pausa: no se realza
 _CEILING_DB = -1.0        # techo de pico tras aplicar la ganancia
-_LEVEL_RISE_S = 3.0       # detecta secciones sostenidas, no el golpe de una nota
-_LEVEL_FALL_S = 10.0      # no persigue valles entre notas o compases
+_FALL_RATIO = 10.0 / RESPONSE_DEFAULT  # no persigue valles entre notas o compases
 _GAIN_DEADBAND_DB = 1.0
 _BOOST_DB_PER_S = 1.0
 _CUT_DB_PER_S = 1.5
@@ -27,19 +29,35 @@ _PEAK_MARGIN_DB = 0.75
 _GATE_REOPEN_DB = -57.0
 
 
+def response_path(store):
+    path = Path(store)
+    return path.with_name(path.stem + '-respuesta.json')
+
+
+def read_response_seconds(store):
+    try:
+        value = json.loads(response_path(store).read_text(encoding='utf-8')).get('response_seconds')
+        if type(value) in (int, float) and RESPONSE_MIN <= value <= RESPONSE_MAX:
+            return float(value)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return RESPONSE_DEFAULT
+
+
 def read_agc_settings(store):
     try:
         saved = json.loads(Path(store).read_text(encoding='utf-8'))
     except FileNotFoundError:
         return dict(AGC_START)
-    if (not isinstance(saved, dict) or set(saved) != {'enabled', 'target_db', 'max_boost_db'}
+    if (not isinstance(saved, dict) or set(saved) != AGC_LEGACY_FIELDS
             or type(saved['enabled']) is not bool
             or not (type(saved['target_db']) in (int, float)
                     and TARGET_MIN <= saved['target_db'] <= TARGET_MAX)
             or not (type(saved['max_boost_db']) in (int, float)
                     and BOOST_MIN <= saved['max_boost_db'] <= BOOST_MAX)):
         raise ValueError('Los ajustes de AGC no son válidos.')
-    return dict(saved)
+    # Keep agc.json byte-schema compatible with 504/505 on rollback.
+    return dict(saved, response_seconds=read_response_seconds(store))
 
 
 class AgcProcessor:
@@ -51,6 +69,7 @@ class AgcProcessor:
         self.rate = rate
         self.target_db = float(settings['target_db'])
         self.max_boost_db = float(settings['max_boost_db'])
+        self.response_seconds = float(settings.get('response_seconds', RESPONSE_DEFAULT))
         self._level_db = None
         self._gain_db = 0.0
         self._peak_db = -180.0
@@ -60,6 +79,7 @@ class AgcProcessor:
     def update_settings(self, settings):
         self.target_db = float(settings['target_db'])
         self.max_boost_db = float(settings['max_boost_db'])
+        self.response_seconds = float(settings.get('response_seconds', self.response_seconds))
 
     def process(self, frames):
         x = np.ascontiguousarray(frames, dtype=np.float32)
@@ -79,7 +99,7 @@ class AgcProcessor:
             if self._level_db is None:
                 self._level_db = level_db
             else:
-                tau = _LEVEL_RISE_S if level_db > self._level_db else _LEVEL_FALL_S
+                tau = self.response_seconds * (1.0 if level_db > self._level_db else _FALL_RATIO)
                 self._level_db += (level_db - self._level_db) * -math.expm1(-dt / tau)
             target = min(max(self.target_db - self._level_db, -_MAX_CUT_DB), self.max_boost_db)
             if abs(target - self._gain_db) <= _GAIN_DEADBAND_DB and self._gain_db <= self.max_boost_db:

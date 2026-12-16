@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import main_app as m
-from agc import AgcProcessor, read_agc_settings, AGC_START
+from agc import AgcProcessor, read_agc_settings, AGC_START, response_path
 
 
 def rms_db(block):
@@ -37,7 +37,7 @@ class AgcSettings(unittest.TestCase):
             store = Path(folder) / 'agc.json'
             self.assertEqual(read_agc_settings(store), AGC_START)
             store.write_text(json.dumps({'enabled': True, 'target_db': -20.0, 'max_boost_db': 9.0}))
-            self.assertEqual(read_agc_settings(store), {'enabled': True, 'target_db': -20.0, 'max_boost_db': 9.0})
+            self.assertEqual(read_agc_settings(store), {'enabled': True, 'target_db': -20.0, 'max_boost_db': 9.0, 'response_seconds': 3.0})
 
     def test_invalid_values_rejected(self):
         with TemporaryDirectory() as folder:
@@ -119,6 +119,19 @@ class AgcEngine(unittest.TestCase):
         self.assertLess(np.ptp(gain[-100:]), 2.0)
         quiet_noise = np.full((960, 2), .0001, np.float32)
         np.testing.assert_allclose(proc.process(quiet_noise), quiet_noise, atol=1e-8)
+
+    def test_response_seconds_controls_following_speed_and_can_update_live(self):
+        fast = AgcProcessor(self.rate, dict(AGC_START, response_seconds=1.0))
+        slow = AgcProcessor(self.rate, dict(AGC_START, response_seconds=12.0))
+        quiet = self.block(10 ** (-29 / 20), .02)
+        loud = self.block(10 ** (-16 / 20), .02)
+        for _ in range(650):
+            fast.process(quiet); slow.process(quiet)
+        for _ in range(300):
+            a, b = fast.process(loud), slow.process(loud)
+        self.assertLess(rms_db(a), rms_db(b) - 3.0)
+        slow.update_settings(dict(AGC_START, response_seconds=1.5))
+        self.assertEqual(slow.response_seconds, 1.5)
 
     def test_update_settings_changes_behaviour(self):
         proc = AgcProcessor(self.rate, {'enabled': True, 'target_db': -18.0, 'max_boost_db': 12.0})
@@ -212,11 +225,13 @@ class MasterSwitchAndBusWiring(unittest.TestCase):
             store = Path(folder) / 'agc.json'
             bus = self.bus()
             bus._agc_store = lambda: str(store)
-            self.assertTrue(bus._agc_save({'enabled': True, 'target_db': -20.0, 'max_boost_db': 8.0}))
+            self.assertTrue(bus._agc_save({'enabled': True, 'target_db': -20.0, 'max_boost_db': 8.0, 'response_seconds': 8.0}))
             saved = json.loads(store.read_text())
             self.assertEqual(saved, {'enabled': True, 'target_db': -20.0, 'max_boost_db': 8.0})
+            self.assertEqual(json.loads(response_path(store).read_text()), {'response_seconds': 8.0})
             engine = bus._agc_engine('output:monitor')
             self.assertEqual(engine.target_db, -20.0)
+            self.assertEqual(engine.response_seconds, 8.0)
             bus._agc_live_update({'target_db': -14.0, 'max_boost_db': 6.0})
             self.assertEqual(engine.target_db, -20.0)
             self.assertIs(bus._agc_engine('output:monitor'), engine)

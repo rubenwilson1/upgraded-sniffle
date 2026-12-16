@@ -26,7 +26,7 @@ class WindowCommandsTests(unittest.TestCase):
         tree = ast.parse(source.read_text(encoding="utf-8"))
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
                    and node.name == "RadioAutomationMainWindow")
-        names = {"_setup_window_actions", "_show_at_startup", "_show_from_hide",
+        names = {"_setup_window_actions", "_show_at_startup", "_ensure_windows_start_minimized", "_show_from_hide",
                  "_setup_show_server", "_serve_show_requests", "_exit_application", "_focus_principal_list",
                  "_minimize_main_window", "_system_tray_available", "_show_minimized_tray_icon",
                  "_on_minimized_tray_activated", "nativeEvent", "closeEvent"}

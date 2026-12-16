@@ -2177,16 +2177,22 @@ class BroadcastMasterBus:
         self._agc_live_settings = dict(current, **settings)
 
     def _agc_save(self, settings):
-        from agc import AGC_START, read_agc_settings
+        from agc import AGC_LEGACY_FIELDS, AGC_START, read_agc_settings, response_path
         from PySide6.QtCore import QIODevice, QSaveFile
+        store = self._agc_store()
         try:
-            current = read_agc_settings(self._agc_store())
+            current = read_agc_settings(store)
         except (OSError, ValueError):
             current = AGC_START
-        payload = json.dumps(dict(current, **settings), ensure_ascii=False, indent=2).encode("utf-8")
-        stream = QSaveFile(self._agc_store())
-        if (not stream.open(QIODevice.OpenModeFlag.WriteOnly)
-                or stream.write(payload) != len(payload) or not stream.commit()):
+        updated = dict(current, **settings)
+        def save_at(path, data):
+            payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+            stream = QSaveFile(str(path))
+            return (stream.open(QIODevice.OpenModeFlag.WriteOnly)
+                    and stream.write(payload) == len(payload) and stream.commit())
+        if not save_at(store, {key: updated[key] for key in sorted(AGC_LEGACY_FIELDS)}):
+            return False
+        if 'response_seconds' in settings and not save_at(response_path(store), {'response_seconds': updated['response_seconds']}):
             return False
         self._agc_live_update(settings)
         return True
@@ -6375,7 +6381,8 @@ class AudioSettingsDialog(QDialog):
             processor_page.setLayout(processor_dialog.layout())
             self._processor_dialog = processor_dialog
 
-            from agc import read_agc_settings, AGC_START, TARGET_MIN, TARGET_MAX, BOOST_MIN, BOOST_MAX
+            from agc import (read_agc_settings, AGC_START, TARGET_MIN, TARGET_MAX, BOOST_MIN, BOOST_MAX,
+                             RESPONSE_MIN, RESPONSE_MAX)
             try:
                 agc_saved = parent.audio_engine.master_bus._agc_live_settings or read_agc_settings(parent._agc_store())
             except (OSError, ValueError):
@@ -6384,7 +6391,7 @@ class AudioSettingsDialog(QDialog):
             agc_page.setAccessibleName("AGC")
             agc_form = QFormLayout(agc_page)
             agc_intro = QLabel('Nivela el volumen del programa hacia el objetivo, antes del Procesor. '
-                               'Se aplica en cada salida donde actives su casilla de AGC. '
+                               'Se aplica en las salidas, los encoders y la grabación donde marques su casilla. '
                                'Los cambios se oyen al momento; guarda los ajustes para conservarlos.')
             agc_intro.setWordWrap(True)
             agc_form.addRow(agc_intro)
@@ -6401,7 +6408,7 @@ class AudioSettingsDialog(QDialog):
             agc_target.setSuffix(' dB')
             agc_target.setValue(agc_saved['target_db'])
             agc_target.setAccessibleName('Nivel objetivo del AGC, en decibelios')
-            agc_target.valueChanged.connect(lambda value: parent._agc_live_update({'target_db': float(value), 'max_boost_db': agc_boost.value()}))
+            agc_target.valueChanged.connect(lambda value: parent._agc_live_update({'target_db': float(value)}))
             agc_form.addRow('Nivel objetivo', agc_target)
             agc_boost = QDoubleSpinBox()
             agc_boost.setRange(BOOST_MIN, BOOST_MAX)
@@ -6410,8 +6417,18 @@ class AudioSettingsDialog(QDialog):
             agc_boost.setSuffix(' dB')
             agc_boost.setValue(agc_saved['max_boost_db'])
             agc_boost.setAccessibleName('Realce máximo del AGC, en decibelios')
-            agc_boost.valueChanged.connect(lambda value: parent._agc_live_update({'target_db': agc_target.value(), 'max_boost_db': float(value)}))
+            agc_boost.valueChanged.connect(lambda value: parent._agc_live_update({'max_boost_db': float(value)}))
             agc_form.addRow('Realce máximo', agc_boost)
+            agc_response = QDoubleSpinBox()
+            agc_response.setRange(RESPONSE_MIN, RESPONSE_MAX)
+            agc_response.setSingleStep(.5)
+            agc_response.setDecimals(1)
+            agc_response.setSuffix(' segundos')
+            agc_response.setValue(agc_saved['response_seconds'])
+            agc_response.setAccessibleName('Tiempo de respuesta del AGC, en segundos')
+            agc_response.setAccessibleDescription('Más segundos: nivelación más lenta. Menos segundos: reacciona antes a cambios de nivel.')
+            agc_response.valueChanged.connect(lambda value: parent._agc_live_update({'response_seconds': float(value)}))
+            agc_form.addRow('Tiempo de respuesta', agc_response)
             agc_preview = QCheckBox('Aplicar AGC a la &preescucha independiente')
             agc_preview.setAccessibleName('Aplicar AGC a la preescucha independiente')
             agc_preview.setChecked(getattr(parent, "_agc_preview_enabled", False))
@@ -6423,7 +6440,8 @@ class AudioSettingsDialog(QDialog):
             def _save_agc():
                 ok = parent._agc_save({'enabled': agc_enable.isChecked(),
                                        'target_db': float(agc_target.value()),
-                                       'max_boost_db': float(agc_boost.value())})
+                                       'max_boost_db': float(agc_boost.value()),
+                                       'response_seconds': float(agc_response.value())})
                 agc_status.setText('Ajustes de AGC guardados.' if ok else 'No se pudieron guardar los ajustes de AGC.')
             agc_save.clicked.connect(_save_agc)
             agc_form.addRow(agc_save)
@@ -9323,7 +9341,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if getattr(self, "_agc_preview_enabled", False):
             from agc import read_agc_settings, AgcProcessor
             try:
-                agc_settings = read_agc_settings(self._agc_store())
+                agc_settings = self.audio_engine.master_bus._agc_live_settings or read_agc_settings(self._agc_store())
             except (OSError, ValueError):
                 accessibility.speak_player("No se pudieron leer los ajustes del AGC", interrupt=True)
                 return
