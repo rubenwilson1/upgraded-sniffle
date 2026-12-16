@@ -133,11 +133,23 @@ class WiringTests(unittest.TestCase):
             exec(extract("_show_at_startup"), g)
             obj = SimpleNamespace(audio_engine=SimpleNamespace(system_settings={"start_minimized": preference}),
                                   showMinimized=lambda: calls.append("minimize"), _ensure_windows_start_minimized=lambda: calls.append("verify"),
-                                  _reassert_startup_minimized=lambda: None,
+                                  _reassert_startup_minimized=lambda: None, _startup_to_tray=lambda: False,
                                   show=lambda: calls.append("show"), activateWindow=lambda: calls.append("activate"),
                                   deck_principal_list=SimpleNamespace(setFocus=lambda reason: calls.append("focus")))
             g["_show_at_startup"](obj)
-            self.assertEqual(calls, ["minimize", "verify", ("timer", 4000), ("timer", 12000)] if preference else ["show", "activate", "focus"])
+            self.assertEqual(calls, ["minimize", "verify", ("timer", 4000), ("timer", 12000), ("timer", 30000)] if preference else ["show", "activate", "focus"])
+
+    def test_inicio_minimizado_va_a_la_bandeja_si_esta_disponible(self):
+        calls = []
+        g = {"Qt": SimpleNamespace(OtherFocusReason=0), "sys": SimpleNamespace(platform="win32"),
+             "logging": SimpleNamespace(getLogger=lambda name: SimpleNamespace(warning=lambda *a, **k: None)),
+             "QTimer": SimpleNamespace(singleShot=lambda ms, fn: calls.append(("timer", ms)))}
+        exec(extract("_show_at_startup"), g)
+        obj = SimpleNamespace(audio_engine=SimpleNamespace(system_settings={"start_minimized": True}),
+                              showMinimized=lambda: calls.append("minimize"), _ensure_windows_start_minimized=lambda: calls.append("verify"),
+                              _reassert_startup_minimized=lambda: None, _startup_to_tray=lambda: calls.append("tray") or True)
+        g["_show_at_startup"](obj)
+        self.assertEqual(calls, ["tray", ("timer", 4000), ("timer", 12000), ("timer", 30000)])
 
     def test_cierre_guarda_y_conserva_salida_real(self):
         body = self._method("closeEvent")

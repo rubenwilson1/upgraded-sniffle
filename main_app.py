@@ -15301,38 +15301,58 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 return True, 0
         return super().nativeEvent(event_type, message)
 
+    def _startup_to_tray(self):
+        """Arranque minimizado: va directo a la bandeja del sistema, sin dejar
+        ventana entre las demás (Rubén, 16 dic 2026). False si la bandeja no
+        está disponible todavía; entonces el llamador usa la barra de tareas."""
+        if sys.platform != "win32" or not self._show_minimized_tray_icon():
+            return False
+        self._tray_restore_maximized = False
+        QApplication.instance().setQuitOnLastWindowClosed(False)
+        self.hide()
+        return True
+
     def _show_at_startup(self):
         if self.audio_engine.system_settings.get("start_minimized", False):
-            self.showMinimized()
-            if sys.platform == "win32":
-                # En Windows el lanzador puede imponer la primera llamada a
-                # ShowWindow (STARTUPINFO). Comprueba el HWND real tras mostrar.
-                self._ensure_windows_start_minimized()
-            # Al arrancar con Windows la shell puede no estar lista y normalizar
-            # la ventana segundos después: reafirma el minimizado dos veces. Si
-            # él abre la ventana a propósito (_show_from_hide), se desactiva.
             self._startup_minimized_done = False
-            logging.getLogger("programme").warning(
-                "Arranque minimizado: ajuste activado; ventana mostrada minimizada")
+            if self._startup_to_tray():
+                logging.getLogger("programme").warning(
+                    "Arranque minimizado: ajuste activado; el programa arranca en la bandeja del sistema")
+            else:
+                self.showMinimized()
+                if sys.platform == "win32":
+                    # En Windows el lanzador puede imponer la primera llamada a
+                    # ShowWindow (STARTUPINFO). Comprueba el HWND real tras mostrar.
+                    self._ensure_windows_start_minimized()
+                logging.getLogger("programme").warning(
+                    "Arranque minimizado: ajuste activado; bandeja no disponible, ventana minimizada en la barra de tareas")
+            # Al arrancar con Windows la shell puede no estar lista (sin bandeja o
+            # con la ventana normalizada segundos después): reafirma el arranque
+            # tres veces. Si él abre la ventana a propósito (_show_from_hide), se desactiva.
             QTimer.singleShot(4000, self._reassert_startup_minimized)
             QTimer.singleShot(12000, self._reassert_startup_minimized)
+            QTimer.singleShot(30000, self._reassert_startup_minimized)
             return
         self.show()
         self.activateWindow()
         self.deck_principal_list.setFocus(Qt.OtherFocusReason)
 
     def _reassert_startup_minimized(self):
-        """Reafirma el minimizado del arranque si la ventana volvió a verse sin
-        que él la abriera (la shell de Windows la normaliza al iniciar sesión).
-        """
+        """Reafirma el arranque en la bandeja si la ventana volvió a verse sin
+        que él la abriera, o la pasa de la barra de tareas a la bandeja cuando
+        esta ya está disponible."""
         if getattr(self, "_startup_minimized_done", True):
             return
         if not self.audio_engine.system_settings.get("start_minimized", False):
             return
-        if self.isMinimized() or not self.isVisible():
-            return
+        if not self.isVisible():
+            return  # ya está en la bandeja
         logging.getLogger("programme").warning(
-            "Arranque minimizado: la ventana apareció visible sin acción suya; se minimiza de nuevo")
+            "Arranque minimizado: la ventana está visible sin acción suya; se reafirma el arranque")
+        if self._startup_to_tray():
+            return
+        if self.isMinimized():
+            return
         self.showMinimized()
         if sys.platform == "win32":
             self._ensure_windows_start_minimized()

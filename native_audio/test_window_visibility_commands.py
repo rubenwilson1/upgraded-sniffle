@@ -26,7 +26,7 @@ class WindowCommandsTests(unittest.TestCase):
         tree = ast.parse(source.read_text(encoding="utf-8"))
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef)
                    and node.name == "RadioAutomationMainWindow")
-        names = {"_setup_window_actions", "_show_at_startup", "_ensure_windows_start_minimized", "_show_from_hide",
+        names = {"_setup_window_actions", "_show_at_startup", "_startup_to_tray", "_ensure_windows_start_minimized", "_show_from_hide",
                  "_reassert_startup_minimized",
                  "_setup_show_server", "_serve_show_requests", "_exit_application", "_focus_principal_list",
                  "_minimize_main_window", "_system_tray_available", "_show_minimized_tray_icon",
@@ -192,6 +192,7 @@ class WindowCommandsTests(unittest.TestCase):
             self.assertEqual(self.closed, [])
 
     def test_starts_minimized_without_recovery_channel(self):
+        self.window._system_tray_available = lambda: False  # taskbar fallback
         self.window._show_server.close()
         self.window.audio_engine.system_settings['start_minimized'] = True
         self.window._show_at_startup()
@@ -202,9 +203,37 @@ class WindowCommandsTests(unittest.TestCase):
         self.window.showNormal()
         self.assertFalse(self.window.isMinimized())
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows notification area')
+    def test_starts_directly_in_the_tray_without_a_window_among_the_others(self):
+        self.window._system_tray_available = lambda: True
+        self.window.audio_engine.system_settings['start_minimized'] = True
+        self.window._show_at_startup()
+        self.app.processEvents()
+        self.assertFalse(self.window.isVisible())
+        self.assertTrue(self.window._minimized_tray_icon.isVisible())
+        self.assertEqual(self.closed, [])
+        # Rubén la abre desde la bandeja: se muestra y ya no se reafirma.
+        self.window._show_from_hide()
+        self.assertTrue(self.window.isVisible())
+        self.window._reassert_startup_minimized()
+        self.assertTrue(self.window.isVisible())
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows notification area')
+    def test_taskbar_fallback_moves_to_the_tray_when_it_becomes_available(self):
+        self.window._system_tray_available = lambda: False
+        self.window.audio_engine.system_settings['start_minimized'] = True
+        self.window._show_at_startup()
+        self.app.processEvents()
+        self.assertTrue(self.window.isMinimized())
+        self.window._system_tray_available = lambda: True
+        self.window._reassert_startup_minimized()
+        self.app.processEvents()
+        self.assertFalse(self.window.isVisible())
+
     def test_startup_minimized_is_reasserted_until_user_opens_it(self):
         # La shell de Windows puede normalizar la ventana al iniciar sesión:
         # la reafirmación la minimiza de nuevo, pero respeta que él la abra.
+        self.window._system_tray_available = lambda: False  # taskbar fallback
         self.window.audio_engine.system_settings['start_minimized'] = True
         self.window._show_at_startup()
         self.app.processEvents()
