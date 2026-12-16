@@ -288,10 +288,10 @@ class _SlotProfileDialog(QDialog):
     def __init__(self, parent, rule, item):
         super().__init__(parent)
         self.setWindowTitle("Contenido de la franja: " + schedule_label(item))
-        self.resize(775, 575)
+        self.resize(975, 575)
         profile = presentador.normalize_slot_profile(item.get("profile"))
         layout = QVBoxLayout(self)
-        note = QLabel("Elige un apartado. Marca Sin fondo para que suene solo la voz.", self)
+        note = QLabel("El Presentador no cambia la Lista Principal. Elige un apartado; marca Sin fondo para que suene solo la voz.", self)
         note.setWordWrap(True)
         layout.addWidget(note)
         self.tabs = QTabWidget(self)
@@ -299,6 +299,7 @@ class _SlotProfileDialog(QDialog):
         layout.addWidget(self.tabs)
         self._pages, self._fallback, self._controls = {}, {}, {}
         self._compat_legacy = profile.get("compat_legacy", False)
+        self._legacy_music = {key: profile[key] for key in ("music_folders", "music_shuffle")}
         # La segunda biblioteca queda en el perfil para regresar a una versión
         # anterior, pero no se expone ni se usa para presentar canciones.
         self._unused_song_folders = profile["sections"].get("songs", {}).get("folders")
@@ -395,12 +396,12 @@ class _SlotProfileDialog(QDialog):
             self.tabs.addTab(page, "Respaldo: " + title)
         music_page = QWidget(self.tabs)
         music_layout = QVBoxLayout(music_page)
-        self._music = _FolderListPage(music_page, "Carpetas de música de esta franja", profile["music_folders"])
-        music_layout.addWidget(self._music)
-        self._shuffle = QCheckBox("Reproducir la música de la franja al azar", music_page)
-        self._shuffle.setChecked(profile["music_shuffle"])
-        music_layout.addWidget(self._shuffle)
-        self.tabs.addTab(music_page, "Música")
+        music_hint = QLabel("El Presentador comprueba la canción que eligió la lista. Estas carpetas nunca añaden ni cambian pistas.", music_page)
+        music_hint.setWordWrap(True)
+        music_layout.addWidget(music_hint)
+        self._reference_music = _FolderListPage(music_page, "Carpetas de referencia musical de la franja", self._legacy_music["music_folders"])
+        music_layout.addWidget(self._reference_music)
+        self.tabs.addTab(music_page, "Música de referencia")
         legacy = [(title, override) for kind, title in self.SECTION_TITLES
                   for override in presentador.legacy_slots_for(rule, kind, item)]
         if legacy:
@@ -438,7 +439,7 @@ class _SlotProfileDialog(QDialog):
         if self._unused_song_fallback:
             fallback.setdefault("songs", {})["folders"] = self._unused_song_fallback
         return presentador.normalize_slot_profile({"sections": sections, "compat_fallback": fallback,
-            "music_folders": list(self._music.folders), "music_shuffle": self._shuffle.isChecked(),
+            **self._legacy_music, "music_folders": list(self._reference_music.folders),
             "compat_legacy": self._compat_legacy, "pause_call_minute": self.pause_call_minute.value(),
             "controls": {kind: {field: w.isChecked() if isinstance(w, QCheckBox) else w.value()
                                 for field, w in controls.items()} for kind, controls in self._controls.items()}})
@@ -484,7 +485,7 @@ class PresenterRuleDialog(QDialog):
         row = QHBoxLayout()
         for text, slot, name in (("Añadir franja...", self._add_schedule, "Añadir franja horaria"),
                                  ("Editar...", self._edit_schedule, "Editar franja horaria"),
-                                 ("Contenido de la franja...", self._profile_schedule, "Editar contenido de la franja seleccionada: locuciones, fondos y música"),
+                                 ("Contenido de la franja...", self._profile_schedule, "Editar contenido de la franja seleccionada: locuciones, fondos y música de referencia"),
                                  ("Eliminar", self._del_schedule, "Eliminar franja horaria")):
             b = QPushButton(text, page)
             b.setAccessibleName(name)

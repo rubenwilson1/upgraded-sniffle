@@ -151,17 +151,6 @@ class EventM3UAutoIntroTests(unittest.TestCase):
         self.assertEqual(len(intro.played), 1, "la intro del evento M3U no llegó al aire")
         self.assertTrue(intro.played[0][3], "la intro debe ir a la emisión")
 
-    def test_evento_oculto_no_reordena_la_lista_principal(self):
-        app, principal, intro = bind(make_app(EVENT_MUSIC, INTROS, [rule(music=EVENT_MUSIC)]))
-        swaps = []
-        app._maybe_swap_slot_music = lambda: swaps.append(1)
-        app._hidden_event_active = lambda: True
-        app._intro_on_music_started(principal, EVENT_TRACK, principal._play_token)
-        self.assertEqual(swaps, [], "durante un evento no se cambia la música de la Lista Principal")
-        app._hidden_event_active = lambda: False
-        app._intro_on_music_started(principal, EVENT_TRACK, principal._play_token)
-        self.assertEqual(swaps, [1], "fuera de evento la franja del locutor sigue pudiendo reordenar la lista")
-
     def test_presenter_sigue_teniendo_prioridad_en_eventos(self):
         """Si el Presentador habla (regla que no excluye eventos de música),
         la AutoIntro no se superpone: la prioridad existente se conserva."""

@@ -111,7 +111,8 @@ def effective_section(rule, kind, slot=None):
 
 def normalize_slot_profile(raw):
     """Perfil enlazado a una franja del locutor: carpetas propias por
-    apartado de mensajes y, si se quiere, carpetas de música para ese tramo."""
+    apartado de mensajes y carpetas de referencia para las canciones que ya
+    eligió la lista. Nunca se usan para programar ni modificar la lista."""
     profile = {"sections": {}, "music_folders": [], "music_shuffle": True}
     if not isinstance(raw, dict):
         return profile
@@ -321,6 +322,29 @@ def find_song_locution(rule, track_path, weekday=None, minutes=None, *, single_v
                 if found and os.path.normcase(os.path.realpath(found)) != me and not _is_copy(found, track_path):
                     return found
     return None
+
+
+def matches_song_music_folders(track_path, slot):
+    """Only the resolved audio already playing, never a playlist row or a title.
+
+    Accept nested files, as the Principal random picker does, but do not
+    confuse a differently located same-name file with the selected recording.
+    """
+    if not track_path or os.path.splitext(track_path)[1].lower() not in AUDIO_EXTENSIONS:
+        return False
+    if not os.path.isfile(track_path):
+        return False
+    track = os.path.normcase(os.path.realpath(track_path))
+    for folder in ((slot or {}).get("profile") or {}).get("music_folders", []):
+        if not folder or not os.path.isdir(folder):
+            continue
+        root = os.path.normcase(os.path.realpath(folder))
+        try:
+            if os.path.commonpath((root, track)) == root:
+                return True
+        except ValueError:
+            continue  # Unidades Windows distintas.
+    return False
 
 
 def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing=False, state=None, *, single_voice=False, slot=None):
@@ -563,23 +587,6 @@ def migrate_content_per_shift(rule):
                     profile["compat_legacy"] = True
         rule["content_per_shift"] = True
     return rule
-
-
-def presenter_music_profile(rules, weekday, minutes):
-    """(nombre del locutor, clave de franja, carpetas, al azar) de la música
-    enlazada a la franja activa del primer locutor en horario que la tenga, o
-    None. La clave cambia al cambiar de franja o de locutor."""
-    for rule in active_rules(rules, weekday, minutes):
-        item = active_schedule_item(rule, weekday, minutes)
-        if item is None:
-            continue
-        profile = item.get("profile") or {}
-        music = profile.get("music_folders", [])
-        if music:
-            name = rule.get("name", "")
-            slot_key = f"{name}|{item.get('start', '')}-{item.get('end', '')}|{','.join(str(d) for d in item.get('days', []))}"
-            return name, slot_key, list(music), bool(profile.get("music_shuffle", True))
-    return None
 
 
 def pick_section_voice(section, state, key, weekday, minutes):

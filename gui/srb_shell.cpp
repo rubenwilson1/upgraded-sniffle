@@ -5127,7 +5127,7 @@ private:
 };
 
 // Perfil enlazado a una franja del locutor: carpetas propias por apartado
-// de mensajes y, si se quiere, carpetas de música para ese tramo
+// de mensajes y carpetas de referencia para la música del tramo
 // (_SlotProfileDialog de presentador_ui.py).
 class SrbSlotProfileDialog : public QDialog {
 public:
@@ -5142,9 +5142,8 @@ public:
         auto* note = new QLabel(
             tr("Lo que dejes vacío funciona como hasta ahora. Las carpetas "
                "de un apartado tienen prioridad sobre sus franjas propias; "
-               "si tampoco tienen audio, suena la carpeta principal. Si la "
-               "franja tiene carpetas de música, la Lista Principal cambia a "
-               "esa música al empezar el siguiente tema."),
+               "si tampoco tienen audio, suena la carpeta principal. "
+               "La música de referencia se usa solo para comparar con la canción que eligió la lista."),
             this);
         note->setWordWrap(true);
         layout->addWidget(note);
@@ -5175,22 +5174,17 @@ public:
             tabs_->addTab(page, QString::fromUtf8(spec.second));
             pages_.append({QLatin1String(spec.first), page});
         }
-        auto* music_page = new QWidget(tabs_);
-        auto* music_layout = new QVBoxLayout(music_page);
         QStringList music;
-        for (const QJsonValue& v :
-             profile.value(QStringLiteral("music_folders")).toArray()) {
-            music.append(v.toString());
+        for (const QJsonValue& f : profile.value(QStringLiteral("music_folders")).toArray()) {
+            if (f.isString()) music.append(f.toString());
         }
-        music_ = new SrbFolderListPage(
-            music_page, tr("Carpetas de música de esta franja"), music);
-        music_layout->addWidget(music_);
-        shuffle_ = new QCheckBox(
-            tr("Reproducir la música de la franja al azar"), music_page);
-        shuffle_->setChecked(
-            profile.value(QStringLiteral("music_shuffle")).toBool(true));
-        music_layout->addWidget(shuffle_);
-        tabs_->addTab(music_page, tr("Música"));
+        reference_music_ = new SrbFolderListPage(tabs_,
+            tr("Carpetas de referencia musical de la franja"), music);
+        tabs_->addTab(reference_music_, tr("Música de referencia"));
+        if (profile.contains(QStringLiteral("music_shuffle"))) {
+            legacy_music_.insert(QStringLiteral("music_shuffle"),
+                                 profile.value(QStringLiteral("music_shuffle")));
+        }
         auto* buttons = new QDialogButtonBox(
             QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Qt::Horizontal,
             this);
@@ -5211,12 +5205,11 @@ public:
                 sections[p.kind] = entry;
             }
         }
-        QJsonArray music;
-        for (const QString& f : music_->folders()) music.append(f);
-        QJsonObject profile;
+        QJsonObject profile = legacy_music_;
         profile[QStringLiteral("sections")] = sections;
+        QJsonArray music;
+        for (const QString& f : reference_music_->folders()) music.append(f);
         profile[QStringLiteral("music_folders")] = music;
-        profile[QStringLiteral("music_shuffle")] = shuffle_->isChecked();
         return profile;
     }
 
@@ -5227,8 +5220,8 @@ private:
     };
     QTabWidget* tabs_ = nullptr;
     QVector<SectionPage> pages_;
-    SrbFolderListPage* music_ = nullptr;
-    QCheckBox* shuffle_ = nullptr;
+    QJsonObject legacy_music_;
+    SrbFolderListPage* reference_music_ = nullptr;
 };
 
 // Configuración de un locutor (PresenterRuleDialog de presentador_ui.py).
@@ -8852,7 +8845,7 @@ public:
     // (intro_player_), espejo de main_app.py: _intro_on_music_started,
     // _presenter_intro, _presenter_clip, _presenter_tick,
     // _auto_pisadores_tick, _schedule_intro, _start_intro,
-    // _start_presenter_voice y _maybe_swap_slot_music. Las AutoIntros no
+    // y _start_presenter_voice. Las AutoIntros no
     // atenúan la música; las locuciones del Presentador la bajan al nivel
     // del apartado, con las rampas de la canción o las de la voz.
 
@@ -9255,6 +9248,29 @@ public:
         duck_timer_->start(40);
     }
 
+    bool presenter_track_in_reference(const QJsonObject& item, const QString& path) const {
+        const QFileInfo track(path);
+        if (!track.isFile() || !is_audio_name(track.fileName())) return false;
+        QString canonical = QDir::fromNativeSeparators(track.canonicalFilePath());
+        if (canonical.isEmpty()) return false;
+        const QJsonArray folders = item.value(QStringLiteral("profile")).toObject()
+            .value(QStringLiteral("music_folders")).toArray();
+        for (const QJsonValue& f : folders) {
+            if (f.toString().isEmpty()) continue;
+            const QFileInfo ref(f.toString());
+            if (!ref.isDir()) continue;
+            QString root = QDir::fromNativeSeparators(ref.canonicalFilePath());
+            if (root.isEmpty()) continue;
+            if (!root.endsWith(QLatin1Char('/'))) root += QLatin1Char('/');
+#ifdef _WIN32
+            if (canonical.startsWith(root, Qt::CaseInsensitive)) return true;
+#else
+            if (canonical.startsWith(root)) return true;
+#endif
+        }
+        return false;
+    }
+
     // Presentador al empezar una canción: presentación de la canción o, si
     // toca, un mensaje interactivo. True si un locutor habla (entonces no
     // corre AutoIntro), como _presenter_intro de main_app.py.
@@ -9306,6 +9322,7 @@ public:
                     .toBool(true)) {
                 continue;
             }
+            if (!presenter_track_in_reference(presenter_active_item(r, weekday, minutes), track)) continue;
             const QString path = presenter_find_song_locution(r, track);
             if (path.isEmpty()) continue;
             const int every =
@@ -9460,107 +9477,10 @@ public:
     }
 
     // Al empezar una canción en Principal (_intro_on_music_started de la
-    // app actual): cambio de música de la franja, Presentador y AutoIntro.
+    // app actual): Presentador y AutoIntro, sin cambiar la Lista Principal.
     void on_music_started(const QString& track) {
-        if (!event_playing_) maybe_swap_slot_music();
         if (presenter_intro(track)) return;
         schedule_intro(track);
-    }
-
-    // Cambia la Lista Principal a las carpetas de música del perfil de la
-    // franja activa del locutor, al empezar un tema nuevo
-    // (_maybe_swap_slot_music de main_app.py). Si la franja no tiene música
-    // enlazada, la lista sigue como estaba.
-    void maybe_swap_slot_music() {
-        const QJsonArray rules =
-            presenter_settings().value(QStringLiteral("rules")).toArray();
-        if (rules.isEmpty()) return;
-        const QDateTime now = QDateTime::currentDateTime();
-        const int weekday = now.date().dayOfWeek() - 1;
-        const int minutes = now.time().hour() * 60 + now.time().minute();
-        QString name, key;
-        QStringList folders;
-        bool shuffle = true;
-        bool found = false;
-        for (const QJsonValue& v : rules) {
-            const QJsonObject r = v.toObject();
-            if (!r.value(QStringLiteral("enabled")).toBool(true) ||
-                !presenter_schedule_active_json(
-                    r.value(QStringLiteral("schedules")).toArray(), weekday,
-                    minutes)) {
-                continue;
-            }
-            const QJsonObject item = presenter_active_item(r, weekday, minutes);
-            if (item.isEmpty()) continue;
-            const QJsonObject profile =
-                item.value(QStringLiteral("profile")).toObject();
-            const QJsonArray music =
-                profile.value(QStringLiteral("music_folders")).toArray();
-            if (music.isEmpty()) continue;
-            name = r.value(QStringLiteral("name")).toString();
-            QStringList days;
-            for (const QJsonValue& d :
-                 item.value(QStringLiteral("days")).toArray()) {
-                days.append(QString::number(d.toInt()));
-            }
-            key = name + QStringLiteral("|") +
-                  item.value(QStringLiteral("start")).toString() +
-                  QStringLiteral("-") +
-                  item.value(QStringLiteral("end")).toString() +
-                  QStringLiteral("|") + days.join(QStringLiteral(","));
-            for (const QJsonValue& f : music) folders.append(f.toString());
-            shuffle =
-                profile.value(QStringLiteral("music_shuffle")).toBool(true);
-            found = true;
-            break;
-        }
-        if (key == slot_music_key_) return;
-        slot_music_key_ = key;
-        if (!found) return;
-        QStringList files;
-        for (const QString& folder : folders) {
-            const QDir dir(folder);
-            const QStringList names =
-                dir.entryList(QDir::Files | QDir::Readable, QDir::Name);
-            for (const QString& n : names) {
-                if (is_audio_name(n)) files.append(dir.filePath(n));
-            }
-        }
-        if (files.isEmpty()) {
-            announce(tr("Franja %1: las carpetas de música están vacías, la "
-                        "lista no cambia")
-                         .arg(name));
-            return;
-        }
-        if (shuffle) {
-            std::shuffle(files.begin(), files.end(),
-                         *QRandomGenerator::global());
-        }
-        DeckSlot& slot = slots_[0];
-        if (!slot.list) return;
-        slot.list->clear();
-        // La lista nueva invalida las entradas de Principal de la cola,
-        // como _maybe_swap_slot_music de la app actual.
-        for (int i = priority_queue_.size() - 1; i >= 0; --i) {
-            if (priority_queue_.at(i).first == 0) {
-                priority_queue_.removeAt(i);
-            }
-        }
-        for (const QString& f : files) {
-            auto* item = make_track_item(track_label(f), f);
-            slot.list->addItem(item);
-        }
-        // La canción que suena termina y la lista nueva sigue desde la
-        // primera pista, como la app actual.
-        if (slot.playing_row >= 0) slot.playing_row = int(files.size()) - 1;
-        slot.list->setCurrentRow(-1);
-        QString err;
-        if (!save_playlist(config_path_, &err)) {
-            announce(tr("No se pudo guardar la lista: %1").arg(err));
-        }
-        announce(tr("Música de la franja %1, %2 pistas")
-                     .arg(name)
-                     .arg(files.size()));
     }
 
     // Reloj del Presentador y pisadores automáticos (_presenter_tick +
@@ -19880,7 +19800,6 @@ public:
     QHash<QString, QString> presenter_last_pick_;
     QHash<QString, int> presenter_pick_index_;
     QHash<QString, qint64> pisador_last_;
-    QString slot_music_key_;                // música de franja aplicada
 };
 
 // Botón visible para videntes pero fuera del árbol de accesibilidad

@@ -143,7 +143,6 @@ def bind(pack):
     app._schedule_intro = ns["_schedule_intro"].__get__(app)
     app._intro_on_music_started = ns["_intro_on_music_started"].__get__(app)
     app._start_intro = ns["_start_intro"].__get__(app)
-    app._maybe_swap_slot_music = lambda: None
     app._presenter_intro = lambda track, deck, token: False
     app._intro_calls = calls
     return pack
