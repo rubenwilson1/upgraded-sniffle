@@ -97,7 +97,6 @@ class PresenterContentTests(unittest.TestCase):
                 for k in ('songs', *p.MESSAGE_SECTIONS))
             for day, minute in [(0, 480), (0, 690), (0, 720), (0, 780), (0, 840), (0, 1320), (1, 0), (1, 90)]:
                 self.assertEqual(lookup(original, day, minute), lookup(migrated, day, minute), (day, minute))
-                self.assertEqual(p.presenter_music_profile([original], day, minute), p.presenter_music_profile([migrated], day, minute))
             self.assertEqual(lookup(migrated, 0, 780)[0:3], (os.path.join(own,'A.wav'), os.path.join(speaker,'B.wav'), os.path.join(local,'C.wav')))
             self.assertEqual(lookup(migrated, 0, 780)[4], os.path.join(special,'special.wav'))
             self.assertIsNone(lookup(migrated, 0, 780)[8])
@@ -106,6 +105,24 @@ class PresenterContentTests(unittest.TestCase):
             self.assertEqual(lookup(migrated, 0, 750)[0], os.path.join(own,'A.wav'))
             migrated['schedules'].append(franja('17:00','19:00'))
             self.assertTrue(all(x is None for x in lookup(migrated,0,18*60)))
+
+    def test_editar_franja_no_ofrece_mutacion_de_lista(self):
+        app = QApplication.instance() or QApplication([])
+        rule = p.new_rule('Leda')
+        item = franja(profile={'music_folders': ['anterior'], 'music_shuffle': False})
+        dialog = _SlotProfileDialog(None, rule, item)
+        self.addCleanup(dialog.close)
+        tabs = [dialog.tabs.tabText(i) for i in range(dialog.tabs.count())]
+        self.assertIn('Presentación de canciones', tabs)
+        self.assertNotIn('Música', tabs)
+        self.assertIn('Música de referencia', tabs)
+        self.assertEqual(dialog._reference_music.folders, ['anterior'])
+        self.assertEqual(dialog.value()['music_folders'], ['anterior'])
+        self.assertFalse(dialog.value()['music_shuffle'])
+        if os.environ.get('SRB_PRESENTER_CAPTURE'):
+            dialog.tabs.setCurrentIndex(tabs.index('Música de referencia'))
+            dialog.show(); app.processEvents()
+            self.assertTrue(dialog.grab().save(os.environ['SRB_PRESENTER_CAPTURE']))
 
     def test_unedited_legacy_format_keeps_the_last_resort_after_defaults(self):
         with tempfile.TemporaryDirectory() as root:
@@ -344,7 +361,9 @@ class PresenterContentTests(unittest.TestCase):
         compat = _SlotProfileDialog(dlg, dlg.rule, with_backup)
         compat.show()
         app.processEvents()
-        compat.tabs.setCurrentIndex(compat.tabs.count()-2)
+        target = next(i for i in range(compat.tabs.count())
+                      if compat.tabs.tabText(i) == 'Respaldo: Presentación de canciones')
+        compat.tabs.setCurrentIndex(target)
         app.processEvents()
         self.assertEqual(compat.tabs.tabText(compat.tabs.currentIndex()), 'Respaldo: Presentación de canciones')
         fallback = compat._fallback['songs']['own_folders']

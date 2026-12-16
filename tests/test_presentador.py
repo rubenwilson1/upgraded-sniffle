@@ -249,7 +249,7 @@ class PresentadorFranjasCarpetasTests(unittest.TestCase):
 
 class PresentadorParrillaPerfilesTests(unittest.TestCase):
     """Parrilla enlazada: el perfil de la franja del locutor manda en los
-    mensajes (antes que las franjas del apartado) y puede llevar su música."""
+    mensajes (antes que las franjas del apartado)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -316,21 +316,27 @@ class PresentadorParrillaPerfilesTests(unittest.TestCase):
         self.assertEqual(prof["music_folders"], [self.musica])
         self.assertFalse(prof["music_shuffle"])
 
-    def test_musica_de_la_franja(self):
-        rule = self._rule(profile={"sections": {}, "music_folders": [self.musica], "music_shuffle": True})
-        found = p.presenter_music_profile([rule], 2, 8 * 60)
-        self.assertIsNotNone(found)
-        name, key, folders, shuffle = found
-        self.assertEqual(name, "Ana")
-        self.assertEqual(folders, [self.musica])
-        self.assertTrue(shuffle)
-        # Fuera de horario y sin carpetas de música no hay perfil musical.
-        self.assertIsNone(p.presenter_music_profile([rule], 2, 23 * 60))
-        self.assertIsNone(p.presenter_music_profile([self._rule()], 2, 8 * 60))
 
-    def test_clave_de_franja_cambia_con_la_franja(self):
-        r1 = self._rule(profile={"sections": {}, "music_folders": [self.musica]})
-        r2 = self._rule()
-        r2["schedules"] = [dict(r2["schedules"][0], end="13:00")]
-        self.assertNotEqual(p.presenter_music_profile([r1], 2, 8 * 60)[1],
-                            p.presenter_music_profile([r2], 2, 8 * 60)[1] if p.presenter_music_profile([r2], 2, 8 * 60) else "otra")
+class PresentadorCarpetaReferenciaTests(unittest.TestCase):
+    def test_solo_archivo_resuelto_y_franja_activa(self):
+        with tempfile.TemporaryDirectory() as root:
+            def sample(rel):
+                file = os.path.join(root, rel)
+                os.makedirs(os.path.dirname(file), exist_ok=True)
+                with open(file, 'wb') as out:
+                    out.write(b'fixture')
+                return file
+            a = sample('dia/album/Tema.mp3')
+            duplicate = sample('dia-otro/Tema.mp3')
+            b = sample('noche/Tema.mp3')
+            row = sample('dia/lista.rot')
+            day = {'profile': {'music_folders': [os.path.join(root, 'dia')]}}
+            night = {'profile': {'music_folders': [os.path.join(root, 'noche')]}}
+            self.assertTrue(p.matches_song_music_folders(a, day))
+            self.assertFalse(p.matches_song_music_folders(a, night))
+            self.assertTrue(p.matches_song_music_folders(b, night))
+            self.assertFalse(p.matches_song_music_folders(b, day))
+            self.assertFalse(p.matches_song_music_folders(duplicate, day))
+            self.assertFalse(p.matches_song_music_folders(row, day))
+            self.assertFalse(p.matches_song_music_folders(a, {'profile': {}}))
+            self.assertFalse(p.matches_song_music_folders('https://example.invalid/Tema.mp3', day))
