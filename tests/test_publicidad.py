@@ -82,6 +82,22 @@ class Publicidad(unittest.TestCase):
         always=dict(name='Siempre',folders=['x'])  # sin franjas ni fechas ni bloques
         self.assertEqual(p.filler_folders([always],plain),['x'])
 
+    def test_general_filler_is_only_the_fallback_when_none_applies(self):
+        sat=dt.datetime(2026,12,19,14,0)
+        latin=dict(name='Latino',folders=['latin'],blocks=['Bloque 14'],windows=[dict(days=[5],start='00:00',end='23:59')])
+        self.assertEqual(p.filler_folders([latin],sat,'Bloque 14',['general']),['latin'])
+        self.assertEqual(p.filler_folders([latin],sat,'Bloque 20',['general']),['general'])
+        self.assertEqual(p.filler_folders([latin],sat,'Bloque 20',[]),[])
+        tracks=lambda d:{'latin':['l1'],'general':['g1']}.get(d,[])
+        def decide(block,general):
+            return p.choose_filler([latin],sat,block=block,general=general,actual_start=10,monotonic_now=100,close_at='02:00',
+                                   spots_remaining=False,spots_completed=1,previous=None,list_tracks=tracks,choose=lambda x:x[0])
+        self.assertEqual(decide('Bloque 14',['general']),('l1',30))
+        self.assertEqual(decide('Bloque 20',['general']),('g1',30))
+        self.assertIsNone(decide('Bloque 20',[]))
+        self.assertEqual(p.filler_sync([dict(name='Bloque 20',days='6',time='14:00:00')],[latin],['general']),
+                         ['Bloque 20, sábado 14:00:00: relleno general (general)'])
+
     def test_several_folders_in_one_filler_are_pooled(self):
         now=dt.datetime(2026,12,19,14,0)
         f=[dict(name='Latino',folders=['a','b'],windows=[dict(days=[5],start='00:00',end='23:59')])]

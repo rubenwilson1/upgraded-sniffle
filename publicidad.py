@@ -153,14 +153,20 @@ def filler_applies(profile, now, block=None):
     return any(inside(now,w['days'],w['start'],w['end']) for w in windows)
 
 
-def filler_folders(profiles, now, block=None):
-    """Carpetas de música de los rellenos que valgan ahora para este bloque."""
-    return list(dict.fromkeys(folder for profile in profiles
+def filler_folders(profiles, now, block=None, general=()):
+    """Carpetas de los rellenos específicos que valgan ahora para este bloque.
+
+    Si ninguno vale, las carpetas del relleno general que el usuario eligió; si no
+    hay, ninguna (silencio). Nunca se usa otra música."""
+    specific = list(dict.fromkeys(folder for profile in profiles
         if filler_applies(profile, now, block)
         for folder in profile.get('folders', ()) if folder))
+    if specific:
+        return specific
+    return list(dict.fromkeys(folder for folder in general if folder))
 
 
-def choose_filler(profiles, now, *, block=None, actual_start, monotonic_now, close_at,
+def choose_filler(profiles, now, *, block=None, general=(), actual_start, monotonic_now, close_at,
                   spots_remaining, spots_completed, spot_playing=False, position_actions_pending=False,
                   previous=None, list_tracks=None, choose=None):
     """Simulación: relleno solo si hay hueco hasta un cierre programado."""
@@ -171,7 +177,7 @@ def choose_filler(profiles, now, *, block=None, actual_start, monotonic_now, clo
         from presentador import list_audio as list_tracks
     if choose is None:
         from random import choice as choose
-    files = list(dict.fromkeys(track for folder in filler_folders(profiles, now, block)
+    files = list(dict.fromkeys(track for folder in filler_folders(profiles, now, block, general)
                               for track in list_tracks(folder)))
     if not files:
         return None
@@ -233,7 +239,7 @@ def detector_ad_request(action, pending_blocks, *, hourly_voice, now, exclusions
     return 'bloque de publicidad pendiente', pending_blocks[0]
 
 
-def filler_handoff(state, profiles, now, *, block=None, monotonic_now, active_kind=None, natural_end=False,
+def filler_handoff(state, profiles, now, *, block=None, general=(), monotonic_now, active_kind=None, natural_end=False,
                    list_tracks=None, choose=None):
     """Siguiente paso del relleno después de la última cuña; no reproduce audio.
 
@@ -250,7 +256,7 @@ def filler_handoff(state, profiles, now, *, block=None, monotonic_now, active_ki
         return ('close', {'cut_filler': active_kind == 'relleno' and not natural_end})
     if active_kind == 'relleno' and not natural_end:
         return ('continue', left)
-    candidate = choose_filler(profiles, now, block=block, actual_start=state['actual_start'], monotonic_now=monotonic_now,
+    candidate = choose_filler(profiles, now, block=block, general=general, actual_start=state['actual_start'], monotonic_now=monotonic_now,
                               close_at=state['close_at'], spots_remaining=state.get('spots_remaining',False),
                               spots_completed=state.get('spots_completed',0), spot_playing=active_kind=='cuña',
                               position_actions_pending=state.get('position_actions_pending',False),
@@ -298,7 +304,7 @@ def timed_closing_handoff(*, remaining, fade_seconds, fade_policy, hourly_active
 DAY_NAMES = ('lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo')
 
 
-def filler_sync(times, profiles):
+def filler_sync(times, profiles, general=()):
     """Para cada horario de publicidad y cada día, qué relleno estaría activo a su hora.
 
     Solo lectura sobre el borrador: no abre la emisión ni toca la playlist."""
@@ -320,6 +326,11 @@ def filler_sync(times, profiles):
             names = [p.get('name', '') + (' [solo fechas: ' + ', '.join(p['dates']) + ']' if p.get('dates') else '')
                      for p in profiles if filler_applies(dict(p, dates=()), when, row.get('name'))]
             folders = filler_folders(undated, when, row.get('name'))
-            tail = ('relleno ' + ', '.join(names) + ' (' + ' | '.join(folders) + ')') if names else 'sin relleno activo'
+            if names:
+                tail = 'relleno ' + ', '.join(names) + ' (' + ' | '.join(folders) + ')'
+            elif general:
+                tail = 'relleno general (' + ' | '.join(general) + ')'
+            else:
+                tail = 'sin relleno activo'
             rows.append(f"{row.get('name', '')}, {DAY_NAMES[number - 1]} {at.isoformat()}: {tail}")
     return rows

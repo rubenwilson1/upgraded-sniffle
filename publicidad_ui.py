@@ -78,6 +78,7 @@ class PublicidadDialog(QDialog):
         self.resize(790, 490)
         self.draft = deepcopy(draft or {'spots': [], 'times': [], 'block': {'actions': []}})
         self.draft.setdefault('fillers', [])
+        self.draft.setdefault('general', [])
         root = QVBoxLayout(self)
         root.addWidget(QLabel('Prueba de configuración. La publicidad no se añade a la playlist.' if mode == 'publicidad' else 'Prueba de configuración. Los rellenos no se añaden a la playlist ni suenan.', self))
         tabs = QTabWidget(self); tabs.setAccessibleName('Apartados de Publicidad'); root.addWidget(tabs)
@@ -111,7 +112,17 @@ class PublicidadDialog(QDialog):
             self.sync=QListWidget(page);self.sync.setAccessibleName('Sincronización de rellenos con los horarios de publicidad');layout.addWidget(self.sync)
             note=QLabel('Cada horario de publicidad con el relleno que estaría activo a su hora. Los horarios se editan en Publicidad.',page);note.setWordWrap(True);layout.addWidget(note)
             tabs.addTab(page,'Sincronización con horarios')
+            page=QWidget(tabs);form=QFormLayout(page)
+            self.general_field=QLineEdit(' | '.join(self.draft.get('general',[])),page)
+            self.general_field.setAccessibleName('Carpetas del relleno general, separadas por barra vertical')
+            self.general_field.textChanged.connect(self._general_changed)
+            form.addRow('Carpetas del relleno general (barra vertical; vacío = sin relleno si ninguno aplica):',self.general_field)
+            tabs.addTab(page,'Relleno general')
         close=QPushButton('Cerrar',self);close.clicked.connect(self.reject);root.addWidget(close)
+        self.refresh()
+
+    def _general_changed(self,text):
+        self.draft['general']=list(dict.fromkeys(f.strip() for f in text.split('|') if f.strip()))
         self.refresh()
 
     def _manage_jingles(self):
@@ -180,7 +191,7 @@ class PublicidadDialog(QDialog):
     def refresh(self):
         if self.mode != 'publicidad':
             self.sync.clear()
-            for line in publicidad.filler_sync(self.draft['times'],self.draft['fillers']):self.sync.addItem(line)
+            for line in publicidad.filler_sync(self.draft['times'],self.draft['fillers'],self.draft.get('general',[])):self.sync.addItem(line)
             if not self.sync.count():self.sync.addItem('No hay horarios de publicidad definidos todavía.')
         for key,listing in self.pages.items():
             row=listing.currentRow();listing.clear()
@@ -281,7 +292,7 @@ class PublicidadDialog(QDialog):
                 self.output.addItem(f'{kind.capitalize()} {position}: {name}, {value}')
         names = [row['name'] for row in self.draft['times']
                  if row['time'] == now.time().isoformat() and str(now.weekday()+1) in row['days'].split(',')]
-        folders = publicidad.filler_folders(self.draft['fillers'],now,names[0] if names else None)
+        folders = publicidad.filler_folders(self.draft['fillers'],now,names[0] if names else None,self.draft.get('general',[]))
         if folders:
             self.output.addItem('Relleno después de la última cuña, con tantas pistas como hagan falta hasta el cierre: ' + ', '.join(folders))
         for action in pending:

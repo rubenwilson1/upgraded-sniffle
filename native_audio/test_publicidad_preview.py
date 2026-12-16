@@ -29,11 +29,21 @@ class PublicidadPreview(unittest.TestCase):
                  "fillers": [{"name": "Mañana", "folders": ["C:/m"], "blocks": ["Bloque 10"], "windows": [{"days": [0], "start": "08:00:00", "end": "12:00:00"}]}]}
         dialog = publicidad_ui.PublicidadDialog(None, draft, "rellenos")
         tabs = dialog.findChildren(QTabWidget)[0]
-        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ["Rellenos", "Sincronización con horarios"])
+        self.assertEqual([tabs.tabText(i) for i in range(tabs.count())], ["Rellenos", "Sincronización con horarios", "Relleno general"])
         lines = [dialog.sync.item(i).text() for i in range(dialog.sync.count())]
         self.assertEqual(len(lines), 2)
         self.assertIn("lunes 10:00:00: relleno Mañana", lines[0])
         self.assertIn("martes 10:00:00: sin relleno activo", lines[1])
+
+    def test_general_filler_field_updates_draft_and_sync(self):
+        draft = {"spots": [], "block": {"actions": []}, "fillers": [],
+                 "times": [{"name": "Bloque 10", "days": "1", "time": "10:00:00"}]}
+        dialog = publicidad_ui.PublicidadDialog(None, draft, "rellenos")
+        self.assertEqual(dialog.sync.item(0).text(), "Bloque 10, lunes 10:00:00: sin relleno activo")
+        dialog.general_field.setText("C:/Musica/general | C:/Musica/otra")
+        self.assertEqual(dialog.draft["general"], ["C:/Musica/general", "C:/Musica/otra"])
+        self.assertIn("relleno general (C:/Musica/general | C:/Musica/otra)", dialog.sync.item(0).text())
+        self.assertNotIn("general", draft)
 
     def test_draft_is_copied_not_shared(self):
         original = {"spots": [], "times": [], "block": {"actions": []}}
