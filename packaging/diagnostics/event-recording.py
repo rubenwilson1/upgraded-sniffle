@@ -17,7 +17,7 @@ import soundfile as sf
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('normal', 'immediate', 'overlay', 'm3u', 'scheduled', 'during-music', 'relay'))
+p.add_argument('scenario', choices=('normal', 'immediate', 'overlay', 'm3u', 'scheduled', 'during-music', 'relay', 'remote'))
 p.add_argument('--no-record', action='store_true')
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-event-rec-') as tmp:
@@ -62,10 +62,19 @@ with tempfile.TemporaryDirectory(prefix='srb-event-rec-') as tmp:
             server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
             threading.Thread(target=server.serve_forever, daemon=True).start()
             action, param = 'Iniciar retransmisión', f'http://127.0.0.1:{server.server_address[1]}/evento.wav'
+        if a.scenario == 'remote':
+            router = e.master_bus.remote_audio
+            receiver = router.receivers[0]
+            receiver.username = 'lab'; receiver.token = 'lab'; receiver.address = '127.0.0.1:9'
+            def fake_start_receiver(index, host, port, token, on_state=None, **kwargs):
+                router.set_receiver_enabled(index, True)
+                return object()
+            e.remote_controller.start_receiver = fake_start_receiver
+            action, param = 'Activar recepción remota', '1'
         ev = {'name': 'Programa de recuerdos', 'action': action, 'param': param,
               'kind': 'Superpuesto' if a.scenario == 'overlay' else 'Normal', 'record_event': not a.no_record,
               'immediate': a.scenario == 'immediate', 'schedules': []}
-        if a.scenario in ('normal', 'm3u', 'overlay', 'relay', 'immediate'):
+        if a.scenario in ('normal', 'm3u', 'overlay', 'relay', 'immediate', 'remote'):
             ev['_manual_dispatch'] = True
         if a.scenario == 'during-music':
             other = root / 'cancion.wav'; sf.write(other, np.column_stack((x, x)), fs)
@@ -82,9 +91,12 @@ with tempfile.TemporaryDirectory(prefix='srb-event-rec-') as tmp:
             w._execute_scheduled_event(dict(ev))
         samples = []
         until = time.monotonic() + duration + 2.5
+        remote_off = False
         while time.monotonic() < until:
             app.processEvents(); time.sleep(.01)
             if int(time.monotonic() * 10) % 2 == 0: w._check_event_recording()  # the real clock tick does this
+            if a.scenario == 'remote' and not remote_off and time.monotonic() >= until - 2.5:
+                w._set_automatic_remote(0, False); remote_off = True  # the reception ends after 3 s
             samples.append((round(time.monotonic() - (until - duration - 2.5), 2), bool(rec.is_recording)))
         early = [state for at, state in samples if 0.5 <= at <= 2.0]
         late = [state for at, state in samples if at >= duration + 1.5]
