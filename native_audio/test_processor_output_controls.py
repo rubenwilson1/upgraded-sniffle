@@ -239,64 +239,40 @@ class ChainWiring(unittest.TestCase):
             self.assertFalse(np.array_equal(out['monitor'], plain['monitor']))
             np.testing.assert_allclose(out['monitor2'], plain['monitor2'], atol=1e-6)
             np.testing.assert_allclose(out['monitor2'], block, atol=1e-6)
-            # Peak protection on: Dance ceiling is -0.5 dBFS.
-            ceiling = 10 ** (-0.5 / 20)
-            self.assertLessEqual(float(np.abs(out['monitor']).max()), ceiling + 1e-3)
             for e in self.bus._procesor_engines.values():
                 e['engine'].close()
             self.bus._procesor_engines.clear()
 
-    def test_peak_protection_follows_its_checkbox(self):
+    def test_legacy_limiter_is_ignored_but_output_boundary_remains(self):
         frames = 480
         block = np.full((frames, 2), .9, np.float32)
-        ceiling = 10 ** (-0.5 / 20)
-        peaks = {}
-        for protect in (True, False):
+        outputs = []
+        for protect, ceiling in ((True, -3), (False, 0)):
             with TemporaryDirectory() as folder:
                 store = Path(folder) / 'cfg.json'
+                extension = Path(folder) / 'techo.json'
+                extension.write_text(json.dumps({'ceiling_db': ceiling}))
                 self._settings(store, protect=protect, gain=6.0)
                 self.bus._procesor_store = lambda: str(store)
+                self.bus._processor_ceiling_store = lambda: str(extension)
+                hook = self.bus._procesor_hook('output:monitor')
+                raw = hook(block)
+                self.assertGreater(float(np.abs(raw).max()), 1.0)
                 drv = NativeCycleDriver.open(frames, 44100)
+                self.addCleanup(drv.close)
                 drv.add_source('local')
                 drv.add_dest('monitor', KIND_PHYSICAL, volume=1.0, preview=True)
-                drv.set_hook('monitor', self.bus._procesor_hook('output:monitor'))
+                drv.set_hook('monitor', hook)
                 drv.submit('local', block)
-                peaks[protect] = float(np.abs(drv.run(auto_mask=0)['monitor']).max())
-                drv.close()
-                for e in self.bus._procesor_engines.values():
-                    e['engine'].close()
+                after_boundary = drv.run(auto_mask=0)['monitor']
+                self.assertEqual(float(np.abs(after_boundary).max()), 1.0)
+                outputs.append(raw.copy())
+                for entry in self.bus._procesor_engines.values():
+                    entry['engine'].close()
                 self.bus._procesor_engines.clear()
-        self.assertLessEqual(peaks[True], ceiling + 1e-3)
-        self.assertGreater(peaks[False], peaks[True])
+        np.testing.assert_array_equal(outputs[0], outputs[1])
 
-    def test_configurable_ceiling_holds_peaks_at_its_value(self):
-        frames = 480
-        block = np.full((frames, 2), .9, np.float32)
-        for ceiling_db in (-0.5, -2.0):
-            with TemporaryDirectory() as folder:
-                store = Path(folder) / 'cfg.json'
-                ceiling_store = Path(folder) / 'techo.json'
-                self._settings(store, protect=True, gain=6.0)
-                if ceiling_db != -0.5:
-                    ceiling_store.write_text(json.dumps({'ceiling_db': ceiling_db}))
-                self.bus._procesor_store = lambda: str(store)
-                self.bus._processor_ceiling_store = lambda: str(ceiling_store)
-                drv = NativeCycleDriver.open(frames, 44100)
-                drv.add_source('local')
-                drv.add_dest('monitor', KIND_PHYSICAL, volume=1.0, preview=True)
-                drv.set_hook('monitor', self.bus._procesor_hook('output:monitor'))
-                drv.submit('local', block)
-                peak = float(np.abs(drv.run(auto_mask=0)['monitor']).max())
-                drv.close()
-                expect = 10 ** (ceiling_db / 20)
-                self.assertLessEqual(peak, expect + 1e-3)
-                self.assertGreater(peak, expect * 0.85)  # el limitador trabaja hasta su techo
-                for e in self.bus._procesor_engines.values():
-                    e['engine'].close()
-                self.bus._procesor_engines.clear()
-                del self.bus._processor_ceiling_store
-
-    def test_ceiling_live_update_reaches_running_engine(self):
+    def test_band_gain_live_update_reaches_running_engine(self):
         with TemporaryDirectory() as folder:
             store = Path(folder) / 'cfg.json'
             self._settings(store, protect=True, gain=6.0)
@@ -307,7 +283,7 @@ class ChainWiring(unittest.TestCase):
             from unittest.mock import patch
             engine = self.bus._procesor_engines['output:monitor']['engine']
             with patch.object(engine, 'update_settings', wraps=engine.update_settings) as update:
-                self.bus._procesor_live_update({'shape': 'Dance', 'bands': [3, 2, 1.5, 2], 'gain': 6.0,
+                self.bus._procesor_live_update({'shape': 'Dance', 'bands': [5, 2, 1.5, 2], 'gain': -12.0,
                                                 'protect': True, 'ceiling_db': -2.0})
                 update.assert_not_called()
                 peak = float(np.abs(hook(block)).max())
@@ -316,7 +292,7 @@ class ChainWiring(unittest.TestCase):
                 update.assert_called_once()
             self.assertIs(engine, self.bus._procesor_engines['output:monitor']['engine'])
             self.bus._procesor_live_settings = None
-            self.assertLessEqual(peak, 10 ** (-2.0 / 20) + 1e-3)
+            self.assertLess(peak, 0.5)
             for e in self.bus._procesor_engines.values():
                 e['engine'].close()
             self.bus._procesor_engines.clear()

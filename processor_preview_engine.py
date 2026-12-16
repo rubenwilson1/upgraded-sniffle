@@ -8,6 +8,22 @@ import numpy as np
 # threshold dB, ratio, attack ms, release ms; makeup read from controls.
 _DANCE = ((-14,4,15,120),(-16,2.5,5,80),(-18,2,1,60),(-20,2,.5,50))
 SHAPES = {'Dance': (_DANCE,1.5,-.5)}
+THRESHOLD_RANGE_DBFS = (-60.0, 0.0)
+RATIO_RANGE = (1.0, 20.0)
+DEFAULT_COMPRESSION = tuple((threshold, ratio) for threshold, ratio, _, _ in _DANCE)
+
+
+def compression_settings(source):
+    if not isinstance(source, (list, tuple)) or len(source) != len(DEFAULT_COMPRESSION):
+        return DEFAULT_COMPRESSION
+    result = []
+    for row, default in zip(source, DEFAULT_COMPRESSION):
+        if not isinstance(row, (list, tuple)) or len(row) != 2:
+            result.append(default)
+            continue
+        result.append(tuple(float(value) if type(value) in (float, int) and lo <= value <= hi else original
+                            for value, original, (lo, hi) in zip(row, default, (THRESHOLD_RANGE_DBFS, RATIO_RANGE))))
+    return tuple(result)
 
 
 def _prepare_library(library):
@@ -17,7 +33,7 @@ def _prepare_library(library):
         ('create', ptr, [integer]), ('destroy', None, [ptr]),
         ('set_band', None, [ptr, integer]+[double]*5),
         ('set_drive', None, [ptr, double]), ('set_output_gain_db', None, [ptr,double]),
-        ('set_limiter_enabled', None, [ptr,integer]), ('set_limiter_ceiling_db', None, [ptr,double]),
+        ('set_limiter_enabled', None, [ptr,integer]),
         ('process', None, [ptr]*3+[integer]),
     ):
         f = getattr(lib, 'srb_mb_' + name)
@@ -40,13 +56,15 @@ class BlockProcessor:
 
     def update_settings(self, settings):
         # Owner calls this between blocks, never alongside process() or close().
-        shape, drive, ceiling = SHAPES[settings['shape']]
-        for i, params in enumerate(shape):
-            self.lib.srb_mb_set_band(self.handle, i, *params, settings['bands'][i])
+        shape, drive, _legacy_ceiling = SHAPES[settings['shape']]
+        dynamics = compression_settings(settings.get('compressor'))
+        for i, ((_, _, attack, release), (threshold, ratio)) in enumerate(zip(shape, dynamics)):
+            self.lib.srb_mb_set_band(self.handle, i, threshold, ratio, attack, release, settings['bands'][i])
         self.lib.srb_mb_set_drive(self.handle, drive)
         self.lib.srb_mb_set_output_gain_db(self.handle, settings['gain'])
-        self.lib.srb_mb_set_limiter_enabled(self.handle, settings['protect'])
-        self.lib.srb_mb_set_limiter_ceiling_db(self.handle, settings.get('ceiling_db', ceiling))
+        # The Procesor retains four-band compression and soft clipping. The
+        # final peak limiter is no longer used, even by older saved profiles.
+        self.lib.srb_mb_set_limiter_enabled(self.handle, 0)
 
     def process(self, frames):
         x = np.ascontiguousarray(frames, dtype=np.float32)

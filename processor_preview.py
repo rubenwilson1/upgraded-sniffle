@@ -6,12 +6,13 @@ import tempfile
 import sys
 import wave
 
-from processor_preview_engine import render
+from processor_preview_engine import (compression_settings, DEFAULT_COMPRESSION,
+                                      RATIO_RANGE, THRESHOLD_RANGE_DBFS, render)
 
 from PySide6.QtCore import QIODevice, QSaveFile, Qt
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFormLayout,
     QGroupBox, QHBoxLayout, QLabel, QMessageBox,
-    QCheckBox, QSlider, QDoubleSpinBox, QVBoxLayout, QWidget)
+    QCheckBox, QSlider, QDoubleSpinBox, QGridLayout, QPushButton, QVBoxLayout, QWidget)
 
 TITLE = 'Servicios de Radio Procesor'
 # Starting point for the isolated preview. No user-selectable sound families.
@@ -37,12 +38,15 @@ def read_ceiling(store):
     return float(value)
 
 
-def write_ceiling(store, value, extended_gain=None):
+def write_ceiling(store, value, extended_gain=None, *, compressor=None):
     if type(value) not in (int, float) or not CEILING_MIN <= value <= CEILING_MAX:
         raise ValueError('El techo de protección debe estar entre -3,0 y 0,0 dB.')
     data = {'ceiling_db': float(value)}
     if extended_gain is not None:
         data['extended_gain_db'] = extended_gain
+    dynamics = compression_settings(compressor)
+    if dynamics != DEFAULT_COMPRESSION:
+        data['compressor'] = dynamics
     payload = json.dumps(data).encode('utf-8')
     stream = QSaveFile(str(store))
     if (not stream.open(QIODevice.OpenModeFlag.WriteOnly)
@@ -59,6 +63,7 @@ def read_output_settings(store, extensions):
         settings['gain'] = gain
     value = aux.get('ceiling_db', CEILING_DEFAULT)
     settings['ceiling_db'] = value if type(value) in (int, float) and CEILING_MIN <= value <= CEILING_MAX else CEILING_DEFAULT
+    settings['compressor'] = compression_settings(aux.get('compressor'))
     return settings
 
 
@@ -74,6 +79,59 @@ def read_settings(store):
             or type(saved['protect']) is not bool):
         raise ValueError('Los ajustes de Procesor no son válidos.')
     return {**saved, 'shape': PREVIEW_START['shape']}
+
+
+BAND_NAMES = ('Graves', 'Cuerpo', 'Medios', 'Agudos')
+
+
+class MultibandPage(QWidget):
+    def __init__(self, changed, save, parent=None):
+        super().__init__(parent)
+        self.setAccessibleName('Compresor multibanda')
+        layout = QVBoxLayout(self)
+        explanation = QLabel('El umbral indica a partir de qué nivel comprime cada banda. '
+                             'La relación 1:1 no comprime. El realce sigue en la pestaña Procesor.')
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+        fields = QGridLayout()
+        fields.addWidget(QLabel('Banda'), 0, 0)
+        fields.addWidget(QLabel('Umbral'), 0, 1)
+        fields.addWidget(QLabel('Relación'), 0, 2)
+        self.bands = []
+        for row, band in enumerate(BAND_NAMES, start=1):
+            fields.addWidget(QLabel(band), row, 0)
+            threshold = QDoubleSpinBox()
+            threshold.setRange(*THRESHOLD_RANGE_DBFS)
+            threshold.setDecimals(1)
+            threshold.setSingleStep(.5)
+            threshold.setSuffix(' dBFS')
+            threshold.setAccessibleName(f'{band}, umbral de compresión en dBFS')
+            ratio = QDoubleSpinBox()
+            ratio.setRange(*RATIO_RANGE)
+            ratio.setDecimals(1)
+            ratio.setSingleStep(.1)
+            ratio.setSuffix(':1')
+            ratio.setAccessibleName(f'{band}, relación de compresión')
+            for col, control in enumerate((threshold, ratio), start=1):
+                control.valueChanged.connect(lambda _value: changed())
+                fields.addWidget(control, row, col)
+            self.bands.append((threshold, ratio))
+        layout.addLayout(fields)
+        self.save_button = QPushButton('&Guardar compresión')
+        self.save_button.clicked.connect(save)
+        layout.addWidget(self.save_button)
+        self.status = QLabel('')
+        self.status.setAccessibleName('Estado del guardado del compresor multibanda')
+        layout.addWidget(self.status)
+        layout.addStretch()
+
+    def values(self):
+        return tuple((threshold.value(), ratio.value()) for threshold, ratio in self.bands)
+
+    def load(self, values):
+        for (threshold, ratio), (threshold_db, ratio_value) in zip(self.bands, compression_settings(values)):
+            threshold.setValue(threshold_db)
+            ratio.setValue(ratio_value)
 
 
 class ProcessorDialog(QDialog):
@@ -105,14 +163,14 @@ class ProcessorDialog(QDialog):
             if on_master_toggle is not None:
                 self.master_toggle.toggled.connect(on_master_toggle)
             layout.addWidget(self.master_toggle)
-        settings = QGroupBox('Ajustes de sonido')
+        settings = QGroupBox('Realce de bandas y ganancia')
         settings.setEnabled(master_enabled is not False)
         if master_enabled is not None:
             self.master_toggle.toggled.connect(settings.setEnabled)
         form = QFormLayout(settings)
         self.rows = []
-        for label, bound in [('Graves', 24), ('Cuerpo', 24), ('Medios', 24),
-                             ('Agudos', 24), ('Ganancia de salida', 72)]:
+        for label, bound in [*((f'Realce de {band.lower()}', 24) for band in BAND_NAMES),
+                             ('Ganancia de salida', 72)]:
             # Values in half-decibel steps. The spin box gives exact value + unit by keyboard.
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(-bound, bound)
@@ -134,23 +192,7 @@ class ProcessorDialog(QDialog):
             row_layout.addWidget(value)
             form.addRow(label, row)
             self.rows.append((slider, value))
-        self.protect = QCheckBox('&Protección de picos')
-        self.protect.setAccessibleName('Protección de picos')
-        self.protect.toggled.connect(lambda _checked: self._live_change())
-        form.addRow(self.protect)
-        self.ceiling = QDoubleSpinBox()
-        self.ceiling.setRange(CEILING_MIN, CEILING_MAX)
-        self.ceiling.setSingleStep(.1)
-        self.ceiling.setDecimals(1)
-        self.ceiling.setSuffix(' dB')
-        self.ceiling.setValue(read_ceiling(self.ceiling_store) if self.ceiling_store is not None else CEILING_DEFAULT)
-        self.ceiling.setAccessibleName('Techo de la protección de picos, en decibelios')
-        self.ceiling.setAccessibleDescription('Lo más alto que deja pasar la protección. 0 es el máximo digital; valores más bajos suenan más controlados.')
-        self.ceiling.valueChanged.connect(lambda _n: self._live_change())
-        self.ceiling.setEnabled(self.protect.isChecked())
-        self.protect.toggled.connect(self.ceiling.setEnabled)
-        form.addRow('Techo de protección', self.ceiling)
-        warning = QLabel('Sin protección, un nivel demasiado alto puede saturar la salida.')
+        warning = QLabel('Un nivel demasiado alto puede saturar la salida digital.')
         warning.setWordWrap(True)
         form.addRow(warning)
         layout.addWidget(settings)
@@ -172,6 +214,9 @@ class ProcessorDialog(QDialog):
         close.rejected.connect(self.reject)
         layout.addWidget(close)
         self._loading = True
+        self.multiband = MultibandPage(self._live_change, self.save_current, self)
+        self._legacy_protect = PREVIEW_START['protect']
+        self._legacy_ceiling = CEILING_DEFAULT
         self.load(initial_settings)
         self._loading = False
         self.rows[0][1].setFocus()
@@ -187,13 +232,16 @@ class ProcessorDialog(QDialog):
             self.status.setText('No se pudieron leer los ajustes de prueba. Se muestran los valores iniciales.')
         for (_, ctrl), value in zip(self.rows, [*data['bands'], data['gain']]):
             ctrl.setValue(value)
-        self.protect.setChecked(data['protect'])
-        self.ceiling.setValue(data.get('ceiling_db', CEILING_DEFAULT))
+        # Keep these legacy values on disk for rollback. They do not affect audio.
+        self._legacy_protect = data['protect']
+        self._legacy_ceiling = data.get('ceiling_db', CEILING_DEFAULT)
+        self.multiband.load(data.get('compressor'))
 
     def settings(self):
         values = [ctrl.value() for _, ctrl in self.rows]
         return {'shape': PREVIEW_START['shape'], 'bands': values[:-1], 'gain': values[-1],
-                'protect': self.protect.isChecked(), 'ceiling_db': float(self.ceiling.value())}
+                'protect': self._legacy_protect, 'ceiling_db': self._legacy_ceiling,
+                'compressor': self.multiband.values()}
 
     def _live_change(self):
         if self.on_live_change is not None and not self._loading:
@@ -204,6 +252,7 @@ class ProcessorDialog(QDialog):
         data = self.settings()
         del data['shape']
         ceiling = data.pop('ceiling_db')
+        compressor = data.pop('compressor')
         extended_gain = None
         if self.ceiling_store is not None and abs(data['gain']) > 24:
             # Keep the entire legacy config readable by 503-dev on rollback.
@@ -216,11 +265,12 @@ class ProcessorDialog(QDialog):
             return
         if self.ceiling_store is not None:
             try:
-                write_ceiling(self.ceiling_store, ceiling, extended_gain)
+                write_ceiling(self.ceiling_store, ceiling, extended_gain, compressor=compressor)
             except (OSError, ValueError):
-                QMessageBox.warning(self, 'No se ha guardado', 'No se pudo guardar el techo de protección.')
+                QMessageBox.warning(self, 'No se ha guardado', 'No se pudieron guardar los datos de compatibilidad del Procesor.')
                 return
         self.status.setText('Ajustes de prueba guardados.')
+        self.multiband.status.setText('Ajustes guardados.')
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)

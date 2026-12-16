@@ -6381,7 +6381,7 @@ class AudioSettingsDialog(QDialog):
         audio_tabs.addTab(output_tabs, "Salidas")
         # Servicios de Radio Procesor como pestaña propia dentro de Audio
         # (pedido de Ruben, 16 dic 2026): misma pantalla y controles, con
-        # subpestañas Procesor y AGC dentro de la misma pantalla.
+        # subpestañas Procesor, Compresor multibanda y AGC.
         library = parent._processor_preview_library() if parent is not None else None
         if library is not None:
             from processor_preview import ProcessorDialog
@@ -6471,6 +6471,7 @@ class AudioSettingsDialog(QDialog):
             processor_tabs = QTabWidget()
             processor_tabs.setAccessibleName("Servicios de Radio Procesor")
             processor_tabs.addTab(processor_page, "Procesor")
+            processor_tabs.addTab(processor_dialog.multiband, "Compresor multibanda")
             processor_tabs.addTab(agc_page, "AGC")
             audio_tabs.addTab(processor_tabs, "Servicios de Radio Procesor")
         self.tabs.addTab(audio_tabs, "Audio")

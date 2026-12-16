@@ -15,12 +15,14 @@ import soundfile as sf
 if os.name != 'nt':
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QAccessible
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QTabWidget
 import main_app as appmod
 import native_mixer
 import player
 import processor_preview as ui
-from processor_preview_engine import BlockProcessor, render
+from processor_preview_engine import BlockProcessor, DEFAULT_COMPRESSION, render
 
 
 class IsolatedProcessor(unittest.TestCase):
@@ -50,19 +52,23 @@ class IsolatedProcessor(unittest.TestCase):
             self.assertFalse(other.preview_toggle.isChecked())
             self.assertEqual(profile.read_bytes(), b'{"emission_fixture": true}')
 
-    def test_ceiling_saved_apart_and_main_schema_unchanged(self):
+    def test_legacy_limiter_values_survive_for_rollback_without_controls(self):
         with TemporaryDirectory() as folder:
             store = Path(folder) / 'procesor-preescucha.json'
             ceiling_store = Path(folder) / 'procesor-techo.json'
+            store.write_text(json.dumps({'bands': [4, 3, 2, 1], 'gain': 0, 'protect': False}))
+            ui.write_ceiling(ceiling_store, -2.0)
             dialog = ui.ProcessorDialog(store, self.lib, preview_enabled=False,
                                         on_preview_toggle=lambda v: None, ceiling_store=ceiling_store)
             self.addCleanup(dialog.close)
-            self.assertEqual(dialog.ceiling.value(), -0.5)
-            dialog.ceiling.setValue(-2.0)
+            self.assertFalse(hasattr(dialog, 'ceiling'))
+            self.assertFalse(hasattr(dialog, 'protect'))
             dialog.rows[-1][1].setValue(36.0)
             dialog.save_button.click()
             saved = json.loads(store.read_text())
             self.assertEqual(set(saved), {'bands', 'gain', 'protect'})  # la 503 sigue validándolo
+            self.assertEqual(saved['bands'], [4, 3, 2, 1])
+            self.assertFalse(saved['protect'])
             self.assertEqual(ui.read_settings(store)['gain'], 24)
             self.assertEqual(ui.read_output_settings(store, ceiling_store)['gain'], 36)
             self.assertEqual(ui.read_ceiling(ceiling_store), -2.0)
@@ -80,6 +86,68 @@ class IsolatedProcessor(unittest.TestCase):
                 ui.write_ceiling(store, 0.5)
             store.write_text('{"ceiling_db": 5.0}')
             self.assertEqual(ui.read_ceiling(store), -0.5)
+
+    def test_multiband_tab_keyboard_save_and_round_trip(self):
+        with TemporaryDirectory() as folder:
+            store = Path(folder) / 'cfg.json'
+            ext = Path(folder) / 'extra.json'
+            changes = []
+            dialog = ui.ProcessorDialog(store, self.lib, ceiling_store=ext, on_live_change=changes.append)
+            tabs = QTabWidget()
+            self.addCleanup(dialog.close)
+            self.addCleanup(tabs.close)
+            tabs.addTab(dialog.multiband, 'Compresor multibanda')
+            tabs.resize(660, 380)
+            tabs.show()
+            self.qt.processEvents()
+            self.assertEqual(dialog.multiband.values(), DEFAULT_COMPRESSION)
+            self.assertFalse(changes)
+            threshold, ratio = dialog.multiband.bands[0]
+            self.assertEqual(threshold.suffix(), ' dBFS')
+            for control, label in ((threshold, 'umbral'), (ratio, 'relación')):
+                access = QAccessible.queryAccessibleInterface(control)
+                self.assertEqual(access.role(), QAccessible.Role.SpinBox)
+                self.assertIn(label, access.text(QAccessible.Text.Name))
+                self.assertIn('Graves', access.text(QAccessible.Text.Name))
+            threshold.setFocus()
+            QTest.keyClick(threshold, Qt.Key.Key_Down)
+            QTest.keyClick(threshold, Qt.Key.Key_Tab)
+            self.assertIs(self.qt.focusWidget(), ratio)
+            QTest.keyClick(ratio, Qt.Key.Key_Up)
+            expected = ((-14.5, 4.1), *DEFAULT_COMPRESSION[1:])
+            self.assertEqual(changes[-1]['compressor'], expected)
+            self.assertEqual(changes[-1]['bands'], list(ui.PREVIEW_START['bands']))
+            dialog.multiband.save_button.setFocus()
+            QTest.keyClick(dialog.multiband.save_button, Qt.Key.Key_Space)
+            self.assertEqual(dialog.multiband.status.text(), 'Ajustes guardados.')
+            self.assertEqual(ui.read_output_settings(store, ext)['compressor'], expected)
+            self.assertNotIn('compressor', json.loads(store.read_text()))
+            reopened = ui.ProcessorDialog(store, self.lib, ceiling_store=ext)
+            self.addCleanup(reopened.close)
+            self.assertEqual(reopened.multiband.values(), expected)
+            if os.environ.get('SRB_MULTIBAND_CAPTURE'):
+                self.assertTrue(tabs.grab().save(os.environ['SRB_MULTIBAND_CAPTURE']))
+
+    def test_threshold_and_ratio_change_dynamics_in_the_selected_band(self):
+        rate = 48000
+        t = np.arange(rate, dtype=np.float32) / rate
+        def response(freq, controls):
+            processor = BlockProcessor(self.lib, rate, dict(ui.PREVIEW_START, compressor=controls))
+            try:
+                tone = (.60 * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+                out = processor.process(np.repeat(tone[:, None], 2, axis=1))
+                return float(np.sqrt(np.mean(out[-16000:] ** 2)))
+            finally:
+                processor.close()
+        for row, freq in enumerate((48, 500, 4000, 11000)):
+            defaults = list(DEFAULT_COMPRESSION)
+            a = response(freq, defaults)
+            threshold, ratio = defaults[row]
+            defaults[row] = (threshold, 1.0)
+            self.assertGreater(response(freq, defaults), a * 1.05, row)
+            defaults[row] = (0.0, ratio)
+            self.assertGreater(response(freq, defaults), a * 1.05, row)
+        self.assertEqual(response(500, None), response(500, DEFAULT_COMPRESSION))
 
     def test_shared_native_processor_copies_audio_and_rejects_programme_routing(self):
         source = np.full((64, 2), .14, dtype=np.float32)
