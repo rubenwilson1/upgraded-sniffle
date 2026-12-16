@@ -9801,7 +9801,7 @@ class RadioAutomationMainWindow(QMainWindow):
             elif self._hidden_event_active() and all(r.get("songs", {}).get("exclude_music_events", True) for r in activas):
                 log.warning("Presentador: hay un evento de música en el aire y las reglas lo excluyen, %s", os.path.basename(track))
             elif not music_match:
-                log.info("Presentador: canción fuera de sus carpetas de referencia")
+                log.warning("Presentador: canción fuera de sus carpetas de referencia, %s", os.path.basename(track))
             else:
                 log.warning("Presentador: sin locución llamada igual que la canción %s en %s", os.path.basename(track),
                             "; ".join(f"{r.get('name', '')}: {r.get('songs', {}).get('own_folder', '')!r}, {r.get('songs', {}).get('folder', '')!r}" for r in activas))
