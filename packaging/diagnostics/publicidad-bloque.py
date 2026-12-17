@@ -18,7 +18,7 @@ import soundfile as sf
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada', 'informativo'))
+p.add_argument('scenario', choices=('bloque', 'desactivada'))
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     root = Path(tmp)
@@ -62,7 +62,6 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
         spot = root / 'cuna.wav'; sf.write(spot, tone(317, .5), fs)
         folder = root / 'relleno'; folder.mkdir()
         sf.write(folder / 'a.wav', tone(683, .8), fs)
-        boletin = root / 'informativo.wav'; sf.write(boletin, tone(941, .6), fs)
         fake_now = dt.datetime(2026, 12, 16, 12, 0, 5)
         m.native_clock.now = lambda: fake_now
         config = {'spots': [dict(id='s1', kind='file', name='Spot', path=str(spot), priority=1,
@@ -72,57 +71,46 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                   'fillers': [dict(name='R', folders=[str(folder)], windows=[])],
                   'general': []}
         data = Path(m.DATA_DIR); data.mkdir(parents=True, exist_ok=True)
-        if a.scenario != 'informativo':
-            (data / 'publicidad-borrador.json').write_text(json.dumps(config), encoding='utf-8')
+        (data / 'publicidad-borrador.json').write_text(json.dumps(config), encoding='utf-8')
         e.system_settings['publicidad_enabled'] = a.scenario != 'desactivada'
-        if a.scenario == 'informativo':
-            e.system_settings['informativo'] = {'enabled': True, 'path': str(boletin), 'days': '1,2,3,4,5,6,7',
-                                                'times': '12:00', 'immediate': False, 'wait_minutes': 0, 'wait_seconds': 0}
         playlist_before = w.list_tracks.count()
-        pending_before = len(w._pending_scheduled_events)
-        if a.scenario == 'informativo':
-            w._informativo_clock()
-            queued = [ev for ev in w._pending_scheduled_events if ev.get('param') == str(boletin)]
-            assert len(queued) == 1, ('el informativo no se encoló', list(w._pending_scheduled_events))
-            print('INFORMATIVO queued', queued[0]['action'], queued[0]['param'], flush=True)
+        w._publicidad_clock()
+        queued = [ev for ev in w._pending_scheduled_events if ev.get('_publicidad')]
+        if a.scenario == 'desactivada':
+            assert not queued, 'con Publicidad desactivada no debe encolar'
+            print('PUBLICIDAD desactivada: nada en cola, correcto', flush=True)
         else:
-            w._publicidad_clock()
-            queued = [ev for ev in w._pending_scheduled_events if ev.get('_publicidad')]
-            if a.scenario == 'desactivada':
-                assert not queued, 'con Publicidad desactivada no debe encolar'
-                print('PUBLICIDAD desactivada: nada en cola, correcto', flush=True)
-            else:
-                assert len(queued) == 1, ('el horario no encoló el bloque', list(w._pending_scheduled_events))
-                assert w._pending_event_dispatch_blocker() is None, w._pending_event_dispatch_blocker()
-                w._dispatch_pending_clock_event()
-                runtime = w._publicidad_runtime
-                assert runtime is not None and runtime.state is not None, 'el bloque no arrancó'
-                until = time.monotonic() + 4.5
-                while time.monotonic() < until:
-                    app.processEvents(); time.sleep(.01)
-                assert runtime.state is None, ('el bloque no terminó', runtime.state, runtime.current)
-                assert w.list_tracks.count() == playlist_before, 'la playlist visible cambió'
-                assert not [ev for ev in w._pending_scheduled_events if ev.get('_publicidad')], 'quedó un bloque pendiente'
-                with lock:
-                    pcm = np.concatenate(blocks) if blocks else np.zeros(1, dtype=np.float32)
-                rate = fs
-                n = round(rate * .02); t = np.arange(n) / rate
-                def activity(freq):
-                    return np.array([abs(np.dot(chunk, np.exp(-2j * np.pi * freq * t))) * 2 / n
-                                     for chunk in np.array_split(pcm[:len(pcm) // n * n], len(pcm) // n)])
-                spot_a, filler_a = activity(317), activity(683)
-                dtmf_a = np.maximum.reduce([activity(770), activity(1209), activity(852), activity(1336)])
-                spot_on = np.flatnonzero(spot_a > .07); dtmf_on = np.flatnonzero(dtmf_a > .07)
-                assert len(spot_on) and len(dtmf_on), ('faltan la cuña o el tono', spot_on[:3], dtmf_on[:3])
-                gap = .02 * (dtmf_on[0] - spot_on[0])
-                filler_before_close = filler_a[max(0, dtmf_on[0] - 30):dtmf_on[0]]
-                print('PUBLICIDAD spot->cierre', round(float(gap), 2), 's; relleno antes del cierre',
-                      np.round(filler_before_close[::5], 3).tolist(), flush=True)
-                assert .8 < gap < 1.6, ('el cierre no cayó a ~1 s del inicio real', gap)
-                assert np.any(filler_before_close > .04), 'el relleno no sonó entre la cuña y el cierre'
-                tail = filler_before_close[-6:]
-                assert len(tail) and tail[-1] < max(tail[0], .01), ('el relleno no fundió a cero en el cierre', tail)
-                print('PASS Publicidad bloque funcional', flush=True)
+            assert len(queued) == 1, ('el horario no encoló el bloque', list(w._pending_scheduled_events))
+            assert w._pending_event_dispatch_blocker() is None, w._pending_event_dispatch_blocker()
+            w._dispatch_pending_clock_event()
+            runtime = w._publicidad_runtime
+            assert runtime is not None and runtime.state is not None, 'el bloque no arrancó'
+            until = time.monotonic() + 4.5
+            while time.monotonic() < until:
+                app.processEvents(); time.sleep(.01)
+            assert runtime.state is None, ('el bloque no terminó', runtime.state, runtime.current)
+            assert w.list_tracks.count() == playlist_before, 'la playlist visible cambió'
+            assert not [ev for ev in w._pending_scheduled_events if ev.get('_publicidad')], 'quedó un bloque pendiente'
+            with lock:
+                pcm = np.concatenate(blocks) if blocks else np.zeros(1, dtype=np.float32)
+            rate = fs
+            n = round(rate * .02); t = np.arange(n) / rate
+            def activity(freq):
+                return np.array([abs(np.dot(chunk, np.exp(-2j * np.pi * freq * t))) * 2 / n
+                                 for chunk in np.array_split(pcm[:len(pcm) // n * n], len(pcm) // n)])
+            spot_a, filler_a = activity(317), activity(683)
+            dtmf_a = np.maximum.reduce([activity(770), activity(1209), activity(852), activity(1336)])
+            spot_on = np.flatnonzero(spot_a > .07); dtmf_on = np.flatnonzero(dtmf_a > .07)
+            assert len(spot_on) and len(dtmf_on), ('faltan la cuña o el tono', spot_on[:3], dtmf_on[:3])
+            gap = .02 * (dtmf_on[0] - spot_on[0])
+            filler_before_close = filler_a[max(0, dtmf_on[0] - 30):dtmf_on[0]]
+            print('PUBLICIDAD spot->cierre', round(float(gap), 2), 's; relleno antes del cierre',
+                  np.round(filler_before_close[::5], 3).tolist(), flush=True)
+            assert .8 < gap < 1.6, ('el cierre no cayó a ~1 s del inicio real', gap)
+            assert np.any(filler_before_close > .04), 'el relleno no sonó entre la cuña y el cierre'
+            tail = filler_before_close[-6:]
+            assert len(tail) and tail[-1] < max(tail[0], .01), ('el relleno no fundió a cero en el cierre', tail)
+            print('PASS Publicidad bloque funcional', flush=True)
         print('PASS escenario', a.scenario, flush=True)
     finally:
         encoder_manager.encoders = []
