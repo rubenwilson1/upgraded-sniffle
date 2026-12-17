@@ -75,6 +75,7 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
         e.system_settings['publicidad_enabled'] = a.scenario != 'desactivada'
         playlist_before = w.list_tracks.count()
         w._publicidad_clock()
+        w._publicidad_clock()  # El horario solo se encola una vez por pase.
         queued = [ev for ev in w._pending_scheduled_events if ev.get('_publicidad')]
         if a.scenario == 'desactivada':
             assert not queued, 'con Publicidad desactivada no debe encolar'

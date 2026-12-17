@@ -15538,15 +15538,28 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             if not self.audio_engine.system_settings.get("publicidad_enabled", True):
                 return
             import publicidad
+            from datetime import time as dt_time
+            from programme_exclusions import excluded
             now = native_clock.now()
             config = self._publicidad_config()
             if not config:
                 return
             block_cfg = config.get("block", {})
+            exclusions = block_cfg.get("exclusions", {})
             today = now.date().isoformat()
             self._publicidad_fired = {key for key in self._publicidad_fired if key[1] == today}
-            for schedule in publicidad.eligible_schedules(config.get("times", ()), now, block_cfg.get("exclusions", {})):
-                key = (schedule.get("name"), today, schedule.get("time"))
+            for schedule in config.get("times", ()):
+                try:
+                    at = dt_time.fromisoformat(schedule.get("time", ""))
+                    days = schedule.get("days")
+                    days = [int(d) - 1 for d in days.split(",")] if isinstance(days, str) else [int(d) - 1 for d in days]
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                scheduled = now.replace(hour=at.hour, minute=at.minute, second=at.second, microsecond=0)
+                if (now.weekday() not in days or now < scheduled or (now - scheduled).total_seconds() >= 60
+                        or excluded(now, exclusions)):
+                    continue
+                key = (schedule.get("name"), today, at.isoformat())
                 if not schedule.get("name") or key in self._publicidad_fired:
                     continue
                 self._publicidad_fired.add(key)
@@ -15558,7 +15571,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             if runtime is not None and runtime.pending and runtime.state is None:
                 runtime.trigger(publicidad.PLAY_ADVERTISING, now,
                                 hourly_voice=self._protected_hourly_in_progress(),
-                                exclusions=block_cfg.get("exclusions", {}))
+                                exclusions=exclusions)
         except Exception:
             logging.getLogger(__name__).exception("Publicidad: error en el reloj de bloques")
 
