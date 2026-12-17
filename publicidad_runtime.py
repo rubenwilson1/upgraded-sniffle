@@ -23,12 +23,13 @@ class AdvertisingRuntime:
         self.block = None
         self.sequence = deque()
 
-    def offer(self, schedule, block):
-        self.pending.append((dict(schedule), block, self.clock()))
+    def offer(self, schedule, block, *, front=False):
+        insert = self.pending.appendleft if front else self.pending.append
+        insert((dict(schedule), block, self.clock()))
 
-    def pending_candidate(self, action, now, *, exclusions):
+    def pending_candidate(self, action, now, *, exclusions, expired=None):
         """Peek at the eligible runtime block without starting it or consuming it."""
-        descriptors = [row[0] for row in self.pending]
+        descriptors = [row[0] for row in self.pending if expired is None or not expired(row[0])]
         _, chosen = detector_ad_request(action, descriptors, hourly_voice=False,
                                         now=now, exclusions=exclusions,
                                         elapsed=lambda candidate: next(self.clock() - t for desc, _, t in self.pending if desc is candidate))

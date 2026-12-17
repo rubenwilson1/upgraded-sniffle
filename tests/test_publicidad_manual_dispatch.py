@@ -1,0 +1,108 @@
+"""Public ad request routing using the production callbacks, without audio I/O."""
+import ast
+from collections import deque
+from datetime import datetime
+from functools import partial
+import logging
+import os
+from pathlib import Path
+import queue
+from threading import Event
+from types import SimpleNamespace as NS
+import unittest
+
+from publicidad_runtime import AdvertisingRuntime
+
+SOURCE = Path(__file__).resolve().parents[1] / 'main_app.py'
+TREE = ast.parse(SOURCE.read_text(encoding='utf-8'))
+METHODS = {'_run_first_pending', '_take_explicit_publicidad', '_execute_publicidad_event',
+           '_finish_publicidad_manual_relay_break', '_publicidad_tick', '_poll_tone_actions', '_dtmf_break'}
+
+
+class ExplicitPublicidad(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 18, 0, 10)
+        self.mono = 5
+        self.paths, self.speech, self.calls = [], [], []
+        self.ordinary = {'name': 'Informativo', '_queued_at': 1, 'action': 'Reproducir Archivo de Audio...'}
+        self.ads = {'name': 'Publicidad', '_publicidad': True, '_queued_at': 3,
+                    'action': 'Reproducir Archivo de Audio...', 'kind': 'Normal'}
+        self.block = {'name': 'Publicidad', 'sequence': [('cuña', 'cuña.wav')], 'exclusions': {}}
+        self.runtime = AdvertisingRuntime(lambda path: self.paths.append(path) or len(self.paths), lambda token: None, lambda: self.mono)
+        self.app = NS(_pending_scheduled_events=deque([self.ordinary, self.ads]),
+                      _dtmf_events=deque(), _publicidad_runtime=self.runtime, _event_lock=None,
+                      _dtmf_active=False, relay_live=False, _tone_messages=queue.Queue(),
+                      _publicidad_timer=NS(start=lambda: self.calls.append('timer-start'), stop=lambda: self.calls.append('timer-stop')),
+                      audio_engine=NS(system_settings={}, scheduler_paused=False,
+                                      master_bus=NS(clear_source=lambda src: self.calls.append('clear ' + src))),
+                      relay=NS(local_break=Event(), detector=object()))
+        self.app._event_wait_expired = lambda ev: ev.get('expired', False)
+        self.app._publicidad_config_data = lambda: {'block': {'exclusions': {}}}
+        self.app._publicidad_build_block = lambda cfg, ev, now: self.block
+        self.app._publicidad_runtime_get = lambda: self.runtime
+        self.app._automatic_time_is_playing = self.app._protected_hourly_in_progress = lambda: False
+        self.app._automatic_remote_busy = self.app._check_pending_expiry = lambda: False
+        self.app._cancel_remote_event_playback = lambda: self.calls.append('close-remote')
+        self.app._set_deck_status = lambda *args: self.calls.append('status-relay')
+        self.app._send_event_metadata = lambda *args: self.calls.append('metadata-relay')
+        ns = dict(logging=logging, os=os, queue=queue, INPUT_COUNT=3, LowMFSequenceDetector=type('MF', (), {}),
+                  native_clock=NS(now=lambda: self.now), time=NS(monotonic=lambda: self.mono),
+                  accessibility=NS(speak_player=lambda inp, **kw: self.speech.append(inp)))
+        for node in ast.walk(TREE):
+            if isinstance(node, ast.FunctionDef) and node.name in METHODS:
+                exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), 'exec'), ns)
+                setattr(self.app, node.name, partial(ns[node.name], self.app))
+        self.app._execute_immediate_event = lambda ev: (self.calls.append('same local handoff'), self.app._execute_publicidad_event(ev))
+        self.app._execute_scheduled_event = lambda ev: (self.calls.append('same relay handoff'), self.app._execute_publicidad_event(ev))
+
+    def test_shortcut_uses_local_handoff_once_and_leaves_general_queue(self):
+        self.assertIn('("Ctrl+Alt+P", lambda: self._run_first_pending(require_focus=False, only_publicidad=True))', SOURCE.read_text())
+        self.app._run_first_pending(require_focus=False, only_publicidad=True)
+        self.app._run_first_pending(require_focus=False, only_publicidad=True)
+        self.assertEqual(list(self.app._pending_scheduled_events), [self.ordinary])
+        self.assertEqual(self.paths, ['cuña.wav'])
+        self.assertEqual(self.calls, ['same local handoff', 'close-remote', 'timer-start'])
+
+    def test_valid_dtmf_and_mf_each_use_the_same_path(self):
+        for kind in ('DTMF', 'MF'):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.app._tone_messages.put(dict(kind=kind, code='123', action='Reproducir publicidad'))
+                self.app._poll_tone_actions()
+                self.assertEqual(self.paths, ['cuña.wav'])
+                self.assertEqual(list(self.app._pending_scheduled_events), [self.ordinary])
+
+    def test_relay_resumes_without_consuming_the_news(self):
+        self.app.relay_live = True
+        self.app.relay.tone_action = 'Reproducir publicidad'
+        self.app._dtmf_break()
+        self.assertTrue(self.app.relay.local_break.is_set())
+        self.assertTrue(self.app._dtmf_active)
+        self.assertEqual(self.calls, ['clear relay', 'same relay handoff', 'timer-start'])
+        self.runtime.finished(1, self.now)
+        self.app._publicidad_tick()
+        self.assertFalse(self.app.relay.local_break.is_set())
+        self.assertFalse(self.app._dtmf_active)
+        self.assertEqual(list(self.app._pending_scheduled_events), [self.ordinary])
+        self.assertIn('metadata-relay', self.calls)
+
+    def test_hour_or_expired_block_does_not_interrupt_relay(self):
+        self.app.relay_live = True
+        self.app._protected_hourly_in_progress = lambda: True
+        self.app._run_first_pending(require_focus=False, only_publicidad=True)
+        self.assertEqual(list(self.app._pending_scheduled_events), [self.ordinary, self.ads])
+        self.app._protected_hourly_in_progress = lambda: False
+        self.ads['expired'] = True
+        self.app._run_first_pending(require_focus=False, only_publicidad=True)
+        self.assertFalse(self.app.relay.local_break.is_set())
+        self.assertFalse(self.paths)
+        self.assertFalse(self.calls)
+
+    def test_already_prepared_block_is_not_added_twice(self):
+        self.runtime.offer(self.ads, self.block)
+        self.app._pending_scheduled_events.remove(self.ads)
+        self.app._publicidad_build_block = lambda *_: self.fail('cannot rebuild an already pending block')
+        self.app._run_first_pending(require_focus=False, only_publicidad=True)
+        self.assertEqual(self.paths, ['cuña.wav'])
+        self.assertFalse(self.runtime.pending)
+        self.assertEqual(list(self.app._pending_scheduled_events), [self.ordinary])

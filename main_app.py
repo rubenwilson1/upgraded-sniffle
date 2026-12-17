@@ -5446,8 +5446,11 @@ class RadioScheduler(QDialog):
         connection_enabled.toggled.connect(lambda checked: (connection_code.setEnabled(checked), connection_wait.setEnabled(checked)))
         disconnect_form.addRow(dtmf_enabled)
         tone_action = QComboBox()
-        tone_action.addItems(["Ejecutar eventos pendientes", "Sin acción"])
-        tone_action.setCurrentText("Sin acción" if old.get("tone_action") in ("Detener retransmisión", "Sin acción", "Activar línea de entrada", "Desactivar línea de entrada") else "Ejecutar eventos pendientes")
+        tone_action.addItems(["Ejecutar eventos pendientes", "Reproducir publicidad", "Sin acción"])
+        previous_action = old.get("tone_action")
+        tone_action.setCurrentText("Reproducir publicidad" if previous_action == "Reproducir publicidad" else
+                                   "Sin acción" if previous_action in ("Detener retransmisión", "Sin acción", "Activar línea de entrada", "Desactivar línea de entrada") else "Ejecutar eventos pendientes")
+        tone_action.setAccessibleName("Acción al detectar tono DTMF o MF de desconexión")
         disconnect_form.addRow("Acción al detectar tono DTMF o MF de desconexión:", tone_action)
         open_line = QCheckBox("Activar línea de entrada al detectar conexión")
         close_line = QCheckBox("Desactivar línea de entrada al detectar desconexión")
@@ -9303,6 +9306,7 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("M", self._toggle_manual_ducking),
                               ("P", self._play_focused_deck),
                               ("Ctrl+Shift+P", lambda: self._run_first_pending(require_focus=False)),
+                              ("Ctrl+Alt+P", lambda: self._run_first_pending(require_focus=False, only_publicidad=True)),
                               ("Shift+P", self._toggle_playlist_preview),
                               ("Shift+T", self._announce_current_track),
                               ("S", self._stop_focused_deck),
@@ -9319,7 +9323,7 @@ class RadioAutomationMainWindow(QMainWindow):
                               ("Delete", self._delete_focused_track)):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.WindowShortcut if key in ("Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+Delete", "Q", "Shift+Q") else Qt.ApplicationShortcut)
-            if key in ("Q", "Shift+Q"):
+            if key in ("Q", "Shift+Q", "Ctrl+Alt+P"):
                 sc.setAutoRepeat(False)
             sc.activated.connect(lambda cb=callback: self._run_if_main_active_and_not_typing(cb))
             self._shortcuts.append(sc)
@@ -9507,23 +9511,32 @@ class RadioAutomationMainWindow(QMainWindow):
                         on_error=lambda _error: accessibility.speak_player("No se pudo reproducir el archivo en preescucha", interrupt=True), **options)
         accessibility.speak_player("Preescucha: " + format_track_display(path), interrupt=True)
 
-    def _run_first_pending(self, require_focus=True):
+    def _run_first_pending(self, require_focus=True, *, only_publicidad=False, before_dispatch=None):
         self._check_pending_expiry()
         if require_focus and not (self.list_tracks.hasFocus() or self.deck_principal_list.hasFocus()):
             return
-        if self._automatic_time_is_playing():
+        if self._automatic_time_is_playing() or (only_publicidad and self._protected_hourly_in_progress()):
             accessibility.speak_player("Espere a que finalice la locución horaria", interrupt=True)
             return
-        queues = (self._pending_scheduled_events, self._dtmf_events)
-        candidates = [(ev.get("_queued_at", float("inf")), i, ev) for i, q in enumerate(queues) for ev in q if not ev.get("disabled", False)]
-        if not candidates:
-            accessibility.speak_player("No hay eventos pendientes", interrupt=True)
-            return
-        _, index, ev = min(candidates, key=lambda item: (item[0], item[1]))
-        queues[index].remove(ev)
+        if only_publicidad:
+            ev = self._take_explicit_publicidad()
+            if ev is None:
+                return
+            if before_dispatch is not None:
+                before_dispatch()
+        else:
+            queues = (self._pending_scheduled_events, self._dtmf_events)
+            candidates = [(ev.get("_queued_at", float("inf")), i, ev) for i, q in enumerate(queues) for ev in q if not ev.get("disabled", False)]
+            if not candidates:
+                accessibility.speak_player("No hay eventos pendientes", interrupt=True)
+                return
+            _, index, ev = min(candidates, key=lambda item: (item[0], item[1]))
+            queues[index].remove(ev)
         self._event_lock = None
         if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
             self._dtmf_active = True
+            if only_publicidad:
+                self._publicidad_manual_relay_break = True
             self.relay.local_break.set()
             self.audio_engine.master_bus.clear_source("relay")
         # Explicit pending-event dispatch (keyboard or detected tone) overrides automatic waiting, not expiry.
@@ -9533,7 +9546,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._execute_immediate_event(ev)
         else:
             self._execute_scheduled_event(ev)
-        accessibility.speak_player("Ejecutando evento pendiente: " + ev.get("name", ""), interrupt=True)
+        label = "Reproduciendo publicidad pendiente: " if only_publicidad else "Ejecutando evento pendiente: "
+        accessibility.speak_player(label + ev.get("name", ""), interrupt=True)
 
     def _toggle_manual_ducking(self):
         self.audio_engine.manual_ducking = not self.audio_engine.is_ducking_needed()
@@ -9604,7 +9618,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if (runtime is not None and play_token is not None and runtime.current is not None
                 and runtime.current[0] == play_token and deck is getattr(self, "_publicidad_playing_deck", None)):
             runtime.finished(play_token, native_clock.now())
-            if runtime.state is not None:
+            if runtime.state is not None or self._finish_publicidad_manual_relay_break():
                 return
         if getattr(self, "_immediate_fade_active", False):
             return
@@ -10232,7 +10246,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if (runtime is not None and play_token is not None and runtime.current is not None
                 and runtime.current[0] == play_token and deck is getattr(self, "_publicidad_playing_deck", None)):
             runtime.finished(play_token, native_clock.now())
-            if runtime.state is not None:
+            if runtime.state is not None or self._finish_publicidad_manual_relay_break():
                 return
         if deck_num == 2 and getattr(self, "_programme_deck", 1) != 2:
             return
@@ -12365,6 +12379,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     start = time.monotonic()
 
                     def finish_handoff():
+                        if ev.get("_publicidad_explicit_block") is not None and self._event_wait_expired(ev):
+                            for deck, token, volume in decks:
+                                if deck._play_token == token:
+                                    deck.volume_pct = volume
+                            self._immediate_fade_active = False
+                            accessibility.speak_player("La publicidad pendiente ha caducado", interrupt=True)
+                            return
                         if self._protected_hourly_in_progress():
                             self._immediate_fade_active = False
                             self._queue_pending_events([dict(ev, _after_hourly_voice=True)])
@@ -13525,7 +13546,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         continue
                     if prefix == "connection" and time.monotonic() > job["deadline"]:
                         continue
-                    if prefix == "disconnect" and job["event"].get("tone_action") != "Ejecutar eventos pendientes":
+                    if prefix == "disconnect" and job["event"].get("tone_action") not in ("Ejecutar eventos pendientes", "Reproducir publicidad"):
                         if job["relay_event"]:
                             live = self.relay_live
                         elif job.get("line_event"):
@@ -13592,6 +13613,11 @@ class RadioAutomationMainWindow(QMainWindow):
                     else:
                         self._dtmf_break()
                     continue
+                if not connecting and ev.get("tone_action") == "Reproducir publicidad":
+                    if not self.audio_engine.scheduler_paused:
+                        close = (lambda: self._set_tone_line(int(ev.get("tone_line", 1)), False)) if ev.get("disconnect_close_line") else None
+                        self._run_first_pending(require_focus=False, only_publicidad=True, before_dispatch=close)
+                    continue
                 if not connecting and ev.get("tone_action") == "Ejecutar eventos pendientes":
                     queues = (self._pending_scheduled_events, self._dtmf_events)
                     if not any(not pending.get("disabled", False) for q in queues for pending in q):
@@ -13624,6 +13650,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     accessibility.speak_player(f"Conexión detectada en la línea de entrada {line_no}", interrupt=False)
                     self._set_tone_line(line_no, True)
                     continue
+                if ev.get("tone_action") == "Reproducir publicidad":
+                    if not self.audio_engine.scheduler_paused:
+                        def close():
+                            self._set_tone_line(line_no, False)
+                            self._clear_event_tones(target)
+                        self._run_first_pending(require_focus=False, only_publicidad=True, before_dispatch=close)
+                    continue
                 if ev.get("tone_action") == "Ejecutar eventos pendientes":
                     queues = (self._pending_scheduled_events, self._dtmf_events)
                     if not any(not pending.get("disabled", False) for q in queues for pending in q):
@@ -13637,6 +13670,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._run_first_pending(require_focus=False)
             elif action=="Ejecutar primer evento pendiente":
                 self._run_first_pending(require_focus=False)
+            elif action=="Reproducir publicidad":
+                self._run_first_pending(require_focus=False, only_publicidad=True)
             elif action in ("Activar recepción remota", "Silenciar recepción remota"):
                 index = int(rule["line"]) - 1
                 receiver = self.audio_engine.master_bus.remote_audio.receivers[index]
@@ -13679,7 +13714,8 @@ class RadioAutomationMainWindow(QMainWindow):
         def refresh():
             listing.clear()
             for r in rules:
-                listing.addItem(r["kind"]+" "+r["code"]+" - "+r["action"]+" - Línea "+str(r["line"]))
+                target_label = "" if r["action"] == "Reproducir publicidad" else " - Línea " + str(r["line"])
+                listing.addItem(r["kind"] + " " + r["code"] + " - " + r["action"] + target_label)
         def edit(index=-1):
             old=rules[index] if index>=0 else {}
             sub=QDialog(dlg)
@@ -13692,12 +13728,15 @@ class RadioAutomationMainWindow(QMainWindow):
             code.setMaxLength(128)
             code.setPlaceholderText("MF: 10;25;50 (Hz)")
             action=QComboBox()
-            action.addItems(["Ejecutar primer evento pendiente","Abrir línea","Cerrar línea","Alternar línea","Sin acción"])
+            action.addItems(["Ejecutar primer evento pendiente","Reproducir publicidad","Abrir línea","Cerrar línea","Alternar línea","Sin acción"])
             action.addItems(["Activar recepción remota", "Silenciar recepción remota"])
             action.setCurrentText(old.get("action","Ejecutar primer evento pendiente"))
+            action.setAccessibleDescription("Acción al detectar esta secuencia DTMF o MF")
             line=QSpinBox()
             def update_target():
-                line.setMaximum(10 if "recepción remota" in action.currentText() else 3)
+                selected = action.currentText()
+                line.setMaximum(10 if "recepción remota" in selected else 3)
+                line.setEnabled(selected != "Reproducir publicidad")
             line.setMinimum(1)
             update_target()
             line.setValue(old.get("line",1))
@@ -13770,6 +13809,9 @@ class RadioAutomationMainWindow(QMainWindow):
         action = getattr(self.relay, "tone_action", "Ejecutar eventos pendientes")
         if action == "Sin acción":
             return
+        if action == "Reproducir publicidad":
+            self._run_first_pending(require_focus=False, only_publicidad=True)
+            return
         ready = []
         for ev in self._pending_scheduled_events:
             if not ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")):
@@ -13793,6 +13835,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._dtmf_next()
 
     def _dtmf_next(self):
+        if getattr(self, "_publicidad_manual_relay_break", False):
+            return
         self._check_pending_expiry()
         if not self._dtmf_active or self._hidden_event_active() or self._programme_track_busy():
             return
@@ -15496,11 +15540,15 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         runtime = getattr(self, "_publicidad_runtime", None)
         if runtime is not None:
             runtime.abort()
+        if getattr(self, "_publicidad_manual_relay_break", False):
+            self._finish_publicidad_manual_relay_break()
         self._publicidad_timer.stop()
 
     def _publicidad_tick(self):
         runtime = getattr(self, "_publicidad_runtime", None)
         if runtime is None or not runtime.timer(native_clock.now()):
+            if getattr(self, "_publicidad_manual_relay_break", False):
+                self._finish_publicidad_manual_relay_break()
             self._publicidad_timer.stop()
 
     def _publicidad_started(self, deck):
@@ -15668,13 +15716,64 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 "closing": closing, "fillers": config.get("fillers", ()),
                 "general": config.get("general", ()), "exclusions": block_cfg.get("exclusions", {})}
 
-    def _execute_publicidad_event(self, ev):
+    def _take_explicit_publicidad(self):
+        """Only take one eligible advertising block, from either waiting stage."""
         import publicidad
+        def say(message):
+            accessibility.speak_player(message, interrupt=True)
         if not self.audio_engine.system_settings.get("publicidad_enabled", True):
-            return
+            say("Publicidad desactivada")
+            return None
+        runtime = getattr(self, "_publicidad_runtime", None)
+        if (runtime is not None and runtime.state is not None) or self._dtmf_active or getattr(self, "_immediate_fade_active", False):
+            say("Ya hay una reproducción pendiente en curso")
+            return None
         now = native_clock.now()
         config = self._publicidad_config_data()
+        exclusions = config.get("block", {}).get("exclusions", {})
+        ready = (runtime.pending_candidate(publicidad.PLAY_ADVERTISING, now, exclusions=exclusions,
+                                           expired=self._event_wait_expired) if runtime is not None else None)
+        ev = publicidad.first_pending_publicidad(self._pending_scheduled_events, now=now, exclusions=exclusions,
+                                                expired=self._event_wait_expired)
+        if ready is not None:
+            for index, (prepared, block, queued_at) in enumerate(runtime.pending):
+                if prepared is ready and (ev is None or prepared.get("_queued_at", queued_at) <= ev.get("_queued_at", float("inf"))):
+                    del runtime.pending[index]
+                    return dict(prepared, _publicidad_explicit_block=block)
+        if ev is None:
+            say("No hay publicidad pendiente")
+            return None
         block = self._publicidad_build_block(config, ev, now)
+        if block is None:
+            say("La publicidad pendiente no tiene cuñas aptas")
+            return None
+        self._pending_scheduled_events.remove(ev)
+        return dict(ev, _publicidad_explicit_block=block)
+
+    def _finish_publicidad_manual_relay_break(self):
+        """Recover the same relay, without giving its break to the general queue."""
+        if not getattr(self, "_publicidad_manual_relay_break", False):
+            return False
+        self._publicidad_manual_relay_break = False
+        self._dtmf_active = False
+        self.relay.local_break.clear()
+        if self.relay_live:
+            event = getattr(self, "_relay_metadata_event", {})
+            self._set_deck_status(1, event.get("name", "Retransmisión"), "En emisión")
+            self._send_event_metadata(event)
+            accessibility.speak_player("Retransmisión recuperada", interrupt=False)
+        return True
+
+    def _execute_publicidad_event(self, ev):
+        import publicidad
+        explicit = ev.get("_publicidad_explicit_block")
+        if (not self.audio_engine.system_settings.get("publicidad_enabled", True)
+                or (explicit is not None and self._event_wait_expired(ev))):
+            if explicit is not None and not self._finish_publicidad_manual_relay_break():
+                self._resume_programme_if_idle()
+            return
+        now = native_clock.now()
+        block = explicit if explicit is not None else self._publicidad_build_block(self._publicidad_config_data(), ev, now)
         if block is None:
             accessibility.speak_player(f"Publicidad {ev.get('name', '')}: sin cuñas aptas; no suena el bloque", interrupt=False)
             return
@@ -15685,11 +15784,16 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 pass
         self._publicidad_cuts = []
         runtime = self._publicidad_runtime_get()
-        runtime.offer(ev, block)
+        if explicit is not None and not self.relay_live:
+            self._cancel_remote_event_playback()
+        descriptor = {key: value for key, value in ev.items() if key != "_publicidad_explicit_block"}
+        runtime.offer(descriptor, block, front=explicit is not None)
         if runtime.trigger(publicidad.PLAY_ADVERTISING, now, hourly_voice=self._protected_hourly_in_progress(),
                            exclusions=block.get("exclusions", {})):
             logging.getLogger("programme").warning("Publicidad: empieza el bloque %s", ev.get("name"))
             self._publicidad_timer.start()
+        elif explicit is not None:
+            self._finish_publicidad_manual_relay_break()
 
     def _publicidad_clock(self):
         try:
