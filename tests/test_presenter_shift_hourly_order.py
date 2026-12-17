@@ -1,0 +1,168 @@
+"""Exercise the production callbacks with fake decks; no audio device or station."""
+import ast
+from datetime import datetime
+from functools import partial
+import logging
+import os
+from pathlib import Path
+from types import SimpleNamespace as NS
+import unittest
+
+import presentador
+
+TREE = ast.parse((Path(__file__).resolve().parents[1] / 'main_app.py').read_text(encoding='utf-8'))
+METHODS = {'_presenter_tick', '_dispatch_presenter_shift_intro', '_on_clock_tick',
+           '_protected_hourly_in_progress', '_automatic_time_is_playing', '_hidden_event_active',
+           '_start_presenter_voice'}
+
+
+class GreetingOrder(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 17, 22)
+        self.rule = {'name': 'Voz de prueba'}
+        self.owner = (self.rule, {}, 'jueves-22')
+        self.presenter_events = [(self.rule, 'shift_intro')]
+        self.presented = []
+        self.clips = []
+        self.stages = []
+        self.clock_action = lambda: False
+        self.pending_action = lambda: None
+        self.intro = NS(is_playing=False, play_track=self.play_clip)
+        self.hour = NS(is_playing=False, _play_token=1)
+        self.event = NS(is_playing=False, _play_token=2)
+        self.toks = NS(is_playing=False)
+        self.engine = NS(presenter_settings={'rules': [self.rule]}, scheduler_paused=False,
+                         player_intro=self.intro, player_hora=NS(is_playing=False), player_toks=self.toks,
+                         master_bus=NS())
+        self.app = NS(audio_engine=self.engine, relay_live=False, _presenter_pending=None,
+                      _presenter_shift_intro_due=None, _overlay_decks=[], _event_lock=False,
+                      _dtmf_active=False, _automatic_time_playback=None,
+                      _pending_scheduled_events=[], _dtmf_events=[], _blocked_events=[],
+                      _presenter_state={}, _m3u_prefetch_at=float('inf'))
+        for name in ('_finish_deferred_hourly_announcement', '_check_vst_peak_warnings',
+                     '_check_event_recording', '_update_record_button', '_check_pending_expiry',
+                     '_check_event_lock', '_automatic_remote_busy', '_auto_pisadores_tick'):
+            setattr(self.app, name, lambda: False)
+        self.app._presenter_shift_owner = lambda rules, now: self.owner
+        self.app._presenter_clip = self.prepare_clip
+        self.app._clock_due_events = lambda: self.clock_action()
+        self.app._dispatch_pending_clock_event = lambda: self.pending_action()
+        ns = dict(logging=logging, os=os, time=NS(monotonic=lambda: 0), _REMOTE_RECEPTION_ACTIONS=(),
+                  native_clock=NS(now=lambda: self.now), presentador=NS(clock_events=self.due_once),
+                  audio_config=NS(emision_use_dsp=False))
+        for node in ast.walk(TREE):
+            if isinstance(node, ast.FunctionDef) and node.name in METHODS:
+                exec(compile(ast.Module(body=[node], type_ignores=[]), '<main_app.py>', 'exec'), ns)
+                setattr(self.app, node.name, partial(ns[node.name], self.app))
+
+    def due_once(self, *args, **kwargs):
+        due, self.presenter_events = self.presenter_events, []
+        return due
+
+    def prepare_clip(self, rule, kind, **kwargs):
+        self.clips.append(kind)
+        return {'path': f'{kind}.wav', 'level': 30, 'turn': self.owner[2]}
+
+    def play_clip(self, path, *args, **kwargs):
+        self.assertTrue(kwargs['send_to_broadcast'])
+        self.presented.append(path)
+
+    def start_hour(self):
+        self.stages.append('hora')
+        self.hour.is_playing = True
+        self.app._protected_hourly_voice = (self.hour, 1)
+        self.app._automatic_time_playback = (self.hour, 1)
+        return True
+
+    def test_presenter_first_then_hour_informativo_and_overlay(self):
+        self.app._presenter_tick()
+        self.assertFalse(self.clips)  # No render or playback from the presenter callback.
+        self.clock_action = self.start_hour
+        self.app._on_clock_tick()
+        self.assertFalse(self.presented)
+        self.hour.is_playing = False
+        self.clock_action = lambda: False
+
+        def start_news():
+            self.stages.append('informativo')
+            self.event.is_playing = True
+            self.app._hidden_event_playback = (self.event, 2)
+        self.pending_action = start_news
+        self.app._on_clock_tick()  # Pending news starts before considering the greeting.
+        self.assertFalse(self.presented)
+        self.event.is_playing = False
+        self.pending_action = lambda: None
+        overlay = NS(is_playing=True)
+        self.app._overlay_decks = [overlay]
+        self.app._on_clock_tick()
+        self.assertFalse(self.presented)
+        overlay.is_playing = False
+        self.app._on_clock_tick()
+        self.app._presenter_tick()
+        self.app._on_clock_tick()
+        self.assertEqual(self.stages, ['hora', 'informativo'])
+        self.assertEqual(self.presented, ['shift_intro.wav'])
+
+    def test_hour_first_and_deferred_hour_are_both_blockers(self):
+        self.app._deferred_hourly_announcement = (self.toks, 0)
+        self.app._presenter_tick()
+        self.app._on_clock_tick()
+        self.assertFalse(self.presented)
+        self.app._deferred_hourly_announcement = None
+        self.start_hour()
+        self.app._on_clock_tick()
+        self.assertFalse(self.presented)
+        self.hour.is_playing = False
+        self.app._on_clock_tick()
+        self.assertEqual(self.presented, ['shift_intro.wav'])
+
+    def test_no_hour_or_event_does_not_wait_for_another_presenter_timer(self):
+        self.app._presenter_tick()
+        self.app._on_clock_tick()
+        self.assertEqual(self.presented, ['shift_intro.wav'])
+
+    def test_stale_turn_is_never_played_and_other_messages_keep_their_path(self):
+        self.presenter_events.append((self.rule, 'pause_call'))
+        self.app._presenter_tick()
+        self.assertEqual(self.presented, ['pause_call.wav'])
+        self.owner = (self.rule, {}, 'otro-turno')
+        self.app._on_clock_tick()
+        self.assertEqual(self.presented, ['pause_call.wav'])
+        self.assertIsNone(self.app._presenter_shift_intro_due)
+
+    def test_actual_clock_marks_start_once_while_the_greeting_is_held(self):
+        rule = presentador.normalize_rule({'name': 'Voz de prueba', 'schedules': [
+            {'days': [3], 'start': '22:00', 'end': '23:00'}]})
+        self.engine.presenter_settings['rules'] = [rule]
+        self.owner = (rule, rule['schedules'][0], 'jueves-22')
+        self.app._presenter_state = presentador.new_state()
+        presentador.clock_events([rule], self.now.replace(hour=21, minute=59), self.app._presenter_state)
+        self.app._presenter_tick.func.__globals__['presentador'] = presentador
+        self.start_hour()
+        for _ in range(3):
+            self.app._presenter_tick()
+            self.app._on_clock_tick()
+        self.assertFalse(self.presented)
+        self.hour.is_playing = False
+        self.app._on_clock_tick()
+        self.app._presenter_tick()
+        self.app._on_clock_tick()
+        self.assertEqual(self.presented, ['shift_intro.wav'])
+
+    def test_does_not_prepare_while_ads_dtmf_manual_hour_or_other_intro_active(self):
+        self.app._presenter_tick()
+        self.app._publicidad_runtime = NS(state={})
+        self.app._on_clock_tick()
+        self.app._publicidad_runtime.state = None
+        self.app._dtmf_active = True
+        self.app._on_clock_tick()
+        self.app._dtmf_active = False
+        self.engine.player_hora.is_playing = True
+        self.app._on_clock_tick()
+        self.engine.player_hora.is_playing = False
+        self.intro.is_playing = True
+        self.app._on_clock_tick()
+        self.assertFalse(self.clips)
+        self.intro.is_playing = False
+        self.app._on_clock_tick()
+        self.assertEqual(self.clips, ['shift_intro'])

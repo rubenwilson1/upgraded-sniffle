@@ -4975,6 +4975,12 @@ class RadioScheduler(QDialog):
             if child.exec() == QDialog.Accepted:
                 selected_dates[:] = sorted(chosen)
                 refresh_schedule_buttons()
+        def position_context(rules, at, second, days, dates):
+            from planner_positions import reservation_context
+            others = [ev for ev in self.audio_engine.scheduled_events
+                      if ev is not old and ev.get("id") != event_id]
+            return reservation_context(others, [r for i, r in enumerate(rules) if i != at],
+                                       second, days, dates)
         def edit_times():
             child = QDialog(settings_dialog)
             child.setWindowTitle("Gestionar horarios del evento")
@@ -4988,7 +4994,9 @@ class RadioScheduler(QDialog):
                 row = listing.currentRow()
                 listing.clear()
                 for rule in working:
-                    listing.add_marked_item(rule["time"] + " - " + ", ".join(day_names[d] for d in rule["days"]))
+                    slot = rule.get("planner_position")
+                    position_text = f" - Posición {slot}" if slot else ""
+                    listing.add_marked_item(rule["time"] + " - " + ", ".join(day_names[d] for d in rule["days"]) + position_text)
                 if working:
                     listing.setCurrentRow(max(0, min(row, len(working)-1)))
             def edit(index):
@@ -5042,8 +5050,57 @@ class RadioScheduler(QDialog):
                     check.setChecked(d in old_rule["days"])
                     form.addRow(check)
                     checks.append(check)
+                position = QSpinBox()
+                position.setAccessibleName("Posición en este segundo del Planificador")
+                position.setRange(0, 2_147_483_647)
+                position.setSpecialValueText("Automática por prioridad")
+                original_position = old_rule.get("planner_position")
+                if type(original_position) is int and 0 < original_position <= position.maximum():
+                    position.setValue(original_position)
+                position_label = QLabel("Posición en este segundo:")
+                position_label.setBuddy(position)
+                form.addRow(position_label, position)
+                position_note = QLabel()
+                position_note.setWordWrap(True)
+                form.addRow(position_note)
+                context = None
+                chosen_position = None
+
+                def refresh_position(*_):
+                    nonlocal context
+                    hours, minutes, seconds = parse_hour(), parse_minutes(), parse_seconds()
+                    scope = [d for d, check in enumerate(checks) if check.isChecked()]
+                    normal = enabled.isChecked() and kind.currentText() == "Normal" and not immediate.isChecked()
+                    single = normal and hours is not None and len(hours) == 1 and minutes is not None and len(minutes) == 1 and seconds is not None
+                    context = position_context(working, index, f"{hours[0]:02d}:{minutes[0]:02d}:{seconds:02d}", scope, selected_dates) if single else None
+                    visible = context is not None
+                    position.setVisible(visible)
+                    position_label.setVisible(visible)
+                    position_note.setVisible(normal and (visible or bool(old_rule.get("planner_position"))))
+                    if visible:
+                        occupied = sorted({slot for _, slot in context if slot is not None})
+                        from planner_positions import first_free
+                        selected = position.value()
+                        actual = first_free(selected, occupied) if selected else None
+                        text = f"Coinciden {len(context) + 1} eventos. "
+                        if actual is not None and actual != selected:
+                            text += f"La posición {selected} está ocupada. Se guardará la {actual}."
+                        else:
+                            text += "Cero usa la prioridad. Las demás posiciones se respetan."
+                    else:
+                        text = "La posición no se puede editar aquí. Use un solo horario con los mismos eventos en todos los días o fechas."
+                    position_note.setText(text)
+                    position.setAccessibleDescription(text)
+
+                for field in (hour_field, minutes_field, second_field):
+                    field.textChanged.connect(refresh_position)
+                for check in checks:
+                    check.toggled.connect(refresh_position)
+                position.valueChanged.connect(refresh_position)
+                refresh_position()
                 buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
                 def accept():
+                    nonlocal chosen_position
                     if parse_hour() is None:
                         QMessageBox.warning(sub, "Hora", "Escriba la hora con 2 dígitos, de 00 a 23, o varias separadas por coma. Ejemplo: 08 o 08,09,10.")
                         hour_field.setFocus()
@@ -5059,6 +5116,21 @@ class RadioScheduler(QDialog):
                     if not any(c.isChecked() for c in checks) and not selected_dates:
                         QMessageBox.warning(sub, "Horarios", "Seleccione al menos un día.")
                         return
+                    hours, minutes = parse_hour(), parse_minutes()
+                    days = [d for d, check in enumerate(checks) if check.isChecked()]
+                    same_rule = (len(hours) == len(minutes) == 1 and
+                                 f"{hours[0]:02d}:{minutes[0]:02d}:{parse_seconds():02d}" == old_rule["time"] and
+                                 days == old_rule["days"])
+                    saved_position = old_rule.get("planner_position")
+                    normal = enabled.isChecked() and kind.currentText() == "Normal" and not immediate.isChecked()
+                    if same_rule and position.value() and position.value() == saved_position:
+                        chosen_position = saved_position  # An unchanged edit never moves an old reservation.
+                    elif context is not None and position.value():
+                        from planner_positions import first_free
+                        chosen_position = first_free(position.value(), (slot for _, slot in context if slot is not None))
+                    elif normal and context is None and position.value():
+                        QMessageBox.warning(sub, "Posición", "Quite la posición con el valor Automática antes de cambiar el alcance del horario.")
+                        return
                     sub.accept()
                 buttons.accepted.connect(accept)
                 buttons.rejected.connect(sub.reject)
@@ -5067,6 +5139,9 @@ class RadioScheduler(QDialog):
                     days_chosen = [i for i,c in enumerate(checks) if c.isChecked()]
                     new_rules = [{"time": f"{hour_value:02d}:{minute:02d}:{parse_seconds():02d}", "days": list(days_chosen)}
                                  for hour_value, minute in cartesian_pairs(parse_hour(), parse_minutes())]
+                    if chosen_position is not None and len(new_rules) == 1:
+                        new_rules[0]["planner_position"] = chosen_position
+                    previous_position = old_rule.get("planner_position")
                     if index >= 0:
                         working[index:index + 1] = new_rules
                     else:
@@ -5076,7 +5151,10 @@ class RadioScheduler(QDialog):
                     if len(new_rules) > 1:
                         accessibility.speak_player(f"{len(new_rules)} horarios: " + ", ".join(r["time"][:5] for r in new_rules), interrupt=True)
                     else:
-                        accessibility.speak_player("Horario editado" if index >= 0 else "Horario añadido", interrupt=True)
+                        message = "Horario editado" if index >= 0 else "Horario añadido"
+                        if context is not None and chosen_position and chosen_position != previous_position:
+                            message += f". Posición {chosen_position}."
+                        accessibility.speak_player(message, interrupt=True)
             def remove(*_):
                 rows = sorted(listing.rows_to_act_on(), reverse=True)
                 if rows:
@@ -5208,7 +5286,7 @@ class RadioScheduler(QDialog):
         priority.addItems(["Baja", "Alta"])
         priority.setCurrentText("Alta" if str(old.get("priority", "Baja")).strip().lower() == "alta" else "Baja")
         priority.setAccessibleName("Prioridad del evento")
-        priority_label = QLabel("Prioridad del evento (Alta entra siempre antes que Baja):")
+        priority_label = QLabel("Prioridad del evento (Alta antes que Baja salvo posición en el mismo segundo):")
         priority_label.setBuddy(priority)
         kind_form.addRow(priority_label, priority)
         def refresh_priority(*args):
@@ -5535,6 +5613,16 @@ class RadioScheduler(QDialog):
             if (not selected_days and not selected_dates) or not selected_times:
                 QMessageBox.warning(diag, "Días", "Seleccione al menos un día.")
                 return
+            if (enabled.isChecked() and kind.currentText() == "Normal" and not immediate.isChecked()
+                    and set(selected_dates) != set(old.get("emission_dates", []))):
+                for i, rule in enumerate(selected_schedules):
+                    slot = rule.get("planner_position")
+                    if not slot:
+                        continue
+                    context = position_context(selected_schedules, i, rule["time"], rule["days"], selected_dates)
+                    if context is None or any(other == slot for _, other in context):
+                        QMessageBox.warning(diag, "Posición y fechas", "Las fechas propuestas cambian la coincidencia de un horario con posición. Restaure las fechas anteriores o quite su posición antes de cambiar las fechas.")
+                        return
             playable = action.startswith("Reproducir Archivo") or action in ("Reproducir podcast (RSS)", "Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")
             if kind.currentText() == "Superpuesto" and p.lower().endswith(".m3u"):
                 QMessageBox.warning(diag, "Superpuesto", "Las listas M3U requieren un evento normal.")
@@ -8507,6 +8595,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._presenter_owner_path = os.path.join(_backup_data, "presenter-owner.json")
         self._presenter_owner_key = presentador.read_presenter_owner(self._presenter_owner_path)
         self._presenter_pending = None
+        self._presenter_shift_intro_due = None
         self._pause_return_due = None
         self._pause_return_token = None
         self._pause_return_waiting = False
@@ -9804,6 +9893,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 if kind == "pause_return":
                     self._pause_return_due = (owner[2], now.replace(second=0, microsecond=0))
                     continue
+                if kind == "shift_intro":
+                    # El reloj de eventos decide primero, aunque este temporizador
+                    # haya llegado antes. No preparar ni pisar otra locución aquí.
+                    if owner is not None:
+                        self._presenter_shift_intro_due = owner[2]
+                    continue
                 if self.relay_live or self.audio_engine.player_intro.is_playing:
                     log.warning("Presentador %s: %s descartada, hay retransmisión en directo o ya habla otra locución", rule["name"], label)
                     continue
@@ -9814,6 +9909,35 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._start_presenter_voice()
         except Exception:
             logging.getLogger("programme").exception("Presentador: error en el reloj")
+
+    def _dispatch_presenter_shift_intro(self):
+        """Entregar la bienvenida de turno una sola vez y fuera de otros audios programados."""
+        due = self._presenter_shift_intro_due
+        if due is None:
+            return
+        engine = self.audio_engine
+        now = native_clock.now()
+        owner = self._presenter_shift_owner(engine.presenter_settings.get("rules", []), now)
+        if owner is None or owner[2] != due:
+            self._presenter_shift_intro_due = None
+            return
+        advertising = getattr(self, "_publicidad_runtime", None)
+        if (self._protected_hourly_in_progress() or self._automatic_time_is_playing()
+                or engine.player_hora.is_playing or engine.player_toks.is_playing
+                or self._hidden_event_active() or any(deck.is_playing for deck in self._overlay_decks)
+                or self._event_lock or self._dtmf_active or getattr(self, "_immediate_fade_active", False)
+                or self.relay_live or self._automatic_remote_busy()
+                or (advertising is not None and advertising.state is not None)
+                or engine.player_intro.is_playing or self._presenter_pending is not None):
+            return
+        self._presenter_shift_intro_due = None
+        rule = owner[0]
+        clip = self._presenter_clip(rule, "shift_intro", now=now, turn=owner)
+        if clip:
+            self._presenter_pending = clip
+            logging.getLogger("programme").warning("Presentador %s: intro de turno con %s (música al %d%%)",
+                                                 rule["name"], os.path.basename(clip["path"]), clip["level"])
+            self._start_presenter_voice()
 
     def _pause_return_before_playlist(self):
         """Aplaza la vuelta de la pausa, sin usar ni reordenar la cola de eventos."""
@@ -11564,6 +11688,8 @@ class RadioAutomationMainWindow(QMainWindow):
         dispatched = self._check_event_lock()
         if not self._clock_due_events() and not dispatched:
             self._dispatch_pending_clock_event()
+        if getattr(self, "_presenter_shift_intro_due", None) is not None:
+            self._dispatch_presenter_shift_intro()
         if (getattr(self, "_pause_return_waiting", False) and (not self._pending_scheduled_events or self.audio_engine.scheduler_paused)
                 and not self.audio_engine.player_intro.is_playing
                 and not any(d.is_playing for d in self._overlay_decks)):
@@ -11708,6 +11834,9 @@ class RadioAutomationMainWindow(QMainWindow):
             waiting = {ev.get("_podcast_event_key") or event_key(ev)
                        for pending in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events) for ev in pending}
             unique_events = []
+            ranked_clock = any(any('planner_position' in rule for rule in ev.get('schedules', ()))
+                               for ev in matching_events)
+            due_rank_rows = []
             for ev in matching_events:
                 key = event_key(ev)
                 if key not in waiting:
@@ -11715,15 +11844,25 @@ class RadioAutomationMainWindow(QMainWindow):
                     queued_ev = dict(ev, _queued_at=time.monotonic(), _queued_wall=time.time())
                     if ev.get("action") == "Reproducir podcast (RSS)":
                         queued_ev["_podcast_event_key"] = key
+                    due_stamp = second_key
                     if len(due_seconds) > 1:
                         # Recuperado tras un cuelgue: cuenta desde su segundo programado real.
                         for stamp in due_seconds:
                             if native_scheduler.due_events([ev], stamp, None):
+                                due_stamp = stamp
                                 lateness = max(0.0, (second_key - stamp).total_seconds())
                                 queued_ev["_queued_at"] -= lateness
                                 queued_ev["_queued_wall"] -= lateness
                                 break
                     unique_events.append(queued_ev)
+                    if ranked_clock:
+                        due_rank_rows.append((queued_ev, due_stamp))
+            if ranked_clock:
+                from planner_positions import rank_due
+                dated_ranks = rank_due(due_rank_rows, native_scheduler.order_by_priority,
+                                       native_scheduler.event_priority)
+                for index, rank in dated_ranks.items():
+                    unique_events[index]['_planner_position_rank'] = rank
             matching_events = unique_events
             if self._event_lock:
                 # A pass due during a lock is missed, not pending. Classify it
@@ -11739,7 +11878,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} descartado por bloqueo", interrupt=False)
                 matching_events = admitted
             priority_active = self._high_priority_pending() or any(
-                not ev.get("immediate") and native_scheduler.event_priority(ev) for ev in matching_events)
+                not ev.get("immediate") and native_scheduler.queued_event_priority(ev) for ev in matching_events)
             if self._protected_hourly_in_progress():
                 self._queue_pending_events(dict(ev, _after_hourly_voice=True) for ev in matching_events)
                 return bool(matching_events)
@@ -11779,6 +11918,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 if self._programme_track_busy() or self._automatic_remote_busy() or (self.relay_live and self.relay.detector is not None):
                     self._queue_pending_events(matching_events)
                 else:
+                    direct_ranks = {id(ev): ev['_planner_position_rank'] for ev in matching_events
+                                    if '_planner_position_rank' in ev}
+                    if direct_ranks:
+                        from planner_positions import apply_frozen_ranks
+                        matching_events = apply_frozen_ranks(matching_events, direct_ranks)
                     first_ev = matching_events[0]
                     if len(matching_events) > 1:
                         self._queue_pending_events(matching_events[1:])
@@ -11940,6 +12084,11 @@ class RadioAutomationMainWindow(QMainWindow):
         return False
 
     def _queue_pending_events(self, events, front=False):
+        events = list(events)
+        incoming_ranks = {id(ev): ev['_planner_position_rank'] for ev in events if '_planner_position_rank' in ev}
+        if len(incoming_ranks) > 1:
+            from planner_positions import apply_frozen_ranks
+            events = apply_frozen_ranks(native_scheduler.order_by_priority(events), incoming_ranks)
         for ev in events:
             ev = dict(ev)
             ev.setdefault("_queued_at", time.monotonic())
@@ -11968,13 +12117,21 @@ class RadioAutomationMainWindow(QMainWindow):
         pending = self._pending_scheduled_events
         if len(pending) < 2:
             return
-        ordered = native_scheduler.order_by_priority(pending)
+        ranks = {id(ev): ev['_planner_position_rank'] for ev in pending if '_planner_position_rank' in ev}
+        if ranks:
+            # The event takes the previous slot's queue priority. Sorting on
+            # its own priority again could move other seconds on each redraw.
+            from planner_positions import apply_frozen_ranks
+            ordered = apply_frozen_ranks(sorted(pending, key=native_scheduler.queued_event_priority,
+                                                reverse=True), ranks)
+        else:
+            ordered = native_scheduler.order_by_priority(pending)
         if any(a is not b for a, b in zip(ordered, pending)):
             pending.clear()
             pending.extend(ordered)
 
     def _high_priority_pending(self):
-        return any(not ev.get("immediate") and native_scheduler.event_priority(ev)
+        return any(not ev.get("immediate") and native_scheduler.queued_event_priority(ev)
                    and not self._event_wait_expired(ev)
                    for ev in self._pending_scheduled_events)
 
@@ -12438,7 +12595,7 @@ class RadioAutomationMainWindow(QMainWindow):
             # Un resultado pendiente vuelve al mismo lugar, sin repetir descarga.
             self._queue_pending_events([ev], front=True)
             return
-        if delayed and not native_scheduler.event_priority(ev) and self._high_priority_pending():
+        if delayed and not native_scheduler.queued_event_priority(ev) and self._high_priority_pending():
             self._queue_pending_events([ev])
             return
         if ev.get("action") in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):

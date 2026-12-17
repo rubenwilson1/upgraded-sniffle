@@ -252,6 +252,12 @@ def event_priority(ev):
     return 1 if str((ev or {}).get("priority", PRIORITY_LOW)).strip().lower() == "alta" else 0
 
 
+def queued_event_priority(event):
+    """Clock cohorts may exchange legacy slots, without changing saved priority."""
+    rank = event.get('_planner_position_rank')
+    return rank[2] if rank is not None else event_priority(event)
+
+
 def order_by_priority(events):
     """Lista de eventos con los de prioridad Alta primero y, dentro de cada
     prioridad, en su orden original (ordenación estable en C++; respaldo Python)."""

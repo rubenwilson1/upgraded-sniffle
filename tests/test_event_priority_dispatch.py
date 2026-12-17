@@ -138,6 +138,50 @@ class PriorityDispatchTests(unittest.TestCase):
         self.tick()
         self.assertEqual(self.calls, [('normal', 'Alta'), ('normal', 'Baja')])
 
+    def test_posicion_con_pase_real_tras_pausa_y_nueva_ordenacion_de_cola(self):
+        self.tick()
+        self.deck.is_playing = True
+        first = event('Primero explícito', 'Baja', second=1)
+        first['schedules'][0]['planner_position'] = 1
+        high = event('Segundo Alta', 'Alta', second=1)
+        other = event('Otro segundo', 'Alta', second=2)
+        tail = event('Tercero Baja', 'Baja', second=1)
+        self.engine.scheduled_events = [high, other, tail, first]
+        self.tick(4)
+        self.assertFalse(self.calls)
+        self.assertEqual([ev['name'] for ev in self.app._pending_scheduled_events],
+                         ['Primero explícito', 'Otro segundo', 'Segundo Alta', 'Tercero Baja'])
+        self.app._sort_pending_events_by_priority()
+        self.assertEqual(self.app._pending_scheduled_events[0]['name'], 'Primero explícito')
+        self.deck.is_playing = False
+        for _ in range(4):
+            self.tick(1)
+        self.assertEqual(self.calls[0], ('normal', 'Primero explícito'))
+        self.assertEqual([name for _, name in self.calls if name != 'Otro segundo'],
+                         ['Primero explícito', 'Segundo Alta', 'Tercero Baja'])
+
+    def test_posicion_con_eventos_baja_arranca_directamente_en_orden(self):
+        old_first = event('Orden automático', 'Baja')
+        first = event('Primero explícito', 'Baja')
+        first['schedules'][0]['planner_position'] = 1
+        self.engine.scheduled_events = [old_first, first]
+        self.tick()
+        self.assertEqual(self.calls, [('normal', 'Primero explícito')])
+        self.tick(1)
+        self.assertEqual(self.calls, [('normal', 'Primero explícito'), ('normal', 'Orden automático')])
+
+    def test_posicion_no_cambia_que_inmediato_prevalece(self):
+        low_immediate = event('Inmediato original', 'Baja', immediate=True)
+        high_immediate = event('Otro inmediato', 'Alta', immediate=True)
+        first = event('Primero explícito', 'Baja')
+        first['schedules'][0]['planner_position'] = 1
+        high = event('Segundo Alta', 'Alta')
+        self.engine.scheduled_events = [low_immediate, high, high_immediate, first]
+        self.tick()
+        self.assertEqual(self.calls, [('inmediato', 'Inmediato original')])
+        self.assertEqual([ev['name'] for ev in self.app._pending_scheduled_events],
+                         ['Primero explícito', 'Segundo Alta'])
+
     def test_superpuesto_baja_espera_alta_pero_no_corta_al_arrancar(self):
         self.deck.is_playing = True
         self.engine.scheduled_events = [event('Baja', 'Baja', overlay=True), event('Alta', 'Alta')]
