@@ -3,7 +3,7 @@ from copy import deepcopy
 from datetime import datetime, date, time
 import re
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
-    QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+    QGridLayout, QGroupBox, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 import publicidad
 from programme_exclusions import ExclusionsDialog, excluded
 
@@ -24,6 +24,82 @@ def describe_windows(items):
     return '; '.join(','.join(str(d+1) for d in x['days'])+'@'+x['start']+'-'+x['end'] for x in items)
 
 
+class WeekdayChecks(QGroupBox):
+    def __init__(self, selected, parent=None):
+        super().__init__('Días de la semana', parent)
+        self.setAccessibleName('Días de la semana')
+        layout = QGridLayout(self)
+        self.checks = []
+        for number, day in enumerate(publicidad.DAY_NAMES, 1):
+            label = day.capitalize()
+            check = QCheckBox(label, self)
+            check.setAccessibleName(label)
+            check.setChecked(number in selected)
+            layout.addWidget(check, (number - 1) // 4, (number - 1) % 4)
+            self.checks.append(check)
+
+    def days(self):
+        return [number for number, check in enumerate(self.checks, 1) if check.isChecked()]
+
+
+def _clock_numbers(text, maximum):
+    values = [part.strip() for part in text.split(',')]
+    if any(not re.fullmatch(r'[0-9]{1,2}', part) or int(part) > maximum for part in values):
+        raise ValueError('Lista de horas o minutos no válida')
+    return sorted({int(value) for value in values})
+
+
+def _schedule_values(rows):
+    seed = rows[0]
+    fields = ('name', 'days', 'immediate', 'wait_minutes', 'wait_seconds')
+    if any(any(row.get(key) != seed.get(key) for key in fields) for row in rows):
+        raise ValueError('El grupo contiene ajustes distintos')
+    days = seed['days']
+    weekdays = [int(day) for day in (days.split(',') if isinstance(days, str) else days)]
+    clock = [time.fromisoformat(row['time']) for row in rows]
+    if any(at.tzinfo is not None or at.microsecond for at in clock):
+        raise ValueError('Hora no compatible con el editor')
+    hours, minutes = sorted({at.hour for at in clock}), sorted({at.minute for at in clock})
+    seconds = sorted({at.second for at in clock})
+    if ({(at.hour, at.minute, at.second) for at in clock} !=
+            {(h, m, sec) for h in hours for m in minutes for sec in seconds}
+            or len(clock) != len(hours) * len(minutes) * len(seconds)):
+        raise ValueError('El grupo ya no contiene todas las combinaciones')
+    return dict(seed, weekdays=weekdays,
+                hours=','.join(map(str, hours)), minutes=','.join(map(str, minutes)),
+                seconds=','.join(map(str, seconds)))
+
+
+def _schedule_groups(rows):
+    """La 530 todavía lee cada pase del grupo como un horario individual."""
+    buckets = {}
+    for index, row in enumerate(rows):
+        group = row.get('_editor_schedule_group')
+        key = group if isinstance(group, str) and group else index
+        buckets.setdefault(key, []).append(index)
+    result = []
+    for indices in buckets.values():
+        try:
+            _schedule_values([rows[index] for index in indices])
+        except (AttributeError, KeyError, TypeError, ValueError):
+            result.extend([index] for index in indices)
+        else:
+            result.append(indices)
+    return sorted(result, key=lambda indices: indices[0])
+
+
+def _schedule_rows(values, group):
+    if not values['name'] or not values['weekdays']:
+        raise ValueError('Falta el nombre o algún día')
+    hours = _clock_numbers(values['hours'], 23)
+    minutes = _clock_numbers(values['minutes'], 59)
+    seconds = _clock_numbers(values['seconds'], 59)
+    shared = {key: values[key] for key in ('name', 'immediate', 'wait_minutes', 'wait_seconds')}
+    shared['days'] = ','.join(map(str, values['weekdays']))
+    return [dict(shared, time=time(hour, minute, second).isoformat(), _editor_schedule_group=group)
+            for hour in hours for minute in minutes for second in seconds]
+
+
 class Table(QDialog):
     def __init__(self, parent, label, fields, item, parse):
         super().__init__(parent)
@@ -31,7 +107,9 @@ class Table(QDialog):
         self.fields, self.parse = {}, parse
         form = QFormLayout(self)
         for key, caption, default in fields:
-            if type(default) is bool:
+            if key == "weekdays":
+                field = WeekdayChecks(item.get(key, default), self)
+            elif type(default) is bool:
                 field = QCheckBox(self)
                 field.setChecked(item.get(key,default))
             else:
@@ -43,7 +121,10 @@ class Table(QDialog):
                     field = QLineEdit(str(item.get(key, default)), self)
             field.setAccessibleName(caption)
             self.fields[key] = field
-            form.addRow(caption+':', field)
+            if isinstance(field, WeekdayChecks):
+                form.addRow(field)
+            else:
+                form.addRow(caption+':', field)
         if {'immediate','wait_minutes','wait_seconds'} <= self.fields.keys():
             immediate, minute, second = (self.fields[key] for key in ('immediate','wait_minutes','wait_seconds'))
             def refresh(*_):
@@ -63,7 +144,7 @@ class Table(QDialog):
 
     def _validate(self):
         try:
-            self.result_item = self.parse({k: v.isChecked() if isinstance(v,QCheckBox) else v.value() if isinstance(v,QSpinBox) else v.text().strip() for k,v in self.fields.items()})
+            self.result_item = self.parse({k: v.days() if isinstance(v, WeekdayChecks) else v.isChecked() if isinstance(v,QCheckBox) else v.value() if isinstance(v,QSpinBox) else v.text().strip() for k,v in self.fields.items()})
         except (ValueError, TypeError):
             QMessageBox.warning(self, self.windowTitle(), 'Revisa los valores. Usa los formatos indicados junto a cada campo.')
             return
@@ -217,11 +298,68 @@ class PublicidadPanel(QWidget):
             if not self.sync.count():self.sync.addItem('No hay horarios de publicidad definidos todavía.')
         for key,listing in self.pages.items():
             row=listing.currentRow();listing.clear()
-            for item in self.items(key):
-                listing.addItem(item.get('name') or ('; '.join(str(x) for x in item.values())))
+            if key == 'times':
+                times = self.items(key)
+                for group in _schedule_groups(times):
+                    first = times[group[0]]
+                    if len(group) == 1:
+                        detail = str(first.get('time', ''))
+                    else:
+                        values = _schedule_values([times[i] for i in group])
+                        detail = (f"horas {values['hours']}, minutos {values['minutes']}, "
+                                  f"segundos {values['seconds']}, {len(group)} pases por día")
+                    listing.addItem(f"{first.get('name', '')}: {detail}")
+            else:
+                for item in self.items(key):
+                    listing.addItem(item.get('name') or ('; '.join(str(x) for x in item.values())))
             if listing.count(): listing.setCurrentRow(max(0,min(row,listing.count()-1)))
 
+    def _modify_schedule(self, action):
+        from uuid import uuid4
+        items = self.draft['times']
+        index = self.pages['times'].currentRow()
+        if action != 'add' and index < 0:
+            return
+        indices = [] if action == 'add' else _schedule_groups(items)[index]
+        if action == 'remove':
+            for i in reversed(indices):
+                items.pop(i)
+        else:
+            old = {}
+            if indices:
+                try:
+                    old = _schedule_values([items[i] for i in indices])
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    # Un valor ilegible se puede reemplazar; nunca se cambia al abrir.
+                    old = dict(items[indices[0]])
+            fields = (
+                ('name', 'Nombre del horario', ''),
+                ('weekdays', 'Días de la semana', list(range(1, 8))),
+                ('hours', 'Horas (0 a 23, separadas por comas)', ''),
+                ('minutes', 'Minutos (0 a 59, separados por comas)', ''),
+                ('seconds', 'Segundos (0 a 59, separados por comas)', '0'),
+                ('immediate', 'Sacar el bloque en inmediato', False),
+                ('wait_minutes', 'Espera máxima en Retardado, minutos', 0),
+                ('wait_seconds', 'Espera máxima en Retardado, segundos', 0),
+            )
+            group = uuid4().hex
+            dialog = Table(self, 'Horarios de publicidad', fields, old,
+                           lambda values: _schedule_rows(values, group))
+            note = QLabel('Habrá un pase por cada combinación de hora, minuto y segundo, en los días marcados.', dialog)
+            note.setWordWrap(True)
+            dialog.layout().insertRow(5, note)
+            if dialog.exec() != QDialog.Accepted:
+                return
+            start = indices[0] if indices else len(items)
+            for i in reversed(indices):
+                items.pop(i)
+            items[start:start] = dialog.result_item
+        self.refresh()
+        self._changed()
+
     def modify(self,key,action):
+        if key == 'times':
+            return self._modify_schedule(action)
         items=self.items(key);index=self.pages[key].currentRow()
         if action!='add' and index<0:return
         if action=='remove':
@@ -246,13 +384,6 @@ class PublicidadPanel(QWidget):
                 key = old.get('id') if old.get('path')==value['path'] else None
                 return dict(value,id=key or uuid4().hex,kind='folder' if source=='carpeta' else 'file',
                             priority=int(value['priority']),windows=windows(value['windows']))
-        elif key=='times':
-            fields=(('name','Nombre del horario',''),('days','Días (1 lunes a 7 domingo, separados por coma)','1,2,3,4,5,6,7'),('time','Hora de comienzo (HH:MM:SS)',''),('immediate','Sacar el bloque en inmediato',False),('wait_minutes','Espera máxima en Retardado, minutos',0),
-                    ('wait_seconds','Espera máxima en Retardado, segundos',0))
-            def parse(value):
-                days=[int(x) for x in value['days'].split(',')];assert_day=bool(days) and all(1<=d<=7 for d in days)
-                if not assert_day or not value['name']:raise ValueError()
-                return dict(value,time=time.fromisoformat(value['time']).isoformat())
         elif key=='fillers':
             if old:
                 old['windows'] = describe_windows(old['windows'])

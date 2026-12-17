@@ -2,6 +2,7 @@
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 if sys.platform != "win32":
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -56,6 +57,56 @@ class PublicidadPreview(unittest.TestCase):
         self.assertEqual(original["block"]["opening"], "x.mp3")
         self.assertTrue(saved)
         self.assertTrue(dialog.enabled_box.isChecked())
+
+    def test_schedule_dialog_edits_legacy_and_saves_combinations_with_legacy_fields(self):
+        config = {'spots': [], 'block': {'actions': []}, 'times': [
+            dict(name='Tarde', days='1,3', time='17:25:07', immediate=False,
+                 wait_minutes=2, wait_seconds=4)]}
+        saved = []
+        panel = publicidad_ui.PublicidadPanel(None, config, lambda: saved.append(1))
+        self.assertEqual(config['times'][0]['time'], '17:25:07')
+
+        def submit(dialog):
+            fields = dialog.fields
+            self.assertEqual(fields['hours'].text(), '17')
+            self.assertEqual(fields['minutes'].text(), '25')
+            self.assertEqual(fields['seconds'].text(), '7')
+            self.assertEqual(fields['weekdays'].days(), [1, 3])
+            self.assertEqual([c.accessibleName() for c in fields['weekdays'].checks],
+                             ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'])
+            fields['weekdays'].checks[4].click()
+            fields['hours'].setText('17, 18, 17')
+            fields['minutes'].setText('25,55')
+            fields['seconds'].setText('7, 31')
+            dialog._validate()
+            return dialog.result()
+
+        with patch.object(publicidad_ui.Table, 'exec', submit):
+            panel.modify('times', 'edit')
+        rows = config['times']
+        self.assertEqual([row['time'] for row in rows],
+                         ['17:25:07', '17:25:31', '17:55:07', '17:55:31',
+                          '18:25:07', '18:25:31', '18:55:07', '18:55:31'])
+        self.assertTrue(all((row['days'], row['name'], row['wait_minutes'], row['wait_seconds'])
+                            == ('1,3,5', 'Tarde', 2, 4) for row in rows))
+        self.assertEqual(panel.pages['times'].count(), 1)
+        self.assertIn('8 pases por día', panel.pages['times'].item(0).text())
+        self.assertEqual(saved, [1])
+        panel.modify('times', 'remove')
+        self.assertEqual(config['times'], [])
+        self.assertEqual(saved, [1, 1])
+
+    def test_schedule_lists_reject_bad_values_and_empty_days(self):
+        values = dict(name='Tarde', weekdays=[1], hours='1', minutes='25', seconds='0',
+                      immediate=False, wait_minutes=0, wait_seconds=0)
+        for changes in (dict(hours='24'), dict(minutes='60'), dict(seconds='60'),
+                        dict(seconds='-1'), dict(hours='1,,2'), dict(weekdays=[])):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                publicidad_ui._schedule_rows(dict(values, **changes), 'test')
+
+    def test_legacy_single_rows_do_not_merge(self):
+        rows = [dict(name='Mismo', days='2', time=f'08:25:{second:02d}') for second in (5, 15)]
+        self.assertEqual(publicidad_ui._schedule_groups(rows), [[0], [1]])
 
     def test_panels_live_inside_locuciones_and_build_block_does_not_touch_playlist(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "main_app.py"), encoding="utf-8") as stream:
