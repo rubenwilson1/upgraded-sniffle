@@ -232,6 +232,17 @@ def wait_expired(schedule, elapsed):
 PLAY_ADVERTISING = 'Reproducir publicidad'
 
 
+def first_pending_publicidad(events, *, now, exclusions, expired):
+    """Select an eligible queued ad block, without consuming or building it."""
+    if excluded(now, exclusions):
+        return None
+    eligible = ((ev.get('_queued_at', float('inf')), index, ev)
+                for index, ev in enumerate(events)
+                if ev.get('_publicidad') and not ev.get('disabled', False) and not expired(ev))
+    chosen = min(eligible, key=lambda row: row[:2], default=None)
+    return None if chosen is None else chosen[2]
+
+
 def detector_ad_request(action, pending_blocks, *, hourly_voice, now, exclusions, elapsed=lambda block: 0):
     """Simula solo el ruteo del detector, no toca colas ni la retransmisión."""
     if action != PLAY_ADVERTISING:

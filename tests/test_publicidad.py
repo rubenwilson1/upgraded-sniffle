@@ -3,6 +3,18 @@ import unittest
 import publicidad as p
 
 class Publicidad(unittest.TestCase):
+    def test_pending_selection_only_picks_live_publicidad_without_mutating_queue(self):
+        now = dt.datetime(2026, 12, 18, 12, 0)
+        unrelated = {'name': 'Informativo', '_queued_at': 1}
+        disabled = {'name': 'Desactivada', '_publicidad': True, 'disabled': True, '_queued_at': 2}
+        expired = {'name': 'Vencida', '_publicidad': True, '_queued_at': 3}
+        chosen = {'name': 'Pendiente más antigua', '_publicidad': True, '_queued_at': 4}
+        later = {'name': 'Más reciente', '_publicidad': True, '_queued_at': 5}
+        queue = [unrelated, disabled, expired, later, chosen]
+        self.assertIs(p.first_pending_publicidad(queue, now=now, exclusions={}, expired=lambda ev: ev is expired), chosen)
+        self.assertEqual(queue, [unrelated, disabled, expired, later, chosen])
+        self.assertIsNone(p.first_pending_publicidad(queue, now=now, exclusions={'hours': [12]}, expired=lambda ev: False))
+
     def test_priority_and_visible_positions(self):
         now=dt.datetime(2026,12,14,23,58)
         window=dict(days=[0],start='22:00',end='02:00')
