@@ -26,13 +26,18 @@ class AdvertisingRuntime:
     def offer(self, schedule, block):
         self.pending.append((dict(schedule), block, self.clock()))
 
-    def trigger(self, action, now, *, hourly_voice, exclusions):
-        if self.state is not None:
-            return False
+    def pending_candidate(self, action, now, *, exclusions):
+        """Peek at the eligible runtime block without starting it or consuming it."""
         descriptors = [row[0] for row in self.pending]
         _, chosen = detector_ad_request(action, descriptors, hourly_voice=False,
                                         now=now, exclusions=exclusions,
                                         elapsed=lambda candidate: next(self.clock() - t for desc, _, t in self.pending if desc is candidate))
+        return chosen
+
+    def trigger(self, action, now, *, hourly_voice, exclusions):
+        if self.state is not None:
+            return False
+        chosen = self.pending_candidate(action, now, exclusions=exclusions)
         if chosen is None:
             self.requested = False
             return False
