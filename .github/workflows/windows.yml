@@ -1,6 +1,11 @@
 name: Compilar Windows x64
 on:
   workflow_dispatch:
+    inputs:
+      artifact_certificate:
+        description: 'PEM certificate for the private build recipient (public certificate only)'
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -37,6 +42,16 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Dependencias
         run: python -m pip install -r requirements.txt pyinstaller
+      - name: Probar orden del Planificador y acceso por teclado
+        run: |
+          python -m unittest discover -s tests -p "test_planner_positions.py" -v
+          if ($LASTEXITCODE -ne 0) { throw 'Reglas de posiciones' }
+          python -m unittest discover -s tests -p "test_event_priority_dispatch.py" -v
+          if ($LASTEXITCODE -ne 0) { throw 'Despacho de posiciones' }
+          python -m unittest native_audio.test_scheduler_position_dialog -v
+          if ($LASTEXITCODE -ne 0) { throw 'Acceso por teclado al horario' }
+          python -m unittest discover -s tests -p "test_presenter_shift_hourly_order.py" -v
+          if ($LASTEXITCODE -ne 0) { throw 'Bienvenida después de la locución y los eventos' }
       - name: Recuperar FFmpeg
         uses: actions/cache@v4
         with:
@@ -320,15 +335,31 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas de preescucha y minimizado' }
           python -m unittest discover -s tests -p test_hide_shortcut.py -v
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas de restauración de ventana' }
-      - name: Probar actualización desde 495 y reversión en Windows aislado
+      - name: Probar actualización y reversión en Windows aislado
         shell: pwsh
         run: |
-          $baseline = Join-Path $env:RUNNER_TEMP 'baseline495.exe'
+          $baseline = Join-Path $env:RUNNER_TEMP 'baseline.exe'
           $candidate = Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe'
           ./packaging/startup-upgrade-smoke.ps1 -Baseline $baseline -Candidate $candidate.FullName -CandidateVersion $env:SRB_VERSION
+      - name: Cifrar el instalador para entrega privada
+        shell: pwsh
+        env:
+          ARTIFACT_CERTIFICATE: ${{ inputs.artifact_certificate }}
+        run: |
+          $cert = Join-Path $env:RUNNER_TEMP 'private-build-recipient.pem'
+          Set-Content -LiteralPath $cert -Value $env:ARTIFACT_CERTIFICATE -Encoding ascii
+          $ssl = Join-Path $env:SRB_OPENSSL_ROOT 'bin/openssl.exe'
+          if (!(Test-Path -LiteralPath $ssl)) { throw 'OpenSSL no disponible' }
+          & $ssl x509 -in $cert -noout
+          if ($LASTEXITCODE -ne 0) { throw 'Certificado de destinatario no válido' }
+          $setup = (Get-Item 'installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe').FullName
+          $encrypted = Join-Path $env:RUNNER_TEMP 'ServiciosRadioBroadcaster_Setup_DEV.cms'
+          & $ssl cms -encrypt -aes-256-gcm -binary -stream -outform DER -in $setup -out $encrypted $cert
+          if ($LASTEXITCODE -ne 0) { throw 'No se pudo cifrar el instalador' }
+          "SRB_ENCRYPTED_INSTALLER=$encrypted" >> $env:GITHUB_ENV
       - uses: actions/upload-artifact@v4
         with:
-          name: ServiciosRadioBroadcaster-Setup
-          path: installer-output/ServiciosRadioBroadcaster_Setup_DEV.exe
+          name: ServiciosRadioBroadcaster-Setup-Encrypted
+          path: ${{ env.SRB_ENCRYPTED_INSTALLER }}
           retention-days: 2
           if-no-files-found: error
