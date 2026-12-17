@@ -13,18 +13,24 @@ def inside(now, days, start, end):
     return (day in days and t >= start) or ((day - 1) % 7 in days and t < end)
 
 
-def eligible(spot, now):
+def eligible(spot, now, *, scheduled_at=None):
     if not spot.get('enabled', True):
         return False
     first, last = spot.get('starts'), spot.get('expires')
     today = now.date()
     if (first and today < date.fromisoformat(first)) or (last and today > date.fromisoformat(last)):
         return False
+    slots = spot.get('scheduled_slots')
+    if slots is not None:
+        if scheduled_at is None:
+            return False
+        return (scheduled_at.weekday() in slots['days'] and scheduled_at.hour in slots['hours']
+                and scheduled_at.minute in slots['minutes'])
     return any(inside(now, window['days'], window['start'], window['end'])
                for window in spot.get('windows', ()))
 
 
-def expand_spots(spots, now, *, list_tracks=None, sample=None, rotation=None):
+def expand_spots(spots, now, *, list_tracks=None, sample=None, rotation=None, scheduled_at=None):
     """Una selección por ocurrencia; el estado será del perfil, no del bloque."""
     if list_tracks is None:
         from presentador import list_audio as list_tracks
@@ -35,7 +41,7 @@ def expand_spots(spots, now, *, list_tracks=None, sample=None, rotation=None):
     entries = sorted(enumerate(spots), key=lambda pair: -int(pair[1].get('priority',0)))
     result = []
     for index, entry in entries:
-        if not eligible(entry, now):
+        if not eligible(entry, now, scheduled_at=scheduled_at):
             continue
         if entry.get('kind') != 'folder':
             result.append(entry)
@@ -56,11 +62,12 @@ def expand_spots(spots, now, *, list_tracks=None, sample=None, rotation=None):
     return result
 
 
-def preview(block, spots, now, *, list_tracks=None, sample=None, rotation=None):
+def preview(block, spots, now, *, list_tracks=None, sample=None, rotation=None, scheduled_at=None):
     if excluded(now, block.get("exclusions", {})):
         return [], []
     from copy import deepcopy
-    active = expand_spots(spots, now, list_tracks=list_tracks, sample=sample, rotation=deepcopy(rotation))
+    active = expand_spots(spots, now, list_tracks=list_tracks, sample=sample, rotation=deepcopy(rotation),
+                          scheduled_at=scheduled_at if scheduled_at is not None else now)
     if not active:
         return [], list(block.get('actions', ()))
     steps, unresolved = [], []

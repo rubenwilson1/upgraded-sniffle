@@ -19,6 +19,19 @@ class Publicidad(unittest.TestCase):
         self.assertEqual(pending,[block['actions'][2]])
         self.assertTrue(p.eligible(spots[0],dt.datetime(2026,12,15,1,59)))
         self.assertFalse(p.eligible(spots[0],dt.datetime(2026,12,15,2)))
+    def test_new_spot_uses_the_scheduled_pass_even_when_playback_is_late(self):
+        spot = dict(name='Cuña del :25', path='cuña.wav',
+                    scheduled_slots={'days': [3], 'hours': [17], 'minutes': [25]},
+                    windows=[dict(days=[3], start='17:25', end='17:26')])
+        scheduled = dt.datetime(2026, 12, 17, 17, 25, 5)
+        later = scheduled + dt.timedelta(minutes=30)
+        self.assertEqual(p.expand_spots([spot], later, scheduled_at=scheduled), [spot])
+        self.assertEqual(p.expand_spots([spot], later, scheduled_at=later), [])
+        self.assertEqual(p.expand_spots([spot], later), [])
+        self.assertFalse(p.eligible(dict(spot, expires='2026-12-16'), later, scheduled_at=scheduled))
+        self.assertTrue(p.preview({}, [spot], scheduled)[0])
+        self.assertFalse(p.preview({}, [spot], later)[0])
+
     def test_empty_block_has_no_actions(self):
         block=dict(opening='start.wav',actions=[dict(kind='DTMF',value='A',after=1)])
         self.assertEqual(p.preview(block,[],dt.datetime(2026,12,14)),([],block['actions']))

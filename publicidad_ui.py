@@ -1,8 +1,9 @@
 """Pestañas de Publicidad y Rellenos dentro de Configuración > Locuciones."""
 from copy import deepcopy
+import os
 from datetime import datetime, date, time
 import re
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
     QGridLayout, QGroupBox, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 import publicidad
 from programme_exclusions import ExclusionsDialog, excluded
@@ -100,6 +101,49 @@ def _schedule_rows(values, group):
             for hour in hours for minute in minutes for second in seconds]
 
 
+_AUDIO_FILTER = 'Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.wma *.opus *.alac *.aiff *.aif);;Todos los archivos (*)'
+
+
+def _path_controls(field, label, mode, *, append=False):
+    """Keep text edition and add the native picker just after it in tab order."""
+    layout = QHBoxLayout()
+    layout.setContentsMargins(0, 0, 0, 0)
+    browse = QPushButton('Examinar...')
+    browse.setAccessibleName('Examinar: ' + label)
+    def pick():
+        current = field.text().strip()
+        if append:
+            current = current.split('|')[-1].strip()
+        folder = mode() if callable(mode) else mode
+        if folder:
+            selected = QFileDialog.getExistingDirectory(field, 'Elegir carpeta: ' + label, current)
+        else:
+            initial = current if os.path.isdir(current) else os.path.dirname(current)
+            selected, _ = QFileDialog.getOpenFileName(field, 'Elegir archivo: ' + label, initial, _AUDIO_FILTER)
+        if selected and append:
+            previous = [part.strip() for part in field.text().split('|') if part.strip()]
+            if os.path.normcase(os.path.normpath(selected)) not in {os.path.normcase(os.path.normpath(p)) for p in previous}:
+                field.setText(' | '.join([*previous, selected]))
+        elif selected:
+            field.setText(selected)
+        browse.setFocus()
+    browse.clicked.connect(pick)
+    layout.addWidget(field)
+    layout.addWidget(browse)
+    return layout, browse
+
+
+def _spot_windows_for_rollback(slots):
+    """Old builds can use the programmed minute as a narrow compatibility window."""
+    result = []
+    for hour in slots['hours']:
+        for minute in slots['minutes']:
+            end = (hour * 60 + minute + 1) % 1440
+            result.append(dict(days=slots['days'], start=time(hour, minute).isoformat(),
+                               end=time(end // 60, end % 60).isoformat()))
+    return result
+
+
 class Table(QDialog):
     def __init__(self, parent, label, fields, item, parse):
         super().__init__(parent)
@@ -141,6 +185,23 @@ class Table(QDialog):
         buttons.accepted.connect(self._validate)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def add_browse(self, key, label, mode, *, append=False):
+        field = self.fields[key]
+        form = self.layout()
+        row, _ = form.getWidgetPosition(field)
+        form.removeWidget(field)
+        controls, browse = _path_controls(field, label, mode, append=append)
+        form.setLayout(row, QFormLayout.FieldRole, controls)
+        # Reinsert the same field and button into the keyboard order.
+        self.setTabOrder(field, browse)
+        following = list(self.fields)[list(self.fields).index(key) + 1:]
+        if following:
+            next_field = self.fields[following[0]]
+            if isinstance(next_field, WeekdayChecks):
+                next_field = next_field.checks[0]
+            self.setTabOrder(browse, next_field)
+        return browse
 
     def _validate(self):
         try:
@@ -186,7 +247,12 @@ class PublicidadPanel(QWidget):
         if mode == 'publicidad':
             page=QWidget(tabs); form=QFormLayout(page)
             for key,label in (('opening','Jingle de inicio'),('opening2','Segundo inicio (posición 1)')):
-                w=QLineEdit(self.draft['block'].get(key,''),page);w.setAccessibleName(label);form.addRow(label+':',w);self.jingles[key]=w
+                w = QLineEdit(self.draft['block'].get(key, ''), page)
+                w.setAccessibleName(label)
+                self.jingles[key] = w
+                controls, browse = _path_controls(w, label, False)
+                form.addRow(label + ':', controls)
+                page.setTabOrder(w, browse)
                 w.textChanged.connect(lambda text, k=key: (self.draft['block'].__setitem__(k, text), self._changed()))
             jingle_button=QPushButton('Jingles...',page);jingle_button.clicked.connect(self._manage_jingles);form.addRow(jingle_button)
             tabs.addTab(page,'Apertura')
@@ -207,7 +273,9 @@ class PublicidadPanel(QWidget):
             self.general_field=QLineEdit((self.draft.get('general') or [''])[0],page)
             self.general_field.setAccessibleName('Carpeta del relleno general')
             self.general_field.textChanged.connect(self._general_changed)
-            form.addRow('Carpeta del relleno general (se usa solo si falta tiempo y ningún relleno específico aplica; vacío = silencio):',self.general_field)
+            controls, browse = _path_controls(self.general_field, 'Carpeta del relleno general', True)
+            form.addRow('Carpeta del relleno general (se usa solo si falta tiempo y ningún relleno específico aplica; vacío = silencio):', controls)
+            page.setTabOrder(self.general_field, browse)
             tabs.addTab(page,'Relleno general')
         self.refresh()
 
@@ -267,6 +335,7 @@ class PublicidadPanel(QWidget):
                     if not target:raise ValueError()
                 return dict(name=value['name'],folders=folders,anchor=key,target=target)
             editor=Table(dialog,'Jingle',spec,old,parse)
+            editor.add_browse('folders', 'Carpetas aleatorias del jingle', True, append=True)
             if editor.exec()==QDialog.Accepted:
                 if mode=='add':working.append(editor.result_item)
                 else:working[row]=editor.result_item
@@ -366,24 +435,47 @@ class PublicidadPanel(QWidget):
             items.pop(index);self.refresh();self._changed();return
         old=dict(items[index]) if action=='edit' else {}
         if key=='spots':
-            if old:
-                old['windows']=describe_windows(old['windows'])
-                old['source_kind']='carpeta' if old.get('kind')=='folder' else 'pista'
-            fields=(('name','Nombre',''),('source_kind','Fuente (pista o carpeta)','pista'),('path','Ruta del archivo o carpeta',''),
-                    ('starts','Fecha inicial (AAAA-MM-DD, opcional)',''),
-                    ('expires','Fecha de caducidad (AAAA-MM-DD, opcional)',''),('priority','Prioridad (número)','0'),
-                    ('windows','Días 1 a 7 y horas (ejemplo: 1,2@08:00-12:00)',''))
+            old_data = dict(old)
+            is_legacy = bool(old_data) and 'scheduled_slots' not in old_data
+            slots = old_data.get('scheduled_slots', {})
+            old['source_kind'] = 'carpeta' if old.get('kind') == 'folder' else 'pista'
+            old['date_limited'] = bool(old.get('starts') or old.get('expires'))
+            old['pick_slots'] = not is_legacy
+            old['weekdays'] = [d + 1 for d in slots.get('days', range(7))]
+            for key_name in ('hours', 'minutes'):
+                old[key_name] = ','.join(map(str, slots.get(key_name, ())))
+            fields = [('name', 'Nombre', ''), ('source_kind', 'Fuente (pista o carpeta)', 'pista'),
+                      ('path', 'Ruta del archivo o carpeta', ''), ('priority', 'Prioridad (número)', '0'),
+                      ('date_limited', 'Limitar vigencia por fechas', False),
+                      ('starts', 'Fecha inicial (AAAA-MM-DD, opcional)', ''),
+                      ('expires', 'Fecha de caducidad (AAAA-MM-DD, opcional)', '')]
+            if is_legacy:
+                fields.append(('pick_slots', 'Elegir pases por día, hora y minuto en vez de la franja anterior', False))
+            fields += [('weekdays', 'Días de la semana', list(range(1, 8))),
+                       ('hours', 'Horas del pase (0 a 23, separadas por comas)', ''),
+                       ('minutes', 'Minutos del pase (0 a 59, separados por comas)', '')]
             def parse(value):
-                first,last=value['starts'],value['expires']
-                if not value['name'] or not value['path'] or (first and last and date.fromisoformat(first)>date.fromisoformat(last)):raise ValueError()
-                for d in (first,last):
-                    if d:date.fromisoformat(d)
-                source=value['source_kind'].casefold()
-                if source not in ('pista','carpeta'):raise ValueError()
+                first, last = (value['starts'], value['expires']) if value['date_limited'] else ('', '')
+                if not value['name'] or not value['path'] or (first and last and date.fromisoformat(first) > date.fromisoformat(last)):
+                    raise ValueError()
+                for d in (first, last):
+                    if d:
+                        date.fromisoformat(d)
+                source = value['source_kind'].casefold()
+                if source not in ('pista','carpeta'):
+                    raise ValueError()
                 from uuid import uuid4
-                key = old.get('id') if old.get('path')==value['path'] else None
-                return dict(value,id=key or uuid4().hex,kind='folder' if source=='carpeta' else 'file',
-                            priority=int(value['priority']),windows=windows(value['windows']))
+                identity = old_data.get('id') if old_data.get('path') == value['path'] else None
+                data = dict(old_data, name=value['name'], path=value['path'], starts=first, expires=last,
+                            id=identity or uuid4().hex, kind='folder' if source == 'carpeta' else 'file',
+                            priority=int(value['priority']))
+                if value.get('pick_slots', True):
+                    if not value['weekdays']:
+                        raise ValueError('Marca algún día')
+                    new_slots = dict(days=[d - 1 for d in value['weekdays']], hours=_clock_numbers(value['hours'], 23),
+                                     minutes=_clock_numbers(value['minutes'], 59))
+                    data.update(scheduled_slots=new_slots, windows=_spot_windows_for_rollback(new_slots))
+                return data
         elif key=='fillers':
             if old:
                 old['windows'] = describe_windows(old['windows'])
@@ -416,6 +508,29 @@ class PublicidadPanel(QWidget):
                 if value['time'] and not re.fullmatch(r'\d+:[0-5]\d',value['time']):raise ValueError()
                 return dict(value,kind=k,after=destination)
         dialog=Table(self,self.pages[key].accessibleName(),fields,old,parse)
+        if key == 'spots':
+            source = dialog.fields['source_kind']
+            dialog.add_browse('path', 'Archivo o carpeta de la cuña', lambda: source.text().strip().casefold() == 'carpeta')
+            form = dialog.layout()
+            date_box = dialog.fields['date_limited']
+            def date_visibility(visible):
+                for field in ('starts', 'expires'):
+                    form.setRowVisible(dialog.fields[field], visible)
+            date_box.toggled.connect(date_visibility)
+            date_visibility(date_box.isChecked())
+            if is_legacy:
+                pick_slots = dialog.fields['pick_slots']
+                legacy_note = QLabel('Franja guardada: ' + describe_windows(old_data.get('windows', ())), dialog)
+                legacy_note.setWordWrap(True)
+                form.insertRow(form.getWidgetPosition(pick_slots)[0], legacy_note)
+                def slots_visibility(visible):
+                    legacy_note.setVisible(not visible)
+                    for field in ('weekdays', 'hours', 'minutes'):
+                        form.setRowVisible(dialog.fields[field], visible)
+                pick_slots.toggled.connect(slots_visibility)
+                slots_visibility(pick_slots.isChecked())
+        elif key == 'fillers':
+            dialog.add_browse('folders', 'Carpetas de música del relleno', True, append=True)
         if key=='actions' and 'after' in dialog.fields and 'time' in dialog.fields:
             # El tiempo solo aplica a la última posición del bloque: fuera de ella queda deshabilitado (Rubén, dic 2026).
             after_field, time_field = dialog.fields['after'], dialog.fields['time']

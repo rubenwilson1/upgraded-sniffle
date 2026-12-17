@@ -65,7 +65,8 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
         fake_now = dt.datetime(2026, 12, 16, 12, 0, 5)
         m.native_clock.now = lambda: fake_now
         config = {'spots': [dict(id='s1', kind='file', name='Spot', path=str(spot), priority=1,
-                                 windows=[dict(days=list(range(7)), start='00:00', end='00:00')])],
+                                 scheduled_slots=dict(days=list(range(7)), hours=[12], minutes=[0]),
+                                 windows=[dict(days=list(range(7)), start='12:00', end='12:01')])],
                   'times': [dict(name='Bloque', days='1,2,3,4,5,6,7', time='12:00:00')],
                   'block': {'actions': [dict(kind='DTMF', value='45', after='closing', time='00:01')], 'jingles': []},
                   'fillers': [dict(name='R', folders=[str(folder)], windows=[])],
@@ -82,7 +83,9 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             print('PUBLICIDAD desactivada: nada en cola, correcto', flush=True)
         else:
             assert len(queued) == 1, ('el horario no encoló el bloque', list(w._pending_scheduled_events))
+            assert queued[0]['_publicidad_scheduled_at'] == fake_now.replace(second=0)
             assert w._pending_event_dispatch_blocker() is None, w._pending_event_dispatch_blocker()
+            fake_now += dt.timedelta(minutes=1)  # Se respeta el pase previsto aunque arranque a las 12:01.
             w._dispatch_pending_clock_event()
             runtime = w._publicidad_runtime
             assert runtime is not None and runtime.state is not None, 'el bloque no arrancó'

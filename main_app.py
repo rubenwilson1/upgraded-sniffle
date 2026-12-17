@@ -15440,7 +15440,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         rotation = getattr(self, "_publicidad_rotation", None)
         if rotation is None:
             rotation = self._publicidad_rotation = {}
-        spots = publicidad.expand_spots(config.get("spots", ()), now, rotation=rotation)
+        spots = publicidad.expand_spots(config.get("spots", ()), now, rotation=rotation,
+                                         scheduled_at=schedule.get("_publicidad_scheduled_at"))
         if not spots:
             return None
         entries = list(block_cfg.get("jingles", ()))
@@ -15565,6 +15566,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 self._publicidad_fired.add(key)
                 ev = publicidad.hidden_event(schedule, schedule["name"])
                 ev["_publicidad"] = True
+                ev["_publicidad_scheduled_at"] = scheduled
                 self._pending_scheduled_events.append(ev)
                 logging.getLogger("programme").warning("Publicidad: horario %s en cola", schedule.get("name"))
             runtime = getattr(self, "_publicidad_runtime", None)
