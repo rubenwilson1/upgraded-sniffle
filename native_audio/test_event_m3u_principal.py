@@ -14,6 +14,9 @@ if sys.platform != "win32":
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtTest, QtWidgets
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import native_scheduler
+
 SOURCE = Path(__file__).resolve().parents[1] / "main_app.py"
 
 
@@ -130,7 +133,7 @@ class EventM3UDispatchTests(unittest.TestCase):
             virtual_spec=lambda path: None, play_instead_of_insert=lambda ev: ev,
             event_start_marks=lambda *a: {"called": dummy, "opened": dummy, "started": dummy},
             audio_config=SimpleNamespace(principal_volume=100, emision_use_dsp=False),
-            native_scheduler=SimpleNamespace(event_priority=lambda ev: False),
+            native_scheduler=native_scheduler,
             accessibility=SimpleNamespace(speak_player=dummy)))
         methods = ("_execute_event_action", "_execute_scheduled_event", "_execute_immediate_event",
                    "_transition_ready", "_replace_principal_for_event_m3u", "_protected_hourly_in_progress",
