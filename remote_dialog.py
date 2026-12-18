@@ -78,8 +78,11 @@ class RemoteReceptionDialog(QDialog):
             self.mode.addItem(label, value)
         self.bitrate = QComboBox()
         self.bitrate.setAccessibleName("Formato de audio solicitado")
-        for code in (*PCM_FORMATS,*MP3_FORMATS):
+        for code in MP3_FORMATS:
             self.bitrate.addItem(remote_format_label(code), code)
+        self.bitrate.currentIndexChanged.connect(self.update_format_warning)
+        self.format_warning = QLabel()
+        self.format_warning.setWordWrap(True)
         self.bridge_fields = {}
         self.form = form
         self.volume = QDoubleSpinBox()
@@ -89,6 +92,8 @@ class RemoteReceptionDialog(QDialog):
                               ("Usuario", self.username), ("Contraseña", self.token), ("Formato de audio solicitado", self.bitrate), ("Volumen", self.volume)):
             widget.setAccessibleName(label)
             form.addRow(label, widget)
+            if widget is self.bitrate:
+                form.addRow(self.format_warning)
         for key, label in (("bridge_host", "IP o nombre DNS del puente"),
                            ("bridge_port", "Puerto del puente"),
                            ("bridge_username", "Usuario del puente"),
@@ -155,6 +160,18 @@ class RemoteReceptionDialog(QDialog):
         for field in self.bridge_fields.values():
             self.form.setRowVisible(field, mode != "direct")
 
+    def update_format_warning(self, *args):
+        data = self.drafts["receivers"][self.index]
+        if self.bitrate.currentIndex() >= 0:
+            message = ""
+        elif data.get("bitrate") in PCM_FORMATS:
+            message = "Esta recepción estaba configurada en PCM. Selecciona un formato MP3 para conectarla."
+        else:
+            message = "Selecciona un formato MP3 para conectarla."
+        self.format_warning.setText(message)
+        self.format_warning.setVisible(bool(message))
+        self.bitrate.setAccessibleDescription(message)
+
     def save_slot(self):
         previous = self.drafts["receivers"][self.index]
         self.drafts["receivers"][self.index] = {
@@ -194,8 +211,9 @@ class RemoteReceptionDialog(QDialog):
         self.fingerprint.setText(data.get("fingerprint", ""))
         self.fingerprint.hide()
         self.mode.setCurrentIndex(max(0, self.mode.findData(data["mode"])))
-        # Las antiguas selecciones Opus siguen sin equivalencia automática.
+        # PCM y Opus quedan guardados para volver a una versión anterior.
         self.bitrate.setCurrentIndex(self.bitrate.findData(data.get("bitrate", 128000)))
+        self.update_format_warning()
         for key, check in self.monitor_checks.items():
             check.setChecked(key in data.get("monitor_destinations", []))
         self.update_mode()

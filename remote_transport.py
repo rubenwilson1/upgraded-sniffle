@@ -30,7 +30,7 @@ class RemoteFormatError(RuntimeError):
 def check_origin_reply(reply, expected=PCM_ORIGIN_OK):
     if expected == MP3_ORIGIN_OK:
         if reply != expected:
-            raise RemoteFormatError("El origen no aceptó MP3; usa PCM o una versión compatible en ambos extremos.")
+            raise RemoteFormatError("El origen no aceptó MP3. Comprueba que admita MP3 y que el bitrate esté autorizado.")
         return
     if reply == b"FORMAT_PCM_REQUIRED":
         raise RemoteFormatError("El origen exige PCM. Selecciona un formato PCM compatible.")

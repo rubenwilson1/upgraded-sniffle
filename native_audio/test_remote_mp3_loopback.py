@@ -64,7 +64,7 @@ class CodecTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('openssl'),'ephemeral loopback cert required')
 class EndpointTests(unittest.TestCase):
-    def test_direct_both_codecs_same_origin_and_opaque_bridge_mp3(self):
+    def test_direct_and_opaque_bridge_mp3_keep_legacy_server_pcm(self):
         with tempfile.TemporaryDirectory() as root:
             key,cert=Path(root,'key.pem'),Path(root,'cert.pem')
             subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1',
@@ -83,25 +83,29 @@ class EndpointTests(unittest.TestCase):
                 deadline=time.monotonic()+3
                 while server.server.listener is None and time.monotonic()<deadline:time.sleep(.01)
                 port=server.server.listener.getsockname()[1]; code=2001282
-                connected=[threading.Event(),threading.Event(),threading.Event()]
+                connected=[threading.Event() for _ in range(4)]
                 def watch(i):return lambda s: connected[i].set() if s.startswith('conectada') else None
-                client.start_receiver(0,'127.0.0.1',port,'disposable',context=cc,username='fixture',bitrate=1536000,on_state=watch(0))
+                for bitrate, message in ((1536000, 'PCM ya no se admite'), (128000, 'Opus no se convierten')):
+                    with self.assertRaisesRegex(ValueError, message):
+                        client.start_receiver(0,'127.0.0.1',port,'disposable',context=cc,username='fixture',bitrate=bitrate)
+                self.assertFalse(client.receivers)
                 client.start_receiver(1,'127.0.0.1',port,'disposable',context=cc,username='fixture',bitrate=code,on_state=watch(1))
-                self.assertTrue(connected[0].wait(4) and connected[1].wait(4))
-                self.assertEqual(server.server.active_bitrates(),{1536000,code})
+                self.assertTrue(connected[1].wait(4))
+                self.assertEqual(server.server.active_bitrates(),{code})
                 def send():
                     q=np.arange(960)/48000
                     for _ in range(22):
                         src.remote_send_queue.put(np.stack((.35*np.sin(2*np.pi*500*q),.17*np.sin(2*np.pi*800*q)),axis=1).astype(np.float32))
                         time.sleep(.008)
-                send(); audio={0:[],1:[]}
+                send(); audio={1:[]}
                 while any(len(v)<4 for v in audio.values()):
                     i,b,sr=received.get(timeout=4);self.assertEqual(sr,48000);audio[i].append(b)
-                self.assertEqual(audio[0][0].shape,(240,2));self.assertEqual(audio[1][0].shape,(1152,2))
+                self.assertEqual(audio[1][0].shape,(1152,2))
                 self.assertGreater(np.max(np.abs(np.concatenate(audio[1]))),.15)
                 with cc.wrap_socket(socket.create_connection(('127.0.0.1',port),timeout=3),server_hostname='localhost') as legacy:
                     write_packet(legacy,b'{"user":"fixture","password":"disposable","bitrate":1536000}');self.assertEqual(read_packet(legacy),PCM_ORIGIN_OK)
-                with self.assertRaises(RemoteFormatError):check_origin_reply(b'FORMAT_PCM_REQUIRED',MP3_ORIGIN_OK)
+                with self.assertRaisesRegex(RemoteFormatError, 'Comprueba que admita MP3'):
+                    check_origin_reply(b'FORMAT_PCM_REQUIRED',MP3_ORIGIN_OK)
                 pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest(); a,b=socket.socketpair()
                 endpoints={'send':a,'receive':b}; bridge=dict(host='fixture.invalid',port=8766,room='test-room-123456')
                 try:
@@ -114,5 +118,24 @@ class EndpointTests(unittest.TestCase):
                             if i==2 and np.max(np.abs(decoded))>.15:break
                         self.assertEqual(decoded.shape,(1152,2))
                         client.stop_receiver(2);server.stop_bridge_sender(('fixture.invalid',8766,'test-room-123456'))
+                finally:a.close();b.close()
+                a,b=socket.socketpair()
+                endpoints={'send':a,'receive':b}
+                try:
+                    with socket.socket() as unavailable, patch('remote_bridge_client.connect_bridge',side_effect=lambda *,role,**kw: endpoints.pop(role)):
+                        # Bound but not listening: direct fails without reaching another host.
+                        unavailable.bind(('127.0.0.1',0))
+                        server.start_bridge_sender(bridge)
+                        client.start_receiver(3,'127.0.0.1',unavailable.getsockname()[1],'disposable',
+                            context=cc,fingerprint=pin,username='fixture',bitrate=code,bridge=bridge,
+                            automatic=True,on_state=watch(3))
+                        self.assertTrue(connected[3].wait(4));send()
+                        deadline=time.monotonic()+4
+                        while time.monotonic()<deadline:
+                            i,decoded,sr=received.get(timeout=max(.01,deadline-time.monotonic()))
+                            if i==3 and np.max(np.abs(decoded))>.15:break
+                        else:self.fail('No MP3 audio from automatic bridge fallback')
+                        self.assertEqual(decoded.shape,(1152,2))
+                        client.stop_receiver(3);server.stop_bridge_sender(('fixture.invalid',8766,'test-room-123456'))
                 finally:a.close();b.close()
             finally:client.close();server.close()

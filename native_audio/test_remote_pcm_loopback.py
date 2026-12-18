@@ -15,10 +15,44 @@ import unittest
 
 import numpy as np
 from remote_audio import RemoteAudioRouter
-from remote_controller import RemoteAudioController
+from remote_controller import RemoteAudioController, StreamingResampler
+from native_mixer import decode_remote_pcm16le
 from remote_pcm import PCM_FORMATS, wire_bitrate
-from remote_transport import check_origin_reply, RemoteFormatError, request_token, read_packet, write_packet
+from remote_transport import (BridgeAudioReceiver, DirectAudioReceiver, RemoteFormatError,
+                              check_origin_reply, read_packet, request_token, write_packet)
 from remote_users import RemoteUsers
+
+
+class LegacyPcmClient:
+    """Test-only listener for older clients still using the PCM sender."""
+    def __init__(self, bus):
+        self.bus = bus
+        self.receivers = {}
+
+    def start_receiver(self, index, host, port, token, *, bitrate, username,
+                       on_state, context=None, fingerprint=None, bridge=None):
+        source_rate, channels = PCM_FORMATS[bitrate]
+        converter = StreamingResampler(source_rate, self.bus.sample_rate)
+        def receive(packet):
+            pcm = converter.convert(decode_remote_pcm16le(packet, channels))
+            self.bus.submit_remote_audio(index, pcm, self.bus.sample_rate, detect=False)
+        if bridge is None:
+            link = DirectAudioReceiver(host, port, token, receive, context, on_state,
+                                       bitrate=bitrate, username=username)
+        else:
+            link = BridgeAudioReceiver(bridge, token, fingerprint, receive, on_state,
+                                       bitrate=bitrate, username=username)
+        thread = threading.Thread(target=link.run, daemon=True)
+        self.receivers[index] = (link, thread)
+        thread.start()
+
+    def stop_receiver(self, index):
+        self.receivers.pop(index)[0].stop()
+
+    def close(self):
+        for index, (_, thread) in list(self.receivers.items()):
+            self.stop_receiver(index)
+            thread.join(4)
 
 
 @unittest.skipUnless(shutil.which('openssl'), 'needs OpenSSL to generate an ephemeral loopback certificate')
@@ -57,7 +91,7 @@ class PcmLoopback(unittest.TestCase):
             dst = SimpleNamespace(sample_rate=rate, remote_audio=RemoteAudioRouter(),
                 set_remote_receiver=lambda index, value: None,
                 submit_remote_audio=lambda i, block, sr, detect: receive[i].put(block.copy()))
-            origin, receiver = RemoteAudioController(bus), RemoteAudioController(dst)
+            origin, receiver = RemoteAudioController(bus), LegacyPcmClient(dst)
             tx, rx = socket.socketpair()
             conn = {'host':'fixture.invalid','port':8766,'room':'test-room-123456'}
             sockets = {'send': tx, 'receive': rx}
@@ -142,7 +176,7 @@ class PcmLoopback(unittest.TestCase):
             dst = SimpleNamespace(sample_rate=48000, remote_audio=RemoteAudioRouter(),
                 set_remote_receiver=lambda index, value: None,
                 submit_remote_audio=lambda i, block, sr, detect: received.put((i,block.copy(),sr)))
-            origin, receiver = RemoteAudioController(src), RemoteAudioController(dst)
+            origin, receiver = RemoteAudioController(src), LegacyPcmClient(dst)
             try:
                 origin.start_server('127.0.0.1', 0, srv_context, store)
                 deadline = time.monotonic() + 5
@@ -202,8 +236,6 @@ class PcmLoopback(unittest.TestCase):
                         self.assertEqual(read_packet(client),expected)
                 with self.assertRaisesRegex(RemoteFormatError,'no aceptó PCM'):
                     check_origin_reply(b'OK')
-                with self.assertRaisesRegex(ValueError,'no se convierten'):
-                    receiver.start_receiver(0,'127.0.0.1',port,'test-only',username='fixture',bitrate=128000)
                 self.assertEqual(store.read()['limited']['maximum'],256000)
                 # Opaque bridge transport is modelled by a socket pair; both
                 # real bridge roles and inner TLS handshake remain in use.
