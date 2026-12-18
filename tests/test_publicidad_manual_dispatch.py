@@ -1,6 +1,7 @@
 """Public ad request routing using the production callbacks, without audio I/O."""
 import ast
 from collections import deque
+import datetime as dt
 from datetime import datetime
 from functools import partial
 import logging
@@ -16,7 +17,8 @@ from publicidad_runtime import AdvertisingRuntime
 SOURCE = Path(__file__).resolve().parents[1] / 'main_app.py'
 TREE = ast.parse(SOURCE.read_text(encoding='utf-8'))
 METHODS = {'_run_first_pending', '_take_explicit_publicidad', '_execute_publicidad_event',
-           '_finish_publicidad_manual_relay_break', '_publicidad_tick', '_poll_tone_actions', '_dtmf_break'}
+           '_finish_publicidad_manual_relay_break', '_publicidad_tick', '_poll_tone_actions', '_dtmf_break',
+           '_publicidad_queue_due'}
 
 
 class ExplicitPublicidad(unittest.TestCase):
@@ -30,7 +32,7 @@ class ExplicitPublicidad(unittest.TestCase):
         self.block = {'name': 'Publicidad', 'sequence': [('cuña', 'cuña.wav')], 'exclusions': {}}
         self.runtime = AdvertisingRuntime(lambda path: self.paths.append(path) or len(self.paths), lambda token: None, lambda: self.mono)
         self.app = NS(_pending_scheduled_events=deque([self.ordinary, self.ads]),
-                      _dtmf_events=deque(), _publicidad_runtime=self.runtime, _event_lock=None,
+                      _dtmf_events=deque(), _publicidad_runtime=self.runtime, _event_lock=None, _publicidad_fired=set(),
                       _dtmf_active=False, relay_live=False, _tone_messages=queue.Queue(),
                       _publicidad_timer=NS(start=lambda: self.calls.append('timer-start'), stop=lambda: self.calls.append('timer-stop')),
                       audio_engine=NS(system_settings={}, scheduler_paused=False,
@@ -45,7 +47,7 @@ class ExplicitPublicidad(unittest.TestCase):
         self.app._cancel_remote_event_playback = lambda: self.calls.append('close-remote')
         self.app._set_deck_status = lambda *args: self.calls.append('status-relay')
         self.app._send_event_metadata = lambda *args: self.calls.append('metadata-relay')
-        ns = dict(logging=logging, os=os, queue=queue, INPUT_COUNT=3, LowMFSequenceDetector=type('MF', (), {}),
+        ns = dict(logging=logging, datetime=dt, os=os, queue=queue, INPUT_COUNT=3, LowMFSequenceDetector=type('MF', (), {}),
                   native_clock=NS(now=lambda: self.now), time=NS(monotonic=lambda: self.mono),
                   accessibility=NS(speak_player=lambda inp, **kw: self.speech.append(inp)))
         for node in ast.walk(TREE):
