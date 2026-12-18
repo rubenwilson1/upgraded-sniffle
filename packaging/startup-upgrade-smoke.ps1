@@ -80,13 +80,23 @@ $cfg = Join-Path $data 'radio_config.json'
 $backupPath = Join-Path $root 'previous voice'
 $localVoice = Join-Path $root 'local voice'
 New-Item -ItemType Directory -Path $backupPath,$localVoice | Out-Null
+$scopedExclusions = @{
+    days = @(4); dates = @('2026-12-25'); hours = @();
+    scoped_v1 = @{
+        legacy = @{ days = @(); dates = @(); hours = @() };
+        rules = @(@{ days = @(4); hours = @(10); reason = 'Prueba sin emisión' },
+                  @{ dates = @('2026-12-25'); hours = @(11); reason = 'Prueba de reversión' });
+    };
+}
 $state = @{
+    informativo_exclusions = $scopedExclusions;
+    podcast_fades = @(@{ name = 'Regla sintética'; url = 'https://example.invalid/rss'; enabled = $true; in = 0.1; out = 0.2; curve = 'linear' });
     presenters = @{ rules = @(@{ interactive = @{ every = 7; level = 24; random = $false }; pause_call = @{ minute = 30; level = 39 }; name = 'Voz de prueba'; enabled = $true;
         schedules = @(@{ days = @(0,1,2,3,4,5,6); start = '00:00'; end = '23:59'; profile = @{
             sections = @{songs = @{ own_folders = @($localVoice); no_background = $true }}
         } }); content_defaults = @{ sections = @{ songs = @{ own_folders = @($backupPath) } } } }); pisadores = @() };
     playlist = @('[SILENCIO: 7]');
-    system = @{ playlist_autoplay = $false; development_updates = $false; seek_seconds = 17 };
+    system = @{ playlist_autoplay = $false; development_updates = $false; seek_seconds = 17; promos = @{ enabled = $false; items = @(); schedules = @(); exclusions = $scopedExclusions } };
     audio = @{
         audio_buffer_ms = 200; local_latency_v2 = $true; performance_profile = "low";
         monitor_effect_only = @{ monitor = @{ mic_1 = $true }; monitor2 = @{ mic_1 = $true } };
@@ -103,7 +113,7 @@ $audioProfiles = [ordered]@{
     'procesor-techo-ecualizador.json' = '{"enabled":true,"bands":[[100,-8,3,-2],[850,-10,7,4],[8000,-12,12,0]]}'
     'agc.json' = '{"enabled":true,"target_db":-6,"max_boost_db":12}'
     'agc-respuesta.json' = '{"response_seconds":4,"target_db":0}'
-    'publicidad-borrador.json' = '{"spots":[],"times":[],"block":{"opening":"synthetic-legacy-start.wav","opening2":"synthetic-legacy-second.wav","actions":[],"jingles":[]},"fillers":[],"general":[]}'
+    'publicidad-borrador.json' = '{"spots":[],"times":[],"block":{"opening":"synthetic-legacy-start.wav","opening2":"synthetic-legacy-second.wav","actions":[],"jingles":[],"duration_seconds":312,"exclusions":{"days":[4],"dates":["2026-12-25"],"hours":[],"scoped_v1":{"legacy":{"days":[],"dates":[],"hours":[]},"rules":[{"days":[4],"hours":[10]},{"dates":["2026-12-25"],"hours":[11]}]}}},"fillers":[],"general":[]}'
 }
 $audioHashes = @{}
 foreach ($name in $audioProfiles.Keys) {
