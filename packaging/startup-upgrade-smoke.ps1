@@ -14,7 +14,8 @@ $baselines = @(
     @{ Version = '1.70.532-dev'; Sha256 = '7dafd348b9a5afad9c74ae2fef3adcfbb43f278651e2b02bcfaefd946a58604c' },
     @{ Version = '1.70.534-dev'; Sha256 = '3254b5f4c6aff758496cc0d4bb8a5cb7f65affaa233c727913012f42a7268819' },
     @{ Version = '1.70.536-dev'; Sha256 = '2288ac8363ea76f7b6c19825898878b03fed270385197fe54ac9d61552f0e25a' },
-    @{ Version = '1.70.541-dev'; Sha256 = '9b080612b79e09269243f820fe61e21c58a69708b1a3cc734993fd19f39e2bab' }
+    @{ Version = '1.70.541-dev'; Sha256 = '9b080612b79e09269243f820fe61e21c58a69708b1a3cc734993fd19f39e2bab' },
+    @{ Version = '1.70.546-dev'; Sha256 = '6efd54ee4b0d9473b6f03a03d11361f5db3bcc80ced3fec01602f4597fd0437b' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -91,7 +92,7 @@ $state = @{
         output_routes = @{ monitor = @{ mic_1 = $false }; monitor2 = @{ mic_1 = $false } };
         output_effects = @{ monitor = @{ delay = $true }; monitor2 = @{ delay = $true } };
     };
-    scheduler = @{ events = @(@{ name = 'Disposable event'; disabled = $true; action = 'Reproducir Archivo de Audio...' }) }
+    scheduler = @{ events = @(@{ name = 'Disposable remote event'; disabled = $true; action = 'Activar recepción remota'; param = '2'; remote_silence_mode = 'on'; remote_silence_db = -37; remote_silence_seconds = 0.3; remote_fade_in = 0.5 }) }
 }
 $state | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
 $cfgHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash
