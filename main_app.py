@@ -1,4 +1,5 @@
 import ctypes
+import copy
 import math
 import sys
 import struct
@@ -52,6 +53,8 @@ import native_clock
 from hide_shortcut import request_show_existing, show_server_name, windows_alt_f4
 import native_json
 import presentador
+import informativo
+from programme_exclusions import ExclusionsDialog
 from timelist import parse_two_digit_list, cartesian_pairs
 from monitor_effects import MONITORS, EFFECT_RETURN_PREFIX, routes_for_output, needs_effect_return, effect_return_id, input_mode_flags
 try:
@@ -3885,6 +3888,8 @@ class MultiDeckAudioEngine:
         self.automatic_time_exclusions = []
         self.time_announcement_enabled = True
         self.scheduled_events = []
+        self.informativo_events = []
+        self.informativo_exclusions = {}
 
     def folder_rule(self, path):
         if path.startswith(RANDOM_PREFIX):
@@ -4292,6 +4297,8 @@ class ConfigManager:
                 "fades": audio_engine.time_fades,
                 "enabled": audio_engine.time_announcement_enabled,
             },
+            "informativo": list(audio_engine.informativo_events),
+            "informativo_exclusions": audio_engine.informativo_exclusions,
             "scheduler": {
                 "paused": audio_engine.scheduler_paused,
                 **({"immediate_music_handoff_seconds": audio_engine.immediate_music_handoff_seconds}
@@ -4491,6 +4498,9 @@ class ConfigManager:
         audio_engine.automatic_time_exclusions = ta.get("exclusions", [])
         audio_engine.time_announcement_enabled = bool(ta.get("enabled", True))
 
+        audio_engine.informativo_events = [ev for ev in data.get("informativo", []) if isinstance(ev, dict)]
+        raw_exclusions = data.get("informativo_exclusions")
+        audio_engine.informativo_exclusions = raw_exclusions if isinstance(raw_exclusions, dict) else {}
         sched = data.get("scheduler", {})
         audio_engine.scheduler_paused = bool(sched.get("paused", False))
         audio_engine.immediate_music_handoff_seconds = saved_handoff_seconds(sched.get("immediate_music_handoff_seconds"))
@@ -6892,6 +6902,37 @@ class AudioSettingsDialog(QDialog):
         publicidad_tabs.addTab(self.publicidad_panel, "Bloques de publicidad")
         publicidad_tabs.addTab(self.rellenos_panel, "Rellenos")
         locuciones_tabs.addTab(publicidad_tabs, "Publicidad")
+        self._informativo_staged = None
+        self._informativo_restores = []
+        self._informativo_original = copy.deepcopy(parent.audio_engine.informativo_events)
+        self._informativo_draft = copy.deepcopy(self._informativo_original)
+        self._informativo_exclusions = copy.deepcopy(parent.audio_engine.informativo_exclusions)
+        bulletin_page = QWidget(locuciones_tabs)
+        bulletin_layout = QVBoxLayout(bulletin_page)
+        news_note = QLabel("Añade los informativos y sus pases aquí. Esperan a que termine la locución horaria y no se añaden a la lista principal. Si ya está en el Planificador, usa Trasladar para no duplicarlo. Acepta Configuración para guardar.", bulletin_page)
+        news_note.setWordWrap(True)
+        bulletin_layout.addWidget(news_note)
+        self._informativo_list = QListWidget(bulletin_page)
+        self._informativo_list.setAccessibleName("Informativos y pases configurados")
+        bulletin_layout.addWidget(self._informativo_list)
+        self._informativo_list.itemDoubleClicked.connect(lambda *_: self._modify_news("edit"))
+        news_buttons = QHBoxLayout()
+        for label, mode in (("Añadir informativo…", "add"), ("Editar…", "edit"), ("Quitar", "remove")):
+            button = QPushButton(label, bulletin_page)
+            button.clicked.connect(lambda checked=False, op=mode: self._modify_news(op))
+            news_buttons.addWidget(button)
+        bulletin_layout.addLayout(news_buttons)
+        self._refresh_news_list()
+        transfer = QPushButton("Trasladar desde el Planificador...", bulletin_page)
+        transfer.clicked.connect(self._stage_news_transfer)
+        bulletin_layout.addWidget(transfer)
+        restore = QPushButton("Devolver al Planificador…", bulletin_page)
+        restore.clicked.connect(self._stage_news_restore)
+        bulletin_layout.addWidget(restore)
+        exclusions = QPushButton("Gestionar exclusiones del Informativo", bulletin_page)
+        exclusions.clicked.connect(self._edit_news_exclusions)
+        bulletin_layout.addWidget(exclusions)
+        locuciones_tabs.addTab(bulletin_page, "Informativo")
         self.locuciones_tabs = locuciones_tabs
         self.tabs.addTab(locuciones_tabs, "Locuciones")
         access_tab = QWidget()
@@ -8198,7 +8239,129 @@ class AudioSettingsDialog(QDialog):
             self._update_ntp_page()
             accessibility.speak_player(self.ntp_status.text(), interrupt=False)
 
+    def _refresh_news_list(self, row=0):
+        self._informativo_list.clear()
+        for ev in self._informativo_draft:
+            count = len(informativo.slots(ev))
+            summary = f"{ev.get('name', 'Informativo')}; {count} {'pase' if count == 1 else 'pases'}"
+            item = QListWidgetItem(("Desactivado; " if ev.get("disabled") else "") + summary)
+            detail = informativo.describe(ev).replace("\n", "; ")
+            item.setToolTip(detail)
+            item.setData(Qt.AccessibleDescriptionRole, detail)
+            self._informativo_list.addItem(item)
+        if self._informativo_staged:
+            self._informativo_list.addItem("Traslado pendiente de guardar: " + self._informativo_staged[1].get("name", ""))
+        for _, title in self._informativo_restores:
+            self._informativo_list.addItem("Vuelta al Planificador pendiente de guardar: " + title)
+        if self._informativo_list.count():
+            self._informativo_list.setCurrentRow(max(0, min(row, self._informativo_list.count()-1)))
+
+    def _modify_news(self, mode):
+        from informativo_ui import BulletinDialog
+        index = self._informativo_list.currentRow()
+        if mode != "add" and index == len(self._informativo_draft) and self._informativo_staged:
+            if mode == "remove":
+                self._informativo_staged = None
+                self._refresh_news_list(index)
+            return
+        if mode != "add" and not 0 <= index < len(self._informativo_draft):
+            return
+        old = self._informativo_draft[index] if mode != "add" else None
+        if mode == "remove":
+            note = "¿Quitar este informativo y sus pases?"
+            if old.get("_informativo_transfer"):
+                note += " El original del Planificador seguirá desactivado."
+            if QMessageBox.question(self, "Informativo", note) != QMessageBox.Yes:
+                return
+            self._informativo_draft.pop(index)
+        else:
+            dialog = BulletinDialog(self, old)
+            if dialog.exec() != QDialog.Accepted:
+                return
+            if old is None:
+                index = len(self._informativo_draft)
+                self._informativo_draft.append(dialog.result_event)
+            else:
+                self._informativo_draft[index] = dialog.result_event
+        self._refresh_news_list(index)
+
+    def _stage_news_restore(self):
+        index = self._informativo_list.currentRow()
+        if not 0 <= index < len(self._informativo_draft):
+            return
+        bulletin = self._informativo_draft[index]
+        key = bulletin.get("_informativo_transfer")
+        if not key:
+            QMessageBox.information(self, "Informativo", "Este informativo se creó aquí y no tiene original en el Planificador.")
+            return
+        question = "Al guardar, se reactivará el original con sus horarios del Planificador y se quitará esta copia de Informativo. ¿Quieres continuar?"
+        if QMessageBox.question(self, "Devolver al Planificador", question) == QMessageBox.Yes:
+            self._informativo_restores.append((key, bulletin.get("name", "")))
+            self._informativo_draft.pop(index)
+            self._refresh_news_list(index)
+
+    def _edit_news_exclusions(self):
+        dialog = ExclusionsDialog(self, "Informativo", self._informativo_exclusions)
+        if dialog.exec() == QDialog.Accepted:
+            self._informativo_exclusions = dialog.result_config
+
+    def _stage_news_transfer(self):
+        events = self.parentWidget().audio_engine.scheduled_events
+        if not events:
+            QMessageBox.information(self, "Informativo", "No hay eventos en el Planificador.")
+            return
+        labels = [f"{i+1}. {str(ev.get('name',''))}: {ev.get('action','')}"
+                  for i, ev in enumerate(events)]
+        selected, ok = QInputDialog.getItem(self, "Trasladar informativo", "Evento del Planificador:", labels, 0, False)
+        if not ok:
+            return
+        index = labels.index(selected)
+        original = copy.deepcopy(events[index])
+        reason = informativo.reason(original)
+        if reason:
+            QMessageBox.warning(self, "Informativo", reason)
+            return
+        preview = QDialog(self)
+        preview.setWindowTitle("Revisar el traslado del informativo")
+        layout = QVBoxLayout(preview)
+        details = QPlainTextEdit(informativo.describe(original), preview)
+        details.setAccessibleName("Acción, fuente y todos los pases del evento")
+        details.setReadOnly(True)
+        layout.addWidget(details)
+        layout.addWidget(QLabel("Al guardar Configuración se desactiva el original sin borrarlo.", preview))
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, preview)
+        buttons.button(QDialogButtonBox.Ok).setText("Preparar traslado")
+        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        buttons.accepted.connect(preview.accept)
+        buttons.rejected.connect(preview.reject)
+        layout.addWidget(buttons)
+        if preview.exec() == QDialog.Accepted:
+            self._informativo_staged = index, original
+            self._refresh_news_list(len(self._informativo_draft))
+
     def save_settings(self, audio_engine: MultiDeckAudioEngine, playlist_items=None):
+        news = getattr(self, "_informativo_staged", None)
+        transfer = None
+        owner = self.parentWidget()
+        pending = [ev for attr in ("_pending_scheduled_events", "_blocked_events", "_dtmf_events") for ev in getattr(owner, attr, ())]
+        removed_or_changed = [ev for ev in self._informativo_original if ev not in self._informativo_draft]
+        if any(informativo.same_event(ev, old) for ev in pending for old in removed_or_changed):
+            QMessageBox.warning(self, "Informativo", "Hay un pase en espera. Deja que termine antes de cambiarlo.")
+            return
+        if news is not None or self._informativo_restores:
+            try:
+                changed_planner = audio_engine.scheduled_events
+                bulletins = self._informativo_draft
+                if news is not None:
+                    if any(informativo.same_event(ev, news[1]) for ev in pending):
+                        raise ValueError("Hay un pase de este evento en espera. Deja que termine antes de trasladarlo.")
+                    changed_planner, bulletins = informativo.staged_transfer(changed_planner, bulletins, *news)
+                for key, _ in self._informativo_restores:
+                    changed_planner = informativo.restore_original(changed_planner, key)
+                transfer = changed_planner, bulletins
+            except ValueError as exc:
+                QMessageBox.warning(self, "Informativo", str(exc))
+                return
         ntp_next = self._ntp_fields()
         if native_clock.AVAILABLE and ntp_next != self._ntp_saved:
             if native_clock.configure(ntp_next):
@@ -8365,7 +8528,16 @@ class AudioSettingsDialog(QDialog):
         system = audio_engine.system_settings
         old_ddns = system.get('ddns_providers')
         system['ddns_providers'] = self._ddns_page.providers
+        old_programming = audio_engine.scheduled_events, audio_engine.informativo_events
+        old_exclusions = audio_engine.informativo_exclusions
+        audio_engine.informativo_exclusions = self._informativo_exclusions
+        if transfer is not None:
+            audio_engine.scheduled_events, audio_engine.informativo_events = transfer
+        else:
+            audio_engine.informativo_events = copy.deepcopy(self._informativo_draft)
         if not ConfigManager.save(audio_engine, playlist_items=playlist_items):
+            audio_engine.scheduled_events, audio_engine.informativo_events = old_programming
+            audio_engine.informativo_exclusions = old_exclusions
             if old_ddns is None:
                 system.pop('ddns_providers', None)
             else:
@@ -8376,6 +8548,7 @@ class AudioSettingsDialog(QDialog):
         if owner is not None and hasattr(owner, '_ddns_service'):
             owner._ddns_service.configure(system['ddns_providers'])
         accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
+        return True
 
 
 # -------------------------------------------------------------
@@ -10842,6 +11015,7 @@ class RadioAutomationMainWindow(QMainWindow):
         horizon = now + datetime.timedelta(minutes=10)
         try:
             due = native_scheduler.due_events(self.audio_engine.scheduled_events, horizon, now)
+            due += informativo.upcoming(self.audio_engine, now, horizon)
         except Exception:
             logging.getLogger("programme").warning("Podcast: no se pudo calcular la precarga", exc_info=True)
             return
@@ -10851,7 +11025,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _prefetch_event_m3u(self):
         """Lee en segundo plano los .m3u de los eventos para que al vencer el evento no haya lectura en el hilo de la interfaz."""
-        paths = sorted({ev.get("param", "") for ev in self.audio_engine.scheduled_events
+        paths = sorted({ev.get("param", "") for ev in (*self.audio_engine.scheduled_events, *self.audio_engine.informativo_events)
                         if ev.get("param", "").lower().endswith(".m3u") and not ev.get("disabled", False)})
         if not paths or getattr(self, "_m3u_prefetching", False):
             return
@@ -11843,6 +12017,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if not self.audio_engine.scheduler_paused:
             matching_events = native_scheduler.due_events(
                 self.audio_engine.scheduled_events, second_key, stamps=due_seconds)
+            due_news = informativo.eligible_at(self.audio_engine.informativo_events, second_key,
+                                               due_seconds, self.audio_engine.informativo_exclusions)
+            news_ids = {id(ev) for ev in due_news}
+            matching_events = due_news + matching_events
             def event_key(ev):
                 return json.dumps({k: v for k, v in ev.items() if not k.startswith("_")}, sort_keys=True, default=str)
             waiting = {ev.get("_podcast_event_key") or event_key(ev)
@@ -11859,24 +12037,28 @@ class RadioAutomationMainWindow(QMainWindow):
                     if ev.get("action") == "Reproducir podcast (RSS)":
                         queued_ev["_podcast_event_key"] = key
                     due_stamp = second_key
+                    is_news = id(ev) in news_ids
+                    if is_news:
+                        queued_ev["_informativo_due"] = True
                     if len(due_seconds) > 1:
                         # Recuperado tras un cuelgue: cuenta desde su segundo programado real.
                         for stamp in due_seconds:
-                            if native_scheduler.due_events([ev], stamp, None):
+                            if (informativo.eligible_at([ev], second_key, [stamp], self.audio_engine.informativo_exclusions)
+                                    if is_news else native_scheduler.due_events([ev], stamp, None)):
                                 due_stamp = stamp
                                 lateness = max(0.0, (second_key - stamp).total_seconds())
                                 queued_ev["_queued_at"] -= lateness
                                 queued_ev["_queued_wall"] -= lateness
                                 break
                     unique_events.append(queued_ev)
-                    if ranked_clock:
+                    if ranked_clock and not is_news:
                         due_rank_rows.append((queued_ev, due_stamp))
             if ranked_clock:
                 from planner_positions import rank_due
-                dated_ranks = rank_due(due_rank_rows, native_scheduler.order_by_priority,
-                                       native_scheduler.event_priority)
+                dated_ranks = rank_due(due_rank_rows,
+                                       native_scheduler.order_by_priority, native_scheduler.event_priority)
                 for index, rank in dated_ranks.items():
-                    unique_events[index]['_planner_position_rank'] = rank
+                    due_rank_rows[index][0]['_planner_position_rank'] = rank
             matching_events = unique_events
             if self._event_lock:
                 # A pass due during a lock is missed, not pending. Classify it
@@ -11949,6 +12131,7 @@ class RadioAutomationMainWindow(QMainWindow):
         now = native_clock.now()
         later = now + datetime.timedelta(seconds=seconds)
         due = native_scheduler.due_events(self.audio_engine.scheduled_events, later, now)
+        due += informativo.upcoming(self.audio_engine, now, later)
         return any(not ev.get("disabled", False) and ev.get("kind") != "Superpuesto" for ev in due)
 
     def _hourly_due_soon(self, seconds):
@@ -12140,6 +12323,9 @@ class RadioAutomationMainWindow(QMainWindow):
                                                 reverse=True), ranks)
         else:
             ordered = native_scheduler.order_by_priority(pending)
+        # El informativo en espera tras la hora va delante; no altera las posiciones
+        # relativas de los eventos ordinarios del Planificador.
+        ordered = sorted(ordered, key=lambda ev: bool(ev.get('_informativo_due') and ev.get('_after_hourly_voice')), reverse=True)
         if any(a is not b for a, b in zip(ordered, pending)):
             pending.clear()
             pending.extend(ordered)
@@ -15872,7 +16058,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if accepted:
             previous_tones = json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True)
             previous_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, INPUT_COUNT + 1))
-            dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items())
+            if not dialog.save_settings(self.audio_engine, playlist_items=self._get_playlist_items()):
+                return
             current_line_devices = tuple(getattr(audio_config, f"line{i}_device_id", -1) for i in range(1, INPUT_COUNT + 1))
             if previous_tones != json.dumps(self.audio_engine.tone_detector_settings, sort_keys=True) or previous_line_devices != current_line_devices:
                 self._start_tone_detector()

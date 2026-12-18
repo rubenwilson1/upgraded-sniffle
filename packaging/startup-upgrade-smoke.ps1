@@ -12,7 +12,8 @@ $baselines = @(
     @{ Version = '1.70.505-dev'; Sha256 = '769e487cf15f104f9e742b73fe646f04c035c683f38e532fdfe4e9b9e4d90d8a' },
     @{ Version = '1.70.517-dev'; Sha256 = '091309d46b5ad91d827967f7abcb7477f046da92be60848856ef44534bd9e2fd' },
     @{ Version = '1.70.532-dev'; Sha256 = '7dafd348b9a5afad9c74ae2fef3adcfbb43f278651e2b02bcfaefd946a58604c' },
-    @{ Version = '1.70.534-dev'; Sha256 = '3254b5f4c6aff758496cc0d4bb8a5cb7f65affaa233c727913012f42a7268819' }
+    @{ Version = '1.70.534-dev'; Sha256 = '3254b5f4c6aff758496cc0d4bb8a5cb7f65affaa233c727913012f42a7268819' },
+    @{ Version = '1.70.536-dev'; Sha256 = '2288ac8363ea76f7b6c19825898878b03fed270385197fe54ac9d61552f0e25a' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash

@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
 
+import informativo
 import native_scheduler
 
 _METHODS = {
@@ -38,7 +39,7 @@ class PriorityDispatchTests(unittest.TestCase):
         g = dict(datetime=NS(datetime=NS(now=lambda: self.wall), timedelta=datetime.timedelta),
                  native_clock=NS(now=lambda: self.wall, offset_us=lambda: self.correction),
                  logging=logging, time=NS(monotonic=lambda: self.now, time=lambda: 1000 + self.now),
-                 json=json, native_scheduler=native_scheduler, deque=deque, _REMOTE_RECEPTION_ACTIONS=(),
+                 json=json, native_scheduler=native_scheduler, informativo=informativo, deque=deque, _REMOTE_RECEPTION_ACTIONS=(),
                  accessibility=NS(speak_player=_NO), play_instead_of_insert=lambda ev: ev,
                  _prevailing_immediate=lambda evs, now: next(ev for ev in evs if ev.get('immediate')))
         for node in ast.walk(_TREE):
@@ -49,7 +50,7 @@ class PriorityDispatchTests(unittest.TestCase):
         self.engine = NS(scheduler_paused=False, player_principal=self.deck, principal_decks=[self.deck],
                          player_sintonias=NS(deck_num=2, _play_token=20, is_playing=False), toks_settings={},
                          master_bus=NS(remote_audio=NS(receivers=[])), time_announcement_enabled=False,
-                         scheduled_events=[])
+                         scheduled_events=[], informativo_events=[], informativo_exclusions={})
         obj = self.app = NS(audio_engine=self.engine, _m3u_prefetch_at=999, _event_lock=False,
                             _blocked_events=deque(), _pending_scheduled_events=deque(), _dtmf_events=deque(),
                             _dtmf_active=False, _overlay_decks=[], _last_clock_minute='18:00',

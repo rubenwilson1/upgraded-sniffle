@@ -1,0 +1,97 @@
+"""Disposable audio proof: the migrated bulletin starts after the whole hour voice."""
+import datetime as dt
+import os
+from unittest.mock import patch
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+
+from_profile = tempfile.TemporaryDirectory(prefix='srb-informativo-pcm-')
+os.environ.update(LOCALAPPDATA=from_profile.name, APPDATA=from_profile.name, SRB_MAIN_DATA_DIR=from_profile.name)
+arguments = sys.argv[:]
+sys.argv[:] = [sys.argv[0], '--profile', 'InformativoLab']
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+import numpy as np
+import soundfile as sf
+from PySide6.QtWidgets import QApplication
+import informativo
+import accessibility_manager
+with patch.object(accessibility_manager.AccessibilityManager, '_init_speech', lambda self: None):
+    import main_app as m
+sys.excepthook = sys.__excepthook__
+for key in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
+    setattr(m.RadioAutomationMainWindow, key, lambda *_, **__: None)
+from stream_encoder import encoder_manager
+
+hour_format = int(arguments[arguments.index('--hour-format')+1]) if '--hour-format' in arguments else 24
+immediate = '--retardado' not in arguments
+missing = '--missing-hour' in arguments
+app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
+w._presenter_timer.stop(); w.clock_timer.stop(); w._tone_timer.stop()
+m.accessibility.speak_player=lambda *a,**kw:None
+stamp=[dt.datetime(2026,12,14,13,59,59)]
+m.native_clock.now=lambda:stamp[0]
+m.native_clock.offset_us=lambda:0
+encoder_manager.stop_auto_connect()
+chunks=[]; dispatched=[]; lk=threading.Lock()
+class Sink:
+    _op_lock=threading.RLock(); id='fixture'; is_connected=True; processed=True; volume=100; auto_connect=False; send_metadata=False
+    def send_audio(self,block,*a,**kw):
+        with lk: chunks.append(block[:,0].copy())
+    def disconnect(self,*a,**kw): pass
+encoder_manager.encoders=[Sink()]
+encoder_manager.send_audio=lambda wet,**k:encoder_manager.encoders[0].send_audio(wet)
+original_execute=w._execute_event_action
+def trace(ev):
+    dispatched.append(ev.get('_informativo_transfer'));return original_execute(ev)
+w._execute_event_action=trace
+fs=e.master_bus.sample_rate
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp); hour=root/('h02m00.wav' if hour_format==12 else 'h14m00.wav'); bulletin=root/'bulletin.wav'; m3u=root/'bulletin.m3u'
+    for p,f,length in ((hour,317,1.0),(bulletin,1031,.7)):
+        if p==hour and missing:continue
+        t=np.arange(round(fs*length))/fs;y=.26*np.sin(2*np.pi*f*t); sf.write(p,np.column_stack((y,y)),fs)
+    m3u.write_text('bulletin.wav\n',encoding='utf-8')
+    original=dict(name='Informativo aislado',action='Reproducir Archivo de Audio...',param=str(m3u),kind='Normal',
+                 schedules=[dict(time='14:00:00',days=[0])],immediate=immediate)
+    if '--directo' in arguments:
+        e.scheduled_events=[]
+        e.informativo_events=[dict(original, _informativo_transfer='fixture-directo')]
+    else:
+        e.scheduled_events,e.informativo_events=informativo.staged_transfer([original],[],0,original)
+    if '--posiciones' in arguments:
+        e.scheduled_events.extend(dict(name=f'Planificador {i}', kind='Normal', action='Reproducir Archivo de Audio...', param=str(root/f'{i}.wav'), schedules=[dict(time='14:00:00', days=[0], planner_position=i)], priority='Alta') for i in (1, 2))
+    e.informativo_exclusions={};e.time_announcement_enabled=True;e.time_announcement_format=hour_format
+    e.time_announcement_folder=str(root);e.manual_time_folder='';e.automatic_time_minutes=[0];e.automatic_time_exclusions=[]
+    e.toks_settings['enabled']=False;e.fade_settings['enabled']=False;e.time_fades['enabled']=False
+    w._on_clock_tick();stamp[0]=dt.datetime(2026,12,14,14);w._on_clock_tick()
+    if not missing:
+        assert w._protected_hourly_in_progress()
+        assert len(w._pending_scheduled_events)==(3 if '--posiciones' in arguments else 1) and not dispatched
+        assert w._pending_scheduled_events[0]['_after_hourly_voice']
+        assert w._pending_scheduled_events[0]['_informativo_due'] and '_planner_position_rank' not in w._pending_scheduled_events[0]
+        assert [ev['_planner_position_rank'][1] for ev in list(w._pending_scheduled_events)[1:]] == ([0, 1] if '--posiciones' in arguments else [])
+    end=time.monotonic()+2.25
+    while time.monotonic()<end:app.processEvents();time.sleep(.005)
+    with lk: pcm=np.concatenate(chunks)
+    n=round(fs*.01);t=np.arange(n)/fs
+    windows=pcm[:len(pcm)//n*n].reshape(-1,n)
+    # Fit both frequencies jointly to remove spectral leakage from finite windows.
+    basis=np.array([fn(2*np.pi*f*t) for f in (317,1031) for fn in (np.sin,np.cos)]).T
+    coefficients=windows@np.linalg.pinv(basis).T
+    bands=np.linalg.norm(coefficients.reshape(-1,2,2),axis=2)
+    voice,news=[np.flatnonzero(bands[:,i]>.075) for i in range(2)]
+    assert len(news)>=62 and dispatched.count(e.informativo_events[0]['_informativo_transfer'])==1
+    assert w.list_tracks.count()==0
+    if missing:
+        assert not len(voice)
+    else:
+        assert len(voice)>=92 and news[0]>voice[-1] and news[0]-voice[-1]<=15,(voice,news)
+        assert not np.any((bands[:,0]>.06)&(bands[:,1]>.06))
+        assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())
+    print('PASS transferred hidden M3U:',hour_format, 'Inmediato' if immediate else 'Retardado',
+          'hour absent' if missing else 'hour ends before bulletin',
+          'hour_ms',None if missing else [int(10*voice[0]),int(10*(voice[-1]+1))],'bulletin_ms',[int(10*news[0]),int(10*(news[-1]+1))],flush=True)
+encoder_manager.encoders=[];e.shutdown()
