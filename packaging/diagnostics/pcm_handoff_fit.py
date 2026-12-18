@@ -47,3 +47,26 @@ def handoff_fit(pcm, sample_rate, frequencies, outgoing, incoming, window):
             'left_flank_rms':rms(span[:flank]-old[:flank]), 'right_flank_rms':rms(span[-flank:]-new[-flank:]),
             'cut':{'samples':cut_at,'rms':round((max(0.,float(cut[cut_at]))/len(observed))**.5,6)},
             'gap':interval(gap_cost), 'overlap':interval(both_cost)}
+
+
+def verified_disjoint_handoff(pcm, sample_rate, frequencies, outgoing, incoming, window):
+    """Prove disjoint PCM, even if a 10 ms analysis bin straddles the cut.
+
+    The normal detection still enforces tone duration and the order of all
+    non-shared bins. Only an exactly shared bin needs the strict sample fit.
+    Unmodelled signals, shared adjacent bins, and measured overlap all fail.
+    """
+    if not len(outgoing) or not len(incoming):
+        return False
+    if int(outgoing[-1]) < int(incoming[0]):
+        return True
+    if int(outgoing[-1]) != int(incoming[0]):
+        return False
+    fit = handoff_fit(pcm, sample_rate, frequencies, outgoing, incoming, window)
+    if 'cut' not in fit:
+        return False
+    # At roughly twice the 16-bit fixture's observed PCM quantization RMS.
+    # A mixed millisecond cannot fit this disjoint model (negative controls).
+    pcm_quantization_rms = .00004
+    return (max(fit['left_flank_rms'], fit['right_flank_rms'], fit['cut']['rms']) <= pcm_quantization_rms
+            and fit['overlap']['samples'] == 0)

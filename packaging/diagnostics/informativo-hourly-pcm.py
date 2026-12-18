@@ -1,6 +1,6 @@
 """Disposable audio proof: the migrated bulletin starts after the whole hour voice."""
 import datetime as dt
-from pcm_handoff_fit import handoff_fit
+from pcm_handoff_fit import handoff_fit, verified_disjoint_handoff
 import os
 from unittest.mock import patch
 from pathlib import Path
@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory() as tmp:
     bands=np.linalg.norm(coefficients.reshape(-1,3,2),axis=2)
     voice,news,promos=[np.flatnonzero(bands[:,i]>.075) for i in range(3)]
     if with_promos:
-        assert len(promos)>=38 and len(news) and promos[0]>news[-1], (promos, news)
+        assert len(promos)>=38 and verified_disjoint_handoff(pcm, fs, (1031,761), news, promos, n), (promos, news)
         print('PASS Promo después de locución e informativo; promo_ms', [int(10*promos[0]),int(10*(promos[-1]+1))],flush=True)
     assert len(news)>=62 and dispatched.count(e.informativo_events[0]['_informativo_transfer'])==1
     assert w.list_tracks.count()==0
@@ -102,8 +102,14 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         if len(voice) and len(news) and news[0] <= voice[-1]:
             print('HANDOFF voice/news', handoff_fit(pcm, fs, (317,1031), voice, news, n), flush=True)
-        assert len(voice)>=92 and news[0]>voice[-1] and news[0]-voice[-1]<=15,(voice,news)
-        assert not np.any((bands[:,0]>.06)&(bands[:,1]>.06))
+        assert len(voice)>=92 and news[0]-voice[-1]<=15,(voice,news)
+        assert verified_disjoint_handoff(pcm, fs, (317,1031), voice, news, n), (voice,news)
+        shared = np.flatnonzero((bands[:,0]>.06)&(bands[:,1]>.06))
+        if len(shared):
+            # A lower-threshold coincident bin still needs the same sample proof.
+            assert len(shared)==1
+            voice_low,news_low=[np.flatnonzero(bands[:,i]>.06) for i in (0,1)]
+            assert verified_disjoint_handoff(pcm, fs, (317,1031), voice_low, news_low, n)
         assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())
     print('PASS transferred hidden M3U:',hour_format, 'Inmediato' if immediate else 'Retardado',
           'hour absent' if missing else 'hour ends before bulletin',
