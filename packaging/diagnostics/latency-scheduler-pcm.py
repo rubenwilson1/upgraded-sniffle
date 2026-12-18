@@ -33,6 +33,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
         import main_app as m
     sys.excepthook=sys.__excepthook__
     import player
+    import scheduled_audio_prep
     import native_mixer
     from stream_encoder import encoder_manager
     for key in ('_startup_services','_start_configured_remote_server','_start_remote_services','_check_updates'):
@@ -97,6 +98,8 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
         if settings.handoff is not None:
             assert kwargs.get('fade_out') == 5.0
             mark('llamada_reproducir_evento')
+            if kwargs.get('prepared_audio') is not None:
+                mark('usa_audio_preparado')
         for key,label in (('on_opened','archivo_abierto'),('on_started','primer_pcm')):
             old=kwargs.get(key)
             def note(old=old,label=label):
@@ -106,12 +109,25 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
         return orig_play(deck,*args,**kwargs)
     player.AudioPlayerDeck.play_track=play
     original_open=player.sf.SoundFile
-    def opens(path,*args,**kwargs):
+    original_preparation_open=scheduled_audio_prep._open_reader
+    io_probe=threading.local()
+    def record_open(path):
         if str(path)==str(source) and threading.current_thread() is not threading.main_thread():
             mark('inicio_apertura')
             if settings.slow_open:
                 time.sleep(settings.slow_open/1000)
+    def opens(path,*args,**kwargs):
+        if not getattr(io_probe,'in_preparation_open',False):
+            record_open(path)
         return original_open(path,*args,**kwargs)
+    def opens_for_preparation(path):
+        record_open(path)
+        io_probe.in_preparation_open=True
+        try:
+            return original_preparation_open(path)
+        finally:
+            io_probe.in_preparation_open=False
+    scheduled_audio_prep._open_reader=opens_for_preparation
     player.sf.SoundFile=opens
     class Sink:
         _op_lock=threading.RLock();id='fixture';is_connected=True;processed=True

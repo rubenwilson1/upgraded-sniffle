@@ -116,7 +116,11 @@ class ScheduledAudioPrepTest(unittest.TestCase):
             self.assertTrue(prep.offer(self.original, streaming=True))
             self.reach_idle(prep)
             pending = prep._ready[2]._media
-            Path(self.next).replace(self.original)
+            # Windows can move a delete-shared reader out of the way, but
+            # does not let os.replace overwrite another open target directly.
+            # Swap under the original name while the decoder is still open.
+            Path(self.original).rename(Path(self.original).with_name('previous.wav'))
+            Path(self.next).rename(self.original)
             self.assertIsNone(prep.take(self.original))
             self.assertTrue(pending.closed)
 

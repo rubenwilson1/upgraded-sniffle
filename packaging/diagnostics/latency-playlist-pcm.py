@@ -1,6 +1,7 @@
 """PCM characterization of automatic Principal handoffs, with an isolated profile."""
 from argparse import ArgumentParser
 from pathlib import Path
+import logging
 import os
 import sys
 import tempfile
@@ -204,4 +205,8 @@ with tempfile.TemporaryDirectory(prefix='srb-player-overlap-') as tmp:
               'overlap_pcm_ms',pcm_overlap,'start_vs_nominal_end_overlap_ms',nominal_overlap,'threshold_overlap_ms',(old_off-new_on)*10,
               'fade_begin_95pct_ms_before_nominal_end',ramp,'markers',end_marker,start_marker,'runs',old_on,old_off,new_on,new_off,'trace',trace,flush=True)
     finally:
-        encoder_manager.encoders=[]; e.shutdown()
+        encoder_manager.encoders=[]
+        try:
+            e.shutdown()
+        finally:
+            logging.shutdown()

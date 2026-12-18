@@ -30,6 +30,8 @@ class IntegratedLatencyWindows(unittest.TestCase):
         sample = self.run_pcm('latency-scheduler-pcm.py',('--interval','50','--handoff','.05','--slow-open','150'))
         marks = sample['marks_after_due_ms']
         self.assertEqual(sample['handoff_s'], .05)
+        self.assertIn('inicio_apertura', marks, sample)
+        self.assertIn('usa_audio_preparado', marks, sample)
         self.assertLess(marks['inicio_apertura'], 0)
         self.assertGreaterEqual(marks['primer_pcm'], 0)
         self.assertLessEqual(marks['llamada_reproducir_evento'] - marks['inicio_fundido_independiente'], 130)
