@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QListWid
 
 import promos
 from publicidad_ui import Table, _schedule_groups, _schedule_rows, _schedule_values
-from programme_exclusions import ExclusionsDialog
+from programme_exclusions import ExclusionsDialog, programme_status, weekly_slots
 
 
 class PromosPanel(QWidget):
@@ -42,14 +42,23 @@ class PromosPanel(QWidget):
         exclusions = QPushButton('Gestionar exclusiones de Promos', self)
         exclusions.clicked.connect(self._exclusions)
         root.addWidget(exclusions)
+        self.exclusions_status = QLabel(self)
+        self.exclusions_status.setWordWrap(True)
+        root.addWidget(self.exclusions_status)
         self.refresh()
 
     def _exclusions(self):
-        dialog = ExclusionsDialog(self, 'Promos', self.draft['exclusions'])
+        dialog = ExclusionsDialog(self, 'Promos', self.draft['exclusions'],
+                                  recurring=weekly_slots(self.draft['schedules']))
         if dialog.exec() == QDialog.Accepted:
             self.draft['exclusions'] = dialog.result_config
+            self.refresh()
 
     def refresh(self):
+        text = programme_status(self.draft['exclusions'], weekly_slots(self.draft['schedules']))
+        self.exclusions_status.setText(text)
+        self.exclusions_status.setAccessibleName(text)
+        self.exclusions_status.setVisible(bool(text))
         for listing, labels in ((self.items, [("Desactivada; " if not row.get('enabled', True) else '') + row['name'] for row in self.draft['items']]),
                                 (self.schedules, [self._label(group) for group in _schedule_groups(self.draft['schedules'])])):
             previous = listing.currentRow()
@@ -82,12 +91,14 @@ class PromosPanel(QWidget):
                 raise ValueError()
             if kind == promos.FILE and os.path.splitext(path)[1].lower() not in promos.AUDIO_EXTENSIONS:
                 raise ValueError()
+            if kind == promos.ROT and not path.lower().endswith('.rot'):
+                raise ValueError()
             if kind == promos.FOLDER and not (old.get('kind') == promos.FOLDER and old.get('path') == path) and not os.path.isdir(path):
                 raise ValueError()
             if any(row is not old and os.path.normcase(os.path.normpath(row['path'])) == os.path.normcase(path) for row in items):
                 raise ValueError()
             result = dict(old, name=values['name'], path=path, enabled=values['enabled'])
-            if kind == promos.FOLDER:
+            if kind != promos.FILE:
                 result['kind'] = kind
             else:
                 result.pop('kind', None)
@@ -95,15 +106,18 @@ class PromosPanel(QWidget):
         dialog = Table(self, 'Añadir promo' if mode == 'add' else 'Editar promo',
                        (('name','Nombre de la promo',''),
                         ('kind','Fuente de la promo',(('Archivo de audio', promos.FILE),
-                                                      ('Carpeta (pistas al azar)', promos.FOLDER))),
+                                                      ('Carpeta (pistas al azar)', promos.FOLDER),
+                                                      ('Archivo de rotación (.rot)', promos.ROT))),
                         ('path','Ruta de la promo',''), ('enabled','Promo disponible para emisión',True)), old, parse)
         dialog.resize(560, dialog.sizeHint().height())
         source = dialog.fields['kind']
         def from_folder():
             return source.currentData() == promos.FOLDER
-        browse = dialog.add_browse('path', 'Ruta de la promo', from_folder)
+        browse = dialog.add_browse('path', 'Ruta de la promo', from_folder,
+                                  file_filter=lambda: 'Rotaciones (*.rot)' if source.currentData() == promos.ROT else None)
         def sync_browse(*_):
-            label = 'Examinar carpeta…' if from_folder() else 'Examinar archivo…'
+            label = ('Examinar carpeta…' if from_folder() else 'Examinar .rot…' if source.currentData() == promos.ROT
+                     else 'Examinar archivo…')
             browse.setText(label)
             browse.setAccessibleName(label)
         source.currentIndexChanged.connect(sync_browse)

@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna'))
+p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo'))
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     root = Path(tmp)
@@ -73,15 +73,21 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                   'block': {'actions': [dict(kind='DTMF', value='45', after='closing', time='00:01')], 'jingles': []},
                   'fillers': [dict(name='R', folders=[str(folder)], windows=[])],
                   'general': []}
-        if a.scenario in ('duracion-sin-tono', 'duracion-primera-cuna'):
+        if a.scenario in ('duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo'):
             config['block']['duration_seconds'] = 1
-            if a.scenario == 'duracion-sin-tono':
+            if a.scenario in ('duracion-sin-tono', 'fundidos-archivo'):
                 config['block']['actions'] = []
             else:
                 config['block']['actions'][0].pop('time')
         data = Path(m.DATA_DIR); data.mkdir(parents=True, exist_ok=True)
         (data / 'publicidad-borrador.json').write_text(json.dumps(config), encoding='utf-8')
         e.system_settings['publicidad_enabled'] = a.scenario != 'desactivada'
+        e.fade_settings['enabled'] = False
+        if a.scenario == 'fundidos-archivo':
+            e.folder_fades = [dict(folder=str(root),recursive=False,enabled=True,type='Publicidad',curve='linear',
+                                   overlap=0, **{'in':.12,'out':.15}),
+                              dict(folder=str(folder),recursive=False,enabled=True,type='Publicidad',curve='linear',
+                                   overlap=0, **{'in':.08,'out':.22})]
         playlist_before = w.list_tracks.count()
         w._publicidad_clock()
         w._publicidad_clock()  # El horario solo se encola una vez por pase.
@@ -150,7 +156,19 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             spot_a, filler_a = amplitudes[:2]
             dtmf_a = np.max(amplitudes[2:], axis=0)
             spot_on = np.flatnonzero(spot_a > .07); dtmf_on = np.flatnonzero(dtmf_a > .07)
-            if a.scenario == 'duracion-sin-tono':
+            if a.scenario == 'fundidos-archivo':
+                peaks = []
+                for values in (spot_a,filler_a):
+                    hits = np.flatnonzero(values > .018)
+                    peak = float(np.max(values))
+                    assert len(hits)>=10 and peak>.16
+                    average_attack = float(np.mean(values[hits[:2]])/peak)
+                    average_release = float(np.mean(values[hits[-2:]])/peak)
+                    assert average_attack < .7 and average_release < .7, (average_attack,average_release)
+                    peaks.append((round(average_attack,3),round(average_release,3)))
+                assert not len(dtmf_on)
+                print('PASS Publicidad: fundidos propios de cuña y relleno',peaks,flush=True)
+            elif a.scenario == 'duracion-sin-tono':
                 filler_on = np.flatnonzero(filler_a > .008)
                 assert len(spot_on) and len(filler_on) and not len(dtmf_on)
                 print('PUBLICIDAD sin tono: rangos cuña/relleno', [int(spot_on[0]), int(spot_on[-1])],

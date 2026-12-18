@@ -6,7 +6,7 @@ import re
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
     QGridLayout, QGroupBox, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 import publicidad
-from programme_exclusions import ExclusionsDialog, excluded
+from programme_exclusions import ExclusionsDialog, excluded, programme_status, weekly_slots
 
 
 def windows(text):
@@ -104,7 +104,7 @@ def _schedule_rows(values, group):
 _AUDIO_FILTER = 'Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.wma *.opus *.alac *.aiff *.aif);;Todos los archivos (*)'
 
 
-def _path_controls(field, label, mode, *, append=False):
+def _path_controls(field, label, mode, *, append=False, file_filter=None):
     """Keep text edition and add the native picker just after it in tab order."""
     layout = QHBoxLayout()
     layout.setContentsMargins(0, 0, 0, 0)
@@ -119,7 +119,8 @@ def _path_controls(field, label, mode, *, append=False):
             selected = QFileDialog.getExistingDirectory(field, 'Elegir carpeta: ' + label, current)
         else:
             initial = current if os.path.isdir(current) else os.path.dirname(current)
-            selected, _ = QFileDialog.getOpenFileName(field, 'Elegir archivo: ' + label, initial, _AUDIO_FILTER)
+            chosen_filter = file_filter() if callable(file_filter) else file_filter
+            selected, _ = QFileDialog.getOpenFileName(field, 'Elegir archivo: ' + label, initial, chosen_filter or _AUDIO_FILTER)
         if selected and append:
             previous = [part.strip() for part in field.text().split('|') if part.strip()]
             if os.path.normcase(os.path.normpath(selected)) not in {os.path.normcase(os.path.normpath(p)) for p in previous}:
@@ -191,12 +192,12 @@ class Table(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
 
-    def add_browse(self, key, label, mode, *, append=False):
+    def add_browse(self, key, label, mode, *, append=False, file_filter=None):
         field = self.fields[key]
         form = self.layout()
         row, _ = form.getWidgetPosition(field)
         form.removeWidget(field)
-        controls, browse = _path_controls(field, label, mode, append=append)
+        controls, browse = _path_controls(field, label, mode, append=append, file_filter=file_filter)
         form.setLayout(row, QFormLayout.FieldRole, controls)
         # Reinsert the same field and button into the keyboard order.
         self.setTabOrder(field, browse)
@@ -349,6 +350,9 @@ class PublicidadPanel(QWidget):
             set_duration.clicked.connect(self._edit_duration)
             duration_bar.addWidget(set_duration)
             root.addLayout(duration_bar)
+            self.exclusions_status = QLabel(self)
+            self.exclusions_status.setWordWrap(True)
+            root.addWidget(self.exclusions_status)
         else:
             root.addWidget(QLabel('Rellenos de los bloques de Publicidad. Suenan solo cuando falta tiempo en el bloque y coinciden día, hora, fecha y bloque; si no aplica ninguno, suena el relleno general, y si no hay, silencio.', self))
         tabs = QTabWidget(self); tabs.setAccessibleName('Apartados de Publicidad'); root.addWidget(tabs)
@@ -520,9 +524,11 @@ class PublicidadPanel(QWidget):
         self._changed()
 
     def _exclusions(self):
-        dialog=ExclusionsDialog(self, 'Publicidad', self.draft['block'].get('exclusions',{}))
-        if dialog.exec()==QDialog.Accepted:
+        dialog=ExclusionsDialog(self, 'Publicidad', self.draft['block'].get('exclusions',{}),
+                                recurring=weekly_slots(self.draft['times']))
+        if dialog.exec()==QDialog.Accepted and dialog.changed:
             self.draft['block']['exclusions']=dialog.result_config
+            self.refresh()
             self._changed()
 
     def items(self,key):
@@ -530,6 +536,11 @@ class PublicidadPanel(QWidget):
 
     def refresh(self):
         self._refresh_duration()
+        if self.mode == 'publicidad':
+            text = programme_status(self.draft['block'].get('exclusions',{}), weekly_slots(self.draft['times']))
+            self.exclusions_status.setText(text)
+            self.exclusions_status.setAccessibleName(text)
+            self.exclusions_status.setVisible(bool(text))
         if self.mode != 'publicidad':
             self.sync.clear()
             for line in publicidad.filler_sync(self.draft['times'],self.draft['fillers'],self.draft.get('general',[])):self.sync.addItem(line)

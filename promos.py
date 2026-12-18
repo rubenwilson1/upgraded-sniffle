@@ -10,6 +10,7 @@ AUDIO = 'Reproducir Archivo de Audio...'
 AUDIO_EXTENSIONS = {'.mp3', '.wav', '.ogg', '.flac', '.aac', '.m4a', '.wma', '.opus', '.alac', '.aiff', '.aif'}
 FILE = 'file'
 FOLDER = 'folder'
+ROT = 'rotation'
 
 
 def config_from(value):
@@ -56,7 +57,7 @@ def eligible_event(config, event, now):
     return config['enabled'] and not excluded(now, config['exclusions']) and not excluded(event['_promo_scheduled_at'], config['exclusions'])
 
 
-def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile, folder_files=None, randomize=shuffle):
+def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile, folder_files=None, randomize=shuffle, rotation_next=None):
     """Rota las fuentes; baraja cada carpeta y no repite pistas en la tanda."""
     if folder_files is None:
         from media_probe_native import audio_files
@@ -68,6 +69,10 @@ def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile, fold
             continue
         key = os.path.normcase(os.path.normpath(path))
         if key in sources:
+            continue
+        if row.get('kind', FILE) == ROT:
+            if rotation_next is not None and path.lower().endswith('.rot') and isfile(path):
+                sources[key] = (path, None)  # resolve only if this source reaches a slot
             continue
         if row.get('kind', FILE) == FOLDER:
             tracks = [p for p in folder_files(path) if os.path.isabs(p)
@@ -88,6 +93,10 @@ def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile, fold
     cursor = last_path
     while queue and len(chosen) < quantity:
         source, tracks = queue.popleft()
+        if tracks is None:
+            path = rotation_next(source)
+            tracks = deque([path] if isinstance(path,str) and os.path.isabs(path)
+                           and os.path.splitext(path)[1].lower() in AUDIO_EXTENSIONS else [])
         while tracks:
             track = tracks.popleft()
             key = os.path.normcase(os.path.normpath(track))

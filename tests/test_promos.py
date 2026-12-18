@@ -74,3 +74,23 @@ class Promos(unittest.TestCase):
             self.assertEqual(promos.select_tanda(items,1,cursor,folder_files=list_folder,randomize=list.reverse)[0], (a,))
             self.assertEqual(set(promos.select_tanda(items[:1],3)[0]), {a,b,c})
             self.assertEqual(promos.select_tanda(items[:1],1,folder_files=lambda _: [rotation]), ((), None))
+
+    def test_rotation_only_advances_when_source_is_selected(self):
+        with TemporaryDirectory() as root:
+            a, b, c, rotation = [str(Path(root)/f) for f in ('a.wav','b.wav','c.wav','r.rot')]
+            for path in (a,b,c,rotation):
+                Path(path).touch()
+            items = [{'path':a},{'path':rotation,'kind':promos.ROT}]
+            results = iter([b,c]); used = []
+            def choose(path):
+                used.append(path)
+                return next(results)
+            selected,cursor = promos.select_tanda(items,1,rotation_next=choose)
+            self.assertEqual(selected,(a,))
+            self.assertEqual(used,[])
+            selected,cursor = promos.select_tanda(items,1,cursor,rotation_next=choose)
+            self.assertEqual(selected,(b,))
+            self.assertEqual(cursor,rotation)
+            selected,cursor = promos.select_tanda(items,2,cursor,rotation_next=choose)
+            self.assertEqual(selected,(a,c))
+            self.assertEqual(used,[rotation,rotation])

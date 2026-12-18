@@ -93,14 +93,26 @@ class StreamingTrackReader:
         self._buf = bytearray()
         self._eof = False
 
-    def read(self, frames: int):
-        want = int(frames) * 8
+    def _fill(self, want, cancelled=None):
         while len(self._buf) < want and not self._eof:
+            if cancelled is not None and cancelled.is_set():
+                return False
             chunk = self._proc.stdout.read1(min(65536, want - len(self._buf)))
             if not chunk:
                 self._eof = True
                 break
             self._buf.extend(chunk)
+        return True
+
+    def prime(self, frames):
+        self._fill(int(frames) * 8)
+        if len(self._buf) < 8:
+            raise RuntimeError('El episodio RSS no entregó audio')
+
+    def read(self, frames: int, *, reserve=0, cancelled=None):
+        # Until EOF, retain the requested tail so its last samples can fade.
+        if not self._fill((int(frames) + int(reserve)) * 8, cancelled):
+            return np.zeros((0, 2), dtype=np.float32)
         n = min(len(self._buf) // 8, int(frames))
         if n <= 0:
             return np.zeros((0, 2), dtype=np.float32)
@@ -108,8 +120,39 @@ class StreamingTrackReader:
         del self._buf[:n * 8]
         return np.frombuffer(raw, dtype=np.float32).reshape(-1, 2).copy()
 
+    def remaining_if_eof(self):
+        return len(self._buf) // 8 if self._eof else None
+
     def stop(self):
         stop_ffmpeg(self._proc)
+
+
+class PrimedPodcast:
+    """Transfer a ready decoder from the feed worker to exactly one deck."""
+    def __init__(self, url, rate, seconds):
+        self.reader = StreamingTrackReader(url, rate)
+        self.rate = rate
+        try:
+            self.reader.prime(1024 + round(min(30, seconds) * rate))
+        except Exception:
+            self.reader.stop()
+            self.reader = None
+            raise
+
+    def take(self, rate):
+        if self.rate != rate or self.reader is None:
+            return None
+        reader, self.reader = self.reader, None
+        return reader
+
+    def __del__(self):
+        # An expired/cancelled event should not block the GUI on FFmpeg cleanup.
+        reader = getattr(self, 'reader', None)
+        if reader is not None:
+            try:
+                threading.Thread(target=reader.stop, daemon=True).start()
+            except RuntimeError:
+                pass
 
 
 def resample_stereo(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
@@ -763,11 +806,12 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None, duration_cap=None, on_first_pcm=None
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None, duration_cap=None, on_first_pcm=None, cut_fade=True, stream_tail_fade=False, prepared_stream=None
     ):
         if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
             raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
         stop_requested = threading.Event()
+        configured_fade_out = float(fade_out)
         with self._stream_lock:
             self._stop_locked()
             if engine and engine.master_bus and send_to_broadcast:
@@ -844,6 +888,9 @@ class AudioPlayerDeck:
                         prepared = None
                 # Stream native-rate long files without allocating the complete recording.
                 total_frames = 0
+                tail_reserve = 0
+                confirmed_stream_end = False
+                duration_hint = None
                 spec = virtual_spec(file_path)
                 virtual = VirtualAudio(spec, native_sr) if spec is not None else None
                 if virtual is not None and spec.get("zero", True):
@@ -926,12 +973,16 @@ class AudioPlayerDeck:
                     samplerate = native_sr
                     total_frames = virtual.total
                 elif stream_url is not None:
-                    stream_reader = StreamingTrackReader(stream_url, native_sr)
+                    stream_reader = prepared_stream.take(native_sr) if prepared_stream is not None else None
+                    if stream_reader is None:
+                        stream_reader = StreamingTrackReader(stream_url, native_sr)
                     samplerate = native_sr
                     # Duración estimada (fundidos y solape); sin estimación, 6 h de
                     # margen y la pista termina al cerrarse el stream (fundido degradado).
-                    hint = _stream_duration_hints.get(stream_url)
-                    total_frames = int((hint if hint else 6 * 3600) * native_sr)
+                    duration_hint = _stream_duration_hints.get(stream_url)
+                    if stream_tail_fade and configured_fade_out > 0:
+                        tail_reserve = max(1, round(min(30, configured_fade_out) * native_sr))
+                    total_frames = int((duration_hint if duration_hint and not tail_reserve else 6 * 3600) * native_sr)
                 elif file_stream is None:
                     data, samplerate = prepared if prepared is not None else read_audio_file(local_path)
                     data = ensure_stereo_float32(data)
@@ -1020,7 +1071,7 @@ class AudioPlayerDeck:
                     if my_token != self._play_token or stop_requested.is_set():
                         return
                     self._timeline = timeline
-                    self.duration_seconds = total_frames / samplerate
+                    self.duration_seconds = duration_hint if tail_reserve and duration_hint else total_frames / samplerate
                 if on_opened is not None:
                     try:
                         on_opened()
@@ -1057,7 +1108,17 @@ class AudioPlayerDeck:
                     if virtual is not None:
                         raw = virtual.read(pos, block_size)
                     elif stream_reader is not None:
-                        raw = stream_reader.read(min(block_size, total_frames - pos))
+                        raw = stream_reader.read(min(block_size, total_frames - pos), reserve=tail_reserve,
+                                                 cancelled=stop_requested if tail_reserve else None)
+                        remaining = stream_reader.remaining_if_eof() if tail_reserve and not confirmed_stream_end else None
+                        if remaining is not None:
+                            # Use actual decoded length rather than an RSS duration that may be rounded or wrong.
+                            total_frames = pos + len(raw) + remaining
+                            confirmed_stream_end = True
+                            with self._stream_lock:
+                                if my_token != self._play_token or stop_requested.is_set():
+                                    break
+                                self.duration_seconds = total_frames / samplerate
                     elif track_reader is not None:
                         raw = track_reader.read(pos, min(block_size, total_frames - pos))
                     elif stream_resampler is not None:
@@ -1073,8 +1134,10 @@ class AudioPlayerDeck:
                     fade_in, fade_out, overlap = self.fade_parameters
                     curve = getattr(self, 'fade_curve', 'linear')
                     if clipped:
-                        fade_out = min(.25, total_frames / samplerate)
-                        curve = 'linear'
+                        if cut_fade:
+                            fade_out = min(fade_out if fade_out > 0 else .25, total_frames / samplerate)
+                        else:
+                            fade_out = 0
                     chunk, duck_factor = process_deck_audio(
                         raw, duck_factor, target_duck, 1.0 if preview_processor is not None else self.volume_pct / 100.0, pos,
                         total_frames, fade_in * samplerate, fade_out * samplerate, curve,

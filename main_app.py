@@ -54,7 +54,8 @@ from hide_shortcut import request_show_existing, show_server_name, windows_alt_f
 import native_json
 import presentador
 import informativo
-from programme_exclusions import ExclusionsDialog
+from programme_exclusions import ExclusionsDialog, programme_status, weekly_slots
+import podcast_fades
 from timelist import parse_two_digit_list, cartesian_pairs
 from monitor_effects import MONITORS, EFFECT_RETURN_PREFIX, routes_for_output, needs_effect_return, effect_return_id, input_mode_flags
 try:
@@ -3886,6 +3887,7 @@ class MultiDeckAudioEngine:
         self.end_warning = {"enabled": False, "seconds": 15, "speech": True, "beep": False}
         self.fade_settings = {"curve": "fast", "enabled": False, "in": 2.0, "out": 3.0, "overlap": 3.0, "trim_silence": True, "silence_db": -50}
         self.folder_fades = []
+        self.podcast_fades = []
         self.intro_settings = {"enabled": False, "music": "", "folder": "", "volume": 80, "chance": 100, "delay": 0.0}
         self.presenter_settings = {"rules": [], "pisadores": []}
         self.principal_decks = [self.player_principal, AudioPlayerDeck("Principal B", deck_num=5, signal_bridge=self.signal_bridge)]
@@ -3962,6 +3964,14 @@ class MultiDeckAudioEngine:
         if not self.fade_settings.get("trim_silence", True):
             return False
         return not self.fades_for(path).get("exclude_silence", False)
+
+    def podcast_fade_options(self, feed):
+        fades, source = podcast_fades.effective(feed, self.podcast_fades, self.fade_settings)
+        logging.getLogger('programme').info('Podcast: fundido %s', source)
+        options = dict(fade_curve=fades.get('curve','linear'), fade_in=fades['in'] if fades['enabled'] else 0,
+                       fade_out=fades['out'] if fades['enabled'] else 0, overlap=0, trim_silence=False,
+                       stream_tail_fade=True)
+        return (fades, options)
 
     def playback_fade_options(self, path):
         fades = self.fades_for(path)
@@ -4299,6 +4309,7 @@ class ConfigManager:
             "remote_audio": audio_engine.master_bus.remote_audio.export_config(),
             "fades": audio_engine.fade_settings,
             "folder_fades": audio_engine.folder_fades,
+            "podcast_fades": audio_engine.podcast_fades,
             "autointros": audio_engine.intro_settings,
             "presenters": audio_engine.presenter_settings,
             "time_announcement": {
@@ -4476,6 +4487,7 @@ class ConfigManager:
         audio_engine.master_bus.remote_audio.load_config(data.get("remote_audio", {}))
         audio_engine.fade_settings.update(data.get("fades", {}))
         audio_engine.folder_fades = data.get("folder_fades", [])
+        audio_engine.podcast_fades = podcast_fades.checked_rules(data.get("podcast_fades"))
         audio_engine.intro_settings.update(data.get("autointros", {}))
         if presentador.migrate_autointro_rules(audio_engine.intro_settings):
             logging.getLogger(__name__).info("AutoIntros: perfiles antiguos migrados con franja de todos los días 00:00-23:59")
@@ -6940,6 +6952,9 @@ class AudioSettingsDialog(QDialog):
             button.clicked.connect(lambda checked=False, op=mode: self._modify_news(op))
             news_buttons.addWidget(button)
         bulletin_layout.addLayout(news_buttons)
+        self._informativo_exclusions_status = QLabel(bulletin_page)
+        self._informativo_exclusions_status.setWordWrap(True)
+        bulletin_layout.addWidget(self._informativo_exclusions_status)
         self._refresh_news_list()
         transfer = QPushButton("Trasladar desde el Planificador...", bulletin_page)
         transfer.clicked.connect(self._stage_news_transfer)
@@ -7104,6 +7119,10 @@ class AudioSettingsDialog(QDialog):
                 button = QPushButton("Fundidos personalizados por carpetas...")
                 button.clicked.connect(self._folder_fades_dialog)
                 form.addRow(button)
+                self.podcast_fade_rules = [dict(rule) for rule in self.engine.podcast_fades]
+                feed_button = QPushButton("Fundidos personalizados por URL del feed (RSS)…")
+                feed_button.clicked.connect(self._podcast_fades_dialog)
+                form.addRow(feed_button)
                 fade_on_stop = QCheckBox("Fundido al parar la pista a mano")
                 fade_on_stop.setChecked(bool(settings.get("fade_on_stop", False)))
                 fade_on_stop.setAccessibleName("Fundido al parar la pista a mano: al detener la reproducción manualmente, la pista baja con el fundido de salida en vez de cortar en seco")
@@ -7700,6 +7719,16 @@ class AudioSettingsDialog(QDialog):
         if dlg.exec() == QDialog.Accepted:
             self.intro_rules = rules
 
+    def _podcast_fades_dialog(self):
+        from podcast_fades_ui import FeedFadesDialog
+        defaults = dict(self.engine.fade_settings)
+        defaults.update({key: self.fade_fields[key].value() for key in ('in', 'out')})
+        defaults['curve'] = self.fade_fields['curve'].currentData()
+        dialog = FeedFadesDialog(self, self.podcast_fade_rules, defaults)
+        if dialog.exec() == QDialog.Accepted:
+            self.podcast_fade_rules = dialog.rules
+            self._refresh_news_list(self._informativo_list.currentRow())
+
     def _folder_fades_dialog(self):
         dlg = QDialog(self)
         dlg.setWindowTitle("Fundidos personalizados por carpetas")
@@ -8260,13 +8289,28 @@ class AudioSettingsDialog(QDialog):
             self._update_ntp_page()
             accessibility.speak_player(self.ntp_status.text(), interrupt=False)
 
+    def _informativo_weekly_slots(self):
+        return weekly_slots(row for event in self._informativo_draft
+                            if not event.get('disabled') and not event.get('emission_dates')
+                            for row in informativo.slots(event))
+
     def _refresh_news_list(self, row=0):
+        status = programme_status(self._informativo_exclusions, self._informativo_weekly_slots())
+        self._informativo_exclusions_status.setText(status)
+        self._informativo_exclusions_status.setAccessibleName(status)
+        self._informativo_exclusions_status.setVisible(bool(status))
         self._informativo_list.clear()
         for ev in self._informativo_draft:
             count = len(informativo.slots(ev))
             summary = f"{ev.get('name', 'Informativo')}; {count} {'pase' if count == 1 else 'pases'}"
             item = QListWidgetItem(("Desactivado; " if ev.get("disabled") else "") + summary)
             detail = informativo.describe(ev).replace("\n", "; ")
+            if ev.get('action') == 'Reproducir podcast (RSS)':
+                configured = getattr(self, 'podcast_fade_rules', self.engine.podcast_fades)
+                settings, source = podcast_fades.effective(ev.get('param'), configured, self.engine.fade_settings)
+                detail += '; Fundido ' + source
+                if not settings.get('enabled'):
+                    detail += ' (desactivado)'
             item.setToolTip(detail)
             item.setData(Qt.AccessibleDescriptionRole, detail)
             self._informativo_list.addItem(item)
@@ -8322,9 +8366,11 @@ class AudioSettingsDialog(QDialog):
             self._refresh_news_list(index)
 
     def _edit_news_exclusions(self):
-        dialog = ExclusionsDialog(self, "Informativo", self._informativo_exclusions)
+        dialog = ExclusionsDialog(self, "Informativo", self._informativo_exclusions,
+                                  recurring=self._informativo_weekly_slots())
         if dialog.exec() == QDialog.Accepted:
             self._informativo_exclusions = dialog.result_config
+            self._refresh_news_list(self._informativo_list.currentRow())
 
     def _stage_news_transfer(self):
         events = self.parentWidget().audio_engine.scheduled_events
@@ -8505,6 +8551,7 @@ class AudioSettingsDialog(QDialog):
                 settings[key] = widget.isChecked() if isinstance(widget, QCheckBox) else widget.text().strip() if isinstance(widget, QLineEdit) else widget.currentData() if isinstance(widget, QComboBox) else widget.value()
         audio_engine.intro_settings["rules"] = [dict(rule) for rule in self.intro_rules]
         audio_engine.folder_fades = [dict(rule) for rule in self.folder_fade_rules]
+        audio_engine.podcast_fades = [dict(rule) for rule in self.podcast_fade_rules]
         if self.system_start_minimized.isEnabled():
             audio_engine.system_settings["start_minimized"] = self.system_start_minimized.isChecked()
         audio_engine.system_settings["playlist_autoplay"] = self.system_playlist_autoplay.isChecked()
@@ -12799,8 +12846,13 @@ class RadioAutomationMainWindow(QMainWindow):
             self._overlay_serial += 1
             deck = AudioPlayerDeck("Superpuesto", deck_num=self._overlay_serial)
             self._overlay_decks.append(deck)
+            feed = ev.get('_podcast_fade_feed')
+            podcast_options = self.audio_engine.podcast_fade_options(feed)[1] if feed is not None else {}
+            if ev.get('_podcast_reader') is not None:
+                podcast_options['prepared_stream'] = ev['_podcast_reader']
             deck.play_track(path, -2, int(ev.get("overlay_volume", 80)), engine=self.audio_engine,
-                            use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config)
+                            use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
+                            **podcast_options)
             self._send_event_metadata(ev)
         except Exception as exc:
             logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
@@ -13092,10 +13144,19 @@ class RadioAutomationMainWindow(QMainWindow):
                         register_stream_duration(url, seconds)
                     subscribers = inflight.pop(feed_param, [])
                     log.warning("Podcast en streaming: nombre=%s duracion=%ss", ev.get("name"), seconds or "?")
-                    if not prefetch:
-                        self.podcast_ready.emit((ev, "stream+" + url, ""))
-                    for sub in subscribers:
-                        self.podcast_ready.emit((sub, "stream+" + url, ""))
+                    for sub in ([] if prefetch else [ev]) + subscribers:
+                        try:
+                            # Prime the requested fade lookahead before releasing the
+                            # event to the scheduler, so the running audio can continue.
+                            engine = getattr(self, 'audio_engine', None)
+                            options = engine.podcast_fade_options(sub.get('param'))[1] if engine is not None else {}
+                            if options.get('fade_out', 0) > 0:
+                                from player import PrimedPodcast
+                                decoder = PrimedPodcast(url, engine.master_bus.sample_rate, options['fade_out'])
+                                sub = dict(sub, _podcast_reader=decoder)
+                            self.podcast_ready.emit((sub, "stream+" + url, ""))
+                        except Exception:
+                            self.podcast_ready.emit((sub, "", "No se pudo preparar el audio del episodio RSS"))
                     return
                 folder = os.path.join(DATA_DIR, "podcasts")
                 os.makedirs(folder, exist_ok=True)
@@ -13159,8 +13220,11 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._check_pending_expiry()
                 return
             if not error:
-                ready = dict(pending[index], action="Reproducir Archivo de Audio...", param=path)
+                ready = dict(pending[index], action="Reproducir Archivo de Audio...", param=path,
+                             _podcast_fade_feed=ev.get('param'))
                 ready.pop("_podcast_wait", None)
+                if ev.get('_podcast_reader') is not None:
+                    ready['_podcast_reader'] = ev['_podcast_reader']
                 pending[index] = ready
                 return
             del pending[index]
@@ -13168,7 +13232,7 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger("programme").warning("Podcast no reproducido: nombre=%s motivo=%s", ev.get("name"), error)
             accessibility.speak_player("Error en podcast: " + error, interrupt=True)
             return
-        ready = dict(ev, action="Reproducir Archivo de Audio...", param=path)
+        ready = dict(ev, action="Reproducir Archivo de Audio...", param=path, _podcast_fade_feed=ev.get('param'))
         if ready.get("immediate"):
             self._execute_immediate_event(ready)
         elif ready.get("kind") != "Superpuesto" and (self._automatic_time_is_playing() or self._hidden_event_active()):
@@ -13380,8 +13444,12 @@ class RadioAutomationMainWindow(QMainWindow):
             self.intro_music_started.emit(deck, path, deck._play_token)
         marks["started"] = started
 
-    def _event_track_fades(self, path):
+    def _event_track_fades(self, path, podcast_feed=None):
         e = self.audio_engine
+        if podcast_feed is not None:
+            fades, options = e.podcast_fade_options(podcast_feed)
+            self._current_track_fades = dict(fades)
+            return options
         fades = e.fades_for(path)
         self._current_track_fades = dict(fades)
         return dict(fade_curve=fades.get("curve", e.fade_settings.get("curve", "linear")),
@@ -13664,6 +13732,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     prepared_audio = {'prepared_audio': self._scheduled_audio_prep.take}
                 else:
                     prepared_audio = {}
+                if ev.get('_podcast_reader') is not None:
+                    prepared_audio['prepared_stream'] = ev['_podcast_reader']
                 marks["called"]()
                 self.audio_engine.player_principal.play_track(
                     resolved_path, -2, audio_config.principal_volume,
@@ -13674,7 +13744,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     **prepared_audio,
                     # Los eventos suenan con los fundidos globales (+ la regla de su
                     # carpeta), igual que la lista de reproducción (Rubén, dic 2026).
-                    **self._event_track_fades(resolved_path),
+                    **self._event_track_fades(resolved_path, ev.get("_podcast_fade_feed")),
                 )
                 self._mark_hidden_event()
                 # No filename guess: only files the user classified as music or
@@ -16176,10 +16246,17 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         e = self.audio_engine
         deck = e.player_principal
         self._publicidad_playing_deck = deck
+        generated_tone = (os.path.normcase(os.path.dirname(path)) == os.path.normcase(os.path.join(DATA_DIR, 'tonos_dtmf'))
+                          and os.path.basename(path).startswith('publicidad_'))
+        fades = {} if generated_tone else e.playback_fade_options(path)
+        if fades:
+            # This change is for the envelope, not a new trim or overlap policy.
+            fades['trim_silence'] = False
         deck.play_track(path, -2, audio_config.principal_volume, engine=e,
                         use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
-                        duration_cap=duration_cap,
-                        on_first_pcm=lambda token, at, deck=deck: self.publicidad_first_pcm.emit(deck, token, at))
+                        duration_cap=duration_cap, cut_fade=not generated_tone,
+                        on_first_pcm=lambda token, at, deck=deck: self.publicidad_first_pcm.emit(deck, token, at),
+                        **fades)
         self._mark_hidden_event()
         if "principal" in getattr(self, "_event_recording_owners", {}):
             self._event_recording_owners["principal"] = self._hidden_event_playback
@@ -16332,6 +16409,12 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         now = native_clock.now()
         config = self._publicidad_config_data()
         exclusions = config.get("block", {}).get("exclusions", {})
+        from programme_exclusions import exclusion_reason
+        blocked = exclusion_reason(now, exclusions)
+        if blocked:
+            logging.getLogger("programme").warning("Publicidad: petición excluida por %s", blocked)
+            say("Publicidad excluida a esta hora")
+            return None
         ready = (runtime.pending_candidate(publicidad.PLAY_ADVERTISING, now, exclusions=exclusions,
                                            expired=self._event_wait_expired) if runtime is not None else None)
         ev = publicidad.first_pending_publicidad(self._pending_scheduled_events, now=now, exclusions=exclusions,
@@ -16517,7 +16600,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if ev.get('_promo_tracks'):
             return ev
         config = promos.config_from(self.audio_engine.system_settings.get('promos'))
-        selected, cursor = promos.select_tanda(config['items'], ev['_promo_quantity'], getattr(self, '_promos_cursor', None))
+        def next_rotation(path):
+            chosen, _, error = self._resolve_playable_path(path)
+            return chosen if not error else None
+        selected, cursor = promos.select_tanda(config['items'], ev['_promo_quantity'], getattr(self, '_promos_cursor', None),
+                                               rotation_next=next_rotation)
         if not selected:
             logging.getLogger('programme').warning('%s: descartado, no hay promos accesibles', ev['name'])
             return None

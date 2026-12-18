@@ -13,7 +13,7 @@ import time
 from unittest.mock import patch
 
 scenario = sys.argv[1] if len(sys.argv) == 2 else 'inmediato'
-assert scenario in ('inmediato', 'retardado', 'excluido', 'caducado', 'hora', 'gestor', 'carpeta')
+assert scenario in ('inmediato', 'retardado', 'excluido', 'caducado', 'hora', 'gestor', 'carpeta', 'rotacion')
 with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors=True) as tmp:
     root = Path(tmp)
     os.environ.update(LOCALAPPDATA=tmp, APPDATA=tmp, SRB_MAIN_DATA_DIR=tmp)
@@ -81,6 +81,8 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
         folder.mkdir()
         for key in ('a.wav','b.wav'):
             shutil.copyfile(paths[key], folder / key)
+        rotation = root / 'promos.rot'
+        rotation.write_text('a.wav\nc.wav\n',encoding='utf8')
         if scenario == 'gestor':
             settings = m.AudioSettingsDialog(w)
             settings.tabs.setCurrentIndex(next(i for i in range(settings.tabs.count()) if settings.tabs.tabText(i)=='Locuciones'))
@@ -105,7 +107,7 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
             def add_folder(dialog):
                 dialog.fields['name'].setText('Carpeta de ensayo')
                 selector = dialog.fields['kind']
-                assert [selector.itemText(i) for i in range(selector.count())] == ['Archivo de audio','Carpeta (pistas al azar)']
+                assert [selector.itemText(i) for i in range(selector.count())] == ['Archivo de audio','Carpeta (pistas al azar)','Archivo de rotación (.rot)']
                 selector.setCurrentIndex(selector.findData('folder'))
                 with patch.object(QFileDialog, 'getExistingDirectory', return_value=str(folder)) as pick:
                     get_button(dialog,'Examinar carpeta…').click()
@@ -118,6 +120,17 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
             with patch.object(Table,'exec',add):
                 get_button(panel,'Añadir… promos disponibles').click()
             with patch.object(Table,'exec',add_folder):
+                get_button(panel,'Añadir… promos disponibles').click()
+            def add_rot(dialog):
+                dialog.fields['name'].setText('Rotación de ensayo')
+                source = dialog.fields['kind']
+                source.setCurrentIndex(source.findData('rotation'))
+                with patch.object(QFileDialog, 'getOpenFileName', return_value=(str(rotation),'Rotaciones (*.rot)')) as pick:
+                    get_button(dialog,'Examinar .rot…').click()
+                    assert '*.rot' in pick.call_args.args[-1]
+                dialog._validate()
+                return dialog.result()
+            with patch.object(Table,'exec',add_rot):
                 get_button(panel,'Añadir… promos disponibles').click()
             with patch.object(Table,'exec',schedule):
                 get_button(panel,'Añadir… horarios y cantidad por tanda').click()
@@ -133,9 +146,10 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
                 assert 'promos' not in e.system_settings
             settings.save_settings(e,w._get_playlist_items())
             cfg = json.loads(Path(m.CONFIG_JSON_PATH).read_text(encoding='utf-8'))['system']['promos']
-            assert cfg['enabled'] and len(cfg['items'])==2
+            assert cfg['enabled'] and len(cfg['items'])==3
             assert 'kind' not in cfg['items'][0]
             assert cfg['items'][1]['kind']=='folder' and Path(cfg['items'][1]['path'])==folder
+            assert cfg['items'][2]['kind']=='rotation' and Path(cfg['items'][2]['path'])==rotation
             assert [row['time'] for row in cfg['schedules']]==['14:02:00','15:02:00']
             assert [row['wait_seconds'] for row in cfg['schedules']]==[25,25]
             assert [row['quantity'] for row in cfg['schedules']]==[2,2]
@@ -145,10 +159,13 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
             m.native_clock.now = lambda: now[0]
             m.native_clock.offset_us = lambda: 0
             e.system_settings['promos'] = dict(enabled=True, items=[dict(name=key,path=paths[key]) for key in ('a.wav','b.wav','c.wav')],
-                schedules=[dict(name='Prueba',days='1',time='14:00:00',quantity=2,immediate=scenario in ('inmediato','hora','carpeta'),
+                schedules=[dict(name='Prueba',days='1',time='14:00:00',quantity=2,immediate=scenario in ('inmediato','hora','carpeta','rotacion'),
                                 wait_seconds=1 if scenario=='caducado' else 0)], exclusions={'hours':[14]} if scenario=='excluido' else {})
             if scenario == 'carpeta':
                 e.system_settings['promos']['items'] = [dict(name='Carpeta de ensayo',path=str(folder),kind='folder')]
+            elif scenario == 'rotacion':
+                e.system_settings['promos']['items'] = [dict(name='Rotación de ensayo',path=str(rotation),kind='rotation'),
+                                                         dict(name='Una promo',path=paths['b.wav'])]
             e.toks_settings['enabled']=False
             e.time_announcement_enabled = scenario == 'hora'
             e.time_announcement_format=24
