@@ -15,10 +15,12 @@ from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada'))
+p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono'))
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     root = Path(tmp)
@@ -86,7 +88,22 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             assert queued[0]['_publicidad_scheduled_at'] == fake_now.replace(second=0)
             assert w._pending_event_dispatch_blocker() is None, w._pending_event_dispatch_blocker()
             fake_now += dt.timedelta(minutes=1)  # Se respeta el pase previsto aunque arranque a las 12:01.
-            w._dispatch_pending_clock_event()
+            pending_other = None
+            if a.scenario in ('atajo', 'tono'):
+                pending_other = dict(name='Informativo de prueba', _podcast_wait=True)
+                w._pending_scheduled_events.appendleft(pending_other)
+                if a.scenario == 'atajo':
+                    w.show()
+                    w.activateWindow()
+                    app.processEvents()
+                    w.list_tracks.setFocus()
+                    QTest.keyClick(w.list_tracks, Qt.Key.Key_P, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+                    app.processEvents()
+                else:
+                    w._tone_messages.put(dict(kind='DTMF', code='45', action='Reproducir publicidad'))
+                    w._poll_tone_actions()
+            else:
+                w._dispatch_pending_clock_event()
             runtime = w._publicidad_runtime
             assert runtime is not None and runtime.state is not None, 'el bloque no arrancó'
             until = time.monotonic() + 4.5
@@ -95,6 +112,8 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             assert runtime.state is None, ('el bloque no terminó', runtime.state, runtime.current)
             assert w.list_tracks.count() == playlist_before, 'la playlist visible cambió'
             assert not [ev for ev in w._pending_scheduled_events if ev.get('_publicidad')], 'quedó un bloque pendiente'
+            if pending_other is not None:
+                assert any(ev is pending_other for ev in w._pending_scheduled_events), 'se consumió otro evento'
             with lock:
                 pcm = np.concatenate(blocks) if blocks else np.zeros(1, dtype=np.float32)
             rate = fs
