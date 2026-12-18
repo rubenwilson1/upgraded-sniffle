@@ -6,8 +6,44 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 import publicidad as p
+from publicidad_runtime import AdvertisingRuntime
 
 class Publicidad(unittest.TestCase):
+    def test_block_duration_is_independent_and_preserves_older_closing(self):
+        self.assertIsNone(p.block_closing_time({'actions': []}))
+        self.assertEqual(p.block_closing_time({'duration_seconds': 75, 'actions': []}), '01:15')
+        existing = {'actions': [{'after':'closing', 'time':'04:00'}, {'after':'closing', 'time':'03:30'}]}
+        self.assertEqual(p.block_closing_time(existing), '03:30')
+        self.assertEqual(p.block_closing_time(dict(existing, duration_seconds=60)), '01:00')
+        self.assertEqual(p.block_closing_time(dict(existing, duration_seconds=0)), '03:30')
+
+    def test_prepare_first_track_but_count_from_first_audio_and_close_once(self):
+        now = dt.datetime(2026,12,18,22,55)
+        time = [110.]
+        prepare, play, stop = [], [], []
+        def start(path):
+            play.append(path)
+            return len(play)
+        def clip(path, length):
+            prepare.append((path, length))
+            return start(path)
+        runtime = AdvertisingRuntime(start, stop.append, lambda: time[0], play_window=clip)
+        runtime.offer({'name':'Bloque'}, {'sequence':[('cuña','primera.wav')], 'close_at':'00:01', 'closing':['tono.wav']})
+        self.assertTrue(runtime.trigger(p.PLAY_ADVERTISING, now, hourly_voice=False, exclusions={}))
+        self.assertEqual(prepare, [('primera.wav', 1)])
+        time[0] = 119.
+        runtime.timer(now)
+        self.assertEqual(play, ['primera.wav'])
+        time[0] = 119.08
+        runtime.started(1, 119.)  # delivery is delayed, but the first audio anchors the deadline
+        time[0] = 119.99
+        runtime.timer(now)
+        self.assertEqual(stop, [])
+        time[0] = 120.
+        runtime.timer(now)
+        runtime.timer(now)
+        self.assertEqual(play, ['primera.wav','tono.wav'])
+        self.assertEqual(stop, [1])
     def test_pending_selection_only_picks_live_publicidad_without_mutating_queue(self):
         now = dt.datetime(2026, 12, 18, 12, 0)
         unrelated = {'name': 'Informativo', '_queued_at': 1}

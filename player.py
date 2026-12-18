@@ -763,7 +763,7 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None, duration_cap=None, on_first_pcm=None
     ):
         if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
             raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
@@ -963,6 +963,13 @@ class AudioPlayerDeck:
                     total_frames = len(data)
                 if not total_frames:
                     raise RuntimeError("Archivo sin audio")
+                clipped = False
+                if duration_cap is not None and duration_cap > 0:
+                    # Apply the block's remaining window inside the playback worker.
+                    # No temporary WAV, and no synchronous decode on the Qt thread.
+                    limit = max(1, int(duration_cap * samplerate))
+                    clipped = limit < total_frames
+                    total_frames = min(total_frames, limit)
 
                 channels = min(2, max(1, max_ch))
 
@@ -1059,13 +1066,18 @@ class AudioPlayerDeck:
                         raw = ensure_stereo_float32(file_stream.read(min(block_size, total_frames - pos), dtype='float32', always_2d=True))
                     else:
                         raw = data[pos:pos + block_size]
+                    if clipped:
+                        raw = raw[:total_frames - pos]
                     if not len(raw):
                         break
                     fade_in, fade_out, overlap = self.fade_parameters
+                    curve = getattr(self, 'fade_curve', 'linear')
+                    if clipped:
+                        fade_out = min(.25, total_frames / samplerate)
+                        curve = 'linear'
                     chunk, duck_factor = process_deck_audio(
                         raw, duck_factor, target_duck, 1.0 if preview_processor is not None else self.volume_pct / 100.0, pos,
-                        total_frames, fade_in * samplerate, fade_out * samplerate,
-                        getattr(self, 'fade_curve', 'linear'),
+                        total_frames, fade_in * samplerate, fade_out * samplerate, curve,
                     )
                     flat = chunk.copy() if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False) else chunk
                     if use_dsp and engine and engine.dsp and getattr(engine.dsp, 'enabled', False):
@@ -1108,16 +1120,19 @@ class AudioPlayerDeck:
                         if local_stream.write(np.ascontiguousarray(out_chunk, dtype=np.float32)):
                             underflows += 1
 
+                    first_pcm_at = None
                     with self._stream_lock:
                         if my_token != self._play_token or stop_requested.is_set():
                             break
                         if send_to_broadcast and engine and engine.master_bus:
                             if pos == 0 and base == 0 and self.first_submit_at is None:
-                                self.first_submit_at = time.monotonic()
+                                first_pcm_at = self.first_submit_at = time.monotonic()
                             engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
                         if handoff is not None and self._handoff_fade is handoff and sent >= 0:
                             self._handoff_fade = (seconds, -1 if sent + len(chunk) >= frames else sent + len(chunk))
 
+                    if first_pcm_at is not None and on_first_pcm is not None:
+                        on_first_pcm(my_token, first_pcm_at)
                     if pos == 0 and on_started is not None:
                         on_started()
                     progress = timeline.advance(len(chunk), overlap, self.signal_bridge is not None)

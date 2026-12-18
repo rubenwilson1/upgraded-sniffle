@@ -5,15 +5,15 @@ deck principal y el programa se reanuda solo cuando el bloque termina.
 """
 from collections import deque
 
-from publicidad import closing_timer, detector_ad_request, filler_handoff
+from publicidad import closing_seconds, closing_timer, detector_ad_request, filler_handoff
 
 
 class AdvertisingRuntime:
-    def __init__(self, play, interrupt, clock, *, prepare=None, hourly_active=None):
+    def __init__(self, play, interrupt, clock, *, play_window=None, hourly_active=None):
         self.play = play
         self.interrupt = interrupt
         self.clock = clock
-        self.prepare = prepare
+        self.play_window = play_window
         self.hourly_active = hourly_active or (lambda: False)
         self.pending = deque()
         self.requested = False
@@ -72,9 +72,9 @@ class AdvertisingRuntime:
         self.state = None
         self.block = None
 
-    def started(self, token):
+    def started(self, token, at=None):
         if self.current and self.current[0] == token and self.state and self.state['actual_start'] is None:
-            self.state['actual_start'] = self.clock()
+            self.state['actual_start'] = self.clock() if at is None else at
 
     def finished(self, token, now):
         if not self.current or self.current[0] != token or not self.state:
@@ -99,12 +99,19 @@ class AdvertisingRuntime:
         return self.state is not None
 
     def _play(self, kind, filepath):
-        if self.prepare and kind != 'cierre' and self.state.get('actual_start') is not None:
-            room = closing_timer(self.state['close_at'], actual_start=self.state['actual_start'], monotonic_now=self.clock())
+        room = None
+        if self.play_window and kind != 'cierre':
+            # Antes del primer audio toda la duración está libre. La cuenta atrás
+            # sigue empezando en started(), no al abrir ni al preparar el archivo.
+            if self.state['actual_start'] is None:
+                room = closing_seconds(self.state['close_at']) or None
+            else:
+                room = closing_timer(self.state['close_at'], actual_start=self.state['actual_start'], monotonic_now=self.clock())
             if room is not None:
                 if room <= 0:
                     return
-                filepath = self.prepare(filepath, room)
+                self.current = (self.play_window(filepath, room), kind)
+                return
         self.current = (self.play(filepath), kind)
 
     def _close(self, now):

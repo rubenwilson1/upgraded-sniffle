@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 if sys.platform != "win32":
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PySide6.QtWidgets import QApplication, QTabWidget, QPushButton, QDialog
+from PySide6.QtWidgets import QApplication, QTabWidget, QPushButton, QDialog, QSpinBox
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import publicidad_ui
@@ -25,6 +25,32 @@ class PublicidadPreview(unittest.TestCase):
                          ["Cuñas", "Horarios de publicidad", "Acciones", "Jingles", "Vista previa"])
         self.assertEqual(dialog.draft["spots"], [])
         self.assertEqual(dialog.draft["block"]["actions"], [])
+
+    def test_duration_can_be_set_without_an_action_and_cancel_preserves_profile(self):
+        original = {'spots': [], 'times': [], 'block': {'actions': []}}
+        saves = []
+        panel = publicidad_ui.PublicidadPanel(None, original, lambda: saves.append(1))
+        self.assertIn('sin límite', panel.duration_status.text())
+        self.assertNotIn('duration_seconds',original['block'])
+        self.assertFalse(saves)
+        def set_duration(dialog):
+            fields = {field.accessibleName(): field for field in dialog.findChildren(QSpinBox)}
+            fields['Duración del bloque, minutos'].setValue(5)
+            fields['Duración del bloque, segundos'].setValue(12)
+            snap = os.environ.get('SRB_PUBLICIDAD_DURACION_SCREENSHOT')
+            if snap:
+                dialog.show(); self.app.processEvents(); dialog.grab().save(snap)
+            return QDialog.Accepted
+        with patch.object(QDialog,'exec',return_value=QDialog.Rejected):
+            panel._edit_duration()
+        self.assertNotIn('duration_seconds',original['block'])
+        with patch.object(QDialog,'exec',set_duration):
+            panel._edit_duration()
+        self.assertEqual(original['block'], {'actions': [], 'duration_seconds': 312})
+        self.assertIn('05:12', panel.duration_status.text())
+        self.assertEqual(saves, [1])
+        reopened = publicidad_ui.PublicidadPanel(None, original, lambda: None)
+        self.assertIn('05:12', reopened.duration_status.text())
 
     def test_rellenos_is_its_own_view_synced_with_horarios(self):
         draft = {"spots": [], "block": {"actions": []},

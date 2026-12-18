@@ -163,6 +163,18 @@ def closing_seconds(value):
     return 60 * minutes + seconds
 
 
+def block_closing_time(block):
+    """La duración del bloque va aparte de las acciones de cierre y de la espera."""
+    duration = block.get('duration_seconds')
+    if type(duration) is int and 0 < duration <= 59999:
+        minutes, seconds = divmod(duration, 60)
+        return f'{minutes:02d}:{seconds:02d}'
+    # Los perfiles existentes conservan el cierre más temprano que ya tenían.
+    previous = [action['time'] for action in block.get('actions', ())
+                if action.get('after') == 'closing' and action.get('time')]
+    return min(previous, key=closing_seconds) if previous else None
+
+
 def closing_timer(value, *, actual_start, monotonic_now):
     seconds = closing_seconds(value)
     if seconds is None or actual_start is None:

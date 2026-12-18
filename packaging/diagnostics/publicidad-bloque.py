@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono'))
+p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna'))
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     root = Path(tmp)
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             x = .25 * np.sin(2 * np.pi * freq * t)
             x[:100] *= np.linspace(0, 1, 100); x[-100:] *= np.linspace(1, 0, 100)
             return np.column_stack((x, x))
-        spot = root / 'cuna.wav'; sf.write(spot, tone(317, .5), fs)
+        spot = root / 'cuna.wav'; sf.write(spot, tone(317, 1.8 if a.scenario == 'duracion-primera-cuna' else .5), fs)
         folder = root / 'relleno'; folder.mkdir()
         sf.write(folder / 'a.wav', tone(683, .8), fs)
         fake_now = dt.datetime(2026, 12, 16, 12, 0, 5)
@@ -73,12 +73,37 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                   'block': {'actions': [dict(kind='DTMF', value='45', after='closing', time='00:01')], 'jingles': []},
                   'fillers': [dict(name='R', folders=[str(folder)], windows=[])],
                   'general': []}
+        if a.scenario in ('duracion-sin-tono', 'duracion-primera-cuna'):
+            config['block']['duration_seconds'] = 1
+            if a.scenario == 'duracion-sin-tono':
+                config['block']['actions'] = []
+            else:
+                config['block']['actions'][0].pop('time')
         data = Path(m.DATA_DIR); data.mkdir(parents=True, exist_ok=True)
         (data / 'publicidad-borrador.json').write_text(json.dumps(config), encoding='utf-8')
         e.system_settings['publicidad_enabled'] = a.scenario != 'desactivada'
         playlist_before = w.list_tracks.count()
         w._publicidad_clock()
         w._publicidad_clock()  # El horario solo se encola una vez por pase.
+        if a.scenario == 'duracion-primera-cuna':
+            deck = e.player_principal
+            original_play = deck.play_track
+            first_worker = threading.Event()
+            requested = [False]
+            def early_pcm_play(*args, **kwargs):
+                if requested[0]:
+                    return original_play(*args, **kwargs)
+                requested[0] = True
+                notify = kwargs['on_first_pcm']
+                def signal_first(*event):
+                    notify(*event)
+                    first_worker.set()
+                kwargs['on_first_pcm'] = signal_first
+                original_play(*args, **kwargs)
+                # Force the producer to signal before AdvertisingRuntime._play
+                # can register the token. Qt queues it until the runtime is ready.
+                assert first_worker.wait(2), 'no llegó el primer PCM de la cuña'
+            deck.play_track = early_pcm_play
         queued = [ev for ev in w._pending_scheduled_events if ev.get('_publicidad')]
         if a.scenario == 'desactivada':
             assert not queued, 'con Publicidad desactivada no debe encolar'
@@ -118,22 +143,42 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 pcm = np.concatenate(blocks) if blocks else np.zeros(1, dtype=np.float32)
             rate = fs
             n = round(rate * .02); t = np.arange(n) / rate
-            def activity(freq):
-                return np.array([abs(np.dot(chunk, np.exp(-2j * np.pi * freq * t))) * 2 / n
-                                 for chunk in np.array_split(pcm[:len(pcm) // n * n], len(pcm) // n)])
-            spot_a, filler_a = activity(317), activity(683)
-            dtmf_a = np.maximum.reduce([activity(770), activity(1209), activity(852), activity(1336)])
+            freqs = (317, 683, 770, 1209, 852, 1336)
+            basis = np.array([fn(2 * np.pi * freq * t) for freq in freqs for fn in (np.sin, np.cos)]).T
+            coefficients = pcm[:len(pcm) // n * n].reshape(-1, n) @ np.linalg.pinv(basis).T
+            amplitudes = np.linalg.norm(coefficients.reshape(-1, len(freqs), 2), axis=2).T
+            spot_a, filler_a = amplitudes[:2]
+            dtmf_a = np.max(amplitudes[2:], axis=0)
             spot_on = np.flatnonzero(spot_a > .07); dtmf_on = np.flatnonzero(dtmf_a > .07)
-            assert len(spot_on) and len(dtmf_on), ('faltan la cuña o el tono', spot_on[:3], dtmf_on[:3])
-            gap = .02 * (dtmf_on[0] - spot_on[0])
-            filler_before_close = filler_a[max(0, dtmf_on[0] - 30):dtmf_on[0]]
-            print('PUBLICIDAD spot->cierre', round(float(gap), 2), 's; relleno antes del cierre',
-                  np.round(filler_before_close[::5], 3).tolist(), flush=True)
-            assert .8 < gap < 1.6, ('el cierre no cayó a ~1 s del inicio real', gap)
-            assert np.any(filler_before_close > .04), 'el relleno no sonó entre la cuña y el cierre'
-            tail = filler_before_close[-6:]
-            assert len(tail) and tail[-1] < max(tail[0], .01), ('el relleno no fundió a cero en el cierre', tail)
-            print('PASS Publicidad bloque funcional', flush=True)
+            if a.scenario == 'duracion-sin-tono':
+                filler_on = np.flatnonzero(filler_a > .008)
+                assert len(spot_on) and len(filler_on) and not len(dtmf_on)
+                print('PUBLICIDAD sin tono: rangos cuña/relleno', [int(spot_on[0]), int(spot_on[-1])],
+                      [int(filler_on[0]), int(filler_on[-1])], 'amplitud final', round(float(filler_a[filler_on[-1]]), 3), flush=True)
+                assert filler_on[0] > spot_on[0] and .88 < .02 * (filler_on[-1] - spot_on[0]) < 1.13
+                assert np.max(filler_a) > .09 and filler_a[filler_on[-1]] < .065
+                print('PASS Publicidad: relleno y fundido sin acción de tono', flush=True)
+            elif a.scenario == 'duracion-primera-cuna':
+                assert len(dtmf_on), 'el cierre no ejecutó el tono'
+                spot_tail = np.flatnonzero(spot_a[:dtmf_on[0]] > .015)
+                print('PUBLICIDAD primer archivo largo: cuña', [int(x) for x in spot_tail[::max(1,len(spot_tail)-1)]],
+                      'tono', [int(x) for x in dtmf_on[:3]], 'relleno máximo', round(float(np.max(filler_a)), 3), flush=True)
+                assert len(spot_tail) and not np.any(filler_a > .08)
+                gap = .02 * (dtmf_on[0] - spot_tail[0])
+                assert .85 < gap < 1.25, gap
+                assert np.max(spot_a) > .09 and np.max(spot_a[spot_tail[-1]-2:spot_tail[-1]+1]) < .095
+                print('PASS Publicidad: primera cuña fundida antes del cierre', flush=True)
+            else:
+                assert len(spot_on) and len(dtmf_on), ('faltan la cuña o el tono', spot_on[:3], dtmf_on[:3])
+                gap = .02 * (dtmf_on[0] - spot_on[0])
+                filler_before_close = filler_a[max(0, dtmf_on[0] - 30):dtmf_on[0]]
+                print('PUBLICIDAD spot->cierre', round(float(gap), 2), 's; relleno antes del cierre',
+                      np.round(filler_before_close[::5], 3).tolist(), flush=True)
+                assert .8 < gap < 1.6, ('el cierre no cayó a ~1 s del inicio real', gap)
+                assert np.any(filler_before_close > .04), 'el relleno no sonó entre la cuña y el cierre'
+                tail = filler_before_close[-6:]
+                assert len(tail) and tail[-1] < max(tail[0], .01), ('el relleno no fundió a cero en el cierre', tail)
+                print('PASS Publicidad bloque funcional', flush=True)
         print('PASS escenario', a.scenario, flush=True)
     finally:
         encoder_manager.encoders = []

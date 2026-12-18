@@ -8764,6 +8764,7 @@ def _prevailing_immediate(events, now):
 
 class RadioAutomationMainWindow(QMainWindow):
     intro_music_started = Signal(object, str, int)
+    publicidad_first_pcm = Signal(object, int, float)
     pisador_message = Signal(int, str)
     relay_state = Signal(str)
     dtmf_detected = Signal()
@@ -8797,6 +8798,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._intro_timer.setSingleShot(True)
         self._intro_timer.timeout.connect(self._start_intro)
         self.intro_music_started.connect(self._intro_on_music_started, Qt.QueuedConnection)
+        self.publicidad_first_pcm.connect(self._publicidad_started, Qt.QueuedConnection)
         self._presenter_state = presentador.new_state()
         self._presenter_owner_path = os.path.join(_backup_data, "presenter-owner.json")
         self._presenter_owner_key = presentador.read_presenter_owner(self._presenter_owner_path)
@@ -8829,7 +8831,6 @@ class RadioAutomationMainWindow(QMainWindow):
         self._publicidad_fired = set()
         self._publicidad_cache = None
         self._publicidad_playing_deck = None
-        self._publicidad_cuts = []
         self._publicidad_timer = QTimer(self)
         self._publicidad_timer.setInterval(250)
         self._publicidad_timer.timeout.connect(self._publicidad_tick)
@@ -16146,7 +16147,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if runtime is None:
             from publicidad_runtime import AdvertisingRuntime
             runtime = AdvertisingRuntime(self._publicidad_play, self._publicidad_interrupt, time.monotonic,
-                                         prepare=self._publicidad_prepare,
+                                         play_window=self._publicidad_play,
                                          hourly_active=self._protected_hourly_in_progress)
             self._publicidad_runtime = runtime
         return runtime
@@ -16166,18 +16167,19 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 self._finish_publicidad_manual_relay_break()
             self._publicidad_timer.stop()
 
-    def _publicidad_started(self, deck):
+    def _publicidad_started(self, deck, token, at):
         runtime = getattr(self, "_publicidad_runtime", None)
         if runtime is not None and deck is getattr(self, "_publicidad_playing_deck", None):
-            runtime.started(deck._play_token)
+            runtime.started(token, at)
 
-    def _publicidad_play(self, path):
+    def _publicidad_play(self, path, duration_cap=None):
         e = self.audio_engine
         deck = e.player_principal
         self._publicidad_playing_deck = deck
         deck.play_track(path, -2, audio_config.principal_volume, engine=e,
                         use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
-                        on_started=lambda deck=deck: self._publicidad_started(deck))
+                        duration_cap=duration_cap,
+                        on_first_pcm=lambda token, at, deck=deck: self.publicidad_first_pcm.emit(deck, token, at))
         self._mark_hidden_event()
         if "principal" in getattr(self, "_event_recording_owners", {}):
             self._event_recording_owners["principal"] = self._hidden_event_playback
@@ -16187,29 +16189,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         deck = getattr(self, "_publicidad_playing_deck", None)
         if deck is not None and deck._play_token == token and deck.is_playing:
             deck.stop()
-
-    def _publicidad_prepare(self, path, room):
-        """Recorta el audio al hueco hasta el cierre, con fundido que llega a cero justo en el cierre (Rubén, dic 2026)."""
-        try:
-            import numpy as np
-            import soundfile as sf
-            info = sf.info(path)
-            if info.duration <= room:
-                return path
-            folder = os.path.join(DATA_DIR, "publicidad-cortes")
-            os.makedirs(folder, exist_ok=True)
-            samples, rate = sf.read(path, always_2d=True, dtype="float32",
-                                    frames=max(1, int(room * info.samplerate)))
-            ramp = min(len(samples), int(.25 * rate))
-            if ramp > 1:
-                samples[-ramp:] *= np.linspace(1, 0, ramp)[:, None]
-            target = os.path.join(folder, "corte-" + uuid.uuid4().hex + ".wav")
-            sf.write(target, samples, rate)
-            self._publicidad_cuts.append(target)
-            return target
-        except Exception:
-            logging.getLogger(__name__).exception("Publicidad: no se pudo recortar %s", path)
-            return path
 
     def _publicidad_tone_wav(self, action):
         """WAV del tono de una acción DTMF o MF, por todas las salidas como la inserción del Planificador."""
@@ -16333,8 +16312,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                     path = jingle_path(entry)
                     if path:
                         closing.append(path)
-        close_times = [a["time"] for a in actions if a.get("after") == "closing" and a.get("time")]
-        close_at = min(close_times, key=publicidad.closing_seconds) if close_times else None
+        close_at = publicidad.block_closing_time(block_cfg)
         return {"name": schedule.get("name"), "sequence": sequence, "close_at": close_at,
                 "closing": closing, "fillers": config.get("fillers", ()),
                 "general": config.get("general", ()), "exclusions": block_cfg.get("exclusions", {})}
@@ -16411,12 +16389,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         if block is None:
             accessibility.speak_player(f"Publicidad {ev.get('name', '')}: sin cuñas aptas; no suena el bloque", interrupt=False)
             return
-        for old in getattr(self, "_publicidad_cuts", []):
-            try:
-                os.remove(old)
-            except OSError:
-                pass
-        self._publicidad_cuts = []
         runtime = self._publicidad_runtime_get()
         if explicit is not None and not self.relay_live:
             self._cancel_remote_event_playback()

@@ -342,6 +342,13 @@ class PublicidadPanel(QWidget):
             self.enabled_box.toggled.connect(self._enabled_toggled)
             root.addWidget(self.enabled_box)
             root.addWidget(QLabel('Con Publicidad activada, cada horario suena en antena con sus cuñas, jingles, acciones y rellenos. La vista previa solo simula el orden.', self))
+            duration_bar = QHBoxLayout()
+            self.duration_status = QLabel(self)
+            duration_bar.addWidget(self.duration_status, 1)
+            set_duration = QPushButton('Ajustar duración del bloque…', self)
+            set_duration.clicked.connect(self._edit_duration)
+            duration_bar.addWidget(set_duration)
+            root.addLayout(duration_bar)
         else:
             root.addWidget(QLabel('Rellenos de los bloques de Publicidad. Suenan solo cuando falta tiempo en el bloque y coinciden día, hora, fecha y bloque; si no aplica ninguno, suena el relleno general, y si no hay, silencio.', self))
         tabs = QTabWidget(self); tabs.setAccessibleName('Apartados de Publicidad'); root.addWidget(tabs)
@@ -458,6 +465,60 @@ class PublicidadPanel(QWidget):
         self._refresh_jingles(row)
         self._changed()
 
+    def _refresh_duration(self):
+        if self.mode != 'publicidad':
+            return
+        block = self.draft['block']
+        try:
+            closing = publicidad.block_closing_time(block)
+        except (TypeError, ValueError):
+            closing = None
+        configured = block.get('duration_seconds')
+        if closing and type(configured) is int and 0 < configured <= 59999:
+            text = f'Duración del bloque: {closing} desde el primer audio.'
+        elif closing:
+            text = f'Duración del bloque: {closing}, indicada en Acciones.'
+        else:
+            text = 'Duración del bloque: sin límite configurado.'
+        self.duration_status.setText(text)
+        self.duration_status.setAccessibleName(text)
+
+    def _edit_duration(self):
+        block = self.draft['block']
+        current = block.get('duration_seconds', 0)
+        current = current if type(current) is int and 0 < current <= 59999 else 0
+        minutes, seconds = divmod(current, 60)
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Ajustar duración del bloque de publicidad')
+        form = QFormLayout(dialog)
+        mins, secs = QSpinBox(dialog), QSpinBox(dialog)
+        for field, label, maximum, value in ((mins, 'Duración del bloque, minutos', 999, minutes),
+                                             (secs, 'Duración del bloque, segundos', 59, seconds)):
+            field.setRange(0, maximum)
+            field.setValue(value)
+            field.setAccessibleName(label)
+            form.addRow(label, field)
+        note = QLabel('El tiempo cuenta desde el primer audio, no desde la hora programada. Al llegar a cero se funde el audio y se ejecutan las acciones de cierre que hayas guardado, si las hay. 00:00 deja la duración en manos de Acciones o, sin temporizador allí, termina al acabar las cuñas. Se aplica al próximo bloque.', dialog)
+        note.setWordWrap(True)
+        form.addRow(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dialog)
+        buttons.button(QDialogButtonBox.Ok).setText('Guardar duración')
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        dialog.resize(492, dialog.sizeHint().height())
+        if dialog.exec() != QDialog.Accepted:
+            return
+        duration = mins.value() * 60 + secs.value()
+        if duration == current:
+            return
+        if duration:
+            block['duration_seconds'] = duration
+        else:
+            block.pop('duration_seconds', None)
+        self._refresh_duration()
+        self._changed()
+
     def _exclusions(self):
         dialog=ExclusionsDialog(self, 'Publicidad', self.draft['block'].get('exclusions',{}))
         if dialog.exec()==QDialog.Accepted:
@@ -468,6 +529,7 @@ class PublicidadPanel(QWidget):
         return self.draft['block']['actions'] if key=='actions' else self.draft[key]
 
     def refresh(self):
+        self._refresh_duration()
         if self.mode != 'publicidad':
             self.sync.clear()
             for line in publicidad.filler_sync(self.draft['times'],self.draft['fillers'],self.draft.get('general',[])):self.sync.addItem(line)
