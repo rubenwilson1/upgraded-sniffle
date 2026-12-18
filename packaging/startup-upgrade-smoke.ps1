@@ -13,7 +13,8 @@ $baselines = @(
     @{ Version = '1.70.517-dev'; Sha256 = '091309d46b5ad91d827967f7abcb7477f046da92be60848856ef44534bd9e2fd' },
     @{ Version = '1.70.532-dev'; Sha256 = '7dafd348b9a5afad9c74ae2fef3adcfbb43f278651e2b02bcfaefd946a58604c' },
     @{ Version = '1.70.534-dev'; Sha256 = '3254b5f4c6aff758496cc0d4bb8a5cb7f65affaa233c727913012f42a7268819' },
-    @{ Version = '1.70.536-dev'; Sha256 = '2288ac8363ea76f7b6c19825898878b03fed270385197fe54ac9d61552f0e25a' }
+    @{ Version = '1.70.536-dev'; Sha256 = '2288ac8363ea76f7b6c19825898878b03fed270385197fe54ac9d61552f0e25a' },
+    @{ Version = '1.70.541-dev'; Sha256 = '9b080612b79e09269243f820fe61e21c58a69708b1a3cc734993fd19f39e2bab' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -100,6 +101,7 @@ $audioProfiles = [ordered]@{
     'procesor-techo-ecualizador.json' = '{"enabled":true,"bands":[[100,-8,3,-2],[850,-10,7,4],[8000,-12,12,0]]}'
     'agc.json' = '{"enabled":true,"target_db":-6,"max_boost_db":12}'
     'agc-respuesta.json' = '{"response_seconds":4,"target_db":0}'
+    'publicidad-borrador.json' = '{"spots":[],"times":[],"block":{"opening":"synthetic-legacy-start.wav","opening2":"synthetic-legacy-second.wav","actions":[],"jingles":[]},"fillers":[],"general":[]}'
 }
 $audioHashes = @{}
 foreach ($name in $audioProfiles.Keys) {
