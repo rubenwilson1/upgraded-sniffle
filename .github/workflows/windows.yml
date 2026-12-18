@@ -52,6 +52,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Acceso por teclado al horario' }
           python -m unittest discover -s tests -p "test_presenter_shift_hourly_order.py" -v
           if ($LASTEXITCODE -ne 0) { throw 'Bienvenida después de la locución y los eventos' }
+          python -m unittest discover -s tests -p "test_publicidad_manual_dispatch.py" -v
+          if ($LASTEXITCODE -ne 0) { throw 'Despacho de publicidad pendiente' }
+          python -m unittest native_audio.test_publicidad_tone_dialog -v
+          if ($LASTEXITCODE -ne 0) { throw 'Diálogo de tonos de publicidad' }
       - name: Recuperar FFmpeg
         uses: actions/cache@v4
         with:
@@ -122,6 +126,18 @@ jobs:
           }
           python -m unittest discover -s native_audio -p "test_*.py" -v
           if ($LASTEXITCODE -ne 0) { throw 'Pruebas audio nativo' }
+      - name: Probar atajo y acción de tonos con PCM de publicidad aislado
+        shell: pwsh
+        run: |
+          foreach ($scenario in @('atajo','tono','desactivada')) {
+            $stdout = Join-Path $env:RUNNER_TEMP "publicidad-$scenario.out"
+            $stderr = Join-Path $env:RUNNER_TEMP "publicidad-$scenario.err"
+            $p = Start-Process -FilePath (Get-Command python).Source -ArgumentList '-u','packaging/diagnostics/publicidad-bloque.py',$scenario -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            try {
+              if (!$p.WaitForExit(45000)) { taskkill /PID $p.Id /T /F; throw "Tiempo agotado en Publicidad: $scenario" }
+              if ($p.ExitCode -ne 0) { throw "Falló Publicidad: $scenario ($($p.ExitCode))" }
+            } finally { Get-Content -LiteralPath $stdout,$stderr }
+          }
       - name: Compilar
         run: |
           python -m compileall -q .
