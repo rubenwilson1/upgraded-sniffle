@@ -14388,15 +14388,18 @@ class RadioAutomationMainWindow(QMainWindow):
     def _dtmf_break(self):
         kind = "MF" if isinstance(self.relay.detector, LowMFSequenceDetector) else "DTMF"
         accessibility.speak_player(f"Tono {kind} de desconexión detectado", interrupt=False)
+        action = getattr(self.relay, "tone_action", "Ejecutar eventos pendientes")
+        close = None
         if getattr(self.relay, "disconnect_close_line", False):
-            self._set_tone_line(getattr(self.relay, "tone_line", 1), False)
+            close = lambda: self._set_tone_line(getattr(self.relay, "tone_line", 1), False)
+            if action != "Reproducir publicidad":
+                close()
         if (self._event_lock and self._event_lock[0] != "relay") or not self.relay_live or self._dtmf_active or self.audio_engine.scheduler_paused or self.relay.detector is None:
             return
-        action = getattr(self.relay, "tone_action", "Ejecutar eventos pendientes")
         if action == "Sin acción":
             return
         if action == "Reproducir publicidad":
-            self._run_first_pending(require_focus=False, only_publicidad=True)
+            self._run_first_pending(require_focus=False, only_publicidad=True, before_dispatch=close)
             return
         ready = []
         for ev in self._pending_scheduled_events:
@@ -16106,6 +16109,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _publicidad_set_enabled(self, checked):
         self.audio_engine.system_settings["publicidad_enabled"] = bool(checked)
+        self._publicidad_observed_at = None
         ConfigManager.save(self.audio_engine, playlist_items=self._get_playlist_items())
         accessibility.speak_player("Publicidad activada" if checked else "Publicidad desactivada", interrupt=True)
         if not checked:
@@ -16345,8 +16349,19 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                     del runtime.pending[index]
                     return dict(prepared, _publicidad_explicit_block=block)
         if ev is None:
-            say("No hay publicidad pendiente")
-            return None
+            # A tone may arrive before the GUI timer, or after a delayed tick.
+            # Search only live slots that this running process could have seen.
+            self._publicidad_queue_due(now, config, manual_lookup=True)
+            ev = publicidad.first_pending_publicidad(self._pending_scheduled_events, now=now,
+                                                     exclusions=exclusions, expired=self._event_wait_expired)
+            if ev is None:
+                logging.getLogger("programme").warning(
+                    "Publicidad: petición sin pase elegible; hora local=%s relay=%s en_cola=%d preparados=%d",
+                    now.strftime("%H:%M:%S"), getattr(self, "relay_live", False),
+                    sum(bool(item.get("_publicidad")) for item in self._pending_scheduled_events),
+                    len(runtime.pending) if runtime is not None else 0)
+                say("No hay publicidad pendiente")
+                return None
         block = self._publicidad_build_block(config, ev, now)
         if block is None:
             say("La publicidad pendiente no tiene cuñas aptas")
@@ -16372,7 +16387,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         import publicidad
         explicit = ev.get("_publicidad_explicit_block")
         if (not self.audio_engine.system_settings.get("publicidad_enabled", True)
-                or (explicit is not None and self._event_wait_expired(ev))):
+                or self._event_wait_expired(ev)):
             if explicit is not None and not self._finish_publicidad_manual_relay_break():
                 self._resume_programme_if_idle()
             return
@@ -16393,52 +16408,88 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         descriptor = {key: value for key, value in ev.items() if key != "_publicidad_explicit_block"}
         runtime.offer(descriptor, block, front=explicit is not None)
         if runtime.trigger(publicidad.PLAY_ADVERTISING, now, hourly_voice=self._protected_hourly_in_progress(),
-                           exclusions=block.get("exclusions", {})):
+                           exclusions=block.get("exclusions", {}), expired=self._event_wait_expired):
             logging.getLogger("programme").warning("Publicidad: empieza el bloque %s", ev.get("name"))
             self._publicidad_timer.start()
         elif explicit is not None:
             self._finish_publicidad_manual_relay_break()
+
+    def _publicidad_queue_due(self, now, config, *, manual_lookup=False):
+        import publicidad
+        from programme_exclusions import excluded
+        exclusions = config.get("block", {}).get("exclusions", {})
+        if excluded(now, exclusions):
+            return
+        yesterday = now - datetime.timedelta(days=1)
+        dates = (now, yesterday) if manual_lookup else (now,)
+        keep_dates = {now.date().isoformat(), yesterday.date().isoformat()}
+        self._publicidad_fired = {key for key in self._publicidad_fired if key[1] in keep_dates}
+        observed = getattr(self, "_publicidad_observed_at", None)
+        queued = []
+        for schedule in config.get("times", ()):
+            try:
+                name = schedule.get("name")
+                if not name:
+                    continue
+                at = datetime.time.fromisoformat(schedule.get("time", ""))
+                days = schedule.get("days")
+                days = tuple(int(d) - 1 for d in (days.split(",") if isinstance(days, str) else days))
+                template = publicidad.hidden_event(schedule, name)
+                wait = template["wait_minutes"] * 60 + template["wait_seconds"]
+            except (ValueError, TypeError, AttributeError, KeyError):
+                continue
+            for civil_day in dates:
+                scheduled = civil_day.replace(hour=at.hour, minute=at.minute, second=at.second, microsecond=0)
+                late = (now - scheduled).total_seconds()
+                if civil_day.weekday() not in days or late < 0 or excluded(scheduled, exclusions):
+                    continue
+                if late >= 60 and not (manual_lookup and observed is not None and observed <= scheduled
+                                       and 0 < wait <= 3600 and late < wait):
+                    continue
+                # On restart, a tone must not revive a pass from before the
+                # process started watching. Normal clock behaviour is unchanged.
+                if manual_lookup and (observed is None or scheduled < observed):
+                    continue
+                key = (name, scheduled.date().isoformat(), at.isoformat())
+                if key in self._publicidad_fired:
+                    continue
+                if not manual_lookup:
+                    self._publicidad_fired.add(key)
+                ev = dict(template, _publicidad=True, _publicidad_scheduled_at=scheduled,
+                          _queued_at=time.monotonic() - late, _queued_wall=time.time() - late)
+                if self._event_wait_expired(ev):
+                    if not manual_lookup:
+                        logging.getLogger("programme").warning("Publicidad: horario %s vencido al detectar el pase", name)
+                    continue
+                queued.append((scheduled, late, key, ev))
+        queued.sort(key=lambda row: row[0])
+        if manual_lookup:
+            # A tone is a request for one break, not a replay of missed slots.
+            queued = queued[:1]
+        for _, late, key, ev in queued:
+            self._publicidad_fired.add(key)
+            logging.getLogger("programme").warning("Publicidad: horario %s en cola, retraso desde el pase %.3fs", ev["name"], late)
+        if queued:
+            self._queue_pending_events(row[3] for row in queued)
 
     def _publicidad_clock(self):
         try:
             if not self.audio_engine.system_settings.get("publicidad_enabled", True):
                 return
             import publicidad
-            from datetime import time as dt_time
-            from programme_exclusions import excluded
             now = native_clock.now()
+            if getattr(self, "_publicidad_observed_at", None) is None:
+                self._publicidad_observed_at = now
             config = self._publicidad_config()
             if not config:
                 return
-            block_cfg = config.get("block", {})
-            exclusions = block_cfg.get("exclusions", {})
-            today = now.date().isoformat()
-            self._publicidad_fired = {key for key in self._publicidad_fired if key[1] == today}
-            for schedule in config.get("times", ()):
-                try:
-                    at = dt_time.fromisoformat(schedule.get("time", ""))
-                    days = schedule.get("days")
-                    days = [int(d) - 1 for d in days.split(",")] if isinstance(days, str) else [int(d) - 1 for d in days]
-                except (ValueError, TypeError, AttributeError):
-                    continue
-                scheduled = now.replace(hour=at.hour, minute=at.minute, second=at.second, microsecond=0)
-                if (now.weekday() not in days or now < scheduled or (now - scheduled).total_seconds() >= 60
-                        or excluded(now, exclusions)):
-                    continue
-                key = (schedule.get("name"), today, at.isoformat())
-                if not schedule.get("name") or key in self._publicidad_fired:
-                    continue
-                self._publicidad_fired.add(key)
-                ev = publicidad.hidden_event(schedule, schedule["name"])
-                ev["_publicidad"] = True
-                ev["_publicidad_scheduled_at"] = scheduled
-                self._pending_scheduled_events.append(ev)
-                logging.getLogger("programme").warning("Publicidad: horario %s en cola", schedule.get("name"))
+            self._publicidad_queue_due(now, config)
             runtime = getattr(self, "_publicidad_runtime", None)
             if runtime is not None and runtime.pending and runtime.state is None:
                 runtime.trigger(publicidad.PLAY_ADVERTISING, now,
                                 hourly_voice=self._protected_hourly_in_progress(),
-                                exclusions=exclusions)
+                                exclusions=config.get("block", {}).get("exclusions", {}),
+                                expired=self._event_wait_expired)
         except Exception:
             logging.getLogger(__name__).exception("Publicidad: error en el reloj de bloques")
 
