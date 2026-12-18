@@ -6933,6 +6933,9 @@ class AudioSettingsDialog(QDialog):
         exclusions.clicked.connect(self._edit_news_exclusions)
         bulletin_layout.addWidget(exclusions)
         locuciones_tabs.addTab(bulletin_page, "Informativo")
+        from promos_ui import PromosPanel
+        self.promos_panel = PromosPanel(self, parent.audio_engine.system_settings.get('promos'))
+        locuciones_tabs.addTab(self.promos_panel, "Promos")
         self.locuciones_tabs = locuciones_tabs
         self.tabs.addTab(locuciones_tabs, "Locuciones")
         access_tab = QWidget()
@@ -8527,6 +8530,10 @@ class AudioSettingsDialog(QDialog):
 
         system = audio_engine.system_settings
         old_ddns = system.get('ddns_providers')
+        old_promos = system.get('promos')
+        import promos
+        if self.promos_panel.draft != promos.config_from(old_promos):
+            system['promos'] = self.promos_panel.draft
         system['ddns_providers'] = self._ddns_page.providers
         old_programming = audio_engine.scheduled_events, audio_engine.informativo_events
         old_exclusions = audio_engine.informativo_exclusions
@@ -8538,6 +8545,10 @@ class AudioSettingsDialog(QDialog):
         if not ConfigManager.save(audio_engine, playlist_items=playlist_items):
             audio_engine.scheduled_events, audio_engine.informativo_events = old_programming
             audio_engine.informativo_exclusions = old_exclusions
+            if old_promos is None:
+                system.pop('promos', None)
+            else:
+                system['promos'] = old_promos
             if old_ddns is None:
                 system.pop('ddns_providers', None)
             else:
@@ -11867,14 +11878,24 @@ class RadioAutomationMainWindow(QMainWindow):
         self._update_record_button()
         if not self.audio_engine.scheduler_paused and not self._protected_hourly_in_progress():
             for pending_queue in (self._pending_scheduled_events, self._dtmf_events):
-                urgent = next((ev for ev in pending_queue if ev.get("immediate") and not ev.get("_after_hourly_voice") and not ev.get("disabled", False) and (not self._event_lock or ev.get("kind") == "Superpuesto") and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or (not getattr(self, "_immediate_fade_active", False) and True))), None)
+                advertising_active = getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None
+                urgent = next((ev for ev in pending_queue
+                               if ev.get("immediate") and not ev.get("_after_hourly_voice") and not ev.get("disabled", False)
+                               and (not self._event_lock or ev.get("kind") == "Superpuesto")
+                               and (not ev.get("_promo_quantity") or not advertising_active)
+                               and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or not getattr(self, "_immediate_fade_active", False))), None)
                 if urgent is not None:
                     pending_queue.remove(urgent)
                     self._execute_immediate_event(urgent)
                     break
         self._check_pending_expiry()
         dispatched = self._check_event_lock()
-        if not self._clock_due_events() and not dispatched:
+        clock_dispatched = self._clock_due_events()
+        promos_clock = getattr(self, "_promos_clock", None)
+        if promos_clock is not None:
+            # La hora y los tocks registran primero su protección en este latido.
+            promos_clock()
+        if not clock_dispatched and not dispatched:
             self._dispatch_pending_clock_event()
         if getattr(self, "_presenter_shift_intro_due", None) is not None:
             self._dispatch_presenter_shift_intro()
@@ -12492,6 +12513,14 @@ class RadioAutomationMainWindow(QMainWindow):
             self._blocked_events.append(dict(ev, _queued_at=ev.get("_queued_at", time.monotonic())))
             accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
             return
+        if ev.get('_promo_quantity'):
+            ev = self._prepare_promos_event(ev)
+            if ev is None:
+                return
+            if self.relay_live:
+                # Usa el corte de retransmisión de un evento normal, sin tirar el enlace.
+                self._execute_scheduled_event(dict(ev, _immediate_dispatch=True))
+                return
         if ev.get("action") in _REMOTE_RECEPTION_ACTIONS:
             # Activar/desactivar recepción remota no suena: entra en el acto, sin
             # esperar a un evento en curso (Rubén, 10-12-2026). El bloqueo de eventos
@@ -12796,6 +12825,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if ev.get("disabled", False):
             return
+        if ev.get('_promo_quantity') and not self._promos_still_eligible(ev):
+            return
         delayed = not ev.get("immediate") and not ev.get("_manual_dispatch")
         if delayed and ev.get("_podcast_wait"):
             # Algunos caminos antiguos sacan directamente la cabeza de la cola.
@@ -12860,6 +12891,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if ev.get("_publicidad"):
             self._execute_publicidad_event(ev)
             return
+        if ev.get('_promo_quantity'):
+            ev = self._prepare_promos_event(ev)
+            if ev is None:
+                self._resume_programme_if_idle()
+                return
         action = ev.get("action", "")
         if not overlay and ("Reproducir Archivo" in action or "Locución Horaria" in action
                             or action in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Iniciar retransmisión")):
@@ -13171,11 +13207,12 @@ class RadioAutomationMainWindow(QMainWindow):
         if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:
             self._event_m3u_remaining = deque()
             self._event_m3u_principal_source = None
-            if param.lower().endswith(".m3u"):
+            promo_tracks = ev.get('_promo_tracks')
+            if param.lower().endswith(".m3u") or promo_tracks:
                 load_principal = (ev.get("m3u_principal") is True and
                                   _supports_event_m3u_principal(action, param, ev.get("kind")))
                 prepared = ev.get("_prepared_m3u")
-                entries = deque(prepared if prepared is not None else self._expand_m3u_files([param]))
+                entries = deque(promo_tracks or (prepared if prepared is not None else self._expand_m3u_files([param])))
                 if ev.get("_prepared_m3u_first"):
                     entries.appendleft(ev["_prepared_m3u_first"])
                 visible_entries = ev.get("_prepared_m3u_visible", list(entries)) if load_principal else None
@@ -16023,6 +16060,50 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                                 exclusions=exclusions)
         except Exception:
             logging.getLogger(__name__).exception("Publicidad: error en el reloj de bloques")
+
+    def _promos_clock(self):
+        import promos
+        from programme_exclusions import excluded
+        config = promos.config_from(self.audio_engine.system_settings.get('promos'))
+        now = native_clock.now()
+        if not config['enabled'] or excluded(now, config['exclusions']):
+            for queue in (self._pending_scheduled_events, self._dtmf_events):
+                if any(ev.get('_promo_quantity') for ev in queue):
+                    kept = [ev for ev in queue if not ev.get('_promo_quantity')]
+                    queue.clear()
+                    queue.extend(kept)
+            return
+        if self.audio_engine.scheduler_paused:
+            return
+        self._promos_fired = {key for key in getattr(self, '_promos_fired', set()) if key[0] == now.date()}
+        events = promos.offers(config, now, self._promos_fired)
+        if not events:
+            return
+        mono, wall = time.monotonic(), time.time()
+        protected = self._protected_hourly_in_progress()
+        for ev in events:
+            late = max(0., (now - ev['_promo_scheduled_at']).total_seconds())
+            ev.update(_queued_at=mono-late, _queued_wall=wall-late, _after_hourly_voice=protected)
+        self._queue_pending_events(ev for ev in events if not self._event_wait_expired(ev))
+
+    def _promos_still_eligible(self, ev):
+        import promos
+        config = promos.config_from(self.audio_engine.system_settings.get('promos'))
+        return not self._event_wait_expired(ev) and promos.eligible_event(config, ev, native_clock.now())
+
+    def _prepare_promos_event(self, ev):
+        import promos
+        if not self._promos_still_eligible(ev):
+            return None
+        if ev.get('_promo_tracks'):
+            return ev
+        config = promos.config_from(self.audio_engine.system_settings.get('promos'))
+        selected, cursor = promos.select_tanda(config['items'], ev['_promo_quantity'], getattr(self, '_promos_cursor', None))
+        if not selected:
+            logging.getLogger('programme').warning('%s: descartado, no hay promos accesibles', ev['name'])
+            return None
+        self._promos_cursor = cursor
+        return dict(ev, param=selected[0], _promo_tracks=selected)
 
     def _open_settings(self):
         if getattr(self, "_settings_opening", False):

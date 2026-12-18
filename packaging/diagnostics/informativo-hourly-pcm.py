@@ -28,6 +28,7 @@ from stream_encoder import encoder_manager
 hour_format = int(arguments[arguments.index('--hour-format')+1]) if '--hour-format' in arguments else 24
 immediate = '--retardado' not in arguments
 missing = '--missing-hour' in arguments
+with_promos = '--promos' in arguments
 app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
 w._presenter_timer.stop(); w.clock_timer.stop(); w._tone_timer.stop()
 m.accessibility.speak_player=lambda *a,**kw:None
@@ -63,26 +64,36 @@ with tempfile.TemporaryDirectory() as tmp:
         e.scheduled_events,e.informativo_events=informativo.staged_transfer([original],[],0,original)
     if '--posiciones' in arguments:
         e.scheduled_events.extend(dict(name=f'Planificador {i}', kind='Normal', action='Reproducir Archivo de Audio...', param=str(root/f'{i}.wav'), schedules=[dict(time='14:00:00', days=[0], planner_position=i)], priority='Alta') for i in (1, 2))
+    if with_promos:
+        promo=root/'promo.wav'
+        t=np.arange(round(fs*.45))/fs
+        y=.26*np.sin(761*2*np.pi*t)
+        sf.write(promo,np.column_stack((y,y)),fs)
+        e.system_settings['promos']=dict(enabled=True,items=[dict(name='Promo aislada',path=str(promo))],
+            schedules=[dict(name='Prueba conjunta',days='1',time='14:00:00',quantity=1,immediate=True)])
     e.informativo_exclusions={};e.time_announcement_enabled=True;e.time_announcement_format=hour_format
     e.time_announcement_folder=str(root);e.manual_time_folder='';e.automatic_time_minutes=[0];e.automatic_time_exclusions=[]
     e.toks_settings['enabled']=False;e.fade_settings['enabled']=False;e.time_fades['enabled']=False
     w._on_clock_tick();stamp[0]=dt.datetime(2026,12,14,14);w._on_clock_tick()
     if not missing:
         assert w._protected_hourly_in_progress()
-        assert len(w._pending_scheduled_events)==(3 if '--posiciones' in arguments else 1) and not dispatched
+        assert len(w._pending_scheduled_events)==(3 if '--posiciones' in arguments else 1)+int(with_promos) and not dispatched
         assert w._pending_scheduled_events[0]['_after_hourly_voice']
         assert w._pending_scheduled_events[0]['_informativo_due'] and '_planner_position_rank' not in w._pending_scheduled_events[0]
-        assert [ev['_planner_position_rank'][1] for ev in list(w._pending_scheduled_events)[1:]] == ([0, 1] if '--posiciones' in arguments else [])
-    end=time.monotonic()+2.25
+        assert [ev['_planner_position_rank'][1] for ev in list(w._pending_scheduled_events)[1:] if not ev.get('_promo_quantity')] == ([0, 1] if '--posiciones' in arguments else [])
+    end=time.monotonic()+(3.0 if with_promos else 2.25)
     while time.monotonic()<end:app.processEvents();time.sleep(.005)
     with lk: pcm=np.concatenate(chunks)
     n=round(fs*.01);t=np.arange(n)/fs
     windows=pcm[:len(pcm)//n*n].reshape(-1,n)
-    # Fit both frequencies jointly to remove spectral leakage from finite windows.
-    basis=np.array([fn(2*np.pi*f*t) for f in (317,1031) for fn in (np.sin,np.cos)]).T
+    # Fit the frequencies jointly to remove spectral leakage from finite windows.
+    basis=np.array([fn(2*np.pi*f*t) for f in (317,1031,761) for fn in (np.sin,np.cos)]).T
     coefficients=windows@np.linalg.pinv(basis).T
-    bands=np.linalg.norm(coefficients.reshape(-1,2,2),axis=2)
-    voice,news=[np.flatnonzero(bands[:,i]>.075) for i in range(2)]
+    bands=np.linalg.norm(coefficients.reshape(-1,3,2),axis=2)
+    voice,news,promos=[np.flatnonzero(bands[:,i]>.075) for i in range(3)]
+    if with_promos:
+        assert len(promos)>=38 and len(news) and promos[0]>news[-1], (promos, news)
+        print('PASS Promo después de locución e informativo; promo_ms', [int(10*promos[0]),int(10*(promos[-1]+1))],flush=True)
     assert len(news)>=62 and dispatched.count(e.informativo_events[0]['_informativo_transfer'])==1
     assert w.list_tracks.count()==0
     if missing:
