@@ -157,6 +157,11 @@ class FakeServer:
                     continue
                 except (ConnectionResetError, ConnectionAbortedError):
                     break  # el cliente cerró en caliente: fin normal del stream
+                except BrokenPipeError as exc:
+                    # shutdown(SHUT_RDWR) del banco puede coincidir con recv en Windows.
+                    if self._close_client.is_set() and getattr(exc, "winerror", None) == 10058:
+                        break
+                    raise
                 if not part:
                     break
                 self.stream.extend(part)

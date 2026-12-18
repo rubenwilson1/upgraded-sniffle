@@ -151,7 +151,18 @@ try {
         $baselineUrl = "https://github.com/rubenwilson1/ServiciosRadioBroadcaster-Updates/releases/download/v$baselineVersion/ServiciosRadioBroadcaster_Setup_DEV.exe"
         $baseFile = "$Baseline.$baselineVersion.exe"
         Write-Host "BEGIN UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion (installer only)"
-        Invoke-WebRequest -Uri $baselineUrl -OutFile $baseFile -TimeoutSec 120
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+                Write-Host "Downloading $baselineVersion from GitHub (attempt $attempt/3)"
+                Invoke-WebRequest -Uri $baselineUrl -OutFile $baseFile -TimeoutSec 180
+                break
+            } catch {
+                if (Test-Path -LiteralPath $baseFile) { Remove-Item -LiteralPath $baseFile -Force }
+                if ($attempt -eq 3) { throw }
+                Write-Warning "Download interrupted for $baselineVersion`: $($_.Exception.Message)"
+                Start-Sleep -Seconds (5 * $attempt)
+            }
+        }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $baseFile).Hash -ine $entry.Sha256) { throw "Wrong installer bytes: $baselineVersion" }
         Install-Srb $baseFile $baselineVersion
         Start-VerifySrb "$baselineVersion with disposable existing presenter profile"
