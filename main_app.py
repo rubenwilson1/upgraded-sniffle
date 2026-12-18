@@ -2547,12 +2547,18 @@ class BroadcastMasterBus:
                            preview=preview, variant=vmode, minus2=minus2, routes=routes)
             if hook is not None:
                 fresh.set_hook(name, hook)
-        old, self._ndriver, self._ndriver_sig = self._ndriver, fresh, sig
-        self._ndriver_refs = {}
-        self._ndriver_out_attached = set()
+        old = self._ndriver
         if old is not None:
+            # Las colas pertenecen a Python. La bomba puede estar leyéndolas
+            # mientras close espera a su hilo. No soltar sus últimas referencias
+            # (incluidas las retiradas de los mapas al parar un deck) antes.
             old.close()
-            self._ndriver_graveyard = []  # el driver viejo ya no lee ninguna cola
+            if getattr(self, "_npumped_driver", None) is old:
+                self._npumped_driver = None
+        self._ndriver, self._ndriver_sig = fresh, sig
+        self._ndriver_refs = {}
+        self._ndriver_graveyard = []
+        self._ndriver_out_attached = set()
         # Salidas fisicas con cola nativa: el driver las alimenta el mismo.
         for name in audio_config.output_routes:
             q = self._physical_queues.get(name)
@@ -2801,6 +2807,11 @@ class BroadcastMasterBus:
         source_ids.update(dry)
         for store in variants.values():
             source_ids.update(store)
+        # Nueva fuente puede realojar el vector que está leyendo la bomba.
+        # Pausarla solo si hay altas; _native_pump_sync la arranca este ciclo.
+        if (self._npumped_driver is drv and any(sid not in drv._sources for sid in source_ids)):
+            drv.pump_stop()
+            self._npumped_driver = None
         for sid in source_ids:
             drv.add_source(sid, NativeEngine._flags(sid, duck_sources, self.toks_music_sources,
                                                     self.toks_intro_source))

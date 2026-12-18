@@ -237,6 +237,32 @@ class MasterSwitchAndBusWiring(unittest.TestCase):
             self.assertIs(bus._agc_engine('output:monitor'), engine)
             self.assertEqual(engine.target_db, -14.0)
 
+    def test_driver_rebuild_does_not_release_live_or_retired_queue_before_join(self):
+        import weakref
+        from types import SimpleNamespace
+        class QueueOwner:
+            pass
+        bus = self.bus()
+        bus.block_size = 480
+        bus._ndriver_sig = None
+        bus._physical_queues = {}
+        bus._npump = False
+        bus.vst_enabled = False
+        bus.recorder = None
+        bus._ndriver_refs = {("deck_1_Principal", 0): QueueOwner()}
+        bus._ndriver_graveyard = [QueueOwner()]
+        live, retired = (weakref.ref(q) for q in (*bus._ndriver_refs.values(), *bus._ndriver_graveyard))
+        def close_old():
+            self.assertIsNotNone(live(), "the native pump still borrows this queue while joining")
+            self.assertIsNotNone(retired(), "the native pump may be between read and detach")
+        bus._ndriver = bus._npumped_driver = SimpleNamespace(close=close_old)
+        with patch.object(m, 'audio_config', m.AudioDevicesConfig()), patch.object(m, 'encoder_manager', SimpleNamespace(encoders=[])):
+            bus._native_cycle_setup()
+        self.addCleanup(bus._ndriver.close)
+        self.assertIsNone(bus._npumped_driver)
+        self.assertIsNone(live())
+        self.assertIsNone(retired())
+
     def test_real_cpp_output_from_application_routing(self):
         from types import SimpleNamespace
         from native_engine import NativeEngine
