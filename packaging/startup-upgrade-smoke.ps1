@@ -90,7 +90,7 @@ $scopedExclusions = @{
 }
 $state = @{
     informativo_exclusions = $scopedExclusions;
-    podcast_fades = @(@{ name = 'Regla sintética'; url = 'https://example.invalid/rss'; enabled = $true; in = 0.1; out = 0.2; curve = 'linear' });
+    podcast_fades = @(@{ name = 'Regla sintética'; url = 'https://example.invalid/rss'; enabled = $true; 'in' = 0.1; 'out' = 0.2; curve = 'linear' });
     presenters = @{ rules = @(@{ interactive = @{ every = 7; level = 24; random = $false }; pause_call = @{ minute = 30; level = 39 }; name = 'Voz de prueba'; enabled = $true;
         schedules = @(@{ days = @(0,1,2,3,4,5,6); start = '00:00'; end = '23:59'; profile = @{
             sections = @{songs = @{ own_folders = @($localVoice); no_background = $true }}

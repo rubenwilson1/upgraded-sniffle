@@ -13734,6 +13734,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     prepared_audio = {}
                 if ev.get('_podcast_reader') is not None:
                     prepared_audio['prepared_stream'] = ev['_podcast_reader']
+                podcast_feed = ev.get('_podcast_fade_feed')
+                track_fades = (self._event_track_fades(resolved_path, podcast_feed) if podcast_feed is not None
+                               else self._event_track_fades(resolved_path))
                 marks["called"]()
                 self.audio_engine.player_principal.play_track(
                     resolved_path, -2, audio_config.principal_volume,
@@ -13744,7 +13747,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     **prepared_audio,
                     # Los eventos suenan con los fundidos globales (+ la regla de su
                     # carpeta), igual que la lista de reproducción (Rubén, dic 2026).
-                    **self._event_track_fades(resolved_path, ev.get("_podcast_fade_feed")),
+                    **track_fades,
                 )
                 self._mark_hidden_event()
                 # No filename guess: only files the user classified as music or

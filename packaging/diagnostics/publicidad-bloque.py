@@ -54,6 +54,13 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
         def disconnect(self, *args, **kwargs):
             pass
     sink = Sink(); encoder_manager.encoders = [sink]; encoder_manager.send_audio = lambda wet, **kw: sink.send_audio(wet)
+    from publicidad_runtime import AdvertisingRuntime
+    closes = []
+    close_block = AdvertisingRuntime._close
+    def observe_close(runtime, now):
+        closes.append(runtime.clock() - runtime.state['actual_start'])
+        return close_block(runtime, now)
+    AdvertisingRuntime._close = observe_close
     try:
         fs = e.master_bus.sample_rate
         def tone(freq, seconds):
@@ -173,7 +180,10 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 assert len(spot_on) and len(filler_on) and not len(dtmf_on)
                 print('PUBLICIDAD sin tono: rangos cuña/relleno', [int(spot_on[0]), int(spot_on[-1])],
                       [int(filler_on[0]), int(filler_on[-1])], 'amplitud final', round(float(filler_a[filler_on[-1]]), 3), flush=True)
-                assert filler_on[0] > spot_on[0] and .88 < .02 * (filler_on[-1] - spot_on[0]) < 1.13
+                # Measure the deadline on the clock that owns it, independently of
+                # native output batching and the first amplitude threshold crossing.
+                assert len(closes)==1 and 1.0 <= closes[0] < 1.13, closes
+                assert filler_on[0] > spot_on[0] and 40 <= filler_on[-1] - spot_on[0] <= 57
                 assert np.max(filler_a) > .09 and filler_a[filler_on[-1]] < .065
                 print('PASS Publicidad: relleno y fundido sin acción de tono', flush=True)
             elif a.scenario == 'duracion-primera-cuna':
