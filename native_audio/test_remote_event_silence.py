@@ -13,7 +13,10 @@ from native_cycle import KIND_PHYSICAL, NativeCycleDriver
 from remote_audio import RemoteAudioRouter, effective_remote_silence, remote_event_silence
 from remote_dialog import RemoteEventSilenceFields
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Keep the Windows desktop plugin: other fixtures in this discovery run
+# exercise Win32 tray, HWND styles and the real global keyboard registration.
+if os.name != "nt":
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QFormLayout, QDialog, QComboBox, QDoubleSpinBox
 
 EVENT = dict(remote_silence_mode="on", remote_silence_db=-35, remote_silence_seconds=.3)
