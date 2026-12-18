@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 import numpy as np
-from remote_audio import normalize_remote_buffer_ms
+from remote_audio import normalize_remote_buffer_ms, effective_remote_silence
 
 _F = ctypes.POINTER(ctypes.c_float)
 _SZ = ctypes.c_size_t
@@ -325,9 +325,10 @@ class NativeCycleDriver:
             self._l.srb_cyc_receiver_buffer(self._h, i, frames)
             self._rcv_buf_cache[i] = buffer_ms
         monitor_mask = self.mask_of(monitor_names)
+        silence_enabled, silence_db, silence_seconds = effective_remote_silence(receiver)
         key = (bool(receiver.enabled), bool(receiver.muted), bool(receiver.automatic_active),
-               float(receiver.volume), monitor_mask, bool(receiver.silence_enabled),
-               float(receiver.silence_db), float(receiver.silence_seconds),
+               float(receiver.volume), monitor_mask, bool(silence_enabled),
+               float(silence_db), float(silence_seconds),
                float(receiver.fade_in), float(receiver.fade_out))
         if self._rcv_cfg_cache[i] == key:
             return

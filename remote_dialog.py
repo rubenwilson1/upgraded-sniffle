@@ -4,6 +4,54 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QFormLayout, QComboBox,
 
 from remote_pcm import PCM_FORMATS, MP3_FORMATS, remote_format_label
 
+class RemoteEventSilenceFields:
+    """A detector override saved with the Planificador event, never the receiver."""
+    def __init__(self, form, event):
+        from remote_audio import remote_event_silence
+        self.mode = QComboBox()
+        self.mode.setAccessibleName("Detector de silencio del receptor")
+        for label, name in (("Usar ajuste del receptor", "inherit"),
+                            ("Activar en este evento", "on"),
+                            ("Desactivar en este evento", "off")):
+            self.mode.addItem(label, name)
+        self.mode.setCurrentIndex(max(0, self.mode.findData(event.get("remote_silence_mode", "inherit"))))
+        form.addRow("Detector de silencio del receptor:", self.mode)
+        _, db, seconds = remote_event_silence(event) or (False, -55.0, 2.0)
+        self.db = QDoubleSpinBox()
+        self.db.setRange(-90, -10)
+        self.db.setDecimals(1)
+        self.db.setSuffix(" dBFS")
+        self.db.setValue(db)
+        self.db.setAccessibleName("Umbral de silencio del evento")
+        form.addRow("Umbral de silencio:", self.db)
+        self.seconds = QDoubleSpinBox()
+        self.seconds.setRange(0.1, 60.0)
+        self.seconds.setDecimals(1)
+        self.seconds.setSingleStep(0.1)
+        self.seconds.setSuffix(" segundos")
+        self.seconds.setValue(seconds)
+        self.seconds.setAccessibleName("Duración del silencio del evento")
+        form.addRow("Duración del silencio:", self.seconds)
+        self.form = form
+        self.mode.currentIndexChanged.connect(self._refresh)
+        self._refresh()
+
+    def _refresh(self):
+        active = self.mode.currentData() == "on"
+        self.db.setEnabled(active)
+        self.seconds.setEnabled(active)
+
+    def set_visible(self, visible):
+        for field in (self.mode, self.db, self.seconds):
+            self.form.setRowVisible(field, visible)
+
+    def values(self):
+        data = {"remote_silence_mode": self.mode.currentData()}
+        if self.mode.currentData() != "inherit":
+            data.update(remote_silence_db=self.db.value(), remote_silence_seconds=self.seconds.value())
+        return data
+
+
 class RemoteReceptionDialog(QDialog):
     def __init__(self, router, destinations, parent=None):
         super().__init__(parent)

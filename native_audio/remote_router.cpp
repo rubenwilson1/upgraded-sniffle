@@ -43,6 +43,10 @@ extern "C" SRB_EXPORT void srb_rr_config(void* h, int i, int enabled, int muted,
     std::lock_guard<std::mutex> lock(s->m);
     Receiver& r = s->r[i];
     r.enabled = enabled; r.muted = muted; r.automatic_active = automatic_active; r.volume = volume;
+    if (r.silence_enabled != silence_enabled || r.silence_db != silence_db || r.silence_seconds != silence_seconds) {
+        r.silence_frames = 0;
+        r.silent = 0;
+    }
     r.silence_enabled = silence_enabled; r.silence_db = silence_db; r.silence_seconds = silence_seconds;
     r.fade_in = fade_in; r.fade_out = fade_out;
 }

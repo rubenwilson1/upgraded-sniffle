@@ -1,6 +1,7 @@
 """Remote audio routing primitives. No network or UI activation yet."""
 from dataclasses import dataclass, field
 import logging
+import math
 import threading
 import numpy as np
 from native_mixer import mix_add, remote_fade, peak_level, scale_audio, sanitize_clip_inplace, receiver_state, mix_programme
@@ -15,6 +16,29 @@ def normalize_remote_buffer_ms(value):
         return max(REMOTE_BUFFER_MIN_MS, min(3000, int(float(value))))
     except (TypeError, ValueError, OverflowError):
         return REMOTE_BUFFER_DEFAULT_MS
+
+def remote_event_silence(event):
+    """None keeps the receiver's existing settings; explicit Off overrides them."""
+    mode = event.get("remote_silence_mode")
+    if mode not in ("on", "off"):
+        return None
+    def bounded(key, default, low, high):
+        try:
+            value = float(event.get(key, default))
+            return max(low, min(high, value)) if math.isfinite(value) else default
+        except (TypeError, ValueError, OverflowError):
+            return default
+    return (mode == "on", bounded("remote_silence_db", -55.0, -90.0, -10.0),
+            bounded("remote_silence_seconds", 2.0, 0.1, 60.0))
+
+
+def effective_remote_silence(receiver):
+    # A temporary override never changes the saved monitoring configuration.
+    override = getattr(receiver, "event_silence", None)
+    if override is not None and receiver.automatic_active:
+        return override
+    return receiver.silence_enabled, receiver.silence_db, receiver.silence_seconds
+
 
 @dataclass
 class ReceiverConfig:
@@ -41,6 +65,7 @@ class ReceiverConfig:
     silence_enabled: bool = False
     silence_db: float = -55.0
     silence_seconds: float = 2.0
+    event_silence: tuple | None = field(default=None, init=False, repr=False)
     fade_in: float = 0.0
     fade_out: float = 0.0
     buffer_ms: int = REMOTE_BUFFER_DEFAULT_MS
@@ -57,6 +82,7 @@ class RemoteAudioRouter:
         self._lock = threading.RLock()
         self._silence_frames = [0] * RECEIVER_COUNT
         self._silent = [False] * RECEIVER_COUNT
+        self._detector_settings = [effective_remote_silence(receiver) for receiver in self.receivers]
         self._fade_gain = [0.0] * RECEIVER_COUNT
 
     def set_receiver_enabled(self, index, enabled):
@@ -76,10 +102,15 @@ class RemoteAudioRouter:
             receiver.manual_active = not bool(muted)
             self._update_muted(index, receiver)
 
-    def set_receiver_automatic(self, index, active):
+    def set_receiver_automatic(self, index, active, event=None):
         with self._lock:
             receiver = self.receivers[index]
+            if not active:
+                receiver.event_silence = None
+            elif event is not None:
+                receiver.event_silence = remote_event_silence(event)
             receiver.automatic_active = bool(active)
+            self._silence_settings(index, receiver)
             self._update_muted(index, receiver)
 
     def _update_muted(self, index, receiver):
@@ -100,24 +131,33 @@ class RemoteAudioRouter:
             receiver.enabled = not receiver.enabled
             return receiver.enabled
 
+    def _silence_settings(self, index, receiver):
+        settings = effective_remote_silence(receiver)
+        if settings != self._detector_settings[index]:
+            self._detector_settings[index] = settings
+            self._silence_frames[index] = 0
+            self._silent[index] = False
+        return settings
+
     def advance_missing_audio(self, index, frames, sample_rate):
         """Advance silence and fade state without allocating discarded PCM."""
         with self._lock:
             receiver = self.receivers[index]
+            silence_enabled, _, silence_seconds = self._silence_settings(index, receiver)
             native = receiver_state(
                 self._silence_frames[index], self._fade_gain[index], frames,
-                receiver.enabled and receiver.silence_enabled, True, 0.0, 0.0,
-                sample_rate * receiver.silence_seconds, max(1.0, receiver.fade_out * sample_rate) if receiver.fade_out > 0 else 0.0,
+                receiver.enabled and silence_enabled, True, 0.0, 0.0,
+                sample_rate * silence_seconds, max(1.0, receiver.fade_out * sample_rate) if receiver.fade_out > 0 else 0.0,
             )
             if native is not None:
                 self._silence_frames[index], self._silent[index], self._fade_gain[index] = native
                 return self._silent[index]
-            if not receiver.enabled or not receiver.silence_enabled:
+            if not receiver.enabled or not silence_enabled:
                 self._silence_frames[index] = 0
                 self._silent[index] = False
             else:
                 self._silence_frames[index] += frames
-                self._silent[index] = self._silence_frames[index] >= sample_rate * receiver.silence_seconds
+                self._silent[index] = self._silence_frames[index] >= sample_rate * silence_seconds
             start = self._fade_gain[index]
             if receiver.fade_out <= 0 or start == 0.0:
                 self._fade_gain[index] = 0.0
@@ -131,16 +171,17 @@ class RemoteAudioRouter:
         """Return current silence state; recover on the first audible block."""
         with self._lock:
             receiver = self.receivers[index]
-            if not receiver.enabled or not receiver.silence_enabled:
+            silence_enabled, silence_db, silence_seconds = self._silence_settings(index, receiver)
+            if not receiver.enabled or not silence_enabled:
                 self._silence_frames[index] = 0
                 self._silent[index] = False
                 return False
             block = np.asarray(pcm, dtype=np.float32)
             peak = peak_level(block) if block.size else 0.0
-            threshold = 10 ** (receiver.silence_db / 20)
+            threshold = 10 ** (silence_db / 20)
             native = receiver_state(
                 self._silence_frames[index], self._fade_gain[index], len(block), True, False,
-                peak, threshold, sample_rate * receiver.silence_seconds, 0.0,
+                peak, threshold, sample_rate * silence_seconds, 0.0,
             )
             if native is not None:
                 self._silence_frames[index], self._silent[index], _ = native
@@ -150,7 +191,7 @@ class RemoteAudioRouter:
                 self._silent[index] = False
             else:
                 self._silence_frames[index] += len(block)
-                self._silent[index] = self._silence_frames[index] >= sample_rate * receiver.silence_seconds
+                self._silent[index] = self._silence_frames[index] >= sample_rate * silence_seconds
             return self._silent[index]
 
     def apply_fade(self, index, pcm, sample_rate, audible=True):

@@ -62,7 +62,8 @@ try:
 except Exception:
     _native_audio_io = None
 from native_mixer import mix_add as native_mix_add, resample_stereo as native_resample_stereo, NativeAudioQueue, NativeCaptureQueue, NativePlaybackQueue, transition_envelope, duck_envelope, voice_rms, clip_audio, modulated_delay, gain_clip_inplace, scale_audio, duck_ramp, virtual_tone, one_pole_lowpass, modulated_delay_ring, input_stereo_gain, stereo_to_mono_into, loudest_channel, NativePipe, TonePowerBank, tone_prepare, tone_energy, local_dtmf_key, local_dtmf_step, DTMFRuleMatcher, remote_fade, pcm16le, generate_dtmf_native, ToneSampleBuffer, scale_envelope, programme_gain, programme_routes, mix_programme, remote_jitter_plan, duck_control, scheduled_dtmf_pcm, NativeBusQueue, BroadcastClock
-from remote_audio import RemoteAudioRouter, REMOTE_BUFFER_DEFAULT_MS, normalize_remote_buffer_ms
+from remote_audio import (RemoteAudioRouter, REMOTE_BUFFER_DEFAULT_MS, normalize_remote_buffer_ms,
+                          effective_remote_silence)
 from ddns_service import DdnsService
 from autointro_duck import AutoIntroDuck, autointro_music_level
 from audio_diagnostics import AudioDiagnostics, native_drain
@@ -70,7 +71,7 @@ from update_cleanup import UPDATE_PREFIX, cleanup_download, windows_update_scrip
 from ddns_ui import DdnsPage
 from remote_pcm import wire_bitrate
 from remote_controller import RemoteAudioController
-from remote_dialog import RemoteReceptionDialog
+from remote_dialog import RemoteReceptionDialog, RemoteEventSilenceFields
 import sounddevice as sd
 
 def _shared_audio_settings(device, kind):
@@ -2785,12 +2786,14 @@ class BroadcastMasterBus:
         if callback is not None:
             for i in range(10):
                 rcv = self.remote_audio.receivers[i]
-                if not rcv.enabled or not rcv.silence_enabled:
+                settings = effective_remote_silence(rcv)
+                if not rcv.enabled or not settings[0]:
+                    self._npump_silence.pop(i, None)
                     continue
                 silent = drv.receiver_state(i)[1]
-                prev = self._npump_silence.get(i)
-                self._npump_silence[i] = silent
-                if prev is not None and silent != prev:  # la primera lectura no avisa
+                previous = self._npump_silence.get(i)
+                self._npump_silence[i] = (settings, silent)
+                if previous is not None and previous[0] == settings and silent != previous[1]:
                     callback(i, "silencio detectado" if silent else "sonido recuperado")
 
     def _native_cycle_feed(self, drv, wet, dry, variants, remote_raw, duck_sources):
@@ -2922,7 +2925,7 @@ class BroadcastMasterBus:
         if silence_callback is not None:
             for i in range(10):
                 rcv = self.remote_audio.receivers[i]
-                if not rcv.enabled or not rcv.silence_enabled:
+                if not rcv.enabled or not effective_remote_silence(rcv)[0]:
                     continue
                 silent = drv.receiver_state(i)[1]
                 if silent != silence_before[i]:
@@ -3120,7 +3123,7 @@ class BroadcastMasterBus:
                             silent = self.remote_audio.advance_missing_audio(index, self.block_size, self.sample_rate)
                         else:
                             silent = self.remote_audio.detect_silence(index, block, self.sample_rate)
-                        notify = self.remote_audio.receivers[index].silence_enabled and was_silent != silent
+                        notify = effective_remote_silence(self.remote_audio.receivers[index])[0] and was_silent != silent
                     if block is not None:
                         stopping = index in getattr(self, "remote_fading_out", set())
                         remote_blocks[sid] = self.remote_audio.apply_fade(index, block, self.sample_rate,
@@ -5256,6 +5259,7 @@ class RadioScheduler(QDialog):
             field.setAccessibleName(label + " en segundos")
             action_form.addRow(label + " (segundos):", field)
             remote_event_fades[key] = field
+        remote_silence = RemoteEventSilenceFields(action_form, old)
         relay_dialog = QDialog(settings_dialog)
         relay_dialog.setWindowTitle("Retransmisión")
         relay_dialog.resize(620, 520)
@@ -5538,6 +5542,7 @@ class RadioScheduler(QDialog):
             labels = {"Reproducir podcast (RSS)": "URL del feed RSS", "Emitir secuencia DTMF": "Secuencia DTMF (0-9, A-D, * y #)", "Iniciar retransmisión": "URL HTTP o HTTPS", "Insertar pista aleatoria": "Carpeta musical", "Insertar rotación (.rot)": "Archivo de rotación", "Reproducir rotación (.rot)": "Archivo de rotación"}
             browse = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Insertar rotación (.rot)", "Reproducir rotación (.rot)")
             action_form.setRowVisible(remote_slot, action in ("Activar recepción remota", "Desactivar recepción remota"))
+            remote_silence.set_visible(action in ("Activar recepción remota", "Activar todas las recepciones remotas"))
             for field in remote_event_fades.values():
                 action_form.setRowVisible(field, action in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"))
             txt_file.setEnabled(browse or action in labels)
@@ -5679,6 +5684,8 @@ class RadioScheduler(QDialog):
                 event["m3u_principal"] = True
             if act in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
                 event.update({key: field.value() for key, field in remote_event_fades.items()})
+            if act in ("Activar recepción remota", "Activar todas las recepciones remotas"):
+                event.update(remote_silence.values())
             event["category"] = category.currentText().strip()
             if event["category"] not in self.audio_engine.event_categories:
                 self.audio_engine.event_categories.append(event["category"])
@@ -14631,6 +14638,7 @@ class RadioAutomationMainWindow(QMainWindow):
         duration = max(0.0, min(60.0, float(ev.get("remote_fade_in" if active else "remote_fade_out", receiver.fade_in if active else receiver.fade_out))))
         if active:
             if receiver.automatic_active:
+                bus.remote_audio.set_receiver_automatic(index, True, event=ev)
                 envelope = bus.remote_event_envelopes.get(index)
                 if envelope is not None and not envelope[2]:
                     bus.remote_event_envelopes[index] = (time.monotonic(), duration, True) if duration else (time.monotonic(), 0.0, True)
@@ -14645,7 +14653,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._transition_remote_event(index, True, {**ev, "remote_previous_fade": 0.0})
                 QTimer.singleShot(round(previous_duration * 1000), enter)
                 return
-            self._set_automatic_remote(index, True)
+            self._set_automatic_remote(index, True, event=ev)
             if receiver.automatic_active and duration:
                 bus.remote_event_envelopes[index] = (time.monotonic(), duration, True)
         elif receiver.automatic_active and duration:
@@ -14660,7 +14668,7 @@ class RadioAutomationMainWindow(QMainWindow):
             bus.remote_previous_transition = None
             self._set_automatic_remote(index, False)
 
-    def _set_automatic_remote(self, index, active, resume=True):
+    def _set_automatic_remote(self, index, active, resume=True, event=None):
         bus = self.audio_engine.master_bus
         if not hasattr(bus, "remote_event_envelopes"):
             bus.remote_event_envelopes = {}
@@ -14668,7 +14676,7 @@ class RadioAutomationMainWindow(QMainWindow):
         e = self.audio_engine
         router = e.master_bus.remote_audio
         was_active = any(r.automatic_active for r in router.receivers)
-        router.set_receiver_automatic(index, active)
+        router.set_receiver_automatic(index, active, event=event)
         if active and not router.receivers[index].enabled:
             # Activación por evento: conecta sin marcar la activación manual.
             self._toggle_remote_reception(index, desired=False, mark_manual=False)
@@ -15206,14 +15214,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     receiver.fade_in = new.get("fade_in", 0.0)
                     receiver.fade_out = new.get("fade_out", 0.0)
                     receiver.buffer_ms = REMOTE_BUFFER_DEFAULT_MS
-                    detector_changed = any(previous["receivers"][index].get(k) != new.get(k)
-                                           for k in ("silence_enabled", "silence_db", "silence_seconds"))
                     receiver.silence_enabled = new.get("silence_enabled", False)
                     receiver.silence_db = new.get("silence_db", -55.0)
                     receiver.silence_seconds = new.get("silence_seconds", 2.0)
-                    if detector_changed:
-                        router._silence_frames[index] = 0
-                        router._silent[index] = False
+                    router._silence_settings(index, receiver)
                     receiver.destinations = set(new["destinations"])
             ConfigManager.save(engine)
             for index in changed:
