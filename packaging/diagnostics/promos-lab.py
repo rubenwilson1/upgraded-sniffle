@@ -8,11 +8,12 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import shutil
 import time
 from unittest.mock import patch
 
 scenario = sys.argv[1] if len(sys.argv) == 2 else 'inmediato'
-assert scenario in ('inmediato', 'retardado', 'excluido', 'caducado', 'hora', 'gestor')
+assert scenario in ('inmediato', 'retardado', 'excluido', 'caducado', 'hora', 'gestor', 'carpeta')
 with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors=True) as tmp:
     root = Path(tmp)
     os.environ.update(LOCALAPPDATA=tmp, APPDATA=tmp, SRB_MAIN_DATA_DIR=tmp)
@@ -25,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
     import native_mixer
     import numpy as np
     import soundfile as sf
-    from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton
     from PySide6.QtGui import QAccessible
     from publicidad_ui import Table
     from stream_encoder import encoder_manager
@@ -76,6 +77,10 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
             y = .28*np.sin(2*np.pi*freq*t)
             sf.write(path,np.column_stack((y,y)),rate)
             paths[filename] = str(path)
+        folder = root / 'promos'
+        folder.mkdir()
+        for key in ('a.wav','b.wav'):
+            shutil.copyfile(paths[key], folder / key)
         if scenario == 'gestor':
             settings = m.AudioSettingsDialog(w)
             settings.tabs.setCurrentIndex(next(i for i in range(settings.tabs.count()) if settings.tabs.tabText(i)=='Locuciones'))
@@ -97,7 +102,22 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
                     dialog.show(); app.processEvents(); dialog.grab().save(str(Path(capture)/'promos-horario-536.png'))
                 dialog._validate()
                 return dialog.result()
+            def add_folder(dialog):
+                dialog.fields['name'].setText('Carpeta de ensayo')
+                selector = dialog.fields['kind']
+                assert [selector.itemText(i) for i in range(selector.count())] == ['Archivo de audio','Carpeta (pistas al azar)']
+                selector.setCurrentIndex(selector.findData('folder'))
+                with patch.object(QFileDialog, 'getExistingDirectory', return_value=str(folder)) as pick:
+                    get_button(dialog,'Examinar carpeta…').click()
+                    pick.assert_called_once()
+                capture = os.environ.get('SRB_PROMOS_SCREENSHOTS')
+                if capture:
+                    dialog.show(); app.processEvents(); dialog.grab().save(str(Path(capture)/'promos-fuentes-carpeta.png'))
+                dialog._validate()
+                return dialog.result()
             with patch.object(Table,'exec',add):
+                get_button(panel,'Añadir… promos disponibles').click()
+            with patch.object(Table,'exec',add_folder):
                 get_button(panel,'Añadir… promos disponibles').click()
             with patch.object(Table,'exec',schedule):
                 get_button(panel,'Añadir… horarios y cantidad por tanda').click()
@@ -113,7 +133,9 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
                 assert 'promos' not in e.system_settings
             settings.save_settings(e,w._get_playlist_items())
             cfg = json.loads(Path(m.CONFIG_JSON_PATH).read_text(encoding='utf-8'))['system']['promos']
-            assert cfg['enabled'] and len(cfg['items'])==1
+            assert cfg['enabled'] and len(cfg['items'])==2
+            assert 'kind' not in cfg['items'][0]
+            assert cfg['items'][1]['kind']=='folder' and Path(cfg['items'][1]['path'])==folder
             assert [row['time'] for row in cfg['schedules']]==['14:02:00','15:02:00']
             assert [row['wait_seconds'] for row in cfg['schedules']]==[25,25]
             assert [row['quantity'] for row in cfg['schedules']]==[2,2]
@@ -123,8 +145,10 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
             m.native_clock.now = lambda: now[0]
             m.native_clock.offset_us = lambda: 0
             e.system_settings['promos'] = dict(enabled=True, items=[dict(name=key,path=paths[key]) for key in ('a.wav','b.wav','c.wav')],
-                schedules=[dict(name='Prueba',days='1',time='14:00:00',quantity=2,immediate=scenario in ('inmediato','hora'),
+                schedules=[dict(name='Prueba',days='1',time='14:00:00',quantity=2,immediate=scenario in ('inmediato','hora','carpeta'),
                                 wait_seconds=1 if scenario=='caducado' else 0)], exclusions={'hours':[14]} if scenario=='excluido' else {})
+            if scenario == 'carpeta':
+                e.system_settings['promos']['items'] = [dict(name='Carpeta de ensayo',path=str(folder),kind='folder')]
             e.toks_settings['enabled']=False
             e.time_announcement_enabled = scenario == 'hora'
             e.time_announcement_format=24
@@ -164,7 +188,10 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
                 assert 30<=len(a)<=42 and 30<=len(b)<=43 and not len(c), tuple(map(len,(a,b,c)))
                 if max(a) >= min(b):
                     print('HANDOFF promo 1/2', handoff_fit(pcm, rate, (521,787), a, b, steps), flush=True)
-                assert verified_disjoint_handoff(pcm, rate, (521,787), a, b, steps)
+                first, second, pair = (a,b,(521,787)) if a[0] < b[0] else (b,a,(787,521))
+                assert verified_disjoint_handoff(pcm, rate, pair, first, second, steps)
+                if scenario != 'carpeta':
+                    assert a[0] < b[0]
                 if scenario=='hora':
                     assert 90<=len(voice)<=108 and verified_disjoint_handoff(pcm, rate, (347,521), voice, a, steps)
                 if scenario=='retardado':

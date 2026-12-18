@@ -20,7 +20,7 @@ class PromosPanel(QWidget):
         self.enabled.setChecked(self.draft['enabled'])
         self.enabled.toggled.connect(lambda checked: self.draft.update(enabled=checked))
         root.addWidget(self.enabled)
-        note = QLabel('Se reproducen solo promos, sin jingles ni relleno. Si hay menos archivos disponibles que la cantidad pedida, solo salen los disponibles, sin repetir en la tanda. Acepta Configuración para guardar.', self)
+        note = QLabel('Se reproducen solo promos, sin jingles ni relleno. Las carpetas aportan pistas al azar. Si hay menos pistas disponibles que la cantidad pedida, solo salen las disponibles, sin repetir en la tanda. Acepta Configuración para guardar.', self)
         note.setWordWrap(True)
         root.addWidget(note)
         self.items, self.schedules = QListWidget(self), QListWidget(self)
@@ -77,15 +77,37 @@ class PromosPanel(QWidget):
         old = items[index] if mode == 'edit' else {}
         def parse(values):
             path = os.path.normpath(values['path'])
-            if not values['name'] or not os.path.isabs(path) or os.path.splitext(path)[1].lower() not in promos.AUDIO_EXTENSIONS:
+            kind = values['kind']
+            if not values['name'] or not os.path.isabs(path):
+                raise ValueError()
+            if kind == promos.FILE and os.path.splitext(path)[1].lower() not in promos.AUDIO_EXTENSIONS:
+                raise ValueError()
+            if kind == promos.FOLDER and not (old.get('kind') == promos.FOLDER and old.get('path') == path) and not os.path.isdir(path):
                 raise ValueError()
             if any(row is not old and os.path.normcase(os.path.normpath(row['path'])) == os.path.normcase(path) for row in items):
                 raise ValueError()
-            return dict(values, path=path)
+            result = dict(old, name=values['name'], path=path, enabled=values['enabled'])
+            if kind == promos.FOLDER:
+                result['kind'] = kind
+            else:
+                result.pop('kind', None)
+            return result
         dialog = Table(self, 'Añadir promo' if mode == 'add' else 'Editar promo',
-                       (('name','Nombre de la promo',''), ('path','Archivo de la promo',''),
-                        ('enabled','Promo disponible para emisión',True)), old, parse)
-        dialog.add_browse('path','Archivo de la promo',False)
+                       (('name','Nombre de la promo',''),
+                        ('kind','Fuente de la promo',(('Archivo de audio', promos.FILE),
+                                                      ('Carpeta (pistas al azar)', promos.FOLDER))),
+                        ('path','Ruta de la promo',''), ('enabled','Promo disponible para emisión',True)), old, parse)
+        dialog.resize(560, dialog.sizeHint().height())
+        source = dialog.fields['kind']
+        def from_folder():
+            return source.currentData() == promos.FOLDER
+        browse = dialog.add_browse('path', 'Ruta de la promo', from_folder)
+        def sync_browse(*_):
+            label = 'Examinar carpeta…' if from_folder() else 'Examinar archivo…'
+            browse.setText(label)
+            browse.setAccessibleName(label)
+        source.currentIndexChanged.connect(sync_browse)
+        sync_browse()
         if dialog.exec() == QDialog.Accepted:
             if mode == 'edit':
                 items[index] = dialog.result_item

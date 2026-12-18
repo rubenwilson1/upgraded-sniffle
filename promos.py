@@ -1,11 +1,15 @@
 """Reloj y selección de promos. Nunca toma cuñas, rellenos ni jingles."""
+from collections import deque
 from datetime import time
 import os
+from random import shuffle
 
 from programme_exclusions import excluded
 
 AUDIO = 'Reproducir Archivo de Audio...'
 AUDIO_EXTENSIONS = {'.mp3', '.wav', '.ogg', '.flac', '.aac', '.m4a', '.wma', '.opus', '.alac', '.aiff', '.aif'}
+FILE = 'file'
+FOLDER = 'folder'
 
 
 def config_from(value):
@@ -52,21 +56,47 @@ def eligible_event(config, event, now):
     return config['enabled'] and not excluded(now, config['exclusions']) and not excluded(event['_promo_scheduled_at'], config['exclusions'])
 
 
-def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile):
-    """Avanza de forma circular. No repite un archivo dentro de una tanda."""
-    unique = {}
+def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile, folder_files=None, randomize=shuffle):
+    """Rota las fuentes; baraja cada carpeta y no repite pistas en la tanda."""
+    if folder_files is None:
+        from media_probe_native import audio_files
+        folder_files = lambda folder: audio_files(folder, sorted(AUDIO_EXTENSIONS)) or []
+    sources = {}
     for row in items:
         path = row.get('path')
-        if not row.get('enabled', True) or not isinstance(path, str) or not path or not os.path.isabs(path) or os.path.splitext(path)[1].lower() not in AUDIO_EXTENSIONS:
+        if not row.get('enabled', True) or not isinstance(path, str) or not path or not os.path.isabs(path):
             continue
         key = os.path.normcase(os.path.normpath(path))
-        if key not in unique and isfile(path):
-            unique[key] = path
-    files = list(unique.values())
-    if not files:
-        return (), last_path
-    if last_path in files:
-        index = files.index(last_path) + 1
-        files = files[index:] + files[:index]
-    chosen = tuple(files[:quantity])
-    return chosen, chosen[-1] if chosen else last_path
+        if key in sources:
+            continue
+        if row.get('kind', FILE) == FOLDER:
+            tracks = [p for p in folder_files(path) if os.path.isabs(p)
+                      and os.path.splitext(p)[1].lower() in AUDIO_EXTENSIONS]
+            randomize(tracks)
+        else:
+            tracks = [path] if os.path.splitext(path)[1].lower() in AUDIO_EXTENSIONS and isfile(path) else []
+        if tracks:
+            sources[key] = (path, deque(tracks))
+    entries = list(sources.values())
+    if last_path is not None:
+        key = os.path.normcase(os.path.normpath(last_path))
+        if key in sources:
+            index = list(sources).index(key) + 1
+            entries = entries[index:] + entries[:index]
+    queue = deque(entries)
+    chosen, played = [], set()
+    cursor = last_path
+    while queue and len(chosen) < quantity:
+        source, tracks = queue.popleft()
+        while tracks:
+            track = tracks.popleft()
+            key = os.path.normcase(os.path.normpath(track))
+            if key in played or not isfile(track):
+                continue
+            played.add(key)
+            chosen.append(track)
+            cursor = source
+            break
+        if tracks:
+            queue.append((source, tracks))
+    return tuple(chosen), cursor

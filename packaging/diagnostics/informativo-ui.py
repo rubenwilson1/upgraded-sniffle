@@ -19,9 +19,9 @@ with tempfile.TemporaryDirectory(prefix='srb-informativo-ui-', ignore_cleanup_er
     sys.excepthook = sys.__excepthook__
     m.sd.query_devices = lambda *_, **__: []
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication, QDialog, QInputDialog, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QPushButton
     from PySide6.QtGui import QAccessible
-    from informativo_ui import BulletinDialog
+    from informativo_ui import AUDIO, RSS, FOLDER, ROT, BulletinDialog
     from publicidad_ui import Table
     from stream_encoder import encoder_manager
     for key in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
@@ -52,6 +52,41 @@ with tempfile.TemporaryDirectory(prefix='srb-informativo-ui-', ignore_cleanup_er
         return editor
 
     render_dir = os.environ.get('SRB_INFORMATIVO_SCREENSHOTS')
+    (here / 'carpeta').mkdir()
+    cases = ((FOLDER, here / 'carpeta', 'getExistingDirectory', 'Examinar carpeta…', 'Examinar carpeta…'),
+             (ROT, here / 'actualidad.rot', 'getOpenFileName', 'Examinar .rot…', 'Examinar archivo de rotación (.rot)…'))
+    for kind, selected, picker, label, accessible_label in cases:
+        editor = BulletinDialog(window)
+        editor.kind.setCurrentIndex(editor.kind.findData(kind))
+        editor.show()
+        app.processEvents()
+        browse = button(editor, label)
+        assert QAccessible.queryAccessibleInterface(browse).text(QAccessible.Text.Name) == accessible_label
+        result = str(selected) if kind == FOLDER else (str(selected), 'Archivos de rotación (*.rot)')
+        with patch.object(QFileDialog, picker, return_value=result) as choose:
+            browse.click()
+            choose.assert_called_once()
+            if kind == ROT:
+                assert '*.rot' in choose.call_args.args[-1]
+        editor.name.setText('Informativo de prueba')
+        editor.rows = [dict(time='14:00:00', days=[0])]
+        if render_dir and kind == FOLDER:
+            editor.grab().save(str(Path(render_dir)/'informativo-fuentes-carpeta.png'))
+        if render_dir and kind == ROT:
+            editor.grab().save(str(Path(render_dir)/'informativo-fuentes-rot.png'))
+        editor._accept_bulletin()
+        assert editor.result() == QDialog.Accepted
+        event = editor.result_event
+        assert event['action'] == AUDIO and event['param'] == str(selected)
+        assert event['_informativo_source_kind'] == kind
+        reopened = BulletinDialog(window, event)
+        assert reopened.kind.currentData() == kind and reopened.source.text() == str(selected)
+        old = dict(event)
+        old.pop('_informativo_source_kind')
+        assert BulletinDialog(window, old).kind.currentData() == (ROT if kind == ROT else AUDIO)
+    rss_dialog = BulletinDialog(window, dict(action=RSS, param='https://example.invalid/rss', podcast_download=True,
+                                              schedules=[dict(time='14:00:00', days=[0])]))
+    assert rss_dialog.kind.currentData() == RSS and rss_dialog.download.isChecked()
     stage = open_editor()
     try:
         assert QAccessible.queryAccessibleInterface(stage._informativo_list).text(QAccessible.Text.Name)=='Informativos y pases configurados'
@@ -64,7 +99,8 @@ with tempfile.TemporaryDirectory(prefix='srb-informativo-ui-', ignore_cleanup_er
         def drive_add(dialog):
             dialog.show()
             app.processEvents()
-            assert set(dialog.kind.itemText(i) for i in range(dialog.kind.count())) == {'Archivo de audio o lista M3U', 'Podcast (RSS)'}
+            assert [dialog.kind.itemText(i) for i in range(dialog.kind.count())] == [
+                'Archivo de audio o lista M3U', 'Podcast (RSS)', 'Carpeta (una pista al azar)', 'Archivo de rotación (.rot)']
             assert QAccessible.queryAccessibleInterface(dialog.source).text(QAccessible.Text.Name)=='Ruta o dirección del informativo'
             dialog.name.setText('Boletín de prueba')
             dialog.source.setText(str(here/'nuevo.m3u'))

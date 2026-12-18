@@ -51,3 +51,26 @@ class Promos(unittest.TestCase):
             self.assertEqual(rotated,(c,a))
             no_repeat,_ = promos.select_tanda(items,5)
             self.assertEqual(no_repeat,(a,b,c))
+
+    def test_folder_supplies_multiple_random_candidates_but_never_repeats(self):
+        with TemporaryDirectory() as root:
+            folder = Path(root) / 'promos'
+            folder.mkdir()
+            a, b, c = [str(folder / name) for name in ('a.wav', 'b.mp3', 'c.wav')]
+            rotation = str(folder / 'archivo.rot')
+            for path in (a, b, c, rotation):
+                Path(path).touch()
+            disabled = str(Path(root) / 'no-emitir')
+            items = [dict(path=str(folder), kind=promos.FOLDER), dict(path=a),
+                     dict(path=disabled, kind=promos.FOLDER, enabled=False)]
+            scanned = []
+            def list_folder(path):
+                scanned.append(path)
+                return [a, b, a, c, rotation]
+            selected, cursor = promos.select_tanda(items, 6, folder_files=list_folder, randomize=list.reverse)
+            self.assertEqual(selected, (c, a, b))
+            self.assertEqual(cursor, str(folder))
+            self.assertEqual(scanned, [str(folder)])
+            self.assertEqual(promos.select_tanda(items,1,cursor,folder_files=list_folder,randomize=list.reverse)[0], (a,))
+            self.assertEqual(set(promos.select_tanda(items[:1],3)[0]), {a,b,c})
+            self.assertEqual(promos.select_tanda(items[:1],1,folder_files=lambda _: [rotation]), ((), None))

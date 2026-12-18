@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @unittest.skipUnless(sys.platform == 'win32', 'Requires the Windows audio build')
 class PromosWindows(unittest.TestCase):
     def test_manager_and_pcm(self):
-        for case in ('gestor', 'inmediato', 'retardado', 'excluido', 'caducado', 'hora'):
+        for case in ('gestor', 'inmediato', 'retardado', 'excluido', 'caducado', 'hora', 'carpeta'):
             with self.subTest(case=case):
                 result = subprocess.run([sys.executable, '-u', str(ROOT/'packaging'/'diagnostics'/'promos-lab.py'), case],
                                         cwd=ROOT, capture_output=True, text=True, errors='replace', timeout=45)

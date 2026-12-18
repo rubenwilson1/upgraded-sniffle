@@ -1,6 +1,7 @@
 """Editor de boletines para Configuración > Locuciones > Informativo."""
 from copy import deepcopy
 from datetime import date, time
+import os
 from uuid import uuid4
 
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -12,6 +13,19 @@ from publicidad_ui import Table, _clock_numbers
 
 AUDIO = 'Reproducir Archivo de Audio...'
 RSS = 'Reproducir podcast (RSS)'
+FOLDER = 'carpeta'
+ROT = 'rotación'
+
+
+def _source_kind(event):
+    if event.get('action') == RSS:
+        return RSS
+    path = event.get('param') or ''
+    if event.get('_informativo_source_kind') == FOLDER:
+        return FOLDER
+    if path.lower().endswith('.rot') or event.get('_informativo_source_kind') == ROT:
+        return ROT
+    return AUDIO
 
 
 class BulletinDialog(QDialog):
@@ -31,7 +45,9 @@ class BulletinDialog(QDialog):
         self.kind.setAccessibleName('Fuente del informativo')
         self.kind.addItem('Archivo de audio o lista M3U', AUDIO)
         self.kind.addItem('Podcast (RSS)', RSS)
-        self.kind.setCurrentIndex(max(0, self.kind.findData(self.old.get('action'))))
+        self.kind.addItem('Carpeta (una pista al azar)', FOLDER)
+        self.kind.addItem('Archivo de rotación (.rot)', ROT)
+        self.kind.setCurrentIndex(self.kind.findData(_source_kind(self.old)))
         form.addRow('Fuente:', self.kind)
         self.source = QLineEdit(self.old.get('param', ''), self)
         self.source.setAccessibleName('Ruta o dirección del informativo')
@@ -45,9 +61,13 @@ class BulletinDialog(QDialog):
         self.download.setChecked(bool(self.old.get('podcast_download')))
         form.addRow(self.download)
         def source_changed(*_):
-            rss = self.kind.currentData() == RSS
-            browse.setVisible(not rss)
-            self.download.setVisible(rss)
+            kind = self.kind.currentData()
+            labels = {FOLDER: 'Examinar carpeta…', ROT: 'Examinar .rot…'}
+            label = labels.get(kind, 'Examinar archivo…')
+            browse.setText(label)
+            browse.setAccessibleName('Examinar archivo de rotación (.rot)…' if kind == ROT else label)
+            browse.setVisible(kind != RSS)
+            self.download.setVisible(kind == RSS)
         self.kind.currentIndexChanged.connect(source_changed)
         source_changed()
         self.dates = QLineEdit(', '.join(self.old.get('emission_dates', [])), self)
@@ -91,8 +111,16 @@ class BulletinDialog(QDialog):
         self._refresh_times()
 
     def _browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, 'Elegir archivo del informativo', '',
-            'Audio y listas M3U (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.aiff *.opus *.m3u *.m3u8);;Todos los archivos (*)')
+        kind = self.kind.currentData()
+        if kind == FOLDER:
+            path = QFileDialog.getExistingDirectory(self, 'Elegir carpeta del informativo',
+                                                     self.source.text().strip())
+        elif kind == ROT:
+            path, _ = QFileDialog.getOpenFileName(self, 'Elegir archivo de rotación del informativo', '',
+                                                  'Archivos de rotación (*.rot)')
+        else:
+            path, _ = QFileDialog.getOpenFileName(self, 'Elegir archivo del informativo', '',
+                'Audio y listas M3U (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.aiff *.opus *.m3u *.m3u8);;Todos los archivos (*)')
         if path:
             self.source.setText(path)
 
@@ -144,7 +172,16 @@ class BulletinDialog(QDialog):
         except ValueError:
             QMessageBox.warning(self, 'Informativo', 'Indica un nombre, una fuente y al menos un pase con días o fechas válidas.')
             return
-        action = self.kind.currentData()
+        kind = self.kind.currentData()
+        if kind == ROT and not source.lower().endswith('.rot'):
+            QMessageBox.warning(self, 'Informativo', 'Elige un archivo de rotación con extensión .rot.')
+            self.source.setFocus()
+            return
+        if kind == FOLDER and not (self.old.get('_informativo_source_kind') == FOLDER and source == self.old.get('param')) and not os.path.isdir(source):
+            QMessageBox.warning(self, 'Informativo', 'Elige una carpeta accesible que contenga los archivos del informativo.')
+            self.source.setFocus()
+            return
+        action = RSS if kind == RSS else AUDIO
         self.result_event = dict(self.old, id=self.old.get('id') or uuid4().hex,
             name=name, param=source, action=action, kind='Normal', m3u_principal=False, block=False,
             time=self.rows[0]['time'], times=sorted({r['time'] for r in self.rows}),
@@ -152,4 +189,8 @@ class BulletinDialog(QDialog):
             disabled=not self.enabled.isChecked(), immediate=self.immediate.isChecked(),
             wait_minutes=self.wait_m.value(), wait_seconds=self.wait_s.value(),
             podcast_download=action == RSS and self.download.isChecked())
+        if kind in (FOLDER, ROT):
+            self.result_event['_informativo_source_kind'] = kind
+        else:
+            self.result_event.pop('_informativo_source_kind', None)
         self.accept()
