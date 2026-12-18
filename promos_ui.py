@@ -1,0 +1,133 @@
+"""Gestor de promos independiente de Publicidad y Rellenos."""
+from copy import deepcopy
+import os
+from uuid import uuid4
+
+from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QListWidget,
+    QMessageBox, QPushButton, QVBoxLayout, QWidget)
+
+import promos
+from publicidad_ui import Table, _schedule_groups, _schedule_rows, _schedule_values
+from programme_exclusions import ExclusionsDialog
+
+
+class PromosPanel(QWidget):
+    def __init__(self, parent, config):
+        super().__init__(parent)
+        self.draft = promos.config_from(deepcopy(config))
+        root = QVBoxLayout(self)
+        self.enabled = QCheckBox('Emitir tandas de promos', self)
+        self.enabled.setChecked(self.draft['enabled'])
+        self.enabled.toggled.connect(lambda checked: self.draft.update(enabled=checked))
+        root.addWidget(self.enabled)
+        note = QLabel('Se reproducen solo promos, sin jingles ni relleno. Si hay menos archivos disponibles que la cantidad pedida, solo salen los disponibles, sin repetir en la tanda. Acepta Configuración para guardar.', self)
+        note.setWordWrap(True)
+        root.addWidget(note)
+        self.items, self.schedules = QListWidget(self), QListWidget(self)
+        for heading, listing, action in (('Promos disponibles', self.items, self._item),
+                                          ('Horarios y cantidad por tanda', self.schedules, self._schedule)):
+            label = QLabel(heading, self)
+            label.setBuddy(listing)
+            listing.setAccessibleName(heading)
+            root.addWidget(label)
+            root.addWidget(listing, 1)
+            listing.itemDoubleClicked.connect(lambda *_, fn=action: fn('edit'))
+            buttons = QHBoxLayout()
+            for label, mode in (('Añadir…','add'), ('Editar…','edit'), ('Quitar','remove')):
+                button = QPushButton(label, self)
+                button.setAccessibleName(f'{label} {heading.lower()}')
+                button.clicked.connect(lambda checked=False, fn=action, verb=mode: fn(verb))
+                buttons.addWidget(button)
+            root.addLayout(buttons)
+        exclusions = QPushButton('Gestionar exclusiones de Promos', self)
+        exclusions.clicked.connect(self._exclusions)
+        root.addWidget(exclusions)
+        self.refresh()
+
+    def _exclusions(self):
+        dialog = ExclusionsDialog(self, 'Promos', self.draft['exclusions'])
+        if dialog.exec() == QDialog.Accepted:
+            self.draft['exclusions'] = dialog.result_config
+
+    def refresh(self):
+        for listing, labels in ((self.items, [("Desactivada; " if not row.get('enabled', True) else '') + row['name'] for row in self.draft['items']]),
+                                (self.schedules, [self._label(group) for group in _schedule_groups(self.draft['schedules'])])):
+            previous = listing.currentRow()
+            listing.clear()
+            listing.addItems(labels)
+            if listing.count():
+                listing.setCurrentRow(min(max(0, previous), listing.count()-1))
+
+    def _label(self, indices):
+        rows = [self.draft['schedules'][index] for index in indices]
+        item = rows[0]
+        mode = 'Inmediato' if item.get('immediate') else 'Retardado'
+        hours = item['time'] if len(rows) == 1 else f'{len(rows)} pases al día'
+        return f"{item['name']}; {hours}; {item['quantity']} por tanda; {mode}"
+
+    def _item(self, mode):
+        index, items = self.items.currentRow(), self.draft['items']
+        if mode != 'add' and index < 0:
+            return
+        if mode == 'remove':
+            if QMessageBox.question(self, 'Promos', '¿Quitar esta promo?') == QMessageBox.Yes:
+                items.pop(index)
+                self.refresh()
+            return
+        old = items[index] if mode == 'edit' else {}
+        def parse(values):
+            path = os.path.normpath(values['path'])
+            if not values['name'] or not os.path.isabs(path) or os.path.splitext(path)[1].lower() not in promos.AUDIO_EXTENSIONS:
+                raise ValueError()
+            if any(row is not old and os.path.normcase(os.path.normpath(row['path'])) == os.path.normcase(path) for row in items):
+                raise ValueError()
+            return dict(values, path=path)
+        dialog = Table(self, 'Añadir promo' if mode == 'add' else 'Editar promo',
+                       (('name','Nombre de la promo',''), ('path','Archivo de la promo',''),
+                        ('enabled','Promo disponible para emisión',True)), old, parse)
+        dialog.add_browse('path','Archivo de la promo',False)
+        if dialog.exec() == QDialog.Accepted:
+            if mode == 'edit':
+                items[index] = dialog.result_item
+            else:
+                items.append(dialog.result_item)
+            self.refresh()
+
+    def _schedule(self, mode):
+        index, rows = self.schedules.currentRow(), self.draft['schedules']
+        if mode != 'add' and index < 0:
+            return
+        group = [] if mode == 'add' else _schedule_groups(rows)[index]
+        if mode == 'remove':
+            if QMessageBox.question(self, 'Promos', '¿Quitar este horario y todos sus pases?') == QMessageBox.Yes:
+                for i in reversed(group):
+                    rows.pop(i)
+                self.refresh()
+            return
+        seed = _schedule_values([rows[i] for i in group]) if group else {}
+        key = uuid4().hex
+        def parse(values):
+            if not values['quantity'].isascii() or not values['quantity'].isdecimal():
+                raise ValueError()
+            quantity = int(values['quantity'])
+            if not 1 <= quantity <= 999:
+                raise ValueError()
+            return [dict(row, quantity=quantity) for row in _schedule_rows(values, key)]
+        dialog = Table(self, 'Horario de promos', (
+            ('name','Nombre del horario',''), ('weekdays','Días de la semana',list(range(1,8))),
+            ('hours','Horas (0 a 23, separadas por comas)',''), ('minutes','Minutos (0 a 59, separados por comas)','0'),
+            ('seconds','Segundos (0 a 59, separados por comas)','0'),
+            ('quantity','Promos por tanda (1 a 999)','1'),
+            ('immediate','Sacar la tanda en inmediato',False), ('wait_minutes','Espera máxima, minutos',0),
+            ('wait_seconds','Espera máxima, segundos',0),
+        ), seed, parse)
+        # El editor de publicidad llama «bloque» a su ayuda; aquí es una tanda.
+        for label in dialog.findChildren(QLabel):
+            if label.text().startswith('Al superar el máximo'):
+                label.setText('Al superar el máximo, la tanda se descarta. Cero deja la espera sin límite.')
+        if dialog.exec() == QDialog.Accepted:
+            start = group[0] if group else len(rows)
+            for i in reversed(group):
+                rows.pop(i)
+            rows[start:start] = dialog.result_item
+            self.refresh()
