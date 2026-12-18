@@ -35,9 +35,11 @@ class AdvertisingRuntime:
                                         elapsed=lambda candidate: next(self.clock() - t for desc, _, t in self.pending if desc is candidate))
         return chosen
 
-    def trigger(self, action, now, *, hourly_voice, exclusions):
+    def trigger(self, action, now, *, hourly_voice, exclusions, expired=None):
         if self.state is not None:
             return False
+        if expired is not None:
+            self.pending = deque(row for row in self.pending if not expired(row[0]))
         chosen = self.pending_candidate(action, now, exclusions=exclusions)
         if chosen is None:
             self.requested = False
