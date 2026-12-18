@@ -1,5 +1,6 @@
 """Disposable audio proof: the migrated bulletin starts after the whole hour voice."""
 import datetime as dt
+from pcm_handoff_fit import handoff_fit
 import os
 from unittest.mock import patch
 from pathlib import Path
@@ -99,6 +100,8 @@ with tempfile.TemporaryDirectory() as tmp:
     if missing:
         assert not len(voice)
     else:
+        if len(voice) and len(news) and news[0] <= voice[-1]:
+            print('HANDOFF voice/news', handoff_fit(pcm, fs, (317,1031), voice, news, n), flush=True)
         assert len(voice)>=92 and news[0]>voice[-1] and news[0]-voice[-1]<=15,(voice,news)
         assert not np.any((bands[:,0]>.06)&(bands[:,1]>.06))
         assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())

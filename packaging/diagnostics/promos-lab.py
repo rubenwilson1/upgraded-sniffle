@@ -1,5 +1,6 @@
 """Prueba del gestor y del audio de Promos con perfil y PCM sintéticos."""
 import datetime as dt
+from pcm_handoff_fit import handoff_fit
 import json
 import logging
 import os
@@ -161,12 +162,17 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
                 assert not (len(a) or len(b) or len(c)), (a,b,c)
             else:
                 assert 30<=len(a)<=42 and 30<=len(b)<=43 and not len(c), tuple(map(len,(a,b,c)))
+                if max(a) >= min(b):
+                    print('HANDOFF promo 1/2', handoff_fit(pcm, rate, (521,787), a, b, steps), flush=True)
                 assert max(a) < min(b)
                 if scenario=='hora':
                     assert 90<=len(voice)<=108 and max(voice)<min(a)
                 if scenario=='retardado':
                     assert len(music)>=90 and max(music)<min(a)
                 if scenario=='inmediato':
+                    print('PCMS immediate durations', int(len(music)*10), int(len(a)*10), flush=True)
+                    if len(music) and max(music)>=min(a):
+                        print('HANDOFF music/promo 1', handoff_fit(pcm, rate, (229,521), music, a, steps), flush=True)
                     assert 5<=len(music)<70 and max(music)<min(a)
             print('PCM',scenario,{freq:int(len(band)*10) for freq,band in zip(f,(music,voice,a,b,c))},flush=True)
         print('PASS Promos',scenario,flush=True)
