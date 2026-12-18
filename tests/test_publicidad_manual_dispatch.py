@@ -56,7 +56,7 @@ class ExplicitPublicidad(unittest.TestCase):
         self.app._execute_scheduled_event = lambda ev: (self.calls.append('same relay handoff'), self.app._execute_publicidad_event(ev))
 
     def test_shortcut_uses_local_handoff_once_and_leaves_general_queue(self):
-        self.assertIn('("Ctrl+Alt+P", lambda: self._run_first_pending(require_focus=False, only_publicidad=True))', SOURCE.read_text())
+        self.assertIn('("Ctrl+Alt+P", lambda: self._run_first_pending(require_focus=False, only_publicidad=True))', SOURCE.read_text(encoding="utf-8"))
         self.app._run_first_pending(require_focus=False, only_publicidad=True)
         self.app._run_first_pending(require_focus=False, only_publicidad=True)
         self.assertEqual(list(self.app._pending_scheduled_events), [self.ordinary])
