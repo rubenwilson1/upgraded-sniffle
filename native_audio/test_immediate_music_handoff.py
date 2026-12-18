@@ -149,3 +149,48 @@ class RenderedMusicHandoff(unittest.TestCase):
             with lock:
                 self.assertEqual(float(captured[0][0]), .25)
             deck.stop()
+
+class PreparedImmediateMusicHandoff(unittest.TestCase):
+    def setup_case(self):
+        root = ast.parse(Path('main_app.py').read_text(encoding='utf-8'))
+        fn_name = '_try_prepared_immediate_music_handoff'
+        fn = next(n for n in ast.walk(root) if isinstance(n, ast.FunctionDef) and n.name == fn_name)
+        stops, schedules, launches, fades, takes = [], [], [], [], []
+        ns = dict(math=math, time=S(monotonic=lambda:100.),
+                  QTimer=S(singleShot=lambda *args: schedules.append(args)))
+        exec(compile(ast.Module(body=[fn], type_ignores=[]), 'main_app.py', 'exec'), ns)
+        old = S(current_track='out.wav', _play_token=8, source_id='old', stop=lambda:stops.append('stop'),
+                begin_handoff_fade=lambda *args: (fades.append(args), True)[1])
+        bus = S(sample_rate=48000, block_size=480, source_buffer_frames=lambda _:7200,
+                clear_source=lambda source:stops.append(source))
+        prep = S(take=lambda path:(takes.append(path), 'decoded')[1])
+        obj = S(audio_engine=S(player_principal=old, master_bus=bus), _scheduled_audio_prep=prep,
+                _protected_hourly_in_progress=lambda:False, _automatic_remote_busy=lambda:False,
+                _ordinary_overlap_track=lambda path:path in ('out.wav','next.wav'))
+        obj._execute_scheduled_event = lambda ev: launches.append((ev,obj._crossfading))
+        ev = dict(action='Reproducir Archivo de Audio...',kind='Normal',param='next.wav',immediate=True)
+        return ns[fn_name], obj, ev, old, stops, schedules, launches, fades, takes
+
+    def test_early_submit_uses_one_free_deck_and_preserves_old_deadline(self):
+        fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()
+        self.assertTrue(fn(obj,ev,.05,[(old,8,100)]))
+        self.assertEqual(takes,['next.wav'])
+        self.assertEqual(fades,[(8,.05)])
+        self.assertEqual(stops,[])
+        entry, crossfading = launches[0]
+        self.assertTrue(crossfading)
+        self.assertTrue(entry['_immediate_faded'])
+        self.assertAlmostEqual(entry['_earliest_event_pcm_at'],100.14)
+        self.assertEqual(entry['_decoded_immediate'],('next.wav','decoded'))
+        self.assertFalse(obj._crossfading)
+        self.assertGreaterEqual(schedules[0][0],230)
+        old._play_token += 1
+        schedules[0][1]()
+        self.assertEqual(stops,[])
+
+    def test_protection_and_recording_do_not_consume_cache_or_fade(self):
+        fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()
+        self.assertFalse(fn(obj,dict(ev,record_event=True),.05,[(old,8,100)]))
+        obj._protected_hourly_in_progress = lambda: True
+        self.assertFalse(fn(obj,ev,.05,[(old,8,100)]))
+        self.assertEqual((takes,fades,launches,schedules),([],[],[],[]))

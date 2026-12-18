@@ -520,7 +520,8 @@ class TransitionCrossfadeEventTests(unittest.TestCase):
 
     def setUp(self):
         self.cls = {}
-        for name in ("_transition_ready", "_pending_event_dispatch_blocker", "_hidden_event_active"):
+        for name in ("_transition_ready", "_pending_event_dispatch_blocker", "_hidden_event_active",
+                     "_protected_hourly_in_progress"):
             exec(extract(name), dict(NS, os=__import__("os"), RANDOM_PREFIX="RANDOM:"), self.cls)
         self.fn = self.cls["_transition_ready"]
 
@@ -564,6 +565,7 @@ class TransitionCrossfadeEventTests(unittest.TestCase):
         cls = self.cls
         obj._pending_event_dispatch_blocker = lambda **k: cls["_pending_event_dispatch_blocker"](obj, **k)
         obj._hidden_event_active = lambda: cls["_hidden_event_active"](obj)
+        obj._protected_hourly_in_progress = lambda: cls["_protected_hourly_in_progress"](obj)
         obj._event_due_soon = lambda seconds: due_soon
         obj._hourly_due_soon = lambda seconds: hourly_soon
         return obj, calls
@@ -575,6 +577,31 @@ class TransitionCrossfadeEventTests(unittest.TestCase):
         self.assertEqual(calls[0]["name"], "boletín informativo")
         self.assertTrue(calls[0]["_crossfade_dispatch"])
         self.assertEqual(len(obj._pending_scheduled_events), 0)
+
+    def test_rule_enables_and_limits_local_overlap_with_global_disabled(self):
+        obj, calls = self.make_obj()
+        obj.audio_engine.fade_settings.update(enabled=False, overlap=0.0)
+        deck = obj.audio_engine.player_principal
+        deck.current_track = "/tmp/out.wav"
+        deck.first_submit_at = 100.0
+        deck.duration_seconds = .8
+        deck.fade_parameters = (0., .3, 1.)
+        obj._ordinary_overlap_track = lambda path: path in ("/tmp/out.wav", "/tmp/in.wav")
+        obj._pending_scheduled_events[0].update(action="Reproducir Archivo de Audio...", param="/tmp/in.wav")
+        self.fn(obj, 1, 10)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0]["_crossfade_dispatch"])
+        self.assertAlmostEqual(calls[0]["_earliest_event_pcm_at"], 100.4)
+        self.assertEqual(len(obj._pending_scheduled_events), 0)
+
+    def test_no_advance_on_protected_hourly_even_with_effective_overlap(self):
+        obj, calls = self.make_obj()
+        deck = obj.audio_engine.player_principal
+        obj._time_fade_token = obj._protected_hourly_voice = (deck, 10)
+        obj.audio_engine.time_fades["overlap"] = 1.
+        self.fn(obj, 1, 10)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(obj._pending_scheduled_events), 1)
 
     def test_sin_eventos_la_lista_funde_normal(self):
         obj, calls = self.make_obj(pending=False)

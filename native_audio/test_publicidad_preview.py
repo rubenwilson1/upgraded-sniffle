@@ -1,5 +1,6 @@
 """The Publicidad preview dialog opens, lists its sections and edits only its own draft."""
 import os
+from copy import deepcopy
 import sys
 import unittest
 from unittest.mock import patch
@@ -21,7 +22,7 @@ class PublicidadPreview(unittest.TestCase):
         dialog = publicidad_ui.PublicidadPanel(None, {'spots': [], 'times': [], 'block': {'actions': []}}, lambda: None)
         tabs = dialog.findChildren(QTabWidget)[0]
         self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],
-                         ["Cuñas", "Horarios de publicidad", "Acciones", "Apertura", "Vista previa"])
+                         ["Cuñas", "Horarios de publicidad", "Acciones", "Jingles", "Vista previa"])
         self.assertEqual(dialog.draft["spots"], [])
         self.assertEqual(dialog.draft["block"]["actions"], [])
 
@@ -49,14 +50,51 @@ class PublicidadPreview(unittest.TestCase):
         self.assertEqual(old.draft["general"], ["a"])
         self.assertEqual(draft["general"], ["C:/Musica/general"])
 
-    def test_live_config_saves_hot_on_every_change(self):
+    def test_jingles_have_one_manager_and_opening_data_is_not_migrated(self):
+        original = {'spots':[], 'times':[], 'block':{'actions':[], 'opening':'a.wav', 'opening2':'b.wav',
+            'jingles':[{'name':'Spot puente','folders':['C:/folder'],'anchor':'before-tone','target':'33'}]}}
         saved = []
-        original = {"spots": [], "times": [], "block": {"actions": []}}
-        dialog = publicidad_ui.PublicidadPanel(None, original, lambda: saved.append(1))
-        dialog.jingles["opening"].setText("x.mp3")
-        self.assertEqual(original["block"]["opening"], "x.mp3")
-        self.assertTrue(saved)
-        self.assertTrue(dialog.enabled_box.isChecked())
+        before = deepcopy(original['block'])
+        panel = publicidad_ui.PublicidadPanel(None, original, lambda: saved.append(1))
+        self.assertEqual(original['block'],before)
+        self.assertEqual(panel.jingle_list.count(),3)
+        self.assertEqual(sum(b.text()=='Editar jingle' for b in panel.findChildren(QPushButton)),1)
+        self.assertFalse(any(b.accessibleName().startswith('Examinar: Jingle') for b in panel.findChildren(QPushButton)))
+        panel.jingle_list.setCurrentRow(1)
+        with patch.object(publicidad_ui.JingleEditor,'exec', return_value=QDialog.Rejected):
+            panel._change_jingle('edit')
+        self.assertEqual(original['block'],before)
+        self.assertEqual(saved,[])
+        def save_legacy(editor):
+            self.assertEqual(editor.placement.currentData(),'legacy-second')
+            editor.source.setCurrentIndex(editor.source.findData('folders'))
+            editor.folders.setText('C:/saved-folder')
+            editor._validate()
+            return editor.result()
+        with patch.object(publicidad_ui.JingleEditor,'exec', save_legacy):
+            panel._change_jingle('edit')
+        self.assertEqual(panel.jingle_list.count(),3)
+        self.assertEqual(original['block']['opening2'],'b.wav')
+        self.assertEqual(original['block']['opening2_jingle']['folders'],['C:/saved-folder'])
+        self.assertEqual(original['block']['jingles'],before['jingles'])
+        self.assertEqual(saved,[1])
+
+    def test_generic_jingle_can_select_a_folder_and_any_position(self):
+        original = {'spots':[], 'times':[], 'block':{'actions':[]}}
+        panel = publicidad_ui.PublicidadPanel(None, original, lambda: None)
+        self.assertEqual(panel.jingle_list.count(),0)
+        def save_editor(editor):
+            editor.name.setText('Puente')
+            editor.placement.setCurrentIndex(editor.placement.findData('before-position'))
+            editor.position.setValue(12)
+            chooser = next(b for b in editor.findChildren(QPushButton) if b.accessibleName()=='Examinar: Carpetas aleatorias del jingle')
+            with patch.object(publicidad_ui.QFileDialog,'getExistingDirectory',side_effect=['C:/one','C:/two','']):
+                for _ in range(3): chooser.click()
+            editor._validate()
+            return editor.result()
+        with patch.object(publicidad_ui.JingleEditor,'exec',save_editor):
+            panel._change_jingle('add')
+        self.assertEqual(original['block']['jingles'],[dict(name='Puente',anchor='before-position',target=12,folders=['C:/one','C:/two'])])
 
     def test_schedule_dialog_edits_legacy_and_saves_combinations_with_legacy_fields(self):
         config = {'spots': [], 'block': {'actions': []}, 'times': [
@@ -110,18 +148,20 @@ class PublicidadPreview(unittest.TestCase):
 
     def test_fixed_jingles_and_general_folder_have_named_browse_buttons(self):
         data = {'spots': [], 'times': [], 'block': {'actions': []}, 'general': ['C:/old']}
-        panel = publicidad_ui.PublicidadPanel(None, data, lambda: None)
-        by_name = {b.accessibleName(): b for b in panel.findChildren(QPushButton)}
-        with patch.object(publicidad_ui.QFileDialog, 'getOpenFileName', side_effect=[('C:/first.wav',''), ('C:/second.wav','')]) as picker:
-            by_name['Examinar: Jingle de inicio'].click()
-            by_name['Examinar: Segundo inicio (posición 1)'].click()
-        self.assertEqual(picker.call_count, 2)
-        self.assertEqual((data['block']['opening'], data['block']['opening2']), ('C:/first.wav', 'C:/second.wav'))
+        editor = publicidad_ui.JingleEditor(None, {}, [])
+        editor.name.setText('Jingle fijo')
+        editor.source.setCurrentIndex(editor.source.findData('file'))
+        by_name = {b.accessibleName(): b for b in editor.findChildren(QPushButton)}
+        with patch.object(publicidad_ui.QFileDialog, 'getOpenFileName', return_value=('C:/first.wav','')) as picker:
+            by_name['Examinar: Archivo del jingle'].click()
+        editor._validate()
+        self.assertEqual(picker.call_count, 1)
+        self.assertEqual(editor.result_item['file'], 'C:/first.wav')
         fillers = publicidad_ui.PublicidadPanel(None, data, lambda: None, mode='rellenos')
         general = next(b for b in fillers.findChildren(QPushButton) if b.accessibleName() == 'Examinar: Carpeta del relleno general')
         with patch.object(publicidad_ui.QFileDialog, 'getExistingDirectory', side_effect=['C:/new', '']):
             general.click()
-            general.click()  # cancel leaves the selected directory intact
+            general.click()
         self.assertEqual(data['general'], ['C:/new'])
 
     def test_browse_appends_folder_lists_without_duplicates(self):
@@ -151,7 +191,9 @@ class PublicidadPreview(unittest.TestCase):
             with patch.object(publicidad_ui.QFileDialog, 'getOpenFileName', return_value=('C:/test.wav','')):
                 browse.click()
             self.assertEqual(fields['path'].text(), 'C:/test.wav')
-            fields['source_kind'].setText('carpeta')
+            self.assertFalse(fields['source_kind'].isEditable())
+            self.assertEqual([fields['source_kind'].itemData(i) for i in range(fields['source_kind'].count())], ['file','folder'])
+            fields['source_kind'].setCurrentIndex(fields['source_kind'].findData('folder'))
             with patch.object(publicidad_ui.QFileDialog, 'getExistingDirectory', return_value='C:/spots'):
                 browse.click()
             dialog._validate()
@@ -181,6 +223,33 @@ class PublicidadPreview(unittest.TestCase):
         new = data['spots'][0]
         self.assertNotIn('scheduled_slots', new)
         self.assertEqual((new['windows'], new['starts'], new['expires'], new['id']), ([window], '', '2026-12-25', 'old-id'))
+
+    def test_saved_cuna_uses_the_same_source_and_path_and_can_cancel(self):
+        saved = []
+        spot = dict(name='Rotativa', kind='folder', path='C:/Cuñas', id='fixed-id', priority=12,
+                    scheduled_slots={'days':[0,2],'hours':[17],'minutes':[25]},
+                    windows=[dict(days=[0,2],start='17:25:00',end='17:26:00')])
+        data = {'spots':[spot], 'times':[], 'block':{'actions':[]}}
+        before = deepcopy(spot)
+        panel = publicidad_ui.PublicidadPanel(None,data,lambda: saved.append(1))
+        def inspect(dialog):
+            source = dialog.fields['source_kind']
+            self.assertEqual((source.currentData(),dialog.fields['path'].text()),('folder','C:/Cuñas'))
+            return QDialog.Rejected
+        with patch.object(publicidad_ui.Table,'exec',inspect):
+            panel.modify('spots','edit')
+        self.assertEqual(data['spots'],[before])
+        self.assertEqual(saved,[])
+        def save(dialog):
+            self.assertEqual(dialog.fields['source_kind'].currentData(),'folder')
+            dialog._validate()
+            return dialog.result()
+        with patch.object(publicidad_ui.Table,'exec',save):
+            panel.modify('spots','edit')
+        actual = data['spots'][0]
+        for k in ('kind','path','id','priority','scheduled_slots','windows'):
+            self.assertEqual(actual[k],before[k])
+        self.assertEqual(saved,[1])
 
     def test_panels_live_inside_locuciones_and_build_block_does_not_touch_playlist(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "main_app.py"), encoding="utf-8") as stream:

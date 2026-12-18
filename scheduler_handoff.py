@@ -1,4 +1,4 @@
-"""Independent settings for scheduled immediate audio events."""
+"""Independent outgoing fade for scheduled audio events."""
 import math
 
 DEFAULT_EDITOR_SECONDS = 0.12
@@ -19,7 +19,7 @@ def add_handoff_settings(form, value):
 
     selected = saved_handoff_seconds(value)
     inherit = QCheckBox('Usar el fundido de salida de la música')
-    inherit.setAccessibleDescription('Desmarca para ajustar por separado los eventos programados en Inmediato.')
+    inherit.setAccessibleDescription('Desmarca para ajustar por separado la salida de música al entrar un evento programado.')
     inherit.setChecked(selected is None)
     form.addRow(inherit)
     duration = QDoubleSpinBox()
@@ -27,11 +27,11 @@ def add_handoff_settings(form, value):
     duration.setDecimals(2)
     duration.setSingleStep(.01)
     duration.setValue(DEFAULT_EDITOR_SECONDS if selected is None else selected)
-    duration.setAccessibleName('Fundido de salida de la música al entrar un evento inmediato, en segundos')
-    duration.setAccessibleDescription('Solo para archivos programados en Inmediato sobre música. Cero desactiva este fundido.')
+    duration.setAccessibleName('Fundido de salida de la música al entrar un evento programado, en segundos')
+    duration.setAccessibleDescription('Cero desactiva este fundido. Los eventos en espera conservan su orden y su momento de entrada.')
     duration.setEnabled(not inherit.isChecked())
     inherit.toggled.connect(duration.setDisabled)
-    form.addRow('Fundido al entrar un evento inmediato (segundos):', duration)
+    form.addRow('Fundido al entrar un evento programado (segundos):', duration)
     note = QLabel('Este ajuste no cambia los fundidos entre canciones ni el fundido de entrada del propio archivo del evento.')
     note.setWordWrap(True)
     form.addRow(note)

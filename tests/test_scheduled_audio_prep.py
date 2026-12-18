@@ -1,0 +1,146 @@
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import soundfile as sf
+from scheduled_audio_prep import PreparedStream, ScheduledAudioPrep, safe_local_audio
+
+
+class ScheduledAudioPrepTest(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        self.original=str(self.root/'voice.wav')
+        self.next=str(self.root/'next.wav')
+        self.third=str(self.root/'third.wav')
+        self.samples=np.linspace(-.3,.3,600,dtype=np.float32)
+        for name in (self.original,self.next,self.third):
+            sf.write(name,self.samples,44100,subtype='FLOAT')
+
+    def reach_idle(self,prep):
+        end=time.monotonic()+2
+        while prep._active is not None and time.monotonic()<end:
+            time.sleep(.005)
+        self.assertIsNone(prep._active)
+
+    def test_pcm_matches_original_and_is_never_used_for_a_different_path(self):
+        prep=ScheduledAudioPrep()
+        self.assertTrue(prep.offer(self.original))
+        self.reach_idle(prep)
+        self.assertIsNone(prep.take(self.next))
+        samples,rate=prep.take(self.original)
+        np.testing.assert_array_equal(samples[:,0],self.samples)
+        self.assertEqual(rate,44100)
+        self.assertIsNone(prep.take(self.original))
+
+    def test_replaced_file_invalidates_cached_pcm(self):
+        prep=ScheduledAudioPrep()
+        prep.offer(self.original)
+        self.reach_idle(prep)
+        sf.write(self.original,self.samples[:-1],44100,subtype='FLOAT')
+        self.assertIsNone(prep.take(self.original))
+
+    def test_queue_replacement_keeps_only_latest_candidate_and_never_waits(self):
+        prep=ScheduledAudioPrep()
+        start=threading.Event()
+        release=threading.Event()
+        baseline=ScheduledAudioPrep._load
+        calls=[]
+        def slow(path):
+            calls.append(path)
+            if path==self.original:
+                start.set()
+                release.wait(timeout=1)
+            return baseline(path)
+        with patch.object(prep,'_load',side_effect=slow):
+            prep.offer(self.original)
+            try:
+                self.assertTrue(start.wait(.7))
+                self.assertIsNone(prep.take(self.original))
+                prep.offer(self.next)
+                prep.offer(self.third)
+            finally:
+                release.set()
+            self.reach_idle(prep)
+        self.assertEqual(calls,[self.original,self.third])
+        self.assertIsNone(prep.take(self.original))
+        self.assertIsNone(prep.take(self.next))
+        self.assertIsNotNone(prep.take(self.third))
+
+    def test_unsupported_sources_stay_cold(self):
+        for source in ('short.wav','ftp://example.invalid/media.wav','//network/share/a.wav',r'\\network\share\a.wav',str(self.root/'voice.mp3')):
+            self.assertFalse(safe_local_audio(source),source)
+
+    def test_mp3_opt_in_matches_normal_decode_without_rewriting_file(self):
+        path = str(self.root/'next.mp3')
+        sf.write(path, np.tile(self.samples, 6), 44100)
+        expected, rate = sf.read(path, dtype='float32', always_2d=True)
+        before = Path(path).read_bytes()
+        prep = ScheduledAudioPrep()
+        self.assertFalse(prep.offer(path))
+        self.assertTrue(prep.offer(path, allow_mp3=True))
+        self.reach_idle(prep)
+        actual, actual_rate = prep.take(path)
+        self.assertEqual(actual_rate, rate)
+        np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(Path(path).read_bytes(), before)
+
+    def test_mp3_opt_in_still_rejects_network_and_other_codecs(self):
+        for path in ('stream+https://example.invalid/test.mp3', '//network/share/a.mp3',
+                     str(self.root/'unsupported.m3u'), 'relative.mp3'):
+            self.assertFalse(safe_local_audio(path, allow_mp3=True), path)
+
+    def test_long_local_playlist_first_track_is_open_not_decoded(self):
+        prep = ScheduledAudioPrep()
+        with patch('scheduled_audio_prep.MAX_PCM_BYTES', 100):
+            self.assertTrue(prep.offer(self.original, streaming=True))
+            self.reach_idle(prep)
+            ready = prep.take(self.original)
+            self.assertIsInstance(ready, PreparedStream)
+            handle = ready.acquire()
+            try:
+                self.assertEqual(handle.tell(), 0)
+                np.testing.assert_array_equal(handle.read(20, dtype='float32'), self.samples[:20])
+                self.assertIsNone(ready.acquire())
+            finally:
+                handle.close()
+
+    def test_replacement_after_stream_preparation_rejects_old_handle(self):
+        prep = ScheduledAudioPrep()
+        with patch('scheduled_audio_prep.MAX_PCM_BYTES', 100):
+            self.assertTrue(prep.offer(self.original, streaming=True))
+            self.reach_idle(prep)
+            pending = prep._ready[2]._media
+            Path(self.next).replace(self.original)
+            self.assertIsNone(prep.take(self.original))
+            self.assertTrue(pending.closed)
+
+
+class ProgrammePollingTest(unittest.TestCase):
+    def test_short_poll_only_processes_new_second_or_housekeeping_deadline(self):
+        import ast
+        from datetime import datetime, timedelta
+        from types import SimpleNamespace as NS
+        source=Path(__file__).resolve().parents[1]/'main_app.py'
+        tree=ast.parse(source.read_text(encoding='utf-8'))
+        func=next(node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef) and node.name=='_poll_programme_clock')
+        wall=datetime(2026,12,14,14,0,0,730000)
+        at=[0.0]
+        calls=[]
+        offset=[0]
+        scope=dict(native_clock=NS(now=lambda:wall+timedelta(seconds=at[0]),offset_us=lambda:offset[0]),
+                   time=NS(monotonic=lambda:at[0]))
+        exec(compile(ast.Module(body=[func],type_ignores=[]),str(source),'exec'),scope)
+        obj=NS(_on_clock_tick=lambda:calls.append(at[0]))
+        for step in range(18):
+            at[0]=step/20
+            scope[func.name](obj)
+        self.assertEqual(calls,[0,.30,.80])
+        offset[0]=1000000
+        scope[func.name](obj)
+        self.assertEqual(calls,[0,.30,.80,.85])

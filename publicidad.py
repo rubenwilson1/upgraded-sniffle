@@ -1,4 +1,5 @@
 """Vistas previas de publicidad; este módulo no abre la salida de emisión."""
+import os
 from datetime import date, time
 from programme_exclusions import excluded
 
@@ -62,6 +63,37 @@ def expand_spots(spots, now, *, list_tracks=None, sample=None, rotation=None, sc
     return result
 
 
+LEGACY_JINGLES = (
+    ('opening', 'legacy-opening', 'Jingle de inicio'),
+    ('opening2', 'legacy-second', 'Segundo inicio'),
+)
+
+
+def legacy_jingle(block, key):
+    """Project a saved opener into the unified editor without migrating data."""
+    for field, anchor, name in LEGACY_JINGLES:
+        if field != key:
+            continue
+        source = block.get(key + '_jingle')
+        if isinstance(source, dict) and (source.get('file') or source.get('folders')):
+            return dict(source, anchor=anchor, target=None)
+        if block.get(key):
+            return dict(name=name, anchor=anchor, target=None, file=block[key])
+    return None
+
+
+def jingle_caption(entry):
+    if entry.get('file'):
+        return entry['file']
+    return 'Archivo aleatorio de: ' + ' | '.join(entry.get('folders', ()))
+
+
+def legacy_jingle_path(block, key):
+    if block.get(key + '_jingle'):
+        return choose_jingle(legacy_jingle(block, key) or {})
+    return block.get(key)
+
+
 def preview(block, spots, now, *, list_tracks=None, sample=None, rotation=None, scheduled_at=None):
     if excluded(now, block.get("exclusions", {})):
         return [], []
@@ -71,24 +103,45 @@ def preview(block, spots, now, *, list_tracks=None, sample=None, rotation=None, 
     if not active:
         return [], list(block.get('actions', ()))
     steps, unresolved = [], []
-    def append_position(position, name, path):
+    jingles = block.get('jingles', ())
+    def add_jingles(anchor, position, target=None, *, legacy_second=False):
+        for entry in jingles:
+            if legacy_second and not entry.get('includes_legacy_second'):
+                continue
+            if entry.get('anchor') != anchor or (target is not None and entry.get('target') != target):
+                continue
+            if entry.get('file') or entry.get('folders'):
+                value = jingle_caption(entry)
+                steps.append(('jingle', position, entry['name'], value))
+    def append_position(position, name, path, *, legacy_second=False):
+        add_jingles('before-position', position, position)
         steps.append(('audio', position, name, path))
-        steps.extend(('acción', position, a['kind'], a['value']) for a in block.get('actions', ()) if a.get('after') == position)
-    if block.get('opening'):
-        steps.append(('audio', 0, 'Jingle de inicio', block['opening']))
+        add_jingles('after-position', position, position, legacy_second=legacy_second)
+        for action in block.get('actions', ()):
+            if action.get('after') == position:
+                add_jingles('before-tone', position, action['value'])
+                steps.append(('acción', position, action['kind'], action['value']))
+                add_jingles('after-tone', position, action['value'])
+    add_jingles('opening', 0)
+    first, second = (legacy_jingle(block,key) for key in ('opening','opening2'))
+    if first:
+        steps.append(('audio', 0, first['name'], jingle_caption(first)))
     position = 0
-    if block.get('opening2'):
+    if second:
         position += 1
-        append_position(position, 'Segundo inicio', block['opening2'])
+        append_position(position, second['name'], jingle_caption(second), legacy_second=True)
     for spot in active:
         position += 1
         append_position(position, spot['name'], spot['path'])
+    add_jingles('after-last-spot', position)
     for action in block.get('actions', ()):
         after = action.get('after')
         if isinstance(after, int) and not 1 <= after <= position:
             unresolved.append(action)
         elif after == 'closing':
+            add_jingles('before-tone', 'cierre', action['value'])
             steps.append(('cierre', action.get('time',''), action['kind'], action['value']))
+            add_jingles('after-tone', 'cierre', action['value'])
     return steps, unresolved
 
 
@@ -291,9 +344,9 @@ def jingle_placement(entries, *, positions, actions):
     for item in entries:
         anchor = item.get('anchor')
         ref = item.get('target')
-        if (anchor == 'after-position' and ref in positions or
+        if (anchor in ('before-position','after-position') and ref in positions or
             anchor in ('before-tone','after-tone') and ref in actions or
-            anchor in ('after-last-spot','opening')) and item.get('folders'):
+            anchor in ('after-last-spot','opening')) and (item.get('file') or item.get('folders')):
             placed.setdefault((anchor,ref),[]).append(item)
         else:
             invalid.append(item)
@@ -301,11 +354,14 @@ def jingle_placement(entries, *, positions, actions):
 
 
 def choose_jingle(entry, *, list_tracks=None, choose=None):
+    path = entry.get('file')
+    if path:
+        return path if os.path.isfile(path) else None
     if list_tracks is None:
         from presentador import list_audio as list_tracks
     if choose is None:
         from random import choice as choose
-    available = list(dict.fromkeys(track for folder in entry['folders'] for track in list_tracks(folder)))
+    available = list(dict.fromkeys(track for folder in entry.get('folders', ()) for track in list_tracks(folder)))
     return choose(available) if available else None
 
 

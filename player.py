@@ -763,7 +763,7 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None
     ):
         if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
             raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
@@ -835,6 +835,13 @@ class AudioPlayerDeck:
                         stop_ffmpeg(proc)
                 else:
                     local_path = file_path
+                prepared = prepared_audio(local_path) if prepared_audio is not None else None
+                prepared_reader = None
+                if prepared is not None:
+                    from scheduled_audio_prep import PreparedStream
+                    if isinstance(prepared, PreparedStream):
+                        prepared_reader = prepared.acquire()
+                        prepared = None
                 # Stream native-rate long files without allocating the complete recording.
                 total_frames = 0
                 spec = virtual_spec(file_path)
@@ -845,10 +852,10 @@ class AudioPlayerDeck:
                             return
                         self.fade_parameters = (0.0, 0.0, 0.0)
                 try:
-                    if virtual is not None or stream_url is not None:
+                    if virtual is not None or stream_url is not None or prepared is not None:
                         raise _VirtualTrackError()
-                    candidate = sf.SoundFile(local_path)
-                    if candidate.frames * candidate.channels * 4 > 32 * 1024 * 1024:
+                    candidate = prepared_reader if prepared_reader is not None else sf.SoundFile(local_path)
+                    if prepared_reader is not None or candidate.frames * candidate.channels * 4 > 32 * 1024 * 1024:
                         file_stream = candidate
                         samplerate = candidate.samplerate
                         first_frame, last_frame = 0, candidate.frames
@@ -926,7 +933,7 @@ class AudioPlayerDeck:
                     hint = _stream_duration_hints.get(stream_url)
                     total_frames = int((hint if hint else 6 * 3600) * native_sr)
                 elif file_stream is None:
-                    data, samplerate = read_audio_file(local_path)
+                    data, samplerate = prepared if prepared is not None else read_audio_file(local_path)
                     data = ensure_stereo_float32(data)
                     if not len(data):
                         raise RuntimeError('Archivo sin audio')

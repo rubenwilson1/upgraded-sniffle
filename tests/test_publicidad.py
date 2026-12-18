@@ -1,4 +1,9 @@
+import ast
 import datetime as dt
+import logging
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 import publicidad as p
 
@@ -43,6 +48,44 @@ class Publicidad(unittest.TestCase):
         self.assertFalse(p.eligible(dict(spot, expires='2026-12-16'), later, scheduled_at=scheduled))
         self.assertTrue(p.preview({}, [spot], scheduled)[0])
         self.assertFalse(p.preview({}, [spot], later)[0])
+
+    def test_unified_jingles_keep_saved_order_and_allow_file_or_folder_in_any_position(self):
+        src = ast.parse((Path(__file__).resolve().parents[1]/'main_app.py').read_text(encoding='utf-8'))
+        fn = next(n for n in ast.walk(src) if isinstance(n,ast.FunctionDef) and n.name=='_publicidad_build_block')
+        env = {'logging':logging, '__name__':__name__}
+        exec(compile(ast.Module(body=[fn],type_ignores=[]),'<test publicidad>','exec'),env)
+        build = env[fn.name]
+        w = SimpleNamespace(_publicidad_tone_wav=lambda a:'tone-'+a['value'])
+        now = dt.datetime(2026,12,14,9,0)
+        spots = [dict(name='Uno',path='spot1.wav',windows=[dict(days=[0],start='00:00',end='00:00')]),
+                 dict(name='Dos',path='spot2.wav',windows=[dict(days=[0],start='00:00',end='00:00')])]
+        spec = dict(opening='old-first.wav',opening2='old-second.wav',actions=[dict(kind='DTMF',value='71',after=2)],jingles=[])
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name in ('open','pre','post','saved','folder'):
+                folder=root/name
+                folder.mkdir()
+                (folder/(name+'.wav')).touch()
+            spec['jingles'].extend([
+                dict(name='Guardado por carpeta',anchor='opening',target=None,folders=[str(root/'open')]),
+                dict(name='Ancla guardada inactiva en posición 1',anchor='after-position',target=1,folders=[str(root/'saved')]),
+                dict(name='Después del tono',anchor='after-tone',target='71',folders=[str(root/'post')]),
+            ])
+            old = build(w,dict(spots=spots,block=spec),{},now)
+            self.assertEqual([(kind,Path(path).name) for kind,path in old['sequence']],
+                [('jingle','open.wav'),('apertura','old-first.wav'),('apertura','old-second.wav'),
+                 ('cuña','spot1.wav'),('tono','tone-71'),('jingle','post.wav'),('cuña','spot2.wav')])
+            spec['jingles'].extend([
+                dict(name='Fijo antes de posición 2',anchor='before-position',target=2,file=str(root/'pre/pre.wav')),
+                dict(name='Carpeta después de posición 1',anchor='after-position',target=1,includes_legacy_second=True,folders=[str(root/'folder')]),
+            ])
+            plan = build(w,dict(spots=spots,block=spec),{},now)
+            self.assertEqual([Path(path).name for _,path in plan['sequence']],
+                ['open.wav','old-first.wav','old-second.wav','folder.wav','pre.wav','spot1.wav','tone-71','post.wav','spot2.wav'])
+            steps, pending = p.preview(spec,spots,now)
+            self.assertFalse(pending)
+            self.assertEqual([line[2] for line in steps if line[0]=='jingle'],
+                ['Guardado por carpeta','Carpeta después de posición 1','Fijo antes de posición 2','Después del tono'])
 
     def test_empty_block_has_no_actions(self):
         block=dict(opening='start.wav',actions=[dict(kind='DTMF',value='A',after=1)])
