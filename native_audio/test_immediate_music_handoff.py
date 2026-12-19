@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 from types import SimpleNamespace as S
 import unittest
+from unittest.mock import patch
 
 
 def dispatch_fn(clock, schedule):
@@ -159,13 +160,15 @@ class PreparedImmediateMusicHandoff(unittest.TestCase):
         ns = dict(math=math, time=S(monotonic=lambda:100.),
                   QTimer=S(singleShot=lambda *args: schedules.append(args)))
         exec(compile(ast.Module(body=[fn], type_ignores=[]), 'main_app.py', 'exec'), ns)
-        old = S(current_track='out.wav', _play_token=8, source_id='old', is_playing=True, stop=lambda:stops.append('stop'),
+        old = S(current_track='out.wav', _play_token=8, source_id='old', is_playing=True, first_submit_at=99.0,
+                duration_seconds=4.0, stop=lambda:stops.append('stop'),
                 begin_handoff_fade=lambda *args: (fades.append(args), True)[1])
         bus = S(sample_rate=48000, block_size=480, source_buffer_frames=lambda _:7200,
                 clear_source=lambda source:stops.append(source))
         prep = S(take=lambda path:(takes.append(path), 'decoded')[1])
         obj = S(audio_engine=S(player_principal=old, principal_decks=[old, S(is_playing=False)], master_bus=bus), _scheduled_audio_prep=prep,
                 _protected_hourly_in_progress=lambda:False, _automatic_remote_busy=lambda:False,
+                _hourly_due_soon=lambda _:False, relay_live=False,
                 _ordinary_overlap_track=lambda path:path in ('out.wav','next.wav'))
         obj._execute_scheduled_event = lambda ev: launches.append((ev,obj._crossfading))
         ev = dict(action='Reproducir Archivo de Audio...',kind='Normal',param='next.wav',immediate=True)
@@ -205,3 +208,36 @@ class PreparedImmediateMusicHandoff(unittest.TestCase):
         obj._protected_hourly_in_progress = lambda: True
         self.assertFalse(fn(obj,ev,.05,[(old,8,100)]))
         self.assertEqual((takes,fades,launches,schedules),([],[],[],[]))
+
+    def test_cold_file_keeps_current_audio_until_prepared(self):
+        fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()
+        obj._scheduled_audio_prep = None
+        result = S(offer=lambda *a,**kw:True, take=lambda _: 'decoded')
+        before = []
+        obj._execute_immediate_event = lambda event: (before.append(event), fn(obj,event,.4,[(old,8,100)]))
+        with patch('scheduled_audio_prep.ScheduledAudioPrep',return_value=result), patch('scheduled_audio_prep.safe_local_audio',return_value=True):
+            self.assertTrue(fn(obj,ev,.4,[(old,8,100)]))
+            self.assertTrue(obj._immediate_fade_active)
+            self.assertEqual((fades,stops,launches),([],[],[]))
+            schedules.pop(0)[1]()
+        self.assertEqual(fades,[(8,.4)])
+        self.assertEqual(stops,[])
+        self.assertEqual(len(launches),1)
+        self.assertEqual(before[0]['_music_handoff_decoded'],'decoded')
+        self.assertFalse(obj._immediate_fade_active)
+
+    def test_switching_programme_while_preparing_does_not_take_it_back(self):
+        fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()
+        obj._scheduled_audio_prep = None
+        with patch('scheduled_audio_prep.ScheduledAudioPrep',return_value=S(offer=lambda *a,**kw:True,take=lambda _:None)), patch('scheduled_audio_prep.safe_local_audio',return_value=True):
+            self.assertTrue(fn(obj,ev,.4,[(old,8,100)]))
+            old._play_token += 1
+            schedules.pop(0)[1]()
+        self.assertEqual((fades,stops,launches),([],[],[]))
+        self.assertFalse(obj._immediate_fade_active)
+
+    def test_inherited_shorter_overlap_does_not_shorten_outgoing_fade(self):
+        fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()
+        self.assertTrue(fn(obj,ev,.4,[(old,8,100)],blend=.2))
+        self.assertEqual(fades,[(8,.4)])
+        self.assertAlmostEqual(launches[0][0]['_earliest_event_pcm_at'],100.34)

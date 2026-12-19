@@ -13098,12 +13098,17 @@ class RadioAutomationMainWindow(QMainWindow):
         self._hidden_event_playback = (deck, deck._play_token)
         self.audio_engine.master_bus.scheduled_event_deck = self._hidden_event_playback
 
-    def _try_prepared_immediate_music_handoff(self, ev, seconds, decks):
-        """Start the already-open event on the other deck during the music fade."""
+    def _try_prepared_immediate_music_handoff(self, ev, seconds, decks, *, blend=None):
+        """Crossfade only verified local music, with the two decks intact.
+
+        If look-ahead missed the exact file, try preparing it without touching
+        the outgoing audio. Keep the ordinary fallback for an unready file.
+        """
+        from scheduled_audio_prep import ScheduledAudioPrep, safe_local_audio
         e = self.audio_engine
         prep = getattr(self, '_scheduled_audio_prep', None)
         path = ev.get('_prepared_m3u_first') or ev.get('param')
-        if (prep is None or seconds <= 0 or len(decks) != 1 or decks[0][0] is not e.player_principal
+        if (seconds <= 0 or (blend is not None and blend <= 0) or len(decks) != 1 or decks[0][0] is not e.player_principal
                 or ev.get('kind', 'Normal') != 'Normal' or ev.get('action') != 'Reproducir Archivo de Audio...'
                 or any(ev.get(key) for key in ('_publicidad', '_publicidad_explicit_block', '_informativo_due', '_promo_quantity', 'block', 'record_event'))
                 or self._protected_hourly_in_progress() or self._automatic_remote_busy()
@@ -13113,16 +13118,42 @@ class RadioAutomationMainWindow(QMainWindow):
         old, token, _ = decks[0]
         if not old.is_playing or not any(d is not old and not d.is_playing for d in e.principal_decks):
             return False
-        ready = prep.take(path)
+        offered = ev.get('_music_handoff_decoded')
+        ready = offered if offered is not None else prep.take(path) if prep is not None else None
         if ready is None:
-            return False  # The existing handoff is the fallback for cold files.
+            if (ev.get('_music_handoff_checked') or not safe_local_audio(path, allow_mp3=True)
+                    or getattr(old, 'first_submit_at', None) is None):
+                return False
+            budget = min(.32, seconds)
+            if (old.first_submit_at + old.duration_seconds - time.monotonic() < seconds + budget + .20
+                    or self._hourly_due_soon(seconds + budget)):
+                return False
+            probe = ScheduledAudioPrep()
+            if not probe.offer(path, allow_mp3=True, streaming=True):
+                return False
+            check_until = time.monotonic() + budget
+            self._immediate_fade_active = True
+            def retry_ready():
+                payload = probe.take(path)
+                if (payload is None and time.monotonic() < check_until and old._play_token == token
+                        and old.is_playing and not self._protected_hourly_in_progress()
+                        and not self._automatic_remote_busy() and not self.relay_live):
+                    QTimer.singleShot(10, retry_ready)
+                    return
+                self._immediate_fade_active = False
+                if old._play_token != token or self.relay_live or self._automatic_remote_busy():
+                    return  # Do not take back a programme switched by the operator/receiver.
+                self._execute_immediate_event(dict(ev, _music_handoff_checked=True, _music_handoff_decoded=payload))
+            QTimer.singleShot(10, retry_ready)
+            return True
         bus = e.master_bus
         reserve = min(.5, bus.source_buffer_frames(old.source_id) / max(1, bus.sample_rate))
         if not old.begin_handoff_fade(token, seconds):
             return False
         # Publish the incoming block one mixer period before the buffered
         # music boundary, so two sources can actually meet in that cycle.
-        entry_at = time.monotonic() + max(0., reserve - bus.block_size / bus.sample_rate)
+        wanted = seconds if blend is None else min(seconds,blend)
+        entry_at = time.monotonic() + max(0., reserve + (seconds - wanted) - bus.block_size / bus.sample_rate)
         self._crossfading = True
         try:
             self._execute_scheduled_event(dict(ev, _immediate_faded=True, _crossfade_dispatch=True,
@@ -13220,8 +13251,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 # Only scheduled file events taking over ordinary music
                 # use the independent handoff. Other routes retain their rules.
                 configured = getattr(e, "immediate_music_handoff_seconds", None)
-                independent_handoff = (
-                    configured is not None and ev.get("immediate") and not ev.get("_manual_dispatch")
+                music_handoff = (
+                    ev.get("immediate") and not ev.get("_manual_dispatch")
                     and "Reproducir Archivo" in action
                     and not self._hidden_event_active()
                     and not any(state and state[0].is_playing and state[0]._play_token == state[1]
@@ -13230,11 +13261,15 @@ class RadioAutomationMainWindow(QMainWindow):
                     and not getattr(self, "_dtmf_active", False)
                     and not getattr(self, "_overlay_decks", ())
                 )
+                independent_handoff = music_handoff and configured is not None
                 if independent_handoff:
                     seconds = configured
+                if music_handoff:
                     try_prepared = getattr(self, '_try_prepared_immediate_music_handoff', None)
-                    if try_prepared is not None and try_prepared(ev, seconds, decks):
+                    blend = seconds if independent_handoff else float(fades.get('overlap', 0))
+                    if try_prepared is not None and try_prepared(ev, seconds, decks, blend=blend):
                         return
+                if independent_handoff:
                     if seconds == 0 and e.player_sintonias.is_playing:
                         e.player_sintonias.stop()
                         e.master_bus.clear_source(e.player_sintonias.source_id)

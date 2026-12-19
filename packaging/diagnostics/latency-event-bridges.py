@@ -147,6 +147,8 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
                 return payload
             kwargs['prepared_audio'] = trace_prepared
         return original_play(deck,path,*args,**kwargs)
+    if os.environ.get('SRB_FIXTURE_EVENT_COLD') == '1':
+        w._prepare_upcoming_event_audio = lambda *_: None
     player.sf.SoundFile=open_media
     player.AudioPlayerDeck.play_track=play
     class Sink:
@@ -171,6 +173,9 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
                 break
         with lock:
             pcm=np.concatenate(capture)
+        capture_wav = os.environ.get('SRB_FIXTURE_CAPTURE_WAV')
+        if capture_wav:
+            sf.write(capture_wav, pcm[:round(fs*3.0)], fs)
         steps=round(fs*.01)
         t=np.arange(steps)/fs
         basis=np.array([fn(2*np.pi*f*t) for f in frequencies for fn in (np.sin,np.cos)]).T
