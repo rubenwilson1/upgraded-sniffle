@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix='srb-informativo-ui-', ignore_cleanup_er
     sys.excepthook = sys.__excepthook__
     m.sd.query_devices = lambda *_, **__: []
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton
     from PySide6.QtGui import QAccessible
     from informativo_ui import AUDIO, RSS, FOLDER, ROT, BulletinDialog
     from publicidad_ui import Table
@@ -90,6 +90,8 @@ with tempfile.TemporaryDirectory(prefix='srb-informativo-ui-', ignore_cleanup_er
     stage = open_editor()
     try:
         assert QAccessible.queryAccessibleInterface(stage._informativo_list).text(QAccessible.Text.Name)=='Informativos y pases configurados'
+        assert not any(b.text().startswith('Trasladar desde el Planificador') for b in stage.findChildren(QPushButton))
+        assert button(stage, 'Devolver al Planificador…').isVisible()
         def drive_schedule(dialog):
             assert isinstance(dialog, Table)
             for key, value in dict(hours='14,15', minutes='00', seconds='02').items():
@@ -115,31 +117,20 @@ with tempfile.TemporaryDirectory(prefix='srb-informativo-ui-', ignore_cleanup_er
         with patch.object(BulletinDialog, 'exec', drive_add):
             button(stage, 'Añadir informativo…').click()
         assert not engine.informativo_events and len(stage._informativo_draft)==1
-        with patch.object(QInputDialog, 'getItem', side_effect=lambda parent,title,prompt,items,*a:(items[0],True)):
-            with patch.object(QDialog, 'exec', return_value=QDialog.Rejected):
-                button(stage, 'Trasladar desde el Planificador...').click()
-            assert stage._informativo_staged is None
-            with patch.object(QDialog, 'exec', return_value=QDialog.Accepted):
-                button(stage, 'Trasladar desde el Planificador...').click()
-        assert stage._informativo_staged and len(engine.informativo_events)==0
         if render_dir:
-            stage.grab().save(str(Path(render_dir)/'informativo-gestor-536.png'))
-        suspended = dict(original, _queued_at=0)
-        window._pending_scheduled_events.append(suspended)
-        with patch.object(QMessageBox, 'warning', return_value=0):
-            assert not stage.save_settings(engine, window._get_playlist_items())
-            assert not engine.informativo_events and engine.scheduled_events==[original]
-        window._pending_scheduled_events.clear()
+            assert stage.grab().save(str(Path(render_dir)/'informativo-gestor-sin-traslado.png'))
         with patch.object(m.ConfigManager, 'save', return_value=False), patch.object(QMessageBox, 'warning', return_value=0):
             assert not stage.save_settings(engine, window._get_playlist_items())
         assert not engine.informativo_events and engine.scheduled_events==[original]
         assert stage.save_settings(engine, window._get_playlist_items())
         data = json.loads(Path(m.CONFIG_JSON_PATH).read_text(encoding='utf-8'))
-        assert [ev['name'] for ev in data['informativo']]==['Boletín de prueba','Pase existente']
+        assert [ev['name'] for ev in data['informativo']]==['Boletín de prueba']
         assert [r['time'] for r in data['informativo'][0]['schedules']]==['14:00:02','15:00:02']
-        assert not any('planner_position' in row for row in data['informativo'][1]['schedules'])
-        assert engine.scheduled_events[0]['disabled'] and not window.list_tracks.count()
+        assert engine.scheduled_events==[original] and not window.list_tracks.count()
         stage.close()
+        # Pre-existing migration fixture. Its restoration must survive the UI removal.
+        engine.scheduled_events,engine.informativo_events = m.informativo.staged_transfer(
+            engine.scheduled_events,engine.informativo_events,0,original)
         stage = open_editor()
         stage._informativo_list.setCurrentRow(1)
         with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
@@ -148,7 +139,7 @@ with tempfile.TemporaryDirectory(prefix='srb-informativo-ui-', ignore_cleanup_er
         assert stage.save_settings(engine, window._get_playlist_items())
         assert len(engine.informativo_events)==1 and not engine.scheduled_events[0]['disabled']
         assert engine.scheduled_events[0]['schedules']==original['schedules']
-        print('PASS Informativo real Qt: añadir, pases, vista previa, cola pendiente, fallo de escritura, guardado y vuelta al Planificador', flush=True)
+        print('PASS Informativo real Qt: añadir, pases, sin botón de traslado, fallo de escritura, guardado y vuelta al Planificador', flush=True)
     finally:
         stage.close()
         encoder_manager.encoders=[]

@@ -6958,14 +6958,13 @@ class AudioSettingsDialog(QDialog):
         publicidad_tabs.addTab(self.publicidad_panel, "Bloques de publicidad")
         publicidad_tabs.addTab(self.rellenos_panel, "Rellenos")
         locuciones_tabs.addTab(publicidad_tabs, "Publicidad")
-        self._informativo_staged = None
         self._informativo_restores = []
         self._informativo_original = copy.deepcopy(parent.audio_engine.informativo_events)
         self._informativo_draft = copy.deepcopy(self._informativo_original)
         self._informativo_exclusions = copy.deepcopy(parent.audio_engine.informativo_exclusions)
         bulletin_page = QWidget(locuciones_tabs)
         bulletin_layout = QVBoxLayout(bulletin_page)
-        news_note = QLabel("Añade los informativos y sus pases aquí. Esperan a que termine la locución horaria y no se añaden a la lista principal. Si ya está en el Planificador, usa Trasladar para no duplicarlo. Acepta Configuración para guardar.", bulletin_page)
+        news_note = QLabel("Añade los informativos y sus pases aquí. Esperan a que termine la locución horaria y no se añaden a la lista principal. Acepta Configuración para guardar.", bulletin_page)
         news_note.setWordWrap(True)
         bulletin_layout.addWidget(news_note)
         self._informativo_list = QListWidget(bulletin_page)
@@ -6982,9 +6981,6 @@ class AudioSettingsDialog(QDialog):
         self._informativo_exclusions_status.setWordWrap(True)
         bulletin_layout.addWidget(self._informativo_exclusions_status)
         self._refresh_news_list()
-        transfer = QPushButton("Trasladar desde el Planificador...", bulletin_page)
-        transfer.clicked.connect(self._stage_news_transfer)
-        bulletin_layout.addWidget(transfer)
         restore = QPushButton("Devolver al Planificador…", bulletin_page)
         restore.clicked.connect(self._stage_news_restore)
         bulletin_layout.addWidget(restore)
@@ -8344,8 +8340,6 @@ class AudioSettingsDialog(QDialog):
             item.setToolTip(detail)
             item.setData(Qt.AccessibleDescriptionRole, detail)
             self._informativo_list.addItem(item)
-        if self._informativo_staged:
-            self._informativo_list.addItem("Traslado pendiente de guardar: " + self._informativo_staged[1].get("name", ""))
         for _, title in self._informativo_restores:
             self._informativo_list.addItem("Vuelta al Planificador pendiente de guardar: " + title)
         if self._informativo_list.count():
@@ -8354,11 +8348,6 @@ class AudioSettingsDialog(QDialog):
     def _modify_news(self, mode):
         from informativo_ui import BulletinDialog
         index = self._informativo_list.currentRow()
-        if mode != "add" and index == len(self._informativo_draft) and self._informativo_staged:
-            if mode == "remove":
-                self._informativo_staged = None
-                self._refresh_news_list(index)
-            return
         if mode != "add" and not 0 <= index < len(self._informativo_draft):
             return
         old = self._informativo_draft[index] if mode != "add" else None
@@ -8402,42 +8391,7 @@ class AudioSettingsDialog(QDialog):
             self._informativo_exclusions = dialog.result_config
             self._refresh_news_list(self._informativo_list.currentRow())
 
-    def _stage_news_transfer(self):
-        events = self.parentWidget().audio_engine.scheduled_events
-        if not events:
-            QMessageBox.information(self, "Informativo", "No hay eventos en el Planificador.")
-            return
-        labels = [f"{i+1}. {str(ev.get('name',''))}: {ev.get('action','')}"
-                  for i, ev in enumerate(events)]
-        selected, ok = QInputDialog.getItem(self, "Trasladar informativo", "Evento del Planificador:", labels, 0, False)
-        if not ok:
-            return
-        index = labels.index(selected)
-        original = copy.deepcopy(events[index])
-        reason = informativo.reason(original)
-        if reason:
-            QMessageBox.warning(self, "Informativo", reason)
-            return
-        preview = QDialog(self)
-        preview.setWindowTitle("Revisar el traslado del informativo")
-        layout = QVBoxLayout(preview)
-        details = QPlainTextEdit(informativo.describe(original), preview)
-        details.setAccessibleName("Acción, fuente y todos los pases del evento")
-        details.setReadOnly(True)
-        layout.addWidget(details)
-        layout.addWidget(QLabel("Al guardar Configuración se desactiva el original sin borrarlo.", preview))
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, preview)
-        buttons.button(QDialogButtonBox.Ok).setText("Preparar traslado")
-        buttons.button(QDialogButtonBox.Cancel).setText("Cancelar")
-        buttons.accepted.connect(preview.accept)
-        buttons.rejected.connect(preview.reject)
-        layout.addWidget(buttons)
-        if preview.exec() == QDialog.Accepted:
-            self._informativo_staged = index, original
-            self._refresh_news_list(len(self._informativo_draft))
-
     def save_settings(self, audio_engine: MultiDeckAudioEngine, playlist_items=None):
-        news = getattr(self, "_informativo_staged", None)
         transfer = None
         owner = self.parentWidget()
         pending = [ev for attr in ("_pending_scheduled_events", "_blocked_events", "_dtmf_events") for ev in getattr(owner, attr, ())]
@@ -8445,17 +8399,12 @@ class AudioSettingsDialog(QDialog):
         if any(informativo.same_event(ev, old) for ev in pending for old in removed_or_changed):
             QMessageBox.warning(self, "Informativo", "Hay un pase en espera. Deja que termine antes de cambiarlo.")
             return
-        if news is not None or self._informativo_restores:
+        if self._informativo_restores:
             try:
                 changed_planner = audio_engine.scheduled_events
-                bulletins = self._informativo_draft
-                if news is not None:
-                    if any(informativo.same_event(ev, news[1]) for ev in pending):
-                        raise ValueError("Hay un pase de este evento en espera. Deja que termine antes de trasladarlo.")
-                    changed_planner, bulletins = informativo.staged_transfer(changed_planner, bulletins, *news)
                 for key, _ in self._informativo_restores:
                     changed_planner = informativo.restore_original(changed_planner, key)
-                transfer = changed_planner, bulletins
+                transfer = changed_planner, self._informativo_draft
             except ValueError as exc:
                 QMessageBox.warning(self, "Informativo", str(exc))
                 return
