@@ -39,7 +39,7 @@ def expand_spots(spots, now, *, list_tracks=None, sample=None, rotation=None, sc
         from random import sample
     if rotation is None:
         rotation = {}
-    entries = sorted(enumerate(spots), key=lambda pair: -int(pair[1].get('priority',0)))
+    entries = sorted(enumerate(spots), key=lambda pair: int(pair[1].get('priority', 0)))
     result = []
     for index, entry in entries:
         if not eligible(entry, now, scheduled_at=scheduled_at):

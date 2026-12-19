@@ -625,7 +625,7 @@ class PublicidadPanel(QWidget):
             for key_name in ('hours', 'minutes'):
                 old[key_name] = ','.join(map(str, slots.get(key_name, ())))
             fields = [('name', 'Nombre', ''), ('source_kind', 'Fuente de la cuña', (('Archivo de audio (pista)', 'file'), ('Carpeta de audios', 'folder'))),
-                      ('path', 'Ruta del archivo o carpeta', ''), ('priority', 'Prioridad (número)', '0'),
+                      ('path', 'Ruta del archivo o carpeta', ''), ('priority', 'Prioridad (el número menor sale antes)', '0'),
                       ('date_limited', 'Limitar vigencia por fechas', False),
                       ('starts', 'Fecha inicial (AAAA-MM-DD, opcional)', ''),
                       ('expires', 'Fecha de caducidad (AAAA-MM-DD, opcional)', '')]

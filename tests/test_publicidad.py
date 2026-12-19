@@ -67,11 +67,25 @@ class Publicidad(unittest.TestCase):
                  dict(kind='MF',value='42',after='closing',time='02:30')])
         steps, pending=p.preview(block,spots,now)
         self.assertEqual([(x[0],x[1],x[2]) for x in steps],[('audio',0,'Jingle de inicio'),
-            ('audio',1,'Segundo inicio'),('acción',1,'DTMF'),('audio',2,'quinta prioridad'),
-            ('acción',2,'MF'),('audio',3,'primera en lista'),('cierre','02:30','MF')])
+            ('audio',1,'Segundo inicio'),('acción',1,'DTMF'),('audio',2,'primera en lista'),
+            ('acción',2,'MF'),('audio',3,'quinta prioridad'),('cierre','02:30','MF')])
         self.assertEqual(pending,[block['actions'][2]])
         self.assertTrue(p.eligible(spots[0],dt.datetime(2026,12,15,1,59)))
         self.assertFalse(p.eligible(spots[0],dt.datetime(2026,12,15,2)))
+    def test_low_priority_number_first_preserves_saved_values_and_ties(self):
+        now = dt.datetime(2026, 12, 19, 18, 0)
+        slots = dict(days=[now.weekday()], hours=[18], minutes=[0])
+        def spot(name, **fields):
+            return dict(name=name, path=name + '.wav', scheduled_slots=slots, **fields)
+        rows = [spot('dos', priority=2), spot('cero guardado', priority=0),
+                spot('cero predeterminado'), spot('uno', priority=1),
+                spot('vencida', priority=0, expires='2026-12-18')]
+        saved = [dict(row) for row in rows]
+        order = ['cero guardado', 'cero predeterminado', 'uno', 'dos']
+        self.assertEqual([row['name'] for row in p.expand_spots(rows, now, scheduled_at=now)], order)
+        self.assertEqual([step[2] for step in p.preview({}, rows, now)[0]], order)
+        self.assertEqual(rows, saved)
+
     def test_new_spot_uses_the_scheduled_pass_even_when_playback_is_late(self):
         spot = dict(name='Cuña del :25', path='cuña.wav',
                     scheduled_slots={'days': [3], 'hours': [17], 'minutes': [25]},
@@ -353,9 +367,9 @@ class Publicidad(unittest.TestCase):
         for i in range(4):
             ordered,_=p.preview(block,spots,now,list_tracks=library,sample=sample,rotation=rotation)
             picked=p.expand_spots(spots,now,list_tracks=library,sample=sample,rotation=rotation)
-            self.assertEqual([x[3] for x in ordered if x[0]=='audio'],[picked[0]['path'],'solo.wav'])
+            self.assertEqual([x[3] for x in ordered if x[0]=='audio'],['solo.wav',picked[1]['path']])
             self.assertEqual(ordered[-1],('acción',2,'DTMF','11'))
-            got.append(picked[0]['path'])
+            got.append(picked[1]['path'])
             rotation=json.loads(json.dumps(rotation))
         self.assertEqual(got,['c','b','a','c'])
         self.assertEqual([x['path'] for x in p.expand_spots(spots,now,list_tracks=lambda _:[])],['solo.wav'])
