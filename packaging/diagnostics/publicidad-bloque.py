@@ -38,6 +38,7 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
         setattr(m.RadioAutomationMainWindow, k, lambda *_, **__: None)
     if sys.platform != 'win32':
         m.NativeBusQueue.open = classmethod(lambda cls, frames, cap: cls(native_mixer._lib, frames, cap))
+    m.sd.query_devices = lambda *_, **__: []
     m.accessibility.speak_player = lambda *_, **__: None
     app = QApplication([]); w = m.RadioAutomationMainWindow(); e = w.audio_engine
     for timer in ('clock_timer', '_presenter_timer', '_tone_timer'):
@@ -81,7 +82,7 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                   'fillers': [dict(name='R', folders=[str(folder)], windows=[])],
                   'general': []}
         if a.scenario in ('duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo'):
-            config['block']['duration_seconds'] = 1
+            config['block']['duration_seconds'] = 3 if a.scenario == 'fundidos-archivo' else 1
             if a.scenario in ('duracion-sin-tono', 'fundidos-archivo'):
                 config['block']['actions'] = []
             else:
@@ -144,9 +145,14 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 w._dispatch_pending_clock_event()
             runtime = w._publicidad_runtime
             assert runtime is not None and runtime.state is not None, 'el bloque no arrancó'
-            until = time.monotonic() + 4.5
+            until = time.monotonic() + 6.0
+            final_pcm_deadline = None
             while time.monotonic() < until:
-                app.processEvents(); time.sleep(.01)
+                app.processEvents(); time.sleep(.005)
+                if runtime.state is None:
+                    final_pcm_deadline = final_pcm_deadline or time.monotonic() + .25
+                    if time.monotonic() >= final_pcm_deadline:
+                        break
             assert runtime.state is None, ('el bloque no terminó', runtime.state, runtime.current)
             assert w.list_tracks.count() == playlist_before, 'la playlist visible cambió'
             assert not [ev for ev in w._pending_scheduled_events if ev.get('_publicidad')], 'quedó un bloque pendiente'
@@ -167,10 +173,14 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 peaks = []
                 for values in (spot_a,filler_a):
                     hits = np.flatnonzero(values > .018)
-                    peak = float(np.max(values))
-                    assert len(hits)>=10 and peak>.16
-                    average_attack = float(np.mean(values[hits[:2]])/peak)
-                    average_release = float(np.mean(values[hits[-2:]])/peak)
+                    runs = np.split(hits, np.flatnonzero(np.diff(hits) > 2)+1)
+                    # Judge the first complete rendition of the file, not a
+                    # repetition shortened by the timed closure.
+                    first = runs[0]
+                    peak = float(np.max(values[first])) if len(first) else 0.
+                    assert len(first)>=10 and peak>.16, (len(first), peak, closes)
+                    average_attack = float(np.mean(values[first[:2]])/peak)
+                    average_release = float(np.mean(values[first[-2:]])/peak)
                     assert average_attack < .7 and average_release < .7, (average_attack,average_release)
                     peaks.append((round(average_attack,3),round(average_release,3)))
                 assert not len(dtmf_on)
@@ -193,7 +203,10 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                       'tono', [int(x) for x in dtmf_on[:3]], 'relleno máximo', round(float(np.max(filler_a)), 3), flush=True)
                 assert len(spot_tail) and not np.any(filler_a > .08)
                 gap = .02 * (dtmf_on[0] - spot_tail[0])
-                assert .85 < gap < 1.25, gap
+                # Independent proofs: the close command follows the first PCM
+                # deadline; the mix contains a faded spot followed by the tone.
+                assert len(closes)==1 and .995 <= closes[0] < 1.12, closes
+                assert .87 < gap < 1.30, (gap, closes)
                 assert np.max(spot_a) > .09 and np.max(spot_a[spot_tail[-1]-2:spot_tail[-1]+1]) < .095
                 print('PASS Publicidad: primera cuña fundida antes del cierre', flush=True)
             else:

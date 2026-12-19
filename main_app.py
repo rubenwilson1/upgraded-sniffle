@@ -16380,8 +16380,29 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _publicidad_started(self, deck, token, at):
         runtime = getattr(self, "_publicidad_runtime", None)
-        if runtime is not None and deck is getattr(self, "_publicidad_playing_deck", None):
-            runtime.started(token, at)
+        if runtime is None or deck is not getattr(self, "_publicidad_playing_deck", None):
+            return
+        block_state = runtime.state
+        first = block_state is not None and block_state.get("actual_start") is None
+        runtime.started(token, at)
+        if not first or block_state.get("actual_start") is None:
+            return
+        from publicidad import closing_seconds
+        seconds = closing_seconds(block_state.get("close_at"))
+        if seconds is None:
+            return
+        deadline = block_state["actual_start"] + seconds
+        def at_deadline():
+            if runtime.state is not block_state or block_state.get("closed"):
+                return
+            remaining = deadline - runtime.clock()
+            if remaining > 0:
+                QTimer.singleShot(max(1, math.ceil(remaining * 1000)), at_deadline)
+            else:
+                # The recurring 250 ms watchdog remains for the rest of the
+                # sequence, but it does not quantize the timed closure.
+                self._publicidad_tick()
+        at_deadline()
 
     def _publicidad_play(self, path, duration_cap=None):
         e = self.audio_engine
