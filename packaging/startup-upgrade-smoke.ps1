@@ -24,7 +24,8 @@ $baselines = @(
     @{ Version = '1.70.562-dev'; Sha256 = '5c77cff40602225811ffd1edfc4ca5777e9fd487100f9e387178b52958298223' },
     @{ Version = '1.70.563-dev'; Sha256 = 'df0bfa4fa2b267ad8e7c18894eefbc19412e4216d48a9d2f6a92e0f7ec74e440' },
     @{ Version = '1.70.567-dev'; Sha256 = '2665af552f5ab6d08f26a051bdd70b853f9e8a774cf9db52a636db77654f58f0' },
-    @{ Version = '1.70.570-dev'; Sha256 = 'c2e45c3092a4efc674e35ae666efb84bda42e8bb5e5ad33bfd947b483ce2f9e1' }
+    @{ Version = '1.70.570-dev'; Sha256 = 'c2e45c3092a4efc674e35ae666efb84bda42e8bb5e5ad33bfd947b483ce2f9e1' },
+    @{ Version = '1.70.572-dev'; Sha256 = '962d405fb589cf81e50679f53512a2833c387759c494f16340944a6e76e2be3b' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -186,8 +187,17 @@ try {
             }
         }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $baseFile).Hash -ine $entry.Sha256) { throw "Wrong installer bytes: $baselineVersion" }
+        if ($baselineVersion -eq '1.70.572-dev') {
+            $encoderProfile = Join-Path $data 'encoders_config.json'
+            $serverProfile = Join-Path $data 'server_config.json'
+            [System.IO.File]::WriteAllText($encoderProfile, '[{"id":"synthetic-encoder-1","name":"Disposable encoder","server_type":"Icecast Externo","host":"127.0.0.1","port":61999,"mount":"/proof","sc_listen_port":true,"auto_connect":false,"processed":false,"procesor":true,"agc":true}]')
+            [System.IO.File]::WriteAllText($serverProfile, '{"default_bind_host":"127.0.0.1","default_max_listeners":7,"encoders":{},"tls":{},"distribution":{}}')
+            $audioHashes['encoders_config.json'] = (Get-FileHash -Algorithm SHA256 -LiteralPath $encoderProfile).Hash
+            $audioHashes['server_config.json'] = (Get-FileHash -Algorithm SHA256 -LiteralPath $serverProfile).Hash
+        }
         Install-Srb $baseFile $baselineVersion
         Start-VerifySrb "$baselineVersion with disposable existing presenter profile"
+        if ($baselineVersion -eq '1.70.572-dev') { Verify-AudioProfiles "before 572 upgrade" }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw "$baselineVersion changed synthetic profile before upgrade" }
         Install-Srb $nextFile $CandidateVersion
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
@@ -214,6 +224,9 @@ try {
         Start-VerifySrb "$baselineVersion after rollback"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
         Verify-AudioProfiles "after rollback to $baselineVersion"
+        if ($baselineVersion -eq '1.70.572-dev') {
+            Write-Host 'PASS ENCODER PROFILE: 572 upgrade and rollback kept both encoder and server configuration files byte-for-byte; autoconnect stayed disabled.'
+        }
         Write-Host "PASS UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion`: synthetic profile preserved byte-for-byte."
     }
     if ($clockFailure) { throw "Clock/PCM did not pass: $clockFailure" }
