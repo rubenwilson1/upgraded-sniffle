@@ -53,21 +53,29 @@ with tempfile.TemporaryDirectory() as root:
  limit=time.monotonic()+7.0
  while time.monotonic()<limit:
   app.processEvents()
-  if m3u and getattr(w, '_presenter_m3u_resume', None) is not None:
+  if m3u and getattr(w, '_presenter_music_resume', None) is not None:
    w._check_event_lock()
    assert w._event_lock is not None, 'El bloqueo se soltó durante la vuelta'
   time.sleep(.008)
  with lock: audio=np.concatenate(chunks)
- width=round(fs*.02); tm=np.arange(width)/fs; bands=[]
- for y in np.array_split(audio[:len(audio)//width*width], len(audio)//width):
-  levels=np.array([abs(np.dot(y,np.exp(-2j*np.pi*x*tm)))*2/len(y) for x in freqs]); bands.append(levels)
- bands=np.array(bands); positions=[]
+ step=.005; width=round(fs*step); tm=np.arange(width)/fs
+ basis=np.array([fun(2*np.pi*x*tm) for x in freqs for fun in (np.sin,np.cos)]).T
+ coefficients=audio[:len(audio)//width*width].reshape(-1,width)@np.linalg.pinv(basis).T
+ bands=np.linalg.norm(coefficients.reshape(-1,len(freqs),2),axis=2)
+ positions=[]
  for i,n in enumerate(lens):
   k=np.flatnonzero(bands[:,i]>.07);assert len(k)>0, (i,bands.max(axis=0))
   k=np.split(k, np.flatnonzero(np.diff(k)>2)+1)[0]  # first rendition; the playlist may later wrap
-  positions.append((k[0],k[-1])); assert (k[-1]-k[0]+1)*.02>n-.10,(i,n,positions)
- assert all(b[0]>a[1] for a,b in zip(positions,positions[1:])),positions
- assert np.max(np.sum(bands[:positions[-1][1]+1]>.09,axis=1))==1
+  positions.append((k[0],k[-1])); assert (k[-1]-k[0]+1)*step>n-.10,(i,n,positions)
+ pairs=list(zip(positions,positions[1:]))
+ # A sample window at a hard boundary can contain the last samples of A
+ # followed immediately by the start of B, with no simultaneous samples.
+ # Allow only that single 5 ms window on the ordinary preceding handoffs.
+ assert all(b[0]>=a[1] for a,b in pairs[:2]),positions
+ assert pairs[-1][1][0]>pairs[-1][0][1],positions  # return must drain before the song
+ for i,(a,b) in enumerate(pairs):
+  shared=np.flatnonzero((bands[a[0]:b[1]+1,i]>.09)&(bands[a[0]:b[1]+1,i+1]>.09))+a[0]
+  assert len(shared)==0 or (i<2 and len(shared)==1 and shared[0]==a[1]==b[0]), (i, shared, positions)
  if m3u: assert w.list_tracks.get_item_path(w.list_tracks.item(1)) == str(paths[-1])
- print('PASS M3U pause return without overlap:' if m3u else 'PASS mixed PCM complete and no overlap:',[(round(a*.02,3),round((b+1)*.02,3)) for a,b in positions],flush=True)
+ print('PASS M3U pause return without overlap:' if m3u else 'PASS mixed PCM complete and no overlap:',[(round(a*step,3),round((b+1)*step,3)) for a,b in positions],flush=True)
 encoder_manager.encoders=[];encoder_manager.stop_auto_connect();e.shutdown();faulthandler.cancel_dump_traceback_later();isolation.cleanup()

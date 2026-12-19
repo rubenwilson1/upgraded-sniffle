@@ -16,7 +16,7 @@ TREE = ast.parse((Path(__file__).resolve().parents[1] / 'main_app.py').read_text
 METHODS = {'_presenter_tick', '_dispatch_presenter_shift_intro', '_on_clock_tick',
            '_protected_hourly_in_progress', '_automatic_time_is_playing', '_hidden_event_active',
            '_start_presenter_voice', '_presenter_intro', '_publicidad_play', '_hold_m3u_for_pause_return',
-           '_continue_m3u_after_pause_return', '_presenter_m3u_music'}
+           '_resume_music_after_pause_return', '_presenter_m3u_music'}
 
 
 class GreetingOrder(unittest.TestCase):
@@ -191,20 +191,20 @@ class GreetingOrder(unittest.TestCase):
             return True
         self.app._pause_return_before_playlist = begin_return
         self.assertTrue(self.app._hold_m3u_for_pause_return(lambda: self.presented.append('song')))
-        self.assertTrue(self.app._continue_m3u_after_pause_return())
+        self.assertTrue(self.app._resume_music_after_pause_return())
         self.assertFalse(self.presented)
         self.intro.is_playing = False
         self.start_hour()
-        self.assertTrue(self.app._continue_m3u_after_pause_return())
+        self.assertTrue(self.app._resume_music_after_pause_return())
         self.assertFalse(self.presented)
         self.hour.is_playing = False
-        self.assertTrue(self.app._continue_m3u_after_pause_return())
+        self.assertTrue(self.app._resume_music_after_pause_return())
         self.assertFalse(self.presented)
         delay, drain = self.timers.pop()
         self.assertEqual(delay, 40)
         self.mono = 0.041
         drain()
-        self.assertFalse(self.app._continue_m3u_after_pause_return())
+        self.assertFalse(self.app._resume_music_after_pause_return())
         self.assertEqual(self.presented, ['song'])
 
     def test_hour_first_and_deferred_hour_are_both_blockers(self):

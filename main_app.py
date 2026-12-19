@@ -10407,7 +10407,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _presenter_m3u_pause_due(self, path):
         due = getattr(self, "_pause_return_due", None)
-        if not due or getattr(self, "_presenter_m3u_resume", None) is not None:
+        if not due or getattr(self, "_presenter_music_resume", None) is not None:
             return False
         e = self.audio_engine
         now = native_clock.now()
@@ -10424,25 +10424,25 @@ class RadioAutomationMainWindow(QMainWindow):
             return False
         if not self._pause_return_before_playlist() or getattr(self, "_pause_return_token", None) is None:
             return False
-        self._presenter_m3u_resume = (e.player_principal, e.player_principal._play_token, continuation)
-        self._presenter_m3u_drain_deadline = None
+        self._presenter_music_resume = (e.player_principal, e.player_principal._play_token, continuation)
+        self._presenter_voice_drain_deadline = None
         return True
 
-    def _continue_m3u_after_pause_return(self):
-        pending = getattr(self, "_presenter_m3u_resume", None)
+    def _resume_music_after_pause_return(self):
+        pending = getattr(self, "_presenter_music_resume", None)
         if pending is None:
             return False
         e = self.audio_engine
         deck, token, resume = pending
         if deck is not e.player_principal or deck._play_token != token or self.relay_live:
-            self._presenter_m3u_resume = None
+            self._presenter_music_resume = None
             return False
         if (e.player_intro.is_playing or self._protected_hourly_in_progress() or self._automatic_time_is_playing()
                 or e.player_hora.is_playing or e.player_toks.is_playing or self._automatic_remote_busy()
                 or getattr(self, "_immediate_fade_active", False) or self._dtmf_active
                 or getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None):
             return True
-        deadline = getattr(self, "_presenter_m3u_drain_deadline", None)
+        deadline = getattr(self, "_presenter_voice_drain_deadline", None)
         now = time.monotonic()
         if deadline is None:
             # Producer EOF can arrive while the last voice PCM is still queued
@@ -10451,21 +10451,21 @@ class RadioAutomationMainWindow(QMainWindow):
             rate = max(1, bus.sample_rate)
             frames = bus.source_buffer_frames(e.player_intro.source_id)
             wait = min(.5, frames / rate) + 2 * bus.block_size / rate
-            self._presenter_m3u_drain_deadline = now + wait
+            self._presenter_voice_drain_deadline = now + wait
             def resume_drained():
-                if getattr(self, "_presenter_m3u_resume", None) is not pending:
+                if getattr(self, "_presenter_music_resume", None) is not pending:
                     return
-                remaining = self._presenter_m3u_drain_deadline - time.monotonic()
+                remaining = self._presenter_voice_drain_deadline - time.monotonic()
                 if remaining > 0:
                     QTimer.singleShot(max(1, math.ceil(remaining * 1000)), resume_drained)
                 else:
-                    self._continue_m3u_after_pause_return()
+                    self._resume_music_after_pause_return()
             QTimer.singleShot(max(1, math.ceil(wait * 1000)), resume_drained)
             return True
         if now < deadline:
             return True
-        self._presenter_m3u_resume = None
-        self._presenter_m3u_drain_deadline = None
+        self._presenter_music_resume = None
+        self._presenter_voice_drain_deadline = None
         self._pause_return_token = None
         self._pause_return_waiting = False
         resume()
@@ -10659,8 +10659,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return "sin eventos"
         if self.audio_engine.scheduler_paused:
             return "planificador pausado"
-        if getattr(self, "_presenter_m3u_resume", None) is not None:
-            return "vuelta del Presentador antes de la lista M3U"
+        if getattr(self, "_presenter_music_resume", None) is not None:
+            return "vuelta del Presentador antes de retomar la música"
         first = self._pending_scheduled_events[0]
         if first.get("_podcast_wait"):
             return "podcast en preparación"
@@ -10713,12 +10713,16 @@ class RadioAutomationMainWindow(QMainWindow):
         if deck_num == 6:
             if play_token is not None and play_token == getattr(self, "_pause_return_token", None):
                 self._pause_return_token = None
-                if getattr(self, "_presenter_m3u_resume", None) is not None and self._continue_m3u_after_pause_return():
-                    return
-                if self.audio_engine.scheduler_paused:
-                    self._next_track_deck(1, auto_advance=True)
-                else:
-                    self._resume_programme_if_idle()
+                if getattr(self, "_presenter_music_resume", None) is None:
+                    deck = self.audio_engine.player_principal
+                    def advance_normal_playlist():
+                        if self.audio_engine.scheduler_paused:
+                            self._next_track_deck(1, auto_advance=True)
+                        else:
+                            self._resume_programme_if_idle()
+                    self._presenter_music_resume = (deck, deck._play_token, advance_normal_playlist)
+                    self._presenter_voice_drain_deadline = None
+                self._resume_music_after_pause_return()
             return
         retiring = getattr(self, '_ordinary_event_return', None)
         if retiring is not None and retiring[0].deck_num == deck_num and retiring[1] == play_token:
@@ -11196,7 +11200,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._remote_resume_programme = False
 
     def _cancel_manual_event_playback(self):
-        self._presenter_m3u_resume = None
+        self._presenter_music_resume = None
         self._cancel_remote_event_playback()
         self._hidden_event_playback = None
         self.audio_engine.master_bus.scheduled_event_deck = None
@@ -12344,7 +12348,7 @@ class RadioAutomationMainWindow(QMainWindow):
         sync_handoff = getattr(self, '_sync_delayed_music_handoff', None)
         if sync_handoff is not None:
             sync_handoff()
-        if getattr(self, "_presenter_m3u_resume", None) is not None and self._continue_m3u_after_pause_return():
+        if getattr(self, "_presenter_music_resume", None) is not None and self._resume_music_after_pause_return():
             return
         if getattr(self, "_presenter_shift_intro_due", None) is not None:
             self._dispatch_presenter_shift_intro()
@@ -12926,7 +12930,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if lock:
             owner, token, deadline = lock
             alive = (self.relay.thread is not None and self.relay.thread.is_alive() and not self.relay.stop_event.is_set()) if owner == "relay" else (owner.is_playing and owner._play_token == token)
-            held_music = getattr(self, "_presenter_m3u_resume", None)
+            held_music = getattr(self, "_presenter_music_resume", None)
             if (not alive and owner != "relay" and held_music is not None and held_music[:2] == (owner, token)
                     and self.audio_engine.player_principal is owner and owner._play_token == token):
                 # The interpista pause does not release the M3U's lock or extend its deadline.
