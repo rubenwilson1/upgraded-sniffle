@@ -2,12 +2,39 @@
 from datetime import date
 import re
 
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
     QPushButton, QVBoxLayout, QWidget)
 
 DAYS = ('Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo')
 SCOPED = 'scoped_v1'
+SCOPED_ANNUAL = 'scoped_v2'
+MONTHS = ('enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio',
+          'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre')
+
+
+def _annual_date(month, day):
+    # A leap year accepts 29 February without moving it in other years.
+    return date(2000, month, day).isoformat()[5:]
+
+
+def _valid_annual_date(value):
+    try:
+        return isinstance(value,str) and len(value)==5 and date.fromisoformat('2000-'+value).isoformat()[5:]==value
+    except ValueError:
+        return False
+
+
+def _project_annual_dates(rules, today):
+    # Fallback for old builds that know only dated exclusions. New builds
+    # always evaluate the month and day against the occurrence's own year.
+    for value in {day for row in rules for day in row.get('annual_dates', ())}:
+        for year in range(today.year,min(9999,today.year+2)+1):
+            try:
+                yield date.fromisoformat(f'{year:04d}-{value}').isoformat()
+            except ValueError:  # 29 February in a non-leap year
+                continue
 
 
 def parse_dates(text):
@@ -25,14 +52,21 @@ def parse_hours(text):
 
 
 def scoped_parts(config):
-    authored = config.get(SCOPED)
-    if isinstance(authored, dict) and isinstance(authored.get('legacy'), dict) and isinstance(authored.get('rules'), list):
+    def authored_part(version, annual=False):
+        authored = config.get(version)
+        if not isinstance(authored,dict) or not isinstance(authored.get('legacy'),dict) or not isinstance(authored.get('rules'),list):
+            return None
+        def allowed(row):
+            return ((isinstance(row.get('days'),list) or isinstance(row.get('dates'),list)
+                     or (annual and isinstance(row.get('annual_dates'),list)
+                         and bool(row['annual_dates']) and all(map(_valid_annual_date,row['annual_dates']))))
+                    and (row.get('hours') is None or isinstance(row['hours'],list)))
         rules = authored['rules']
-        if all(isinstance(row,dict) and (isinstance(row.get('days'),list) or isinstance(row.get('dates'),list))
-               and (row.get('hours') is None or isinstance(row['hours'],list)) for row in rules):
-            return (authored['legacy'], rules)
-        # Corrupt authored data still keeps the conservative legacy projection.
-    return (config, [])
+        if all(isinstance(row,dict) and allowed(row) for row in rules):
+            return authored['legacy'],rules
+        return None
+    # The next older representation remains a conservative rollback copy.
+    return authored_part(SCOPED_ANNUAL,True) or authored_part(SCOPED) or (config, [])
 
 
 def exclusion_reason(when, config):
@@ -45,7 +79,8 @@ def exclusion_reason(when, config):
     if hour in legacy.get('hours', ()):
         return 'exclusión antigua por hora'
     for rule in rules:
-        matched = (day in rule.get('days', ()) or day_iso in rule.get('dates', ()))
+        matched = (day in rule.get('days', ()) or day_iso in rule.get('dates', ())
+                   or day_iso[5:] in rule.get('annual_dates', ()))
         if matched and (rule.get('hours') is None or hour in rule['hours']):
             return 'día o fecha completos' if rule.get('hours') is None else 'hora de un día o fecha concretos'
     return ''
@@ -55,19 +90,25 @@ def excluded(when, config):
     return bool(exclusion_reason(when, config))
 
 
-def make_config(legacy, rules):
-    """Old readers skip the whole affected day, never airing a prohibited hour.
-
-    The authored rules are below a versioned key only understood by new readers.
-    Keeping a conservative projection in the old fields makes rollback safe,
-    with the known tradeoff that the old version may omit extra passes.
-    """
+def make_config(legacy, rules, *, today=None):
+    """Keep a legacy rollback copy without changing the author's exact rules."""
     old = {key: list(legacy.get(key, ())) for key in ('days', 'dates', 'hours')}
     if not rules:
         return old
-    return dict(days=sorted(set(old['days']) | {day for row in rules for day in row.get('days', ())}),
-                dates=sorted(set(old['dates']) | {day for row in rules for day in row.get('dates', ())}),
-                hours=list(old['hours']), **{SCOPED: {'legacy': old, 'rules': [dict(row) for row in rules]}})
+    authored = {'legacy': old, 'rules': [dict(row) for row in rules]}
+    has_annual = any(row.get('annual_dates') for row in rules)
+    if not has_annual:
+        compat = authored
+    else:
+        dates = set(old['dates']) | set(_project_annual_dates(rules, today or date.today()))
+        compat = {'legacy': dict(old, dates=sorted(dates)),
+                  'rules': [dict(row) for row in rules if not row.get('annual_dates')]}
+    result = dict(days=sorted(set(old['days']) | {day for row in rules for day in row.get('days', ())}),
+                  dates=sorted(set(compat['legacy']['dates']) | {day for row in rules for day in row.get('dates', ())}),
+                  hours=list(old['hours']), **{SCOPED: compat})
+    if has_annual:
+        result[SCOPED_ANNUAL] = authored
+    return result
 
 
 def weekly_slots(schedules):
@@ -114,23 +155,80 @@ def _description(rule):
     if rule.get('days'):
         dates = ', '.join(DAYS[d] for d in rule['days'])
     else:
-        dates = ', '.join(rule.get('dates', ()))
+        dates = describe_exclusion_dates(rule)
     hours = rule.get('hours')
     span = 'día completo' if hours is None else 'horas ' + ', '.join(f'{h:02d}:00' for h in hours)
     reason = rule.get('reason', '')
     return f'{dates}; {span}' + (f'; {reason}' if reason else '')
 
 
+class DateExclusionFields:
+    """The same date inputs and validation for each exclusion manager."""
+    def __init__(self, parent, form, row):
+        self.form = form
+        def date_field(label, length, hint, maximum):
+            field = QLineEdit(parent)
+            field.setMaxLength(length)
+            field.setValidator(QIntValidator(1,maximum,field))
+            field.setAccessibleName(label)
+            field.setAccessibleDescription(hint)
+            field.setPlaceholderText('DD' if label=='Día' else 'MM' if label=='Mes' else 'AAAA')
+            form.addRow(label,field)
+            return field
+        self.day = date_field('Día',2,'Día del mes en dos cifras, de 01 a 31.',31)
+        self.month = date_field('Mes',2,'Mes en dos cifras, de 01 a 12.',12)
+        self.year = date_field('Año (opcional)',4,'Deja el año vacío para repetir cada año.',9999)
+        original = next(iter(row.get('dates',())),None)
+        repeated = next(iter(row.get('annual_dates',())),None)
+        if original or repeated:
+            chosen = date.fromisoformat(original or '2000-'+repeated)
+            self.day.setText(f'{chosen.day:02d}')
+            self.month.setText(f'{chosen.month:02d}')
+            if original:
+                self.year.setText(f'{chosen.year:04d}')
+        self.fields = (self.day,self.month,self.year)
+
+    def show_fields(self,visible):
+        for field in self.fields:
+            self.form.setRowVisible(field,visible)
+
+    def value(self):
+        if not self.month.hasAcceptableInput() or not self.day.hasAcceptableInput():
+            raise ValueError('Escribe el día y el mes de la exclusión.')
+        month,day = int(self.month.text()),int(self.day.text())
+        year = self.year.text()
+        if year and (len(year)!=4 or not self.year.hasAcceptableInput()):
+            raise ValueError('Escribe el año con cuatro cifras, o déjalo vacío para repetir cada año.')
+        try:
+            if not year:
+                tag, scope = 'annual_dates', [_annual_date(month,day)]
+            else:
+                tag, scope = 'dates', [date(int(year),month,day).isoformat()]
+        except ValueError:
+            raise ValueError('Ese día no existe para el mes y el año elegidos.') from None
+        return tag,scope
+
+
+def describe_exclusion_dates(rule):
+    if rule.get('annual_dates'):
+        return ', '.join(f'{int(value[3:])} de {MONTHS[int(value[:2])-1]} de cada año'
+                         for value in rule['annual_dates'] if _valid_annual_date(value))
+    return ', '.join(rule.get('dates', ()))
+
+
 class ScopedRuleDialog(QDialog):
-    def __init__(self, parent, row):
+    def __init__(self, parent, row, *, date_fields=False):
         super().__init__(parent)
+        self.date_fields = date_fields
         self.setWindowTitle('Regla de exclusión')
+        if date_fields:
+            self.setMinimumWidth(425)
         form = QFormLayout(self)
         self.scope = QComboBox(self)
         self.scope.addItem('Días de la semana', 'days')
-        self.scope.addItem('Fechas concretas', 'dates')
+        self.scope.addItem('Una fecha' if date_fields else 'Fechas concretas', 'dates')
         self.scope.setAccessibleName('Aplicar exclusión a')
-        self.scope.setCurrentIndex(int(bool(row.get('dates'))))
+        self.scope.setCurrentIndex(int(bool(row.get('dates') or row.get('annual_dates'))))
         form.addRow('Aplicar exclusión a', self.scope)
         self.day_group = QWidget(self)
         days = QHBoxLayout(self.day_group)
@@ -142,9 +240,18 @@ class ScopedRuleDialog(QDialog):
             self.days.append(field)
             days.addWidget(field)
         form.addRow('Días escogidos', self.day_group)
-        self.dates = QLineEdit(', '.join(row.get('dates', ())), self)
-        self.dates.setAccessibleName('Fechas escogidas, AAAA-MM-DD separadas por comas')
-        form.addRow('Fechas (AAAA-MM-DD)', self.dates)
+        if self.date_fields:
+            self.date = DateExclusionFields(self,form,row)
+            self.date_help = QLabel('Para repetir cada año, deja el año vacío.',self)
+            self.date_help.setWordWrap(True)
+            form.addRow(self.date_help)
+            for field in self.date.fields:
+                field.textChanged.connect(self.refresh)
+        else:
+            self.dates = QLineEdit(', '.join(row.get('dates', ())), self)
+            self.dates.setAccessibleName('Fechas escogidas, AAAA-MM-DD separadas por comas')
+            form.addRow('Fechas (AAAA-MM-DD)', self.dates)
+            self.dates.textChanged.connect(self.refresh)
         self.span = QComboBox(self)
         self.span.addItem('Día completo', 'full')
         self.span.addItem('Solo algunas horas', 'hours')
@@ -169,7 +276,7 @@ class ScopedRuleDialog(QDialog):
         form.addRow(buttons)
         for field in self.days:
             field.toggled.connect(self.refresh)
-        for field in (self.dates, self.hours, self.reason):
+        for field in (self.hours, self.reason):
             field.textChanged.connect(self.refresh)
         for field in (self.scope, self.span):
             field.currentIndexChanged.connect(self.refresh)
@@ -177,7 +284,12 @@ class ScopedRuleDialog(QDialog):
 
     def _row(self):
         tag = self.scope.currentData()
-        scope = [i for i, field in enumerate(self.days) if field.isChecked()] if tag == 'days' else parse_dates(self.dates.text())
+        if tag == 'days':
+            scope = [i for i, field in enumerate(self.days) if field.isChecked()]
+        elif not self.date_fields:
+            scope = parse_dates(self.dates.text())
+        else:
+            tag,scope = self.date.value()
         if not scope:
             raise ValueError('Escoge al menos un día de la semana o una fecha concreta.')
         hours = None if self.span.currentData() == 'full' else parse_hours(self.hours.text())
@@ -187,7 +299,13 @@ class ScopedRuleDialog(QDialog):
 
     def refresh(self, *_):
         self.day_group.setEnabled(self.scope.currentData() == 'days')
-        self.dates.setEnabled(self.scope.currentData() == 'dates')
+        show_date = self.scope.currentData() == 'dates'
+        if self.date_fields:
+            self.date.form.setRowVisible(self.day_group,not show_date)
+            self.date.form.setRowVisible(self.date_help,show_date)
+            self.date.show_fields(show_date)
+        else:
+            self.dates.setEnabled(show_date)
         self.hours.setEnabled(self.span.currentData() == 'hours')
         try:
             text = 'Se excluirá: ' + _description(self._row())
@@ -206,16 +324,27 @@ class ScopedRuleDialog(QDialog):
 
 
 class ExclusionsDialog(QDialog):
-    def __init__(self, parent, feature, config, recurring=()):
+    def __init__(self, parent, feature, config, recurring=(), *, date_fields=True, legacy_consumer=True):
         super().__init__(parent)
         self.setWindowTitle('Exclusiones de ' + feature)
         self.original = config
+        self.date_fields = date_fields
+        self.legacy_consumer = legacy_consumer
         legacy, rules = scoped_parts(config)
         self.rules = [dict(row) for row in rules]
         # Whole-day legacy rules can be edited normally using their old scope.
         for tag in ('days', 'dates'):
             if legacy.get(tag):
                 self.rules.insert(0, {tag: list(legacy[tag]), 'hours': None, 'reason': ''})
+        if date_fields:
+            editable = []
+            for row in self.rules:
+                base = {key: value for key,value in row.items() if key not in ('days','dates','annual_dates')}
+                if row.get('days'):
+                    editable.append(dict(base,days=row['days']))
+                for tag in ('dates','annual_dates'):
+                    editable.extend(dict(base, **{tag:[value]}) for value in row.get(tag,()))
+            self.rules = editable
         self.legacy_hours = list(legacy.get('hours', ()))
         self.recurring = set(recurring)
         self.changed = False
@@ -283,7 +412,7 @@ class ExclusionsDialog(QDialog):
             self._edit(index)
 
     def _edit(self, index):
-        dialog = ScopedRuleDialog(self, self.rules[index] if index >= 0 else {})
+        dialog = ScopedRuleDialog(self, self.rules[index] if index >= 0 else {}, date_fields=self.date_fields)
         if dialog.exec() != QDialog.Accepted:
             return
         candidate = list(self.rules)
@@ -316,10 +445,17 @@ class ExclusionsDialog(QDialog):
                     'Estas exclusiones dejan sin pases recurrentes al gestor. ¿Guardar de todos modos?',
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
-        if any(row.get('hours') is not None for row in self.rules):
-            if QMessageBox.question(self, self.windowTitle(),
-                    'En versiones antiguas de Broadcaster, las horas de estas reglas se protegerán excluyendo esos días completos. ¿Guardar las reglas?',
-                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                return
+        compatibility = []
+        if self.rules and not self.legacy_consumer:
+            compatibility.append('Las versiones anteriores a esta no aplican las exclusiones de este gestor.')
+        if self.legacy_consumer and any(row.get('annual_dates') for row in self.rules):
+            last_year = min(9999,date.today().year+2)
+            compatibility.append(f'En versiones antiguas, las fechas anuales se protegerán como días completos hasta {last_year}, inclusive.')
+        if self.legacy_consumer and any(row.get('hours') is not None and not row.get('annual_dates') for row in self.rules):
+            compatibility.append('En versiones antiguas, las demás reglas por horas excluirán esos días completos.')
+        if compatibility and QMessageBox.question(self,self.windowTitle(),
+                ' '.join(compatibility)+' ¿Guardar las reglas?',
+                QMessageBox.Yes | QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:
+            return
         self.result_config = make_config(legacy, self.rules)
         self.accept()

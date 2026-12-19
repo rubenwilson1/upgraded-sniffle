@@ -12,6 +12,7 @@ class InformativoWindows(unittest.TestCase):
     def test_manager_and_protected_hourly_audio(self):
         cases = (
             ('informativo-ui.py',),
+            ('exclusiones-fechas-ui.py',),
             ('informativo-hourly-pcm.py', '--directo', '--posiciones'),
             ('informativo-hourly-pcm.py', '--retardado', '--hour-format', '12'),
             ('informativo-hourly-pcm.py', '--missing-hour'),

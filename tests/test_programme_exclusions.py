@@ -51,3 +51,30 @@ class ScopedExclusions(TestCase):
                      schedules=[dict(time=when.time().isoformat(),days=[4]) for when in (stop,allow)])
         self.assertFalse(informativo.eligible_at([event],stop,[stop],cfg))
         self.assertEqual(informativo.eligible_at([event],allow,[allow],cfg),[event])
+
+    def test_annual_exclusion_repeats_without_rewrite_and_fixed_date_does_not(self):
+        cfg = make_config({}, [{'dates':['2026-12-24'],'hours':None},
+                               {'annual_dates':['12-25'],'hours':[10]},
+                               {'annual_dates':['02-29'],'hours':None}],today=dt.date(2026,12,18))
+        for year in (2026,2027,2028,2031,2099,2100,2400):
+            self.assertTrue(excluded(dt.datetime(year,12,25,10,59),cfg))
+            self.assertFalse(excluded(dt.datetime(year,12,25,11),cfg))
+            self.assertEqual(excluded(dt.datetime(year,12,24,11),cfg),year==2026)
+        self.assertTrue(excluded(dt.datetime(2028,2,29),cfg))
+        self.assertFalse(excluded(dt.datetime(2027,2,28),cfg))
+        self.assertFalse(excluded(dt.datetime(2027,3,1),cfg))
+        rollback = {k:v for k,v in cfg.items() if k!='scoped_v2'}
+        self.assertTrue(excluded(dt.datetime(2028,12,25,11),rollback))
+        self.assertFalse(excluded(dt.datetime(2029,12,25,11),rollback))
+
+    def test_tocks_and_hourly_use_the_actual_occurrence_date(self):
+        import native_scheduler
+        yearly = {'annual_dates':['12-25'], 'days':[], 'schedules':[], 'enabled':True}
+        fixed = {'dates':['2026-12-25'], 'days':[], 'schedules':[[10,29]], 'enabled':True,
+                 'mode':'Reproducir en superposición'}
+        sunday = {'days':[6], 'schedules':[[10,59]], 'enabled':True}
+        self.assertEqual(native_scheduler.rules_match_at([yearly,fixed,sunday],dt.datetime(2026,12,25,10,29)),[yearly,fixed])
+        self.assertEqual(native_scheduler.rules_match_at([yearly,fixed,sunday],dt.datetime(2027,12,25,10,29)),[yearly])
+        self.assertEqual(native_scheduler.rules_match_at([yearly,fixed,sunday],dt.datetime(2028,12,24,10,59)),[sunday])
+        self.assertEqual(native_scheduler.rules_match_at([yearly,fixed,sunday],dt.datetime(2028,12,24,10,29)),[])
+        self.assertEqual(native_scheduler.rules_match_at([dict(yearly,enabled=False)],dt.datetime(2028,12,25,10,29)),[])

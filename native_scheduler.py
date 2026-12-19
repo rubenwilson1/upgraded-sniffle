@@ -243,6 +243,27 @@ def rules_match(rules, hour, minute, weekday, default_minutes=(29, 59)):
     return [rules[out[i]] for i in range(rc)]
 
 
+def rules_match_at(rules, stamp, default_minutes=(29,59)):
+    """Use the scheduled date before asking the established minute matcher."""
+    originals, selected = [], []
+    iso = stamp.date().isoformat()
+    weekday = stamp.weekday()
+    for rule in rules:
+        if rule.get('dates') or rule.get('annual_dates'):
+            if iso not in rule.get('dates',()) and iso[5:] not in rule.get('annual_dates',()):
+                continue
+            timed = rule.get('schedules') if 'schedules' in rule else rule.get('hours')
+            prepared = dict(rule,days=[weekday])
+            if not timed:
+                prepared['schedules'] = [[stamp.hour,stamp.minute]]
+        else:
+            prepared = rule
+        originals.append(rule)
+        selected.append(prepared)
+    matched = {id(row) for row in rules_match(selected,stamp.hour,stamp.minute,weekday,default_minutes)}
+    return [original for original,row in zip(originals,selected) if id(row) in matched]
+
+
 PRIORITY_HIGH = "Alta"
 PRIORITY_LOW = "Baja"
 

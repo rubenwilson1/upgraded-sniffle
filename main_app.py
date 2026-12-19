@@ -54,7 +54,8 @@ from hide_shortcut import request_show_existing, show_server_name, windows_alt_f
 import native_json
 import presentador
 import informativo
-from programme_exclusions import ExclusionsDialog, programme_status, weekly_slots
+from programme_exclusions import (DateExclusionFields, ExclusionsDialog, describe_exclusion_dates,
+                                  excluded, programme_status, weekly_slots)
 import podcast_fades
 from timelist import parse_two_digit_list, cartesian_pairs
 from monitor_effects import MONITORS, EFFECT_RETURN_PREFIX, routes_for_output, needs_effect_return, effect_return_id, input_mode_flags
@@ -4544,6 +4545,9 @@ class ConfigManager:
         raw_presenters = data.get("presenters", {})
         audio_engine.presenter_settings = {"rules": [presentador.normalize_rule(r) for r in (raw_presenters.get("rules", []) if isinstance(raw_presenters, dict) else []) if isinstance(r, dict)],
                                            "pisadores": [presentador.normalize_auto_pisador(r) for r in (raw_presenters.get("pisadores", []) if isinstance(raw_presenters, dict) else []) if isinstance(r, dict)]}
+        raw_presenter_exclusions = raw_presenters.get("exclusions") if isinstance(raw_presenters,dict) else None
+        if isinstance(raw_presenter_exclusions,dict) and raw_presenter_exclusions:
+            audio_engine.presenter_settings["exclusions"] = raw_presenter_exclusions
         ta = data.get("time_announcement", {})
         audio_engine.toks_settings.update(ta.get("toks", {}))
         # Migración: antes el tono horario era un archivo de audio. Ahora es el
@@ -6086,7 +6090,11 @@ class AudioSettingsDialog(QDialog):
             row = listing.currentRow()
             listing.clear()
             for rule in working:
-                listing.add_marked_item(rule["name"] + (" - Activada" if rule["enabled"] else " - Desactivada") + " - " + ", ".join(days[d] for d in rule["days"]) + " - " + ", ".join(f"{h:02d}:{m:02d}" for h, m in rule.get("schedules", [(h, m) for h in rule.get("hours", []) for m in rule.get("minutes", [29, 59] if toks else range(60))])))
+                scope = describe_exclusion_dates(rule) or ", ".join(days[d] for d in rule["days"])
+                times = ", ".join(f"{h:02d}:{m:02d}" for h, m in rule.get("schedules", [(h, m) for h in rule.get("hours", []) for m in rule.get("minutes", [29, 59] if toks else range(60))]))
+                if not times and (rule.get("dates") or rule.get("annual_dates")):
+                    times = "Día completo"
+                listing.add_marked_item(rule["name"] + (" - Activada" if rule["enabled"] else " - Desactivada") + " - " + scope + " - " + times)
             if working:
                 listing.setCurrentRow(max(0, min(row, len(working)-1)))
         def edit(index):
@@ -6100,6 +6108,21 @@ class AudioSettingsDialog(QDialog):
             enabled.setChecked(old.get("enabled", True))
             form.addRow(enabled)
             selected_days = set(old.get("days", []))
+            scope = QComboBox(editor)
+            scope.addItem("Días de la semana",False)
+            scope.addItem("Una fecha",True)
+            scope.setAccessibleName("Aplicar exclusión a")
+            scope.setCurrentIndex(int(bool(old.get("dates") or old.get("annual_dates"))))
+            form.addRow("Aplicar exclusión a",scope)
+            date_fields = DateExclusionFields(editor,form,old)
+            date_hint = QLabel("Deja el año vacío para repetir cada año. Sin horarios, se excluye el día completo.",editor)
+            date_hint.setWordWrap(True)
+            form.addRow(date_hint)
+            def show_date(*_):
+                date_fields.show_fields(scope.currentData())
+                form.setRowVisible(date_hint,scope.currentData())
+            scope.currentIndexChanged.connect(show_date)
+            show_date()
 
             def add_day_checks(form_layout, selected):
                 day_group = QGroupBox("Días de la semana")
@@ -6135,7 +6158,7 @@ class AudioSettingsDialog(QDialog):
                 items.setSelectionMode(QListWidget.ExtendedSelection)
                 lay.addWidget(items)
                 day_form = QFormLayout()
-                schedule_days = add_day_checks(day_form, selected_days)
+                schedule_days = add_day_checks(day_form, selected_days) if not scope.currentData() else []
                 lay.addLayout(day_form)
                 working_times = list(schedules)
                 def refresh_times():
@@ -6214,8 +6237,9 @@ class AudioSettingsDialog(QDialog):
                 refresh_times()
                 if dlg.exec() == QDialog.Accepted:
                     schedules[:] = working_times
-                    selected_days.clear()
-                    selected_days.update(i for i, check in enumerate(schedule_days) if check.isChecked())
+                    if schedule_days:
+                        selected_days.clear()
+                        selected_days.update(i for i, check in enumerate(schedule_days) if check.isChecked())
             schedule_button = QPushButton("Gestionar horarios")
             schedule_button.clicked.connect(manage_schedules)
             form.addRow(schedule_button)
@@ -6225,12 +6249,25 @@ class AudioSettingsDialog(QDialog):
                 mode.setCurrentText(old.get("mode", "Desactivar toks horarios"))
                 form.addRow("Acción:", mode)
             buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-            buttons.accepted.connect(editor.accept)
+            date_selection = {}
+            def accept_rule():
+                if scope.currentData():
+                    try:
+                        tag,values = date_fields.value()
+                    except ValueError as exc:
+                        QMessageBox.warning(editor,editor.windowTitle(),str(exc))
+                        return
+                    date_selection[tag] = values
+                editor.accept()
+            buttons.accepted.connect(accept_rule)
             buttons.rejected.connect(editor.reject)
             form.addRow(buttons)
             if editor.exec() == QDialog.Accepted:
                 rule = {**old, "name": name.text().strip() or "Exclusión",
-                        "enabled": enabled.isChecked(), "days": sorted(selected_days)}
+                        "enabled": enabled.isChecked(), "days": [] if date_selection else sorted(selected_days)}
+                for tag in ("dates","annual_dates"):
+                    rule.pop(tag,None)
+                rule.update(date_selection)
                 # Keep legacy hours/minutes and their original defaults unless times were actually edited.
                 if not old or schedules != original_schedules:
                     rule["schedules"] = [list(pair) for pair in schedules]
@@ -6255,7 +6292,16 @@ class AudioSettingsDialog(QDialog):
             button.clicked.connect(callback)
             layout.addWidget(button)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
+        def accept_exclusions():
+            def dates_only(records):
+                return [row for row in records if row.get("dates") or row.get("annual_dates")]
+            dated = dates_only(working)
+            if dated and dated != dates_only(rules) and QMessageBox.question(dialog,dialog.windowTitle(),
+                    "Las versiones anteriores a esta no aplican las exclusiones por fecha de este gestor. ¿Guardar las reglas?",
+                    QMessageBox.Yes | QMessageBox.No,QMessageBox.No) != QMessageBox.Yes:
+                return
+            dialog.accept()
+        buttons.accepted.connect(accept_exclusions)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
         refresh()
@@ -6957,7 +7003,8 @@ class AudioSettingsDialog(QDialog):
                 QMessageBox.warning(self, "Presentador automático", "No se pudo guardar la configuración.")
         self.presenter_panel = PresenterManagerPanel(
             self, parent.audio_engine.presenter_settings.setdefault("rules", []), _presenter_saved,
-            lambda text: accessibility.speak_player(text, interrupt=True))
+            lambda text: accessibility.speak_player(text, interrupt=True),
+            on_exclusions=parent._edit_presenter_exclusions)
         locuciones_tabs = QTabWidget()
         locuciones_tabs.setAccessibleName("Subpestañas de Locuciones")
         locuciones_tabs.addTab(tab_time_ann, "Locuciones horarias")
@@ -8410,7 +8457,7 @@ class AudioSettingsDialog(QDialog):
 
     def _edit_news_exclusions(self):
         dialog = ExclusionsDialog(self, "Informativo", self._informativo_exclusions,
-                                  recurring=self._informativo_weekly_slots())
+                                  recurring=self._informativo_weekly_slots(), date_fields=True)
         if dialog.exec() == QDialog.Accepted:
             self._informativo_exclusions = dialog.result_config
             self._refresh_news_list(self._informativo_list.currentRow())
@@ -10181,9 +10228,31 @@ class RadioAutomationMainWindow(QMainWindow):
             except Exception:
                 logging.getLogger(__name__).exception("Presentador: no se pudo guardar la configuración")
                 QMessageBox.warning(self, "Presentador automático", "No se pudo guardar la configuración.")
-        PresenterManagerDialog(self, rules, changed, lambda text: accessibility.speak_player(text, interrupt=True)).exec()
+        PresenterManagerDialog(self, rules, changed, lambda text: accessibility.speak_player(text, interrupt=True),
+                               on_exclusions=self._edit_presenter_exclusions).exec()
+
+    def _edit_presenter_exclusions(self, parent):
+        settings = self.audio_engine.presenter_settings
+        current = settings.get("exclusions", {})
+        dialog = ExclusionsDialog(parent,"Presentador automático",current,legacy_consumer=False)
+        if dialog.exec() != QDialog.Accepted or dialog.result_config == current:
+            return
+        settings["exclusions"] = dialog.result_config
+        if not ConfigManager.save(self.audio_engine,playlist_items=self._get_playlist_items()):
+            if current:
+                settings["exclusions"] = current
+            else:
+                settings.pop("exclusions",None)
+            QMessageBox.warning(parent,"Presentador automático","No se pudieron guardar las exclusiones.")
+
+    def _presenter_date_excluded(self, now):
+        rules = self.audio_engine.presenter_settings.get("exclusions", {})
+        return bool(rules and excluded(now,rules))
 
     def _presenter_shift_owner(self, rules, now):
+        check = getattr(self, "_presenter_date_excluded", None)
+        if check is not None and check(now):
+            return None
         owner = presentador.presenter_shift_owner(rules, now, self._presenter_owner_key)
         key = owner[2] if owner is not None else None
         if key != self._presenter_owner_key:
@@ -10305,6 +10374,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 return
             log = logging.getLogger("programme")
             now = native_clock.now()
+            check = getattr(self, "_presenter_date_excluded", None)
+            if check is not None and check(now):
+                self._presenter_pause_plan = None
+                self._presenter_pending = None
+                self._presenter_shift_intro_due = None
+                self._pause_return_due = None
+                return
             owner = self._presenter_shift_owner(rules, now)
             if owner is not None:
                 linked = presentador.pause_uses_advertising(owner[1])
@@ -12509,7 +12585,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # independently of the GUI clock tick at second 50.
         toks_due = toks.get("enabled", False) and ((now.minute == 29 and toks.get("half", True)) or (now.minute == 59 and toks.get("hour", True)))
         if toks_due and now.second < 55 and toks.get("fade_stop", False):
-            rules = native_scheduler.rules_match(toks.get("exclusions", []), now.hour, now.minute, now.weekday(), (29, 59))
+            rules = native_scheduler.rules_match_at(toks.get("exclusions", []), now, (29, 59))
             if not self._event_lock and True and not any(rule.get("mode", "Desactivar toks horarios") in ("Desactivar toks horarios", "Reproducir en superposición") for rule in rules):
                 bus.toks_music_sources = frozenset(deck.source_id for deck in (*self.audio_engine.principal_decks, self.audio_engine.player_sintonias))
                 bus.toks_intro_source = self.audio_engine.player_intro.source_id
@@ -12529,7 +12605,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 logging.getLogger("programme").warning(
                     "Toks diag: minuto=%s fade_stop=%s bloqueo=%s reglas=%s duracion_previa=%s vencimiento=%.3f",
                     _toks_diag_key, toks.get("fade_stop"), bool(self._event_lock),
-                    [rule.get("mode") for rule in native_scheduler.rules_match(toks.get("exclusions", []), now.hour, now.minute, now.weekday(), (29, 59))],
+                    [rule.get("mode") for rule in native_scheduler.rules_match_at(toks.get("exclusions", []), now, (29, 59))],
                     toks.get("previous_fade_duration"), bus.toks_fade_deadline)
         # Naive civil stamps feed the scheduler; use the timezone offset of this
         # occurrence (including fold) to distinguish clock jumps from short stalls.
@@ -12566,7 +12642,7 @@ class RadioAutomationMainWindow(QMainWindow):
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
         if toks.get("enabled", False) and any(stamp.second == 55 and ((stamp.minute == 29 and toks.get("half", True)) or (stamp.minute == 59 and toks.get("hour", True))) for stamp in due_seconds):
-            matching_rules = native_scheduler.rules_match(toks.get("exclusions", []), now.hour, now.minute, now.weekday(), (29, 59))
+            matching_rules = native_scheduler.rules_match_at(toks.get("exclusions", []), now, (29, 59))
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
             if not disabled and (overlay or not self._event_lock) and True:
@@ -12601,7 +12677,7 @@ class RadioAutomationMainWindow(QMainWindow):
         time_ann_started = False
         ad_state = getattr(getattr(self, "_publicidad_runtime", None), "state", None)
         linked_ad = bool(ad_state and ad_state.get("presenter_turn") is not None)
-        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not native_scheduler.rules_match(self.audio_engine.automatic_time_exclusions, now.hour, now.minute, now.weekday(), range(60)) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
+        if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not native_scheduler.rules_match_at(self.audio_engine.automatic_time_exclusions, now, range(60)) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             tok = getattr(self, "_hourly_tok_playback", None)
             if linked_ad:
                 ad_state["hour_after_closing"] = now
@@ -12772,11 +12848,11 @@ class RadioAutomationMainWindow(QMainWindow):
             for step in range(1, int(seconds) + 2):
                 stamp = now + datetime.timedelta(seconds=step)
                 if stamp.second == 55 and ((stamp.minute == 29 and toks.get("half", True)) or (stamp.minute == 59 and toks.get("hour", True))):
-                    matching_rules = native_scheduler.rules_match(toks.get("exclusions", []), stamp.hour, stamp.minute, stamp.weekday(), (29, 59))
+                    matching_rules = native_scheduler.rules_match_at(toks.get("exclusions", []), stamp, (29, 59))
                     if not any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules):
                         return True
         if engine.time_announcement_enabled and later.minute != now.minute and later.minute in engine.automatic_time_minutes:
-            if not native_scheduler.rules_match(engine.automatic_time_exclusions, later.hour, later.minute, later.weekday(), range(60)):
+            if not native_scheduler.rules_match_at(engine.automatic_time_exclusions, later, range(60)):
                 return True
         return False
 

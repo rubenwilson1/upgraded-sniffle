@@ -600,7 +600,7 @@ class PresenterManagerPanel(QWidget):
     """Gestor de locutores. Espacio activa o desactiva el seleccionado. Sirve
     como pestaña de la Configuración y dentro del diálogo del menú."""
 
-    def __init__(self, parent, rules, on_change, speak=None, on_close=None):
+    def __init__(self, parent, rules, on_change, speak=None, on_close=None, *, on_exclusions=None):
         super().__init__(parent)
         self.rules = rules
         self.on_change = on_change
@@ -622,6 +622,10 @@ class PresenterManagerPanel(QWidget):
             b.clicked.connect(slot)
             row.addWidget(b)
         layout.addLayout(row)
+        if on_exclusions is not None:
+            exclusions = QPushButton("Gestionar exclusiones del Presentador",self)
+            exclusions.clicked.connect(lambda: on_exclusions(self))
+            layout.addWidget(exclusions)
         self._refresh()
 
     def eventFilter(self, obj, event):
@@ -690,12 +694,12 @@ class PresenterManagerPanel(QWidget):
 class PresenterManagerDialog(QDialog):
     """Mismo gestor en una ventana propia (menú Herramientas)."""
 
-    def __init__(self, parent, rules, on_change, speak=None):
+    def __init__(self, parent, rules, on_change, speak=None, *, on_exclusions=None):
         super().__init__(parent)
         self.setWindowTitle("Presentador automático")
         self.resize(520, 380)
         layout = QVBoxLayout(self)
-        layout.addWidget(PresenterManagerPanel(self, rules, on_change, speak, on_close=self.accept))
+        layout.addWidget(PresenterManagerPanel(self, rules, on_change, speak, on_close=self.accept, on_exclusions=on_exclusions))
 
 
 class _AutoPisadorDialog(QDialog):
