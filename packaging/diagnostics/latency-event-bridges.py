@@ -48,6 +48,13 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         getattr(w,key).stop()
     encoder_manager.stop_auto_connect()
     fs=e.master_bus.sample_rate
+    gate_arms=[]
+    arm=e.master_bus.arm_local_ingress
+    def arm_ingress(*args,**kwargs):
+        armed=arm(*args,**kwargs)
+        gate_arms.append(armed)
+        return armed
+    e.master_bus.arm_local_ingress=arm_ingress
     oldname='h02m00.mp3' if hour_capture else 'h02m00.wav' if hourly else 'music-start.wav'
     media_ext = '.mp3' if os.environ.get('SRB_FIXTURE_NEXT_MP3') == '1' else '.wav'
     eventname, aftername = 'event'+media_ext, 'music-next'+media_ext
@@ -107,6 +114,12 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
     immediate = os.environ.get('SRB_FIXTURE_EVENT_IMMEDIATE') == '1'
     e.scheduled_events=[dict(name='Evento de prueba',param=event,action='Reproducir Archivo de Audio...',kind='Normal',immediate=immediate,schedules=[dict(time=exact,days=[0])])] if with_event else []
     m3u = with_event and os.environ.get('SRB_FIXTURE_EVENT_M3U') == '1'
+    if hourly and with_event and os.environ.get('SRB_FIXTURE_BULLETIN') == '1':
+        assert not m3u
+        bulletin=e.scheduled_events.pop()
+        bulletin['name']='Boletín de prueba'
+        bulletin['schedules'][0]['time']='14:00:01'
+        e.informativo_events=[bulletin]
     list_opens=[]
     if m3u:
         outer = root/'scheduled.m3u'
@@ -246,7 +259,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
                        for level in (.003,.01,.08)}
         print(json.dumps(dict(mode=mode, fine_overlap_ms=precise, list_music_seconds=1800 if long_m3u and m3u else None,
             first_event_sha256=hashlib.sha256(Path(event).read_bytes()).hexdigest() if long_m3u else None,simulated_slow_open_ms=round(slow*1000),
-            audible_gaps_ms=gaps, nominal_gaps_ms=nominal,
+            pcm_gate_arms=gate_arms, audible_gaps_ms=gaps, nominal_gaps_ms=nominal,
             voice_tail_rms_ratio=round(levels[spans[0][0]+round(durations[0]*100)-20,0]/levels[spans[0][0]+80,0],3),
             starts_ms=[a*10 for a,_ in spans],list_reads=list_opens,opens=opens,prepared_pcm_used=used_prepared,plays=plays),ensure_ascii=False),flush=True)
     finally:

@@ -1850,6 +1850,24 @@ class BroadcastMasterBus:
             if fresh:
                 self.__dict__.setdefault('_reserved_local_decks',set()).add(source_id)
 
+    def arm_local_ingress(self, outgoing, incoming, offset_seconds):
+        """Align the new source to an exact sample of the next outgoing block."""
+        if getattr(self, '_ndriver', None) is None:
+            return False
+        with self._lock:
+            pairs = [(store.get(outgoing), store.get(incoming)) for store in (self._sources,self._dry)]
+            if any(not isinstance(q,NativeAudioQueue) for pair in pairs for q in pair):
+                return False
+            if any(entrant.frames for _,entrant in pairs):
+                return False
+            cursors = [reference.write_cursor() for reference,_ in pairs]
+            if any(cursor is None for cursor in cursors):
+                return False
+            offset = round(offset_seconds * self.sample_rate)
+            budget = max(0,offset) + self.sample_rate // 2
+            return all(entrant.gate_after(reference,max(0,cursor+offset),budget)
+                       for (reference,entrant),cursor in zip(pairs,cursors))
+
     def reset_timed_deck_source(self, source_id):
         with self._lock:
             if source_id in getattr(self,'_reserved_local_decks',()):
@@ -11167,9 +11185,12 @@ class RadioAutomationMainWindow(QMainWindow):
                 or (getattr(self, '_stop_after_track', None) == (deck_num, token))
                 or any(d is not voice and d.is_playing for d in e.principal_decks)):
             return False
+        spare = next((d for d in e.principal_decks if d is not voice),None)
+        if spare is None:
+            return False
         overlap = max(0., min(float(e.time_fades.get('overlap', 0)),duration/2))
-        if overlap <= 0:
-            return False  # Explicit zero uses the normal natural end with its preopened media.
+        if overlap <= 0 and getattr(e.master_bus,'_ndriver',None) is None:
+            return False  # Do not approximate a zero crossover against a wall clock.
         if self._event_due_soon(overlap + 2) or self._hourly_due_soon(overlap + 2):
             return False
         current = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
@@ -11182,16 +11203,18 @@ class RadioAutomationMainWindow(QMainWindow):
         anchor = threading.Event()
         times = []
         period = e.master_bus.block_size / e.master_bus.sample_rate
-        def tail_arrival(at):
-            times.append(at)
+        def tail_arrival(at, offset):
+            arm = getattr(e.master_bus,'arm_local_ingress',None)
+            if arm is not None and arm(voice.source_id,spare.source_id,offset):
+                times.append(0.)  # The mixer, not the producer's clock, starts the samples.
+            else:
+                times.append(at - period / 2 if overlap > 0 else at + period)
             anchor.set()
         if not voice.schedule_tail_anchor(token, overlap, tail_arrival):
             return False
         def release_song():
-            # Submit one cycle before the audible boundary. The master bus
-            # consumes the just-submitted PCM on its next native mix cycle.
             anchor.wait(.30)
-            return times[0] - period / 2 if times else played_at + duration + period
+            return times[0] if times else played_at + duration + period
         self._principal_song_handoff_at = (raw, release_song)
         self._crossfading = True
         self._hidden_event_playback = None
@@ -11209,23 +11232,23 @@ class RadioAutomationMainWindow(QMainWindow):
                 e.master_bus.scheduled_event_deck = state
         return e.player_principal is not voice
 
-    def _prepare_programme_return(self):
+    def _prepare_programme_return(self, *, stream_playlist=False):
         """Look at the next visible file; do not advance the row or the queue."""
         queue = getattr(self, '_priority_queue', [])
         if queue:
-            self._offer_playlist_audio(queue[0][1], allow_mp3=True, streaming=True)
+            self._offer_playlist_audio(queue[0][1], allow_mp3=True)
             return
         if getattr(self, '_programme_deck', 1) == 2:
             listing = self.deck_sintonias_list
             if listing.count():
                 current = getattr(self, '_secondary_playing_rows', {}).get(2, -1)
-                self._offer_playlist_audio(listing.item((current+1) % listing.count()).data(Qt.UserRole), allow_mp3=True, streaming=True)
+                self._offer_playlist_audio(listing.item((current+1) % listing.count()).data(Qt.UserRole), allow_mp3=True)
             return
         count = self.list_tracks.count()
         if count:
             current = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
             next_row = (current+1) % count if current >= 0 else 0
-            self._offer_playlist_audio(self.list_tracks.get_item_path(self.list_tracks.item(next_row)), allow_mp3=True, streaming=True)
+            self._offer_playlist_audio(self.list_tracks.get_item_path(self.list_tracks.item(next_row)), allow_mp3=True, streaming=stream_playlist)
 
     def _refresh_queue_pcm(self):
         deck = getattr(self, '_programme_deck', 1)
@@ -12175,6 +12198,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True, config=audio_config,
                 **self._time_fade_args(),
+                **({'transition_on_tail': True} if exclusive else {}),
             )
             deck = self.audio_engine.player_principal
             self._time_fade_token = (deck, deck._play_token)
@@ -12837,7 +12861,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._drop_hourly_fade_out_for_events()
             prepare_return = getattr(self, '_prepare_programme_return', None)
             if prepare_return is not None:
-                prepare_return()
+                prepare_return(stream_playlist=True)
         return played
 
     def _finish_deferred_hourly_announcement(self):
@@ -13209,7 +13233,11 @@ class RadioAutomationMainWindow(QMainWindow):
         def anchor(at, queued):
             # Use the first samples of the real outgoing ramp, not the moment
             # the Planificador posted the command to the producer thread.
-            estimates.append(at + max(0., queued + seconds - wanted - period))
+            arm = getattr(bus,'arm_local_ingress',None)
+            if arm is not None and arm(old.source_id,spare.source_id,seconds-wanted):
+                estimates.append(0.)
+            else:
+                estimates.append(at + max(0., queued + seconds - wanted - period))
             fade_submitted.set()
         if not old.begin_handoff_fade(token, seconds, anchor):
             return False

@@ -980,6 +980,11 @@ struct AudioQueue {
     // reuse their sample storage instead of allocating a fresh vector each time.
     std::vector<std::vector<float>> free_blocks;
     std::size_t frames = 0, offset = 0;
+    // The reference cursor survives queue detachment while an ingress is armed.
+    std::shared_ptr<std::atomic<std::size_t>> retired = std::make_shared<std::atomic<std::size_t>>(0);
+    std::atomic<bool> gate_active{false};
+    std::shared_ptr<std::atomic<std::size_t>> gate_reference;
+    std::size_t gate_at = 0, gate_budget = 0;
     // Las llamadas ctypes sueltan el GIL: append (hilo de red/reproductor) y
     // read (hilo de mezcla o driver C++) pueden correr de verdad a la vez.
     std::mutex m;
@@ -1027,6 +1032,38 @@ SRB_EXPORT std::size_t srb_queue_frames(void* p) {
     std::lock_guard<std::mutex> lock(q.m);
     return q.frames;
 }
+SRB_EXPORT std::size_t srb_queue_write_cursor(void* p) {
+    auto& q = *static_cast<AudioQueue*>(p);
+    std::lock_guard<std::mutex> lock(q.m);
+    return q.frames + q.retired->load(std::memory_order_relaxed);
+}
+SRB_EXPORT int srb_queue_gate(void* p, void* reference, std::size_t at, std::size_t budget) {
+    if (!p || !reference || p == reference || !budget) return 0;
+    auto& q = *static_cast<AudioQueue*>(p);
+    std::lock_guard<std::mutex> lock(q.m);
+    if (q.frames) return 0;  // A fresh ingress only; never hold live audio.
+    q.gate_reference = static_cast<AudioQueue*>(reference)->retired;
+    q.gate_at = at;
+    q.gate_budget = budget;
+    q.gate_active.store(true, std::memory_order_release);
+    return 1;
+}
+SRB_EXPORT std::size_t srb_queue_cycle_lead(void* p, std::size_t frames) {
+    auto& q = *static_cast<AudioQueue*>(p);
+    if (!q.gate_active.load(std::memory_order_acquire)) return 0;
+    std::lock_guard<std::mutex> lock(q.m);
+    if (!q.gate_reference) return 0;
+    const auto gone = q.gate_reference->load(std::memory_order_relaxed);
+    const auto lead = q.gate_at > gone ? q.gate_at-gone : 0;
+    // If the reference was stopped or replaced, fail open after a fixed bound.
+    if (lead < frames || q.gate_budget <= frames) {
+        q.gate_reference.reset();
+        q.gate_active.store(false, std::memory_order_release);
+        return lead < frames ? lead : 0;
+    }
+    q.gate_budget -= frames;
+    return frames;
+}
 SRB_EXPORT std::size_t srb_queue_chunks(void* p) {
     auto& q = *static_cast<AudioQueue*>(p);
     std::lock_guard<std::mutex> lock(q.m);
@@ -1034,7 +1071,9 @@ SRB_EXPORT std::size_t srb_queue_chunks(void* p) {
 }
 static void srb_queue_drop_unlocked(AudioQueue& q) {
     if (q.chunks.empty()) return;
-    q.frames -= q.chunks.front().size()/2 - q.offset;
+    const auto dropped = q.chunks.front().size()/2 - q.offset;
+    q.frames -= dropped;
+    q.retired->fetch_add(dropped, std::memory_order_relaxed);
     q.recycle_front();
 }
 SRB_EXPORT void srb_queue_drop(void* p) {
@@ -1050,9 +1089,11 @@ SRB_EXPORT void srb_queue_trim(void* p, std::size_t limit) {
         srb_queue_drop_unlocked(q);
 }
 
-SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
+static std::size_t srb_queue_read_impl(void* p, float* dst, std::size_t frames, bool cycle) {
     auto& q = *static_cast<AudioQueue*>(p);
     std::lock_guard<std::mutex> lock(q.m);
+    // An ingress may be armed after the driver's beginning-of-block snapshot.
+    if (cycle && q.gate_active.load(std::memory_order_acquire)) return 0;
     std::size_t done = 0;
     while (done < frames && !q.chunks.empty()) {
         auto& head = q.chunks.front();
@@ -1062,7 +1103,14 @@ SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
         done += n; q.offset += n; q.frames -= n;
         if (q.offset == head.size()/2) q.recycle_front();
     }
+    q.retired->fetch_add(done, std::memory_order_relaxed);
     return done;
+}
+SRB_EXPORT std::size_t srb_queue_read(void* p, float* dst, std::size_t frames) {
+    return srb_queue_read_impl(p, dst, frames, false);
+}
+SRB_EXPORT std::size_t srb_queue_read_cycle(void* p, float* dst, std::size_t frames) {
+    return srb_queue_read_impl(p, dst, frames, true);
 }
 }
 

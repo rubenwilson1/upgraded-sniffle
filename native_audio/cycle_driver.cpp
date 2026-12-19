@@ -70,6 +70,8 @@ extern "C" void srb_scale_float(float*, const float*, std::size_t, float);
 extern "C" void srb_scale_envelope(float*, const float*, const float*, std::size_t);
 extern "C" void srb_rm_destroy(void*);
 extern "C" std::size_t srb_queue_read(void*, float*, std::size_t);
+extern "C" std::size_t srb_queue_cycle_lead(void*, std::size_t);
+extern "C" std::size_t srb_queue_read_cycle(void*, float*, std::size_t);
 extern "C" int srb_bus_queue_push(void*, const float*);
 // Duck (mixer.cpp): estado opaco redeclarado con el mismo layout que DuckState.
 extern "C" float srb_voice_rms(const float* src, std::size_t frames);
@@ -707,6 +709,16 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     cycle_blocks.reserve(d->sources.size() * kLayers + d->server_sources.size() + kReceivers);
     std::vector<const float*> wet_ptrs(d->sources.size(), nullptr);
     std::vector<const float*> dry_ptrs(d->sources.size(), nullptr);
+    // Read every timing gate before consuming any of the referenced audio.
+    // Source registration order must not add or remove a mixer block.
+    std::vector<std::size_t> ingress_leads(d->sources.size() * kLayers, 0);
+    {
+        std::lock_guard<std::mutex> lock(d->m);
+        for (std::size_t s = 0; s < d->sources.size(); ++s)
+            for (int layer = 0; layer < kLayers; ++layer)
+                if (auto* queue = d->sources[s].aq[layer])
+                    ingress_leads[s * kLayers + layer] = srb_queue_cycle_lead(queue, d->frames);
+    }
     for (int layer = 0; layer < kLayers; ++layer) {
         for (std::size_t s = 0; s < d->sources.size(); ++s) {
             std::vector<float> block;
@@ -717,7 +729,11 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
                 if (!q.empty()) { block = std::move(q.front()); q.pop_front(); }
                 else if (src.aq[layer]) {
                     auto& buf = src.aq_buf[layer];
-                    std::size_t got = srb_queue_read(src.aq[layer], buf.data(), d->frames);
+                    const auto lead = ingress_leads[s * kLayers + layer];
+                    if (lead) std::memset(buf.data(), 0, lead * 2 * sizeof(float));
+                    std::size_t got = lead;
+                    if (got < d->frames)
+                        got += srb_queue_read_cycle(src.aq[layer], buf.data() + lead * 2, d->frames - lead);
                     if (got < d->frames) std::memset(buf.data() + got * 2, 0, (d->frames - got) * 2 * sizeof(float));
                     block = buf;  // copia: el borrador se reutiliza el siguiente ciclo
                 }

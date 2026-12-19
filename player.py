@@ -819,7 +819,8 @@ class AudioPlayerDeck:
         use_dsp: bool = False,
         send_to_broadcast: bool = True,
         config=None,
-        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None, duration_cap=None, on_first_pcm=None, cut_fade=True, stream_tail_fade=False, prepared_stream=None
+        fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None, duration_cap=None, on_first_pcm=None, cut_fade=True, stream_tail_fade=False, prepared_stream=None,
+        transition_on_tail=False,
     ):
         if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
             raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
@@ -1219,24 +1220,29 @@ class AudioPlayerDeck:
                                 if pos+len(chunk) >= sample:
                                     bus = engine.master_bus
                                     queued_seconds = bus.source_buffer_frames(self.source_id) / max(1,bus.sample_rate)
-                                    offset = max(0, sample-pos) / samplerate
-                                    tail_anchor = (callback, time.monotonic()+queued_seconds+offset)
+                                    offset = (sample-pos) / samplerate
+                                    tail_anchor = (callback, time.monotonic()+queued_seconds+offset, offset)
                                     self._tail_pcm_anchor = None
+                            # The ingress gate reads the current outgoing write cursor;
+                            # arm it before adding this block, not after advancing it.
+                            if fade_anchor is not None:
+                                callback, at, reserve = fade_anchor
+                                callback(at, reserve)
+                            if tail_anchor is not None:
+                                callback, at, offset = tail_anchor
+                                callback(at, offset)
                             engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
                         if handoff is not None and self._handoff_fade is handoff and sent >= 0:
                             self._handoff_fade = (seconds, -1 if sent + len(chunk) >= frames else sent + len(chunk))
 
-                    if fade_anchor is not None:
-                        callback, at, reserve = fade_anchor
-                        callback(at, reserve)
-                    if tail_anchor is not None:
-                        callback, at = tail_anchor
-                        callback(at)
                     if first_pcm_at is not None and on_first_pcm is not None:
                         on_first_pcm(my_token, first_pcm_at)
                     if pos == 0 and on_started is not None:
                         on_started()
-                    progress = timeline.advance(len(chunk), overlap, self.signal_bridge is not None)
+                    # A protected auto-hour may pre-stage music for exact EOF
+                    # without turning a zero overlap into an audio overlap.
+                    signal_lead = max(overlap, 1 / samplerate) if transition_on_tail else overlap
+                    progress = timeline.advance(len(chunk), signal_lead, self.signal_bridge is not None)
                     if progress is None:
                         break
                     pos, transition = progress

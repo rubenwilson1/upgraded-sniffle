@@ -192,6 +192,21 @@ class NativeAudioQueue:
     def __len__(self):
         return self.lib.srb_queue_chunks(self.handle)
 
+    def write_cursor(self):
+        fn = getattr(self.lib, "srb_queue_write_cursor", None)
+        if fn is None:
+            return None
+        fn.argtypes, fn.restype = [ctypes.c_void_p], ctypes.c_size_t
+        return fn(self.handle)
+
+    def gate_after(self, reference, sample, max_wait):
+        fn = getattr(self.lib, "srb_queue_gate", None)
+        if fn is None:
+            return False
+        p, z = ctypes.c_void_p, ctypes.c_size_t
+        fn.argtypes, fn.restype = [p, p, z, z], ctypes.c_int
+        return bool(fn(self.handle, reference.handle, sample, max_wait))
+
     def append(self, chunk):
         chunk = np.require(chunk, dtype=np.float32, requirements=["C", "A"])
         if chunk.ndim != 2 or chunk.shape[1] != 2:

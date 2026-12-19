@@ -219,6 +219,53 @@ class CycleDriverTest(unittest.TestCase):
         np.testing.assert_allclose(drv.run()["master"], 0.9, atol=1e-6)
         drv.close()
 
+    def test_timed_ingress_matches_outgoing_sample_in_either_source_order(self):
+        from native_mixer import NativeAudioQueue
+        for reverse in (False,True):
+            with self.subTest(reverse=reverse):
+                drv = NativeCycleDriver.open(FRAMES,RATE)
+                sids = ('deck_1_Principal','deck_5_Principal B')
+                for sid in sids[::(-1 if reverse else 1)]:
+                    drv.add_source(sid,_flags(sid,set()))
+                drv.add_dest('master',KIND_MASTER)
+                drv.add_dest('dry_mix',KIND_MASTER,variant=1)
+                queues = [(NativeAudioQueue(),NativeAudioQueue()) for _ in sids]
+                for sid, pair in zip(sids,queues):
+                    for layer,q in enumerate(pair):
+                        drv.attach_queue(sid,q,layer)
+                for layer,(old,new) in enumerate(zip(*queues)):
+                    old.append(np.full((FRAMES*3,2),.2+layer*.1,dtype=np.float32))
+                    self.assertEqual(old.write_cursor(),FRAMES*3)
+                    self.assertTrue(new.gate_after(old,FRAMES+137,FRAMES*4))
+                    new.append(np.full((FRAMES*2,2),.4,dtype=np.float32))
+                try:
+                    before,mixed,after = (drv.run() for _ in range(3))
+                    for layer,out in enumerate(('master','dry_mix')):
+                        base = .2+layer*.1
+                        np.testing.assert_allclose(before[out],base,atol=1e-6)
+                        np.testing.assert_allclose(mixed[out][:137],base,atol=1e-6)
+                        np.testing.assert_allclose(mixed[out][137:],base+.4,atol=1e-6)
+                        np.testing.assert_allclose(after[out],base+.4,atol=1e-6)
+                finally:
+                    drv.close()
+
+    def test_timed_ingress_releases_if_reference_stops(self):
+        from native_mixer import NativeAudioQueue
+        old,new = NativeAudioQueue(),NativeAudioQueue()
+        drv = NativeCycleDriver.open(FRAMES,RATE)
+        sid = 'deck_1_Principal'
+        drv.add_source(sid,_flags(sid,set()))
+        drv.add_dest('master',KIND_MASTER)
+        drv.attach_queue(sid,new)
+        self.assertTrue(new.gate_after(old,600,FRAMES*2))
+        new.append(np.full((FRAMES,2),.4,dtype=np.float32))
+        del old
+        try:
+            np.testing.assert_allclose(drv.run()['master'],0,atol=1e-6)
+            np.testing.assert_allclose(drv.run()['master'],.4,atol=1e-6)
+        finally:
+            drv.close()
+
     def test_cola_acoplada_capas(self):
         """H11a: cada capa puede tener su cola; master usa la 0, dry_mix la 1."""
         from native_mixer import NativeAudioQueue
