@@ -157,7 +157,13 @@ def normalize_slot_profile(raw):
     if controls:
         profile["controls"] = controls
     minute = raw.get("pause_call_minute")
-    if type(minute) is int and 0 <= minute <= 59:
+    listed = raw.get("pause_call_minutes", [])
+    minutes = sorted({value for value in listed if type(value) is int and 0 <= value <= 59}) if isinstance(listed, list) else []
+    if minutes:
+        profile["pause_call_minute"] = minute if minute in minutes and type(minute) is int else minutes[0]
+        if len(minutes) > 1:
+            profile["pause_call_minutes"] = minutes
+    elif type(minute) is int and 0 <= minute <= 59:
         profile["pause_call_minute"] = minute
     backup = raw.get("compat_fallback")
     if isinstance(backup, dict):
@@ -477,15 +483,20 @@ def uses_original_folders(rule, weekday, minutes, *, slot=None):
     return bool(((item or {}).get("profile") or {}).get("compat_legacy"))
 
 
-def pick_rule_voice(rule, kind, state, key, weekday, minutes, *, slot=None):
-    """Perfil de franja, excepciones heredadas, contenido habitual, carpeta antigua."""
+def _rule_voice_folders(rule, kind, weekday, minutes, slot):
     section = effective_section(rule, kind, slot)
     item = slot if slot is not None else (active_schedule_item(rule, weekday, minutes) if rule.get("content_per_shift") else None)
     legacy = not rule.get("content_per_shift") or bool(((item or {}).get("profile") or {}).get("compat_legacy"))
     active, default = content_layers(rule, kind, weekday, minutes, slot=slot)
-    randomize = section.get("random", True)
-    for folders in (active.get("folders"), slot_folders(section, weekday, minutes) if legacy else None,
-                    default.get("folders"), [section.get("folder", "")] if uses_original_folders(rule, weekday, minutes, slot=slot) else []):
+    return (active.get("folders"),
+            slot_folders(section, weekday, minutes) if legacy and weekday is not None and minutes is not None else None,
+            default.get("folders"), [section.get("folder", "")] if uses_original_folders(rule, weekday, minutes, slot=slot) else [])
+
+
+def pick_rule_voice(rule, kind, state, key, weekday, minutes, *, slot=None):
+    """Perfil de franja, excepciones heredadas, contenido habitual, carpeta antigua."""
+    randomize = effective_section(rule, kind, slot).get("random", True)
+    for folders in _rule_voice_folders(rule, kind, weekday, minutes, slot):
         picked = pick_from_folders(folders, state, key, randomize)
         if picked:
             return picked
@@ -631,6 +642,21 @@ def new_state():
     return {"was_active": {}, "fired": set(), "songs_since": {}, "last": {}, "index": {}}
 
 
+def pause_call_schedule(rule, item):
+    profile = (item or {}).get("profile") or {}
+    minutes = profile.get("pause_call_minutes")
+    if not minutes:
+        minutes = [int(profile.get("pause_call_minute", rule.get("pause_call", {}).get("minute", 0)))]
+    return tuple((minute, (minute - 2) % 60) for minute in minutes)
+
+
+def parse_pause_call_minutes(text):
+    parts = [part.strip() for part in text.split(",")]
+    if any(not re.fullmatch(r"[0-9]{1,2}", part) or int(part) > 59 for part in parts):
+        raise ValueError("Escribe uno o varios minutos de 0 a 59 separados por comas. Por ejemplo: 25, 55.")
+    return sorted({int(part) for part in parts})
+
+
 def clock_events(rules, now, state, *, single_voice=False, owner=None):
     """Eventos por reloj que tocan ahora: lista de (regla, tipo) con tipo
     'shift_intro', 'pause_call', 'pause_return' o 'farewell'. Cada uno se
@@ -666,14 +692,14 @@ def clock_events(rules, now, state, *, single_voice=False, owner=None):
             if key not in state["fired"] and not started_now and f"shift:{name}:{day}:{minutes}" not in state["fired"]:
                 state["fired"].add(key)
                 events.append((rule, "pause_return"))
-        pause_minute = (item.get("profile") or {}).get("pause_call_minute", rule["pause_call"].get("minute", 0))
-        call_minute = (int(pause_minute) - 2) % 60
-        if now.minute == call_minute:
-            key = f"call:{name}:{day}:{now.hour}"
+        call_minutes = {call_minute for _, call_minute in pause_call_schedule(rule, item)}
+        if now.minute in call_minutes:
+            key = f"call:{name}:{day}:{now.hour}:{now.minute}"
             if key not in state["fired"]:
                 state["fired"].add(key)
-                left = schedule_remaining(rule, weekday, minutes)
-                if left is not None and left <= 60:
+                left = schedule_remaining({"schedules": [item]}, weekday, minutes)
+                later_in_shift = left is not None and any(0 < (minute - now.minute) % 60 < left for minute in call_minutes)
+                if left is not None and left <= 60 and not later_in_shift:
                     events.append((rule, "farewell"))
                 else:
                     events.append((rule, "pause_call"))
@@ -682,17 +708,20 @@ def clock_events(rules, now, state, *, single_voice=False, owner=None):
     return events
 
 
-def song_interactive_due(rule, state, *, slot=None):
-    """Cuenta una canción para el locutor activo; True cuando toca mensaje
-    interactivo (cada N canciones). Reinicia la cuenta al tocar."""
+def song_interactive_due(rule, state, *, slot=None, weekday=None, minutes=None, consume=True):
+    """Count a song; production confirms delivery separately from eligibility."""
     name = rule.get("name", "")
-    count = state["songs_since"].get(name, 0) + 1
     every = max(1, int(effective_section(rule, "interactive", slot).get("every", 4)))
-    if count >= every and list_audio(rule["interactive"].get("folder", "")):
-        state["songs_since"][name] = 0
-        return True
+    count = min(every, state["songs_since"].get(name, 0) + 1)
     state["songs_since"][name] = count
-    return False
+    if count < every:
+        return False
+    if not any(list_audio(folder) for folders in _rule_voice_folders(rule, "interactive", weekday, minutes, slot)
+               for folder in (folders or ())):
+        return False
+    if consume:
+        state["songs_since"][name] = 0
+    return True
 
 
 def render_with_background(voice_path, background_path, out_path, background_gain=0.25, tail_seconds=1.5):

@@ -10196,7 +10196,8 @@ class RadioAutomationMainWindow(QMainWindow):
             log.info("Presentador: no actúa durante el bloque de publicidad")
             return False
         active = [owner[0]]
-        due = [r for r in active if presentador.song_interactive_due(r, state, slot=owner[1])]
+        due = [r for r in active if presentador.song_interactive_due(
+            r, state, slot=owner[1], weekday=weekday, minutes=minutes, consume=False)]
         picked = None
         music_match = presentador.matches_song_music_folders(track, owner[1])
         if music_match:
@@ -10236,6 +10237,7 @@ class RadioAutomationMainWindow(QMainWindow):
             clip = self._presenter_clip(rule, "interactive", now=now, turn=owner)
             if clip:
                 clip["owner"] = (deck, token)
+                clip["interactive_for"] = rule.get("name", "")
                 self._presenter_pending = clip
                 log.info("Presentador %s: mensaje interactivo %s (música al %d%%)", rule["name"], os.path.basename(clip["path"]), clip["level"])
                 QTimer.singleShot(1000, self._start_presenter_voice)
@@ -10284,6 +10286,17 @@ class RadioAutomationMainWindow(QMainWindow):
             log = logging.getLogger("programme")
             now = native_clock.now()
             owner = self._presenter_shift_owner(rules, now)
+            if owner is not None:
+                minute_plan = presentador.pause_call_schedule(owner[0], owner[1])
+                plan = (owner[2], minute_plan)
+                if getattr(self, "_presenter_pause_plan", None) != plan:
+                    self._presenter_pause_plan = plan
+                    pauses = ", ".join(f":{minute:02d}" for minute, _ in minute_plan)
+                    warnings = ", ".join(f":{warning:02d}" for _, warning in minute_plan)
+                    log.warning("Presentador %s: franja activa a las %s; pausas configuradas %s; avisos previstos cada hora %s",
+                                owner[0].get("name", ""), now.strftime("%H:%M:%S"), pauses, warnings)
+            else:
+                self._presenter_pause_plan = None
             for rule, kind in presentador.clock_events(rules, now, self._presenter_state, single_voice=True, owner=owner):
                 label = {"shift_intro": "intro de turno", "pause_call": "aviso de pausa",
                          "pause_return": "vuelta de la pausa", "farewell": "despedida"}[kind]
@@ -10298,21 +10311,28 @@ class RadioAutomationMainWindow(QMainWindow):
                     if owner is not None:
                         self._presenter_shift_intro_due = owner[2]
                     continue
+                log.warning("Presentador %s: %s programada a las %s según la franja", rule["name"], label, now.strftime("%H:%M:%S"))
                 advertising = getattr(self, "_publicidad_runtime", None)
                 if (getattr(advertising, "state", None) is not None and owner is not None
                         and presentador.exclude_advertising(rule, owner[1])):
-                    log.info("Presentador %s: %s omitida durante publicidad", rule["name"], label)
+                    log.warning("Presentador %s: %s omitida durante publicidad", rule["name"], label)
                     continue
                 if self.relay_live or self.audio_engine.player_intro.is_playing:
                     log.warning("Presentador %s: %s descartada, hay retransmisión en directo o ya habla otra locución", rule["name"], label)
                     continue
                 clip = self._presenter_clip(rule, section, now=now, turn=owner)
                 if clip:
+                    clip["pause_clock_label"] = label
                     self._presenter_pending = clip
                     log.warning("Presentador %s: %s con %s (música al %d%%)", rule["name"], label, os.path.basename(clip["path"]), clip["level"])
                     self._start_presenter_voice()
         except Exception:
             logging.getLogger("programme").exception("Presentador: error en el reloj")
+
+    def _presenter_m3u_music(self, path, owner):
+        """Only the active locutor's reference music, never an unclassified event."""
+        return (owner is not None and presentador.matches_song_music_folders(path, owner[1])
+                and self.audio_engine.track_type(path) == "Música")
 
     def _dispatch_presenter_shift_intro(self):
         """Entregar la bienvenida de turno una sola vez y fuera de otros audios programados."""
@@ -10326,10 +10346,19 @@ class RadioAutomationMainWindow(QMainWindow):
             self._presenter_shift_intro_due = None
             return
         advertising = getattr(self, "_publicidad_runtime", None)
+        hidden = self._hidden_event_active()
+        own_m3u_music = False
+        if hidden and getattr(self, "_event_m3u_principal_source", None):
+            deck = engine.player_principal
+            active = (deck, deck._play_token)
+            lock = self._event_lock
+            own_m3u_music = (getattr(self, "_hidden_event_playback", None) == active
+                            and (not lock or lock[:2] == active)
+                            and self._presenter_m3u_music(getattr(deck, "current_track", None), owner))
         if (self._protected_hourly_in_progress() or self._automatic_time_is_playing()
                 or engine.player_hora.is_playing or engine.player_toks.is_playing
-                or self._hidden_event_active() or any(deck.is_playing for deck in self._overlay_decks)
-                or self._event_lock or self._dtmf_active or getattr(self, "_immediate_fade_active", False)
+                or ((hidden or self._event_lock) and not own_m3u_music) or any(deck.is_playing for deck in self._overlay_decks)
+                or self._dtmf_active or getattr(self, "_immediate_fade_active", False)
                 or self.relay_live or self._automatic_remote_busy()
                 or (advertising is not None and advertising.state is not None)
                 or engine.player_intro.is_playing or self._presenter_pending is not None):
@@ -10342,6 +10371,7 @@ class RadioAutomationMainWindow(QMainWindow):
             logging.getLogger("programme").warning("Presentador %s: intro de turno con %s (música al %d%%)",
                                                  rule["name"], os.path.basename(clip["path"]), clip["level"])
             self._start_presenter_voice()
+            return engine.player_intro.is_playing
 
     def _pause_return_before_playlist(self):
         """Aplaza la vuelta de la pausa, sin usar ni reordenar la cola de eventos."""
@@ -10374,6 +10404,48 @@ class RadioAutomationMainWindow(QMainWindow):
             self._pause_return_waiting = True
             return True
         return False
+
+    def _presenter_m3u_pause_due(self, path):
+        due = getattr(self, "_pause_return_due", None)
+        if not due or getattr(self, "_presenter_m3u_resume", None) is not None:
+            return False
+        e = self.audio_engine
+        now = native_clock.now()
+        owner = self._presenter_shift_owner(e.presenter_settings.get("rules", []), now)
+        return (owner is not None and owner[2] == due[0] and 0 <= (now - due[1]).total_seconds() < 1800
+                and self._presenter_m3u_music(path, owner))
+
+    def _hold_m3u_for_pause_return(self, continuation):
+        e = self.audio_engine
+        if (self.relay_live or self._automatic_remote_busy() or self._protected_hourly_in_progress()
+                or e.player_hora.is_playing or e.player_toks.is_playing or self._dtmf_active
+                or getattr(self, "_immediate_fade_active", False)
+                or getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None):
+            return False
+        if not self._pause_return_before_playlist() or getattr(self, "_pause_return_token", None) is None:
+            return False
+        self._presenter_m3u_resume = (e.player_principal, e.player_principal._play_token, continuation)
+        return True
+
+    def _continue_m3u_after_pause_return(self):
+        pending = getattr(self, "_presenter_m3u_resume", None)
+        if pending is None:
+            return False
+        e = self.audio_engine
+        deck, token, resume = pending
+        if deck is not e.player_principal or deck._play_token != token or self.relay_live:
+            self._presenter_m3u_resume = None
+            return False
+        if (e.player_intro.is_playing or self._protected_hourly_in_progress() or self._automatic_time_is_playing()
+                or e.player_hora.is_playing or e.player_toks.is_playing or self._automatic_remote_busy()
+                or getattr(self, "_immediate_fade_active", False) or self._dtmf_active
+                or getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None):
+            return True
+        self._presenter_m3u_resume = None
+        self._pause_return_token = None
+        self._pause_return_waiting = False
+        resume()
+        return True
 
     def _auto_pisadores_tick(self):
         """Pisadores automáticos: cada N minutos, dentro de las franjas del perfil,
@@ -10427,13 +10499,18 @@ class RadioAutomationMainWindow(QMainWindow):
         mix_alive = bool(getattr(bus, "_thread", None) and bus._thread.is_alive())
         log.warning("Presentador: reproduce %s por el reproductor de intros (música al %d%%, bucle de mezcla %s)",
                     pending["path"], pending["level"], "vivo" if mix_alive else "DETENIDO")
+        clock_label = pending.get("pause_clock_label")
+        start_mark = {} if clock_label is None else {
+            "on_first_pcm": lambda token, at: log.warning("Presentador: %s empezó a sonar (primer audio)", clock_label)}
         bus.pisador_gain = pending["level"] / 100
         bus.pisador_ramp_ms = (pending.get("down_ms"), pending.get("up_ms"))
         bus.pisador_source = e.player_intro
         e.player_intro.play_track(pending["path"], -2, 100, engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
-                                  on_error=lambda error: logging.getLogger("programme").error("Presentador: %s", error))
+                                  on_error=lambda error: log.error("Presentador (%s): %s", clock_label or "locución", error), **start_mark)
         self._presenter_voice_for_advertising = (e.player_intro._play_token,
                                                  presentador.exclude_advertising(turn[0], turn[1]))
+        if "interactive_for" in pending:
+            self._presenter_state["songs_since"][pending["interactive_for"]] = 0
 
     def _intro_on_music_started(self, deck, track, token):
         logging.getLogger("programme").warning("Canción empezada: %s (deck %s, token %s)", track, getattr(deck, "deck_num", "?"), token)
@@ -10441,6 +10518,10 @@ class RadioAutomationMainWindow(QMainWindow):
             if other is not deck and other.is_playing and getattr(other, "current_track", None) == track:
                 logging.getLogger("programme").warning("Música duplicada: %s suena a la vez en deck %s y deck %s", track, getattr(other, "deck_num", "?"), getattr(deck, "deck_num", "?"))
         if deck is self.audio_engine.player_principal and deck._play_token == token and deck.is_playing and not self.relay_live:
+            if (getattr(self, "_event_m3u_principal_source", None)
+                    and getattr(self, "_presenter_shift_intro_due", None) is not None
+                    and self._dispatch_presenter_shift_intro()):
+                return
             if self._presenter_intro(track, deck, token):
                 return
             self._schedule_intro(track, deck, token)
@@ -10554,6 +10635,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return "sin eventos"
         if self.audio_engine.scheduler_paused:
             return "planificador pausado"
+        if getattr(self, "_presenter_m3u_resume", None) is not None:
+            return "vuelta del Presentador antes de la lista M3U"
         first = self._pending_scheduled_events[0]
         if first.get("_podcast_wait"):
             return "podcast en preparación"
@@ -10606,6 +10689,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if deck_num == 6:
             if play_token is not None and play_token == getattr(self, "_pause_return_token", None):
                 self._pause_return_token = None
+                if getattr(self, "_presenter_m3u_resume", None) is not None and self._continue_m3u_after_pause_return():
+                    return
                 if self.audio_engine.scheduler_paused:
                     self._next_track_deck(1, auto_advance=True)
                 else:
@@ -11087,6 +11172,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._remote_resume_programme = False
 
     def _cancel_manual_event_playback(self):
+        self._presenter_m3u_resume = None
         self._cancel_remote_event_playback()
         self._hidden_event_playback = None
         self.audio_engine.master_bus.scheduled_event_deck = None
@@ -12234,6 +12320,8 @@ class RadioAutomationMainWindow(QMainWindow):
         sync_handoff = getattr(self, '_sync_delayed_music_handoff', None)
         if sync_handoff is not None:
             sync_handoff()
+        if getattr(self, "_presenter_m3u_resume", None) is not None and self._continue_m3u_after_pause_return():
+            return
         if getattr(self, "_presenter_shift_intro_due", None) is not None:
             self._dispatch_presenter_shift_intro()
         if (getattr(self, "_pause_return_waiting", False) and (not self._pending_scheduled_events or self.audio_engine.scheduler_paused)
@@ -12814,6 +12902,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if lock:
             owner, token, deadline = lock
             alive = (self.relay.thread is not None and self.relay.thread.is_alive() and not self.relay.stop_event.is_set()) if owner == "relay" else (owner.is_playing and owner._play_token == token)
+            held_music = getattr(self, "_presenter_m3u_resume", None)
+            if (not alive and owner != "relay" and held_music is not None and held_music[:2] == (owner, token)
+                    and self.audio_engine.player_principal is owner and owner._play_token == token):
+                # The interpista pause does not release the M3U's lock or extend its deadline.
+                alive = True
             if not alive or (deadline is not None and time.monotonic() >= deadline):
                 self._event_lock = None
                 accessibility.speak_player("Bloqueo de eventos finalizado", interrupt=False)
@@ -13495,6 +13588,11 @@ class RadioAutomationMainWindow(QMainWindow):
             if error or not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
                 continue
             if getattr(self, "_event_m3u_principal_source", None):
+                if getattr(self, "_pause_return_due", None) and self._presenter_m3u_pause_due(path):
+                    # Let the current indicativo finish first, then place the voice before the song.
+                    if crossfade or self._hold_m3u_for_pause_return(self._continue_event_m3u):
+                        self._event_m3u_remaining.appendleft(raw)
+                        return True
                 self._track_principal_event_m3u_row(raw)
             previous = self.audio_engine.player_principal
             if crossfade:
@@ -13662,6 +13760,10 @@ class RadioAutomationMainWindow(QMainWindow):
                     raw_entry = entries.popleft()
                     resolved_path, is_random, err_msg = self._resolve_playable_path(raw_entry)
                     if not err_msg and resolved_path and (os.path.isfile(resolved_path) or virtual_spec(resolved_path) is not None):
+                        if (visible_entries is not None and not ev.get("immediate") and not ev.get("_manual_dispatch")
+                                and getattr(self, "_pause_return_due", None) and self._presenter_m3u_pause_due(resolved_path)
+                                and self._hold_m3u_for_pause_return(lambda ev=dict(ev): self._execute_event_action(ev))):
+                            return
                         self._event_m3u_remaining = entries
                         if visible_entries is not None:
                             self._replace_principal_for_event_m3u(visible_entries, param, first_row)

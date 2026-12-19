@@ -356,13 +356,18 @@ class PresenterContentTests(unittest.TestCase):
         if preview:
             contents.grab().save(str(Path(preview) / 'presentador-contenido.png'))
         contents.tabs.setCurrentIndex(3)
-        minute = contents.pause_call_minute
+        minute = contents.pause_call_minutes
         minute.setFocus()
         self.assertEqual(QAccessible.queryAccessibleInterface(minute).text(QAccessible.Text.Name),
-                         'Minuto de la pausa publicitaria de esta franja')
-        self.assertEqual(minute.value(), 0)
-        QTest.keyClick(minute, Qt.Key_Up)
-        self.assertEqual(contents.value()['pause_call_minute'], 1)
+                         'Minutos de las pausas publicitarias, separados por comas')
+        self.assertEqual(minute.text(), '0')
+        minute.selectAll()
+        QTest.keyClicks(minute, '25, 55')
+        self.assertEqual(contents.value()['pause_call_minute'], 25)
+        self.assertEqual(contents.value()['pause_call_minutes'], [25, 55])
+        reopened = _SlotProfileDialog(None, p.new_rule("Leda"), franja(profile=contents.value()))
+        self.assertEqual(reopened.pause_call_minutes.text(), '25, 55')
+        reopened.close()
         if preview:
             contents.grab().save(str(Path(preview) / 'presentador-ida-a-pausa.png'))
         contents.tabs.setCurrentIndex(1)

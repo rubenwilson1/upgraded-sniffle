@@ -7,6 +7,7 @@ from stream_encoder import encoder_manager
 app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
 w._presenter_timer.stop();m.accessibility.speak_player=lambda *a,**k:None
 midnight = '--midnight' in sys.argv
+m3u = '--m3u' in sys.argv
 now=[dt.datetime(2026,12,14,23,59,58) if '--midnight' in sys.argv else dt.datetime(2026,12,14,11,59,58)]; m.native_clock.now=lambda: now[0]
 lock=threading.Lock(); chunks=[]
 class Sink:
@@ -17,26 +18,39 @@ class Sink:
 sink=Sink();encoder_manager.encoders=[sink];encoder_manager.send_audio=lambda wet,**kw: sink.send_audio(wet)
 fs=e.master_bus.sample_rate
 with tempfile.TemporaryDirectory() as root:
- d=pathlib.Path(root); ret=d/'return'; ret.mkdir(); freqs=(317,683,1031,1681); lens=(1.6,1.15,.65,1.0)
- paths=[d/'news.wav',d/'second.wav',ret/'return.wav',d/'song.wav']
+ d=pathlib.Path(root); ret=d/'return'; ret.mkdir(); music=d/'music'; music.mkdir(); freqs=(317,683,1031,1681); lens=(1.6,1.15,.65,1.0)
+ paths=[d/'news.wav',d/'second.wav',ret/'return.wav',music/'song.wav']
  for f,x,n in zip(paths,freqs,lens):
   y=.26*np.sin(2*np.pi*x*np.arange(round(fs*n))/fs); sf.write(f,np.column_stack((y,y)),fs)
- e.presenter_settings['rules']=[p.normalize_rule({'name':'synthetic', 'schedules':[{'days':[0],'start':'22:00' if midnight else '08:00','end':'02:00' if midnight else '20:00','profile':{'sections':{'pause_return':{'folders':[str(ret)],'no_background':True}}}}]})]
+ e.presenter_settings['rules']=[p.normalize_rule({'name':'synthetic', 'schedules':[{'days':[0],'start':'22:00' if midnight else '08:00','end':'02:00' if midnight else '20:00','profile':{'music_folders':[str(music)],'sections':{'pause_return':{'folders':[str(ret)],'no_background':True}}}}]})]
  w.list_tracks.clear();w.list_tracks.add_track_path(str(paths[-1]));w._playing_row=-1
  event=lambda n,f: dict(name=n,action='Reproducir Archivo de Audio...',param=str(f),kind='Normal',_queue_dispatch=True)
- w._presenter_tick(); w._execute_scheduled_event(event('Informativo',paths[0]));w._queue_pending_events([event('Segundo',paths[1])]);now[0] = dt.datetime(2026,12,15,0,0) if midnight else dt.datetime(2026,12,14,12,0);w._presenter_tick()
+ w._presenter_tick(); w._execute_scheduled_event(event('Informativo',paths[0]))
+ if m3u:
+  playlist=d/'programme.m3u';playlist.write_text(f"#EXTM3U\n{paths[1]}\n{paths[-1]}\n",encoding='utf-8')
+  w._queue_pending_events([dict(event('Música',playlist),m3u_principal=True,block=True)])
+ else:
+  w._queue_pending_events([event('Segundo',paths[1])])
+ now[0] = dt.datetime(2026,12,15,0,0) if midnight else dt.datetime(2026,12,14,12,0);w._presenter_tick()
  assert w._pause_return_due and not e.player_intro.is_playing
  limit=time.monotonic()+7.0
  while time.monotonic()<limit:
-  app.processEvents();time.sleep(.008)
+  app.processEvents()
+  if m3u and getattr(w, '_presenter_m3u_resume', None) is not None:
+   w._check_event_lock()
+   assert w._event_lock is not None, 'El bloqueo se soltó durante la vuelta'
+  time.sleep(.008)
  with lock: audio=np.concatenate(chunks)
  width=round(fs*.02); tm=np.arange(width)/fs; bands=[]
  for y in np.array_split(audio[:len(audio)//width*width], len(audio)//width):
   levels=np.array([abs(np.dot(y,np.exp(-2j*np.pi*x*tm)))*2/len(y) for x in freqs]); bands.append(levels)
  bands=np.array(bands); positions=[]
  for i,n in enumerate(lens):
-  k=np.flatnonzero(bands[:,i]>.07);assert len(k)>0, (i,bands.max(axis=0)); positions.append((k[0],k[-1])); assert (k[-1]-k[0]+1)*.02>n-.10,(i,n,positions)
+  k=np.flatnonzero(bands[:,i]>.07);assert len(k)>0, (i,bands.max(axis=0))
+  k=np.split(k, np.flatnonzero(np.diff(k)>2)+1)[0]  # first rendition; the playlist may later wrap
+  positions.append((k[0],k[-1])); assert (k[-1]-k[0]+1)*.02>n-.10,(i,n,positions)
  assert all(b[0]>a[1] for a,b in zip(positions,positions[1:])),positions
- assert np.max(np.sum(bands>.09,axis=1))==1
- print('PASS mixed PCM complete and no overlap:',[(round(a*.02,3),round((b+1)*.02,3)) for a,b in positions],flush=True)
+ assert np.max(np.sum(bands[:positions[-1][1]+1]>.09,axis=1))==1
+ if m3u: assert w.list_tracks.get_item_path(w.list_tracks.item(1)) == str(paths[-1])
+ print('PASS M3U pause return without overlap:' if m3u else 'PASS mixed PCM complete and no overlap:',[(round(a*.02,3),round((b+1)*.02,3)) for a,b in positions],flush=True)
 encoder_manager.encoders=[];encoder_manager.stop_auto_connect();e.shutdown()

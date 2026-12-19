@@ -14,7 +14,8 @@ import presentador
 TREE = ast.parse((Path(__file__).resolve().parents[1] / 'main_app.py').read_text(encoding='utf-8'))
 METHODS = {'_presenter_tick', '_dispatch_presenter_shift_intro', '_on_clock_tick',
            '_protected_hourly_in_progress', '_automatic_time_is_playing', '_hidden_event_active',
-           '_start_presenter_voice', '_presenter_intro', '_publicidad_play'}
+           '_start_presenter_voice', '_presenter_intro', '_publicidad_play', '_hold_m3u_for_pause_return',
+           '_continue_m3u_after_pause_return', '_presenter_m3u_music'}
 
 
 class GreetingOrder(unittest.TestCase):
@@ -50,7 +51,7 @@ class GreetingOrder(unittest.TestCase):
         self.app._dispatch_pending_clock_event = lambda: self.pending_action()
         ns = dict(logging=logging, os=os, time=NS(monotonic=lambda: 0), _REMOTE_RECEPTION_ACTIONS=(),
                   native_clock=NS(now=lambda: self.now), presentador=NS(clock_events=self.due_once,
-                    exclude_advertising=presentador.exclude_advertising), QTimer=NS(singleShot=lambda *x: None),
+                    exclude_advertising=presentador.exclude_advertising, pause_call_schedule=presentador.pause_call_schedule), QTimer=NS(singleShot=lambda *x: None),
                   DATA_DIR="fixture",
                   audio_config=NS(emision_use_dsp=False, principal_volume=100))
         for node in ast.walk(TREE):
@@ -69,6 +70,8 @@ class GreetingOrder(unittest.TestCase):
     def play_clip(self, path, *args, **kwargs):
         self.assertTrue(kwargs['send_to_broadcast'])
         self.presented.append(path)
+        if "on_first_pcm" in kwargs:
+            kwargs["on_first_pcm"](1, 0.0)
 
     def start_hour(self):
         self.stages.append('hora')
@@ -149,6 +152,52 @@ class GreetingOrder(unittest.TestCase):
             self.presented.clear()
             self.assertEqual(self.app._publicidad_play('cuña.wav'), 123)
             self.assertEqual(self.presented, expected)
+
+    def test_turn_intro_is_allowed_on_current_musical_principal_m3u_with_own_lock(self):
+        self.app._presenter_tick()
+        self.engine.player_principal = self.event
+        self.event.is_playing = True
+        self.event.current_track = 'song.wav'
+        self.app._hidden_event_playback = (self.event, 2)
+        self.app._event_m3u_principal_source = 'music.m3u'
+        self.app._event_lock = (self.event, 2, None)
+        self.engine.track_type = lambda path: 'Música'
+        self.app._dispatch_presenter_shift_intro.func.__globals__['presentador'] = presentador
+        with patch.object(presentador, 'matches_song_music_folders', return_value=True):
+            self.start_hour()
+            self.app._dispatch_presenter_shift_intro()
+            self.assertFalse(self.presented)
+            self.hour.is_playing = False
+            self.app._event_lock = (self.hour, 1, None)
+            self.app._dispatch_presenter_shift_intro()
+            self.assertFalse(self.presented)
+            self.app._event_lock = (self.event, 2, None)
+            self.engine.track_type = lambda path: 'Publicidad'
+            self.app._dispatch_presenter_shift_intro()
+            self.assertFalse(self.presented)
+            self.engine.track_type = lambda path: 'Música'
+            self.app._dispatch_presenter_shift_intro()
+            self.assertEqual(self.presented, ['shift_intro.wav'])
+            self.assertEqual(self.app._event_lock, (self.event, 2, None))
+
+    def test_resume_held_m3u_once_after_voice_and_protected_hour(self):
+        self.engine.player_principal = self.event
+        def begin_return():
+            self.intro.is_playing = True
+            self.app._pause_return_token = 1
+            return True
+        self.app._pause_return_before_playlist = begin_return
+        self.assertTrue(self.app._hold_m3u_for_pause_return(lambda: self.presented.append('song')))
+        self.assertTrue(self.app._continue_m3u_after_pause_return())
+        self.assertFalse(self.presented)
+        self.intro.is_playing = False
+        self.start_hour()
+        self.assertTrue(self.app._continue_m3u_after_pause_return())
+        self.assertFalse(self.presented)
+        self.hour.is_playing = False
+        self.assertTrue(self.app._continue_m3u_after_pause_return())
+        self.assertFalse(self.app._continue_m3u_after_pause_return())
+        self.assertEqual(self.presented, ['song'])
 
     def test_hour_first_and_deferred_hour_are_both_blockers(self):
         self.app._deferred_hourly_announcement = (self.toks, 0)

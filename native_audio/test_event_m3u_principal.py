@@ -159,6 +159,39 @@ class EventM3UDispatchTests(unittest.TestCase):
         self.assertTrue(self.obj._continue_event_m3u())
         self.assertEqual(self.calls[-2:], [("cursor", 2), ("play", self.b)])
 
+    def test_loaded_principal_defers_first_song_until_presenter_returns(self):
+        self.obj._pause_return_due = object()
+        self.obj._presenter_m3u_pause_due = lambda path: path == self.a
+        hold = []
+        self.obj._hold_m3u_for_pause_return = lambda callback: (hold.append(callback) or True)
+        self.deck.is_playing = False
+        self.obj._execute_scheduled_event(self.ev)
+        self.assertEqual(len(hold), 1)
+        self.assertNotIn(("play", self.a), self.calls)
+        self.assertEqual(self.list, ["old.mp3"])
+        self.obj._pause_return_due = None
+        hold[0]()
+        self.assertEqual(self.list, self.entries)
+        self.assertEqual(self.calls[-1], ("play", self.a))
+
+    def test_loaded_principal_keeps_indicativo_then_holds_music_without_advancing_cursor(self):
+        self.obj._pause_return_due = object()
+        self.obj._presenter_m3u_pause_due = lambda path: path == self.b
+        hold = []
+        self.obj._hold_m3u_for_pause_return = lambda callback: (hold.append(callback) or True)
+        self.deck.is_playing = False
+        self.obj._execute_scheduled_event(self.ev)
+        self.assertEqual(self.calls[-1], ("play", self.a))
+        self.assertTrue(self.obj._continue_event_m3u(crossfade=True))
+        self.assertEqual(self.calls[-1], ("play", self.a))
+        self.assertFalse(hold)
+        self.assertTrue(self.obj._continue_event_m3u())
+        self.assertEqual(len(hold), 1)
+        self.assertEqual(self.calls[-1], ("play", self.a))
+        self.obj._pause_return_due = None
+        hold[0]()
+        self.assertEqual(self.calls[-2:], [("cursor", 2), ("play", self.b)])
+
     def test_immediate_starts_without_waiting_and_preserves_first_entry_order(self):
         self.obj._execute_scheduled_event(dict(self.ev, immediate=True))
         self.assertEqual(self.list, self.entries)

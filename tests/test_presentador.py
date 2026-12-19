@@ -81,6 +81,28 @@ class PresentadorTests(unittest.TestCase):
         self.assertEqual([k for _, k in p.clock_events([r], mon(11, 18), st)], ["farewell"])
         self.assertEqual([k for _, k in p.clock_events([r], mon(10, 18), st)], ["pause_call"])
 
+    def test_multiple_pause_minutes_only_last_is_farewell(self):
+        import datetime as dt
+        r = self.rule(schedules=[{"days":[0], "start":"08:00", "end":"12:00",
+                                 "profile":{"pause_call_minutes":[55,25], "pause_call_minute":55}}])
+        r = p.normalize_rule(r)
+        profile = r['schedules'][0]['profile']
+        self.assertEqual(profile['pause_call_minutes'], [25,55])
+        self.assertEqual(profile['pause_call_minute'], 55)  # an older build retains its previous minute
+        self.assertEqual(p.parse_pause_call_minutes('55, 25, 25'), [25,55])
+        for bad in ('', '60', '25,,55', '-1', '25 y 55'):
+            with self.assertRaises(ValueError):
+                p.parse_pause_call_minutes(bad)
+        state = p.new_state()
+        def fired(h, m):
+            return [kind for _,kind in p.clock_events([r],dt.datetime(2026,12,7,h,m),state)]
+        self.assertEqual(fired(9,23), ['pause_call'])
+        self.assertEqual(fired(9,23), [])
+        self.assertEqual(fired(9,53), ['pause_call'])
+        self.assertEqual(fired(11,23), ['pause_call'])
+        self.assertEqual(fired(11,53), ['farewell'])
+        self.assertEqual(fired(11,53), [])
+
     def test_clock_events_no_saluda_al_arrancar(self):
         import datetime as dt
         r = self.rule()
@@ -101,6 +123,26 @@ class PresentadorTests(unittest.TestCase):
             seen = {p.pick_file(d, st, "y") for _ in range(6)}
             self.assertEqual(len(seen), 2)
             self.assertIsNone(p.pick_file(os.path.join(d, "nada"), st, "z"))
+
+    def test_interactive_uses_shift_folders_and_stays_due_until_playback(self):
+        with tempfile.TemporaryDirectory() as d:
+            voice = os.path.join(d, "mensaje.wav")
+            open(voice, "wb").close()
+            r = self.rule(content_per_shift=True)
+            slot = r["schedules"][0]
+            slot["profile"] = {"sections": {"interactive": {"folders": [d]}},
+                               "controls": {"interactive": {"every": 2}}}
+            r = p.normalize_rule(r)
+            slot = r["schedules"][0]
+            self.assertEqual(r["interactive"]["folder"], "")
+            state = p.new_state()
+            tick = lambda: p.song_interactive_due(r, state, slot=slot, weekday=0, minutes=600, consume=False)
+            self.assertFalse(tick())
+            self.assertTrue(tick())
+            self.assertTrue(tick())  # a presentation can play without consuming the message
+            self.assertEqual(p.pick_rule_voice(r, "interactive", state, "x", 0, 600, slot=slot), voice)
+            state["songs_since"][r["name"]] = 0
+            self.assertFalse(tick())
 
     def test_render_with_background(self):
         import numpy as np, soundfile as sf

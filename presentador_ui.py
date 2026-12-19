@@ -336,12 +336,16 @@ class _SlotProfileDialog(QDialog):
                 controls[field] = control
             self._controls[kind] = controls
             if kind == "pause_call":
-                self.pause_call_minute = QSpinBox(page)
-                self.pause_call_minute.setRange(0, 59)
-                self.pause_call_minute.setAccessibleName("Minuto de la pausa publicitaria de esta franja")
-                self.pause_call_minute.setAccessibleDescription("Indica el minuto de la publicidad. El aviso suena dos minutos antes.")
-                self.pause_call_minute.setValue(profile.get("pause_call_minute", rule["pause_call"]["minute"]))
-                opts.addRow("Minuto de la pausa publicitaria:", self.pause_call_minute)
+                minutes = presentador.pause_call_schedule(rule, {"profile": profile})
+                self._legacy_pause_minute = profile.get("pause_call_minute", rule["pause_call"]["minute"])
+                self.pause_call_minutes = QLineEdit(", ".join(str(minute) for minute, _ in minutes), page)
+                self.pause_call_minutes.setAccessibleName("Minutos de las pausas publicitarias, separados por comas")
+                self.pause_call_minutes.setAccessibleDescription(
+                    "De 0 a 59, por ejemplo: 25, 55. Cada aviso está previsto dos minutos antes. "
+                    "Estos minutos son independientes del Planificador y sus exclusiones. "
+                    "En error.log, busca Presentador para ver cuándo debía sonar y qué pasó.")
+                opts.addRow("Minutos de las pausas publicitarias:", self.pause_call_minutes)
+                opts.addRow(QLabel("Escribe minutos de 0 a 59 separados por comas. Por ejemplo: 25, 55.", page))
             rows.addLayout(opts)
             purpose = (("own_folders", "Locuciones para las canciones"), ("backgrounds", "Fondos musicales")) if kind == "songs" else (("folders", "Locuciones"), ("backgrounds", "Fondos musicales"))
             fields = {}
@@ -427,7 +431,20 @@ class _SlotProfileDialog(QDialog):
         self.tabs.tabBar().setAccessibleName("Pestañas de contenido")
         self.tabs.tabBar().setFocus(Qt.OtherFocusReason)
 
+    def accept(self):
+        try:
+            presentador.parse_pause_call_minutes(self.pause_call_minutes.text())
+        except ValueError as error:
+            self.tabs.setCurrentIndex(3)
+            QMessageBox.warning(self, "Minutos de la pausa publicitaria", str(error))
+            self.pause_call_minutes.setFocus()
+            self.pause_call_minutes.selectAll()
+            return
+        super().accept()
+
     def value(self):
+        minutes = presentador.parse_pause_call_minutes(self.pause_call_minutes.text())
+        legacy_minute = self._legacy_pause_minute if self._legacy_pause_minute in minutes else minutes[0]
         sections = {}
         for kind, fields in self._pages.items():
             values = {f: (w.isChecked() if f == "no_background" else list(w.folders)) for f, w in fields.items()}
@@ -441,7 +458,7 @@ class _SlotProfileDialog(QDialog):
             fallback.setdefault("songs", {})["folders"] = self._unused_song_fallback
         return presentador.normalize_slot_profile({"sections": sections, "compat_fallback": fallback,
             **self._legacy_music, "music_folders": list(self._reference_music.folders),
-            "compat_legacy": self._compat_legacy, "pause_call_minute": self.pause_call_minute.value(),
+            "compat_legacy": self._compat_legacy, "pause_call_minute": legacy_minute, "pause_call_minutes": minutes,
             "controls": {kind: {field: w.isChecked() if isinstance(w, QCheckBox) else w.value()
                                 for field, w in controls.items()} for kind, controls in self._controls.items()}})
 
