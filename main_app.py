@@ -17158,6 +17158,22 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         rotation = getattr(self, "_publicidad_rotation", None)
         if rotation is None:
             rotation = self._publicidad_rotation = {}
+        # Session-owned lab only. No field read from disk can select this branch.
+        positions_lab = getattr(self, '_publicidad_positions_lab', None)
+        if positions_lab is not None:
+            from publicidad_positions import materialize, position_plan
+            plan = position_plan(positions_lab, now, rotation=rotation,
+                                 scheduled_at=schedule.get('_publicidad_scheduled_at'))
+            try:
+                lab_block = materialize(positions_lab, plan, jingle_path=publicidad.choose_jingle,
+                                        tone_path=self._publicidad_tone_wav)
+            except (ValueError, OSError):
+                logging.getLogger(__name__).exception('Publicidad: no se pudo construir el bloque de ensayo')
+                return None
+            if lab_block is None:
+                return None
+            return dict(lab_block, name=schedule.get('name'), fillers=config.get('fillers',()),
+                        general=config.get('general',()))
         spots = publicidad.expand_spots(config.get("spots", ()), now, rotation=rotation,
                                          scheduled_at=schedule.get("_publicidad_scheduled_at"))
         if not spots:

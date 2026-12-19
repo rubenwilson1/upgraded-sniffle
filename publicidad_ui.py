@@ -384,6 +384,7 @@ class PublicidadPanel(QWidget):
             page=QWidget(tabs);layout=QVBoxLayout(page)
             self.preview_at=QLineEdit(datetime.now().isoformat(timespec='minutes'),page);self.preview_at.setAccessibleName('Fecha y hora ficticias, formato ISO');layout.addWidget(self.preview_at)
             b=QPushButton('Calcular orden de prueba',page);b.clicked.connect(self.render_preview);layout.addWidget(b)
+            lab=QPushButton('Ensayar lista única de posiciones',page);lab.clicked.connect(self._positions_lab);layout.addWidget(lab)
             self.hourly_voice=QCheckBox('Simular una locución horaria activa',page);layout.addWidget(self.hourly_voice)
             self.playlist_playing=QCheckBox('Simular una canción de la playlist sonando',page);layout.addWidget(self.playlist_playing)
             self.output=QListWidget(page);self.output.setAccessibleName('Orden de emisión simulado');layout.addWidget(self.output)
@@ -739,6 +740,20 @@ class PublicidadPanel(QWidget):
             else:items[index]=dialog.result_item
             self.refresh()
             self._changed()
+
+    def _positions_lab(self):
+        from publicidad_positions import snapshot_legacy
+        from publicidad_positions_lab import PositionsLab
+        try:
+            when = datetime.fromisoformat(self.preview_at.text())
+            layout = snapshot_legacy(self.draft, when)
+        except ValueError:
+            self.output.clear()
+            self.output.addItem('La fecha y hora de la prueba no son válidas.')
+            return
+        dialog = PositionsLab(layout, when)
+        dialog.setParent(self, dialog.windowFlags())
+        dialog.exec()
 
     def render_preview(self):
         self.output.clear()
