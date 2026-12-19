@@ -678,7 +678,12 @@ class PublicidadPanel(QWidget):
                             blocks=list(dict.fromkeys(blocks)),dates=sorted(set(dates)))
         else:
             if old.get('after')=='closing':old['after']='cierre'
-            fields=(('kind','Tipo (DTMF o MF)','DTMF'),('value','Secuencia de prueba',''),('after','Después de la posición o cierre','1'),('time','Cierre desde el inicio real del bloque (MM:SS, opcional)',''))
+            tone_types=(('DTMF','DTMF'),('MF','MF'))
+            saved_kind=str(old.get('kind','DTMF')).strip().upper()
+            if saved_kind not in ('DTMF','MF'):
+                tone_types=((f'{saved_kind or "Sin tipo"} (tipo no reconocido)',saved_kind),)+tone_types
+            old['kind']=saved_kind
+            fields=(('kind','Tipo de tono',tone_types),('value','Secuencia del tono',''),('after','Después de la posición o cierre','1'),('time','Cierre desde el inicio real del bloque (MM:SS, opcional)',''))
             def parse(value):
                 import re
                 k=value['kind'].upper(); after=value['after'].lower()
@@ -715,6 +720,16 @@ class PublicidadPanel(QWidget):
         if key=='actions' and 'after' in dialog.fields and 'time' in dialog.fields:
             # El tiempo solo aplica a la última posición del bloque: fuera de ella queda deshabilitado (Rubén, dic 2026).
             after_field, time_field = dialog.fields['after'], dialog.fields['time']
+            kind_field, value_field = dialog.fields['kind'], dialog.fields['value']
+            def sync_tone(*_):
+                if kind_field.currentData()=='MF':
+                    hint='Frecuencias de 5 a 100 Hz, separadas por punto y coma. Ejemplo: 25;55.'
+                else:
+                    hint='Dígitos del 0 al 9, letras A a D, asterisco y almohadilla. Ejemplo: 45.'
+                value_field.setPlaceholderText(hint)
+                value_field.setAccessibleDescription(hint)
+            kind_field.currentIndexChanged.connect(sync_tone)
+            sync_tone()
             def sync_time(*_):
                 time_field.setEnabled(after_field.text().strip().casefold()=='cierre')
             after_field.textChanged.connect(sync_time)
