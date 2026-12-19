@@ -1,0 +1,325 @@
+"""Edición de programas enlatados, sin modificar la lista de emisión."""
+from copy import deepcopy
+from uuid import uuid4
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+    QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+
+from enlatados import folder_files, inventory, make_times
+from publicidad_ui import Table
+from programme_exclusions import ExclusionsDialog, programme_status, weekly_slots
+
+
+def _label(form, caption, widget):
+    label = QLabel(caption)
+    label.setBuddy(widget)
+    widget.setAccessibleName(caption.rstrip(':'))
+    form.addRow(label, widget)
+
+
+def _button(text, row, callback, *, name=None):
+    button = QPushButton(text)
+    button.setAccessibleName(name or text)
+    button.clicked.connect(callback)
+    if row is not None:
+        row.addWidget(button)
+    return button
+
+
+def _actions(dialog, layout):
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    buttons.button(QDialogButtonBox.Ok).setText('Aceptar')
+    buttons.button(QDialogButtonBox.Cancel).setText('Cancelar')
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    layout.addWidget(buttons)
+
+
+class ProgramaEnlatadoDialog(QDialog):
+    def __init__(self, parent=None, original=None):
+        super().__init__(parent)
+        self.record = deepcopy(original or {'id':uuid4().hex})
+        self.setWindowTitle('Editar programa enlatado' if original else 'Añadir programa enlatado')
+        self.resize(710, 465)
+        self._available = []
+        self._working_order = self.record.get('folder_order',[])[:]
+        self._unavailable_folder = False
+        root = QVBoxLayout(self)
+        identity = QFormLayout()
+        self.name = QLineEdit(self.record.get('name',''))
+        _label(identity, 'Nombre del programa:', self.name)
+        root.addLayout(identity)
+        self.tabs = QTabWidget()
+        self.tabs.setAccessibleName('Apartados del programa enlatado')
+        root.addWidget(self.tabs, 1)
+        self._schedules()
+        self._files()
+        self._folders()
+        self._podcasts()
+        root.addWidget(_button('Configuración…', None, self._configuration, name='Configuración del programa enlatado'))
+        _actions(self, root)
+
+    def _page(self, title):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self.tabs.addTab(page, title)
+        return layout
+
+    @staticmethod
+    def _list(root, label):
+        listing = QListWidget()
+        listing.setAccessibleName(label)
+        caption = QLabel(label, buddy=listing)
+        root.addWidget(caption)
+        root.addWidget(listing, 1)
+        return listing
+
+    def _schedules(self):
+        layout = self._page('Horarios')
+        self.schedules = self._list(layout, 'Horarios del programa')
+        actions = QHBoxLayout()
+        _button('Añadir horario…',actions,lambda: self._edit_schedule(False))
+        _button('Editar horario…',actions,lambda: self._edit_schedule(True))
+        _button('Quitar horario',actions,lambda: self._remove(self.schedules))
+        self.schedules.itemDoubleClicked.connect(lambda *_: self._edit_schedule(True))
+        layout.addLayout(actions)
+        for group in self.record.get('schedule_groups', []):
+            self._add_schedule(group)
+
+    def _add_schedule(self, group, row=None):
+        from programme_exclusions import DAYS
+        days = ', '.join(DAYS[d-1] for d in group['weekdays'])
+        desc = (f"{days}. Horas: {group['hours']}. Minutos: {group['minutes']}. Segundos: {group['seconds']}.")
+        item = QListWidgetItem(desc)
+        item.setData(Qt.UserRole, group)
+        if row is None:
+            self.schedules.addItem(item)
+        else:
+            self.schedules.takeItem(row)
+            self.schedules.insertItem(row,item)
+        self.schedules.setCurrentItem(item)
+
+    def _edit_schedule(self, edit):
+        item = self.schedules.currentItem()
+        if edit and item is None:
+            return
+        seed = item.data(Qt.UserRole) if edit else {}
+        def parse(values):
+            days = [d-1 for d in values['weekdays']]
+            return dict(values, times=make_times(days, values['hours'],values['minutes'],values['seconds']))
+        dialog = Table(self,'Horario del programa', (('weekdays','Días de la semana',list(range(1,8))),
+            ('hours','Horas de 0 a 23, separadas por comas',''),
+            ('minutes','Minutos de 0 a 59, separados por comas','0'),
+            ('seconds','Segundos de 0 a 59, separados por comas','0')),seed,parse)
+        if dialog.exec()==QDialog.Accepted:
+            self._add_schedule(dialog.result_item,self.schedules.currentRow() if edit else None)
+
+    def _files(self):
+        layout = self._page('Archivos')
+        self.files = self._list(layout,'Archivos del programa')
+        self.files.addItems(self.record.get('files',[]))
+        controls = QHBoxLayout()
+        _button('Añadir archivos…',controls,self._add_files)
+        _button('Quitar archivo',controls,lambda: self._remove(self.files))
+        layout.addLayout(controls)
+
+    def _add_files(self):
+        paths,_ = QFileDialog.getOpenFileNames(self,'Elegir archivos del programa', '',
+            'Audio (*.mp3 *.wav *.ogg *.flac *.aac *.m4a *.wma *.opus *.alac *.aiff *.aif);;Todos los archivos (*)')
+        known = {self.files.item(i).text() for i in range(self.files.count())}
+        for path in paths:
+            if path not in known:
+                self.files.addItem(path)
+                known.add(path)
+
+    def _folders(self):
+        layout = self._page('Carpetas')
+        form = QFormLayout()
+        self.folder = QLineEdit(self.record.get('folder',''))
+        self.folder.setReadOnly(True)
+        _label(form,'Carpeta del programa:',self.folder)
+        controls = QHBoxLayout()
+        _button('Examinar carpeta…',controls,self._choose_folder)
+        _button('Actualizar archivos',controls,self._refresh_inventory)
+        form.addRow(controls)
+        self.order = QComboBox()
+        self.order.addItem('Aleatorio','random')
+        self.order.addItem('En orden','ordered')
+        self.order.setCurrentIndex(1 if self.record.get('folder_mode')=='ordered' else 0)
+        _label(form,'Cómo elegir los archivos de la carpeta:',self.order)
+        layout.addLayout(form)
+        self.folder_list = self._list(layout,'Orden de los archivos de la carpeta')
+        self.folder_status = QLabel()
+        self.folder_status.setWordWrap(True)
+        layout.addWidget(self.folder_status)
+        buttons = QHBoxLayout()
+        self.move_up = _button('Subir',buttons,lambda: self._move(-1),name='Subir archivo en orden de emisión')
+        self.move_down = _button('Bajar',buttons,lambda: self._move(1),name='Bajar archivo en orden de emisión')
+        layout.addLayout(buttons)
+        self.folder_list.currentRowChanged.connect(self._order_buttons)
+        self.order.currentIndexChanged.connect(self._order_buttons)
+        self._refresh_inventory()
+
+    def _choose_folder(self):
+        selected = QFileDialog.getExistingDirectory(self,'Elegir carpeta del programa',self.folder.text())
+        if not selected or selected==self.folder.text():
+            return
+        self.folder_list.clear()
+        self._working_order = []
+        self.folder.setText(selected)
+        self._refresh_inventory()
+
+    def _refresh_inventory(self):
+        try:
+            self._available = folder_files(self.folder.text())
+            self._unavailable_folder = False
+        except ValueError:
+            self._available = []
+            self._unavailable_folder = True
+        available = inventory(self._working_order,self._available)
+        previous = self.folder_list.currentRow()
+        self.folder_list.clear()
+        state_name = {'missing':' (no disponible)', 'new':' (nuevo)', 'ordered':''}
+        for name, status in available:
+            item = QListWidgetItem(name + state_name[status])
+            item.setData(Qt.UserRole,name)
+            self.folder_list.addItem(item)
+        if available:
+            self.folder_list.setCurrentRow(min(max(0, previous),len(available)-1))
+        self.folder_status.setText('No se pudo leer la carpeta. Se conserva el orden guardado.' if self._unavailable_folder else
+            f'{len(self._available)} archivos disponibles. Los archivos nuevos se muestran al final y puedes moverlos.')
+        self._order_buttons()
+
+    def _order_buttons(self,*_):
+        ordered = self.order.currentData()=='ordered'
+        selected = self.folder_list.currentRow()
+        self.move_up.setEnabled(ordered and selected>0)
+        self.move_down.setEnabled(ordered and 0<=selected<self.folder_list.count()-1)
+
+    def _move(self, direction):
+        start = self.folder_list.currentRow()
+        finish = start+direction
+        if self.order.currentData()=='ordered' and 0<=start<self.folder_list.count() and 0<=finish<self.folder_list.count():
+            item = self.folder_list.takeItem(start)
+            self.folder_list.insertItem(finish,item)
+            self.folder_list.setCurrentItem(item)
+            self._working_order = [self.folder_list.item(i).data(Qt.UserRole) for i in range(self.folder_list.count())]
+            self.folder_list.setFocus(Qt.OtherFocusReason)
+
+    def _podcasts(self):
+        layout = self._page('Podcasts')
+        form = QFormLayout()
+        self.podcast = QLineEdit(self.record.get('podcast',''))
+        _label(form,'Dirección RSS del podcast:',self.podcast)
+        layout.addLayout(form)
+        layout.addStretch(1)
+
+    def _configuration(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Configuración del programa enlatado')
+        root = QVBoxLayout(dialog)
+        form = QFormLayout()
+        timing = QComboBox()
+        timing.addItem('Inmediato',True)
+        timing.addItem('En espera',False)
+        timing.setCurrentIndex(0 if self.record.get('immediate') else 1)
+        wait = QSpinBox()
+        wait.setRange(0,60)
+        wait.setValue(int(self.record.get('wait_minutes',0)))
+        wait.setEnabled(not timing.currentData())
+        timing.currentIndexChanged.connect(lambda *_: wait.setEnabled(not timing.currentData()))
+        _label(form,'Entrada del programa:',timing)
+        _label(form,'Espera máxima en minutos:',wait)
+        root.addLayout(form)
+        note = QLabel('En espera, sale después del informativo pendiente. Cero deja la espera sin límite.')
+        note.setWordWrap(True)
+        root.addWidget(note)
+        _actions(dialog,root)
+        if dialog.exec()==QDialog.Accepted:
+            self.record.update(immediate=bool(timing.currentData()),wait_minutes=wait.value())
+
+    @staticmethod
+    def _remove(listing):
+        if listing.currentRow()>=0:
+            listing.takeItem(listing.currentRow())
+
+    def accept(self):
+        if not self.name.text().strip():
+            QMessageBox.warning(self,self.windowTitle(),'Escribe un nombre para este programa.')
+            self.name.setFocus()
+            return
+        self.result_record = dict(self.record, name=self.name.text().strip(),
+            schedule_groups=[self.schedules.item(i).data(Qt.UserRole) for i in range(self.schedules.count())],
+            files=[self.files.item(i).text() for i in range(self.files.count())], folder=self.folder.text(),
+            folder_mode=self.order.currentData(), folder_order=[self.folder_list.item(i).data(Qt.UserRole)
+                for i in range(self.folder_list.count())], podcast=self.podcast.text().strip())
+        super().accept()
+
+
+class ProgramasEnlatadosPanel(QWidget):
+    def __init__(self,parent=None,config=None):
+        super().__init__(parent)
+        config = config or {}
+        self.programmes = deepcopy(config.get('programmes', []))
+        self.exclusions = deepcopy(config.get('exclusions', {}))
+        self.setAccessibleName('Gestor de programas enlatados')
+        layout = QVBoxLayout(self)
+        self.listing = ProgramaEnlatadoDialog._list(layout,'Programas enlatados configurados')
+        actions = QHBoxLayout()
+        _button('Añadir programa…',actions,lambda: self._edit(False))
+        _button('Editar programa…',actions,lambda: self._edit(True))
+        _button('Quitar programa',actions,self._remove)
+        self.listing.itemDoubleClicked.connect(lambda *_: self._edit(True))
+        layout.addLayout(actions)
+        layout.addWidget(_button('Gestionar exclusiones…',None,self._edit_exclusions,
+            name='Gestionar exclusiones de programas enlatados'))
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self._refresh()
+
+    def value(self):
+        return deepcopy(dict(programmes=self.programmes,exclusions=self.exclusions))
+
+    def _schedule_rows(self):
+        return [row for programme in self.programmes for group in programme.get('schedule_groups',[])
+                for row in group.get('times',[])]
+
+    def _refresh(self, row=0):
+        self.listing.clear()
+        for programme in self.programmes:
+            self.listing.addItem(programme['name'])
+        if self.listing.count():
+            self.listing.setCurrentRow(min(max(0,row),self.listing.count()-1))
+        self.status.setText(programme_status(self.exclusions,weekly_slots(self._schedule_rows())))
+        self.status.setVisible(bool(self.status.text()))
+
+    def _edit(self, edit):
+        row = self.listing.currentRow()
+        if edit and row < 0:
+            return
+        dlg = ProgramaEnlatadoDialog(self,self.programmes[row] if edit else None)
+        if dlg.exec()==QDialog.Accepted:
+            item = dlg.result_record
+            if edit:
+                self.programmes[row]=item
+            else:
+                row=len(self.programmes)
+                self.programmes.append(item)
+            self._refresh(row)
+
+    def _remove(self):
+        row = self.listing.currentRow()
+        if row>=0 and QMessageBox.question(self,'Programas enlatados',
+                '¿Quitar este programa y todos sus horarios? No se borrará ningún archivo.')==QMessageBox.Yes:
+            self.programmes.pop(row)
+            self._refresh(row)
+
+    def _edit_exclusions(self):
+        dlg = ExclusionsDialog(self,'Programas enlatados',self.exclusions,
+            recurring=weekly_slots(self._schedule_rows()))
+        if dlg.exec()==QDialog.Accepted:
+            self.exclusions=dlg.result_config
+            self._refresh(self.listing.currentRow())

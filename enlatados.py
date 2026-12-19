@@ -1,0 +1,62 @@
+"""Datos y orden explícito del Gestor de programas enlatados."""
+from datetime import time
+import ntpath
+import os
+import re
+
+from promos import AUDIO_EXTENSIONS
+
+
+def clock_values(text, maximum):
+    values = [value.strip() for value in text.split(',')]
+    if any(not re.fullmatch(r'[0-9]{1,2}', value) or int(value)>maximum for value in values):
+        raise ValueError(f'Escribe valores de 0 a {maximum} separados por comas.')
+    return sorted({int(value) for value in values})
+
+
+def make_times(days, hours, minutes, seconds):
+    weekdays = sorted({d for d in days if type(d) is int and 0 <= d <= 6})
+    if not weekdays:
+        raise ValueError('Marca al menos un día de la semana.')
+    return [dict(days=weekdays, time=time(h,m,s).isoformat()) for h in clock_values(hours,23)
+            for m in clock_values(minutes,59) for s in clock_values(seconds,59)]
+
+
+def audio_name(value):
+    return (isinstance(value, str) and bool(value) and not ntpath.splitdrive(value)[0]
+            and '/' not in value and '\\' not in value and not value.startswith('.')
+            and os.path.splitext(value)[1].casefold() in AUDIO_EXTENSIONS)
+
+
+def unique_files(values):
+    found, result = set(), []
+    for name in values:
+        if audio_name(name) and name.casefold() not in found:
+            found.add(name.casefold())
+            result.append(name)
+    return result
+
+
+def folder_files(path):
+    if not path:
+        return []
+    try:
+        with os.scandir(path) as entries:
+            return unique_files(sorted((item.name for item in entries if item.is_file()), key=str.casefold))
+    except OSError as exc:
+        raise ValueError('No se pudo leer la carpeta seleccionada.') from exc
+
+
+def inventory(master_order, available):
+    """Return every saved position, including missing files, then new files.
+
+    Missing paths stay in the editor so they never silently shift Thursday's
+    programme to Wednesday. An inventory scan cannot rewrite authored order.
+    """
+    current = {name.casefold(): name for name in unique_files(available)}
+    ordered = []
+    for saved in unique_files(master_order):
+        resolved = current.pop(saved.casefold(), None)
+        ordered.append((resolved or saved, 'ordered' if resolved is not None else 'missing'))
+    ordered.extend((name,'new') for name in sorted(current.values(), key=str.casefold))
+    return ordered
