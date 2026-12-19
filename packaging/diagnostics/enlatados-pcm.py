@@ -94,7 +94,25 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
         for i,(tone,length) in enumerate(zip(bands_by_tone[:4],lengths)):
             assert (length-.06)*100<=len(tone)<=(length+.04)*100,(i,len(tone))
         bounds=[(int(x[0]*width),int(x[-1]*width)) for x in bands_by_tone[:4]]
-        assert marks[0]<=bounds[0][0]<bounds[0][-1]<marks[1]<=bounds[1][0]<bounds[1][-1]<marks[2]
+        # Verify the schedule boundary at real sample indices. A 10 ms fit
+        # window can begin before the marker while containing audio only after
+        # it, because the sink stores blocks whose size is not a multiple of
+        # the fit window. Check the raw samples on the pre-boundary side too.
+        for mark in marks[1:]:
+            assert np.max(np.abs(pcm[mark-width:mark])) < .01,(marks,bounds,mark)
+        for idx in range(3):
+            end = marks[idx+1] if idx+1 < len(marks) else len(pcm)
+            start = marks[idx]
+            length = end-start
+            phase = pcm[start:start+length//width*width].reshape(-1,width)@np.linalg.pinv(basis).T
+            audible = np.linalg.norm(phase.reshape(-1,len(freqs),2),axis=2) > .07
+            expected = [idx] if idx < 2 else [2,3]
+            for tone in range(len(freqs)):
+                count = np.count_nonzero(audible[:,tone])
+                if tone in expected:
+                    assert (lengths[tone]-.06)*100 <= count <= (lengths[tone]+.04)*100,(idx,tone,count,marks,bounds)
+                else:
+                    assert count==0,(idx,tone,count,marks,bounds)
         assert verified_disjoint_handoff(pcm,fs,freqs[2:4],bands_by_tone[2],bands_by_tone[3],width),bounds
         assert not w.list_tracks.count() and not e.scheduled_events
         print('PASS PCM enlatados: lunes 1, publicidad, informativo, lunes 2; nunca jueves 1:',bounds,flush=True)

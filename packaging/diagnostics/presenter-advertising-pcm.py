@@ -61,7 +61,10 @@ with tempfile.TemporaryDirectory(prefix='srb-presenter-ad-', ignore_cleanup_erro
     try:
         fs = e.master_bus.sample_rate
         freqs = (300, 500, 600, 900, 1500, 1800, 2100, 2500, 2800)
-        song_len = 0.75 if scenario == 'short' else 4.2
+        # A positive-fit fixture must leave time to build the bed on the
+        # hosted runner, not just enough time to play the completed notice.
+        # The short case keeps testing that preparation cannot delay an ad.
+        song_len = {'short': .75, 'fits': 7.2}.get(scenario,4.2)
         paths = [root / n for n in ('music/song.wav', 'voice/notice.wav', 'beds/comment.wav', 'spot.wav',
                                      'close/ending.wav', 'hour/h12m01.wav', 'news.wav', 'return/back.wav', 'music/next.wav')]
         for path, freq, seconds in zip(paths, freqs, (song_len, .68, 2.3, .62, .41, .56, .6, .53, 2.0)):
@@ -154,7 +157,8 @@ with tempfile.TemporaryDirectory(prefix='srb-presenter-ad-', ignore_cleanup_erro
         if scenario == 'fits':
             assert len(indexes[1])*step_ms>=620 and len(indexes[2])*step_ms>=1750
             assert indexes[0][0] < indexes[1][0] < indexes[0][-1]
-            assert indexes[2][-1]<indexes[3][0] and indexes[0][-1]*step_ms>=song_len*1000-70
+            assert indexes[2][-1]<=indexes[0][-1]+1 and indexes[2][-1]<indexes[3][0]
+            assert indexes[0][-1]*step_ms>=song_len*1000-70
         else:
             assert not len(indexes[1]) and not len(indexes[2])
         if scenario in ('fits', 'short', 'immediate'):
