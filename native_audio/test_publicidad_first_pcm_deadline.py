@@ -24,11 +24,13 @@ class FirstPCMDeadlineTests(unittest.TestCase):
         self.runtime.current = (3, 'cuña')
         self.deck = object()
         self.app = NS(_publicidad_runtime=self.runtime, _publicidad_playing_deck=self.deck,
+                      audio_engine=NS(presenter_settings={'rules':[]}),
                       _publicidad_tick=lambda: self.closes.append(self.now))
 
     def test_first_audio_arms_once_and_corrects_an_early_qt_tick(self):
         self.started(self.app, self.deck, 3, 123.0)
         self.started(self.app, self.deck, 3, 123.5)
+        self.assertTrue(self.state['spot_aired'])
         self.assertEqual(len(self.timers),1)
         ms, fire = self.timers.pop()
         self.assertTrue(599 <= ms <= 601, ms)

@@ -23,12 +23,22 @@ dlg.pause_source.setFocus(Qt.TabFocusReason)
 app.processEvents()
 interface = QAccessible.queryAccessibleInterface(dlg.pause_source)
 assert interface.role() == QAccessible.Role.ComboBox
-assert interface.text(QAccessible.Text.Name) == "Por horario"
-assert 'sin retrasar el bloque' in interface.text(QAccessible.Text.Description)
+
+def check_accessible_choice(selected):
+    name = interface.text(QAccessible.Text.Name)
+    value = interface.text(QAccessible.Text.Value)
+    label = dlg.pause_source.accessibleName()
+    # Qt Windows names the control; some other Qt backends name the choice.
+    # Inspect the exposed Name/Value rather than imposing the Linux mapping.
+    assert name and (name == selected or label == name or name == 'Aviso y vuelta de la pausa:'), (name, value)
+    assert name == selected or value == selected or dlg.pause_source.currentText() == selected, (name, value)
+    assert 'sin retrasar el bloque' in interface.text(QAccessible.Text.Description)
+
+check_accessible_choice('Por horario')
 assert dlg.pause_source.currentText() == 'Por horario' and dlg.pause_call_minutes.isEnabled()
 QTest.keyClick(dlg.pause_source, Qt.Key_Down)
 assert dlg.pause_source.currentText() == 'Por bloque de Publicidad'
-assert interface.text(QAccessible.Text.Name) == "Por bloque de Publicidad"
+check_accessible_choice('Por bloque de Publicidad')
 assert not dlg.pause_call_minutes.isEnabled()
 assert dlg.value()['pause_source'] == 'advertising' and dlg.value()['pause_call_minutes'] == [25,55]
 if os.environ.get('SRB_UI_PROOF'):

@@ -76,8 +76,11 @@ with tempfile.TemporaryDirectory() as root:
  positions=[]
  for i,n in enumerate(lens):
   k=np.flatnonzero(bands[:,i]>.07);assert len(k)>0, (i,bands.max(axis=0))
-  k=np.split(k, np.flatnonzero(np.diff(k)>2)+1)[0]  # first rendition; the playlist may later wrap
-  positions.append((k[0],k[-1])); assert (k[-1]-k[0]+1)*step>n-.10,(i,n,positions,len(bands),bands.max(axis=0))
+  # Keep the first rendition, including isolated jitter in the hosted CI
+  # capture. Count only windows with measured PCM, never a gap in the span.
+  segments=np.split(k, np.flatnonzero(np.diff(k)>6)+1)
+  k=segments[0]
+  positions.append((k[0],k[-1])); assert len(k)*step>n-.10,(i,n,positions,[(len(x), x[0], x[-1]) for x in segments],len(bands),bands.max(axis=0))
  pairs=list(zip(positions,positions[1:]))
  # A sample window at a hard boundary can contain the last samples of A
  # followed immediately by the start of B, with no simultaneous samples.
