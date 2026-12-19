@@ -89,6 +89,37 @@ class AdvertisingRuntime:
             self.state['spots_completed'] += 1
         self._next(now)
 
+    cross_kinds = frozenset(('cuña', 'jingle', 'apertura'))
+
+    def cross_candidate(self, token):
+        """Only adjacent audio; never look past a tone, filler or closing."""
+        if (not self.state or self.state.get('closed') or not self.current
+                or self.current[0] != token or self.current[1] not in self.cross_kinds
+                or not self.sequence or self.sequence[0][0] not in self.cross_kinds):
+            return None
+        return self.sequence[0]
+
+    def cross_next(self, token, candidate, play):
+        if candidate is None or self.cross_candidate(token) != candidate:
+            return False
+        room = closing_timer(self.state['close_at'], actual_start=self.state['actual_start'], monotonic_now=self.clock())
+        if room == 0:
+            return False
+        self.sequence.popleft()
+        try:
+            next_token = play(candidate[1], room)
+        except Exception:
+            self.sequence.appendleft(candidate)
+            raise
+        if next_token is None:
+            self.sequence.appendleft(candidate)
+            return False
+        if self.current[1] == 'cuña':
+            self.state['spots_completed'] += 1
+        self.state['spots_remaining'] = bool(self.sequence)
+        self.current = (next_token, candidate[0])
+        return True
+
     def timer(self, now):
         """Tick periódico mientras hay bloque; devuelve False cuando terminó."""
         if not self.state:

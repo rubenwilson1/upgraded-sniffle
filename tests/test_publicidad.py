@@ -44,6 +44,37 @@ class Publicidad(unittest.TestCase):
         runtime.timer(now)
         self.assertEqual(play, ['primera.wav','tono.wav'])
         self.assertEqual(stop, [1])
+    def test_cross_keeps_immediate_tone_barrier_and_original_closing(self):
+        now=dt.datetime(2026,12,19,18)
+        clock=[40.]
+        called,stopped=[],[]
+        def play(path):
+            called.append(path)
+            return len(called)
+        saved={'sequence':[('cuña','one.wav'),('jingle','sting.wav'),('tono','dtmf.wav'),('cuña','two.wav')],
+               'close_at':'00:02','closing':['close.wav']}
+        import copy
+        original=copy.deepcopy(saved)
+        runtime=AdvertisingRuntime(play,stopped.append,lambda:clock[0],play_window=lambda path,room:play(path))
+        runtime.offer({'name':'Bloque'},saved)
+        self.assertTrue(runtime.trigger(p.PLAY_ADVERTISING,now,hourly_voice=False,exclusions={}))
+        runtime.started(1)
+        candidate=runtime.cross_candidate(1)
+        self.assertEqual(candidate,('jingle','sting.wav'))
+        self.assertFalse(runtime.cross_next(1,candidate,lambda *_:None))
+        self.assertTrue(runtime.cross_next(1,candidate,lambda path,room:play(path)))
+        self.assertIsNone(runtime.cross_candidate(2))
+        runtime.finished(1,now)
+        self.assertEqual(called,['one.wav','sting.wav'])
+        runtime.finished(2,now)
+        self.assertEqual(called[-1],'dtmf.wav')
+        self.assertIsNone(runtime.cross_candidate(3))
+        clock[0]=42.
+        runtime.timer(now)
+        self.assertEqual(called,['one.wav','sting.wav','dtmf.wav','close.wav'])
+        self.assertEqual(stopped,[3])
+        self.assertEqual(saved,original)
+
     def test_natural_end_runs_closing_once_only_after_a_spot_aired(self):
         now = dt.datetime(2026, 12, 19, 18)
         for spot_aired in (True, False):
