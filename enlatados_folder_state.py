@@ -19,7 +19,10 @@ def snapshot(path):
             if not audio_name(item.name):
                 continue
             try:
-                info = item.stat()
+                # DirEntry.stat on Windows omits the filesystem identity even
+                # on NTFS; os.stat retrieves it separately. Keep this in the
+                # folder scan, not in the scheduled event path.
+                info = os.stat(item.path) if os.name == 'nt' else item.stat()
             except FileNotFoundError:
                 # An item disappeared mid-scan: treat the scan as uncertain.
                 raise

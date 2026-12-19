@@ -45,8 +45,12 @@ class LiveEnlatadosFolders(unittest.TestCase):
             first.write_bytes(b'first');second.write_bytes(b'second')
             names=[first.name,second.name]
             monitor=FolderMonitor();monitor.observe(tmp,snapshot(tmp),0.)
+            recorded=snapshot(tmp)[first.name.casefold()][1]
+            self.assertIsNotNone(recorded)
             first.rename(renamed)
-            monitor.observe(tmp,snapshot(tmp),4.)
+            after=snapshot(tmp)
+            self.assertEqual(recorded,after[renamed.name.casefold()][1])
+            monitor.observe(tmp,after,4.)
             self.assertEqual(monitor.ordered(tmp,names),[renamed.name,second.name])
             renewed=root/'renamed.tmp';renewed.write_bytes(b'actualiza nombre confirmado');renewed.replace(renamed)
             monitor.observe(tmp,snapshot(tmp),6.)
