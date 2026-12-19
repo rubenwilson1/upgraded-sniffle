@@ -13,7 +13,7 @@ import time
 from unittest.mock import patch
 
 scenario = sys.argv[1] if len(sys.argv) == 2 else 'inmediato'
-assert scenario in ('inmediato', 'retardado', 'excluido', 'caducado', 'hora', 'gestor', 'carpeta', 'rotacion')
+assert scenario in ('inmediato', 'retardado', 'excluido', 'caducado', 'hora', 'gestor', 'carpeta', 'rotacion','anual-vigente','anual-fuera')
 with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors=True) as tmp:
     root = Path(tmp)
     os.environ.update(LOCALAPPDATA=tmp, APPDATA=tmp, SRB_MAIN_DATA_DIR=tmp)
@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
                     QTest.keyClick(toggle,Qt.Key_Tab)
                     assert QApplication.focusWidget().accessibleName()==f'Día de {suffix}'
                     for piece,value in zip(('Día','Mes','Año'),values):
-                        name=f'{piece} de {suffix}'
+                        name=f'{piece} de {suffix}' if piece!='Año' else f'Año (opcional) de {suffix}'
                         field=next(f for f in dialog.findChildren(QLineEdit) if f.accessibleName()==name)
                         assert field.isEnabled() and QAccessible.queryAccessibleInterface(field).text(QAccessible.Text.Name)==name
                         field.setFocus(); QTest.keyClicks(field,value)
@@ -193,14 +193,47 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
             with patch.object(Table,'exec',remove_just_expiry):
                 get_button(panel,'Editar… promos disponibles').click()
             assert panel.draft['items'][0]['starts']=='2026-12-01' and 'expires' not in panel.draft['items'][0]
+            def annual_dates(dialog):
+                dialog.show();app.processEvents()
+                for suffix,values in (('inicio',('24','12','')),('caducidad',('06','01',''))):
+                    toggle=next(f for f in dialog.findChildren(QCheckBox) if f.accessibleName()==f'Activar fecha de {suffix}')
+                    if not toggle.isChecked():
+                        toggle.setFocus(Qt.TabFocusReason);QTest.keyClick(toggle,Qt.Key_Space)
+                    for label,value in zip(('Día','Mes','Año (opcional)'),values):
+                        field=next(f for f in dialog.findChildren(QLineEdit) if f.accessibleName()==f'{label} de {suffix}')
+                        field.setFocus(Qt.TabFocusReason);field.selectAll();QTest.keyClick(field,Qt.Key_Delete)
+                        QTest.keyClicks(field,value)
+                        assert field.text()==value
+                if capture:=os.environ.get('SRB_PROMOS_SCREENSHOTS'):
+                    assert dialog.grab().save(str(Path(capture)/'promo-vigencia-anual.png'))
+                dialog._validate()
+                return dialog.result()
+            with patch.object(Table,'exec',annual_dates):
+                get_button(panel,'Editar… promos disponibles').click()
+            assert panel.draft['items'][0]['starts']=='12-24' and panel.draft['items'][0]['expires']=='01-06'
+            assert '24 de diciembre de cada año' in panel.items.item(0).text()
+            assert '6 de enero de cada año' in panel.items.item(0).text()
+            assert settings.save_settings(e,w._get_playlist_items())
             settings.close()
+            reopened = m.AudioSettingsDialog(w)
+            assert reopened.promos_panel.draft['items'][0]['starts']=='12-24'
+            assert reopened.promos_panel.draft['items'][0]['expires']=='01-06'
+            reopened.close()
+            print('PASS vigencia anual de promos: años vacíos, límites independientes y reapertura',flush=True)
         else:
-            now = [dt.datetime(2026,12,14,13,59,59)]
+            annual_day=6 if scenario=='anual-vigente' else 7
+            pass_due=(dt.datetime(2028,1,annual_day,14) if scenario.startswith('anual-') else dt.datetime(2026,12,14,14))
+            now = [pass_due-dt.timedelta(seconds=1)]
             m.native_clock.now = lambda: now[0]
             m.native_clock.offset_us = lambda: 0
             e.system_settings['promos'] = dict(enabled=True, items=[dict(name=key,path=paths[key]) for key in ('a.wav','b.wav','c.wav')],
-                schedules=[dict(name='Prueba',days='1',time='14:00:00',quantity=2,immediate=scenario in ('inmediato','hora','carpeta','rotacion'),
+                schedules=[dict(name='Prueba',days=str(pass_due.weekday()+1),time='14:00:00',quantity=2,
+                                immediate=scenario in ('inmediato','hora','carpeta','rotacion','anual-vigente','anual-fuera'),
                                 wait_seconds=1 if scenario=='caducado' else 0)], exclusions={'hours':[14]} if scenario=='excluido' else {})
+            if scenario.startswith('anual-'):
+                for item in e.system_settings['promos']['items'][:2]:
+                    item.update(starts='12-24',expires='01-06')
+                e.system_settings['promos']['items'][2].update(starts='01-23',expires='01-29')
             if scenario == 'carpeta':
                 e.system_settings['promos']['items'] = [dict(name='Carpeta de ensayo',path=str(folder),kind='folder')]
             elif scenario == 'rotacion':
@@ -219,7 +252,7 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
                 e.player_principal.play_track(paths['music.wav'],-2,100,engine=e,send_to_broadcast=True,config=m.audio_config)
                 process(.16)
             w._on_clock_tick()
-            now[0] = dt.datetime(2026,12,14,14,0,0)
+            now[0] = pass_due
             w._on_clock_tick()
             if scenario=='hora':
                 assert w._protected_hourly_in_progress() and len(w._pending_scheduled_events)==1
@@ -239,7 +272,7 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
             coeff = pcm[:len(pcm)//steps*steps].reshape(-1,steps) @ np.linalg.pinv(basis).T
             bands = np.linalg.norm(coeff.reshape(-1,len(f),2),axis=2)
             music, voice, a, b, c = [np.flatnonzero(bands[:,i]>.08) for i in range(len(f))]
-            if scenario in ('excluido','caducado'):
+            if scenario in ('excluido','caducado','anual-fuera'):
                 assert not (len(a) or len(b) or len(c)), (a,b,c)
             else:
                 assert 30<=len(a)<=42 and 30<=len(b)<=43 and not len(c), tuple(map(len,(a,b,c)))

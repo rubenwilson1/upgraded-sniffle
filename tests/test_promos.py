@@ -104,8 +104,34 @@ class PromoValidity(unittest.TestCase):
         self.assertTrue(promos.item_eligible(item,dt.datetime(2026,12,24)))
         self.assertTrue(promos.item_eligible(item,dt.datetime(2026,12,25,23,59)))
         self.assertFalse(promos.item_eligible(item,dt.datetime(2026,12,26)))
-        self.assertFalse(promos.item_eligible(dict(item,expires='12-25'),dt.datetime(2026,12,25)))
+        self.assertFalse(promos.item_eligible(dict(item,expires='02-30'),dt.datetime(2026,12,25)))
         self.assertTrue(promos.item_eligible({},dt.datetime(2026,12,26)))
+
+    def test_annual_dates_repeat_and_wrap_across_new_year(self):
+        import datetime as dt
+        annual=dict(starts='12-24',expires='01-06')
+        for year in (2026,2027,2028,2030):
+            for month,day in ((1,1),(1,6),(12,24),(12,31)):
+                self.assertTrue(promos.item_eligible(annual,dt.datetime(year,month,day)),(year,month,day))
+            for month,day in ((1,7),(6,10),(12,23)):
+                self.assertFalse(promos.item_eligible(annual,dt.datetime(year,month,day)),(year,month,day))
+        christmas=dict(starts='12-25',expires='12-25')
+        self.assertTrue(promos.item_eligible(christmas,dt.datetime(2028,12,25)))
+        self.assertFalse(promos.item_eligible(christmas,dt.datetime(2028,12,26)))
+
+    def test_annual_single_bounds_and_fixed_bound_still_apply_independently(self):
+        import datetime as dt
+        self.assertFalse(promos.item_eligible(dict(starts='12-24'),dt.datetime(2027,12,23)))
+        self.assertTrue(promos.item_eligible(dict(starts='12-24'),dt.datetime(2027,12,24)))
+        self.assertTrue(promos.item_eligible(dict(expires='01-06'),dt.datetime(2027,1,6)))
+        self.assertFalse(promos.item_eligible(dict(expires='01-06'),dt.datetime(2027,1,7)))
+        both=dict(starts='2027-12-24',expires='12-31')
+        self.assertFalse(promos.item_eligible(both,dt.datetime(2026,12,25)))
+        self.assertTrue(promos.item_eligible(both,dt.datetime(2027,12,25)))
+        leap=dict(starts='02-29',expires='02-29')
+        self.assertTrue(promos.item_eligible(leap,dt.datetime(2028,2,29)))
+        for month,day in ((2,28),(3,1)):
+            self.assertFalse(promos.item_eligible(leap,dt.datetime(2027,month,day)))
 
     def test_expired_folder_and_future_rotation_do_not_get_selected(self):
         import datetime as dt

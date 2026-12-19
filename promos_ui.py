@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout
 
 import promos
 from publicidad_ui import Table, _schedule_groups, _schedule_rows, _schedule_values
-from programme_exclusions import DateExclusionFields, ExclusionsDialog, programme_status, weekly_slots
+from programme_exclusions import DateExclusionFields, ExclusionsDialog, describe_exclusion_dates, programme_status, weekly_slots
 
 
 class PromosPanel(QWidget):
@@ -65,8 +65,10 @@ class PromosPanel(QWidget):
             for key,prefix in (('starts','desde'),('expires','hasta')):
                 if row.get(key):
                     try:
-                        text = date.fromisoformat(row[key]).strftime('%d/%m/%Y')
-                    except (TypeError,ValueError):
+                        saved=promos.validity_date(row[key])
+                        text=(describe_exclusion_dates({'annual_dates':[row[key]]}) if isinstance(saved,tuple)
+                              else saved.strftime('%d/%m/%Y'))
+                    except ValueError:
                         text = 'fecha no válida'
                     caption += f'; {prefix} {text}'
             return caption
@@ -117,8 +119,10 @@ class PromosPanel(QWidget):
                     raise ValueError(f'{toggle.text()}: {error}') from None
             starts = active_date(start_toggle,start_fields)
             expires = active_date(end_toggle,end_fields)
-            if starts and expires and starts[0] > expires[0]:
-                raise ValueError('La caducidad no puede ser anterior al inicio.')
+            if starts and expires:
+                first,last=promos.validity_date(starts[0]),promos.validity_date(expires[0])
+                if isinstance(first,date) and isinstance(last,date) and first>last:
+                    raise ValueError('La caducidad no puede ser anterior al inicio.')
             result = dict(old, name=values['name'], path=path, enabled=values['enabled'])
             for key,values_for_date in (('starts',starts),('expires',expires)):
                 if values_for_date:
@@ -140,24 +144,25 @@ class PromosPanel(QWidget):
         def date_block(title,context,key):
             toggle = QCheckBox('Activar '+title.lower(),dialog)
             toggle.setAccessibleName(toggle.text())
-            toggle.setAccessibleDescription('Marca esta casilla para usar los campos de día, mes y año.')
+            toggle.setAccessibleDescription('Activa el límite. El año es opcional: vacío repite el día y el mes cada año.')
             toggle.setChecked(bool(old.get(key)))
             form.insertRow(form.rowCount()-1,toggle)
             group = QGroupBox(title,dialog)
             fields = QFormLayout(group)
             try:
-                old_date = date.fromisoformat(old[key]).isoformat()
-            except (KeyError,TypeError,ValueError):
-                old_date = None
-            date_fields = DateExclusionFields(group,fields,{'dates':[old_date] if old_date else []},
-                                               absolute=True,context=context,allow_empty=False)
+                old_date=promos.validity_date(old.get(key))
+            except ValueError:
+                old_date=None
+            data=({'annual_dates':[old[key]]} if isinstance(old_date,tuple)
+                  else {'dates':[old[key]]} if old_date else {})
+            date_fields=DateExclusionFields(group,fields,data,context=context)
             form.insertRow(form.rowCount()-1,group)
             toggle.toggled.connect(group.setEnabled)
             group.setEnabled(toggle.isChecked())
             return toggle,date_fields
         start_toggle,start_fields = date_block('Fecha de inicio','inicio','starts')
         end_toggle,end_fields = date_block('Fecha de caducidad','caducidad','expires')
-        note = QLabel('Ambos días cuentan. Si una casilla está desmarcada, ese límite no se aplica. Las versiones anteriores no aplican estas fechas.',dialog)
+        note = QLabel('Ambos días cuentan. Con año, la fecha es puntual; sin año, se repite cada año. Si una casilla está desmarcada, su límite no se aplica. Las versiones anteriores pueden no admitir la vigencia anual.',dialog)
         note.setWordWrap(True)
         form.insertRow(form.rowCount()-1,note)
         controls = [dialog.fields['enabled'],start_toggle,*start_fields.fields,end_toggle,*end_fields.fields,

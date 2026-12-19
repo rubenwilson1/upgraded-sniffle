@@ -57,17 +57,38 @@ def eligible_event(config, event, now):
     return config['enabled'] and not excluded(now, config['exclusions']) and not excluded(event['_promo_scheduled_at'], config['exclusions'])
 
 
+def validity_date(value):
+    """Date = fixed bound; (month,day) = annually repeated calendar bound."""
+    if value is None or value=='':
+        return None
+    if not isinstance(value,str):
+        raise ValueError('Fecha de vigencia no válida')
+    if len(value)==5:
+        parsed=date.fromisoformat('2000-'+value)
+        if parsed.isoformat()[5:]!=value:
+            raise ValueError('Fecha anual no válida')
+        return parsed.month,parsed.day
+    parsed=date.fromisoformat(value)
+    if parsed.isoformat()!=value:
+        raise ValueError('Fecha de vigencia no válida')
+    return parsed
+
+
 def item_eligible(item, now):
-    """Absolute, inclusive validity, evaluated when the promo is about to air."""
+    """Inclusive fixed/annual bounds, checked when the item would actually air."""
     if not item.get('enabled',True):
         return False
     today = now.date()
     try:
-        start = date.fromisoformat(item['starts']) if item.get('starts') else None
-        end = date.fromisoformat(item['expires']) if item.get('expires') else None
-    except (TypeError,ValueError):
+        start,end = (validity_date(item.get(key)) for key in ('starts','expires'))
+    except ValueError:
         return False
-    return (start is None or today >= start) and (end is None or today <= end)
+    month_day=today.month,today.day
+    if isinstance(start,tuple) and isinstance(end,tuple) and start>end:
+        # Recurring seasons may cross New Year, unlike two absolute dates.
+        return month_day>=start or month_day<=end
+    return ((start is None or (month_day if isinstance(start,tuple) else today)>=start)
+            and (end is None or (month_day if isinstance(end,tuple) else today)<=end))
 
 
 def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile, folder_files=None,
