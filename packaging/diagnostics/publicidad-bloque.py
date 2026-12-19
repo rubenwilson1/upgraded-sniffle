@@ -232,9 +232,36 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                       np.round(filler_before_close[::5], 3).tolist(), flush=True)
                 assert .8 < gap < 1.6, ('el cierre no cayó a ~1 s del inicio real', gap)
                 assert np.any(filler_before_close > .04), 'el relleno no sonó entre la cuña y el cierre'
-                tail = filler_before_close[-6:]
-                assert len(tail) and tail[-1] < max(tail[0], .01), ('el relleno no fundió a cero en el cierre', tail)
-                print('PASS Publicidad bloque funcional', flush=True)
+                # The coarse window whose tone fit first exceeds the
+                # threshold can be preceded by a window containing the rising
+                # DTMF edge. Fit the known generated opening to mixed samples
+                # so the last six filler estimates are entirely BEFORE it.
+                closing = w._publicidad_tone_wav(dict(kind='DTMF',value='45'))
+                reference, reference_rate = sf.read(closing,always_2d=True,dtype='float32')
+                if reference_rate != rate:
+                    reference = m.resample_stereo(reference,reference_rate,rate)
+                reference = reference[:round(.08*rate),0]
+                coarse = int(dtmf_on[0])*n
+                low, high = max(0,coarse-3*n), min(len(pcm),coarse+3*n+len(reference))
+                region = pcm[low:high]
+                scores = np.correlate(region,reference,'valid')
+                energy = np.r_[0.,np.cumsum(np.asarray(region,dtype=np.float64)**2)]
+                denominator = np.sqrt(np.maximum(energy[len(reference):]-energy[:-len(reference)],1e-10)
+                                      *float(reference@reference))
+                scores /= denominator
+                index = int(np.argmax(scores)); boundary = low+index
+                assert scores[index]>.94 and boundary>=6*n,('no se pudo alinear el primer tono con el PCM',scores[index],boundary)
+                before = pcm[boundary-6*n:boundary].reshape(6,n) @ np.linalg.pinv(basis).T
+                tail = np.linalg.norm(before.reshape(-1,len(freqs),2)[:,1,:],axis=1)
+                assert tail[-1] < max(tail[0], .01), ('el relleno no fundió a cero antes del cierre', tail)
+                # Keep a separate negative check: the last filler cannot
+                # carry into the first actual DTMF samples once aligned.
+                after = pcm[boundary:boundary+len(reference)]
+                residual = after-reference*(float(after@reference)/float(reference@reference))
+                mixed = residual[:len(residual)//n*n].reshape(-1,n) @ np.linalg.pinv(basis).T
+                leaking = np.linalg.norm(mixed.reshape(-1,len(freqs),2)[:,1,:],axis=1)
+                assert np.max(leaking)<.018, ('quedó relleno durante el tono de cierre',leaking)
+                print('PASS Publicidad bloque funcional, cierre alineado al PCM', int(boundary), round(float(scores[index]),5), flush=True)
         print('PASS escenario', a.scenario, flush=True)
     finally:
         encoder_manager.encoders = []
