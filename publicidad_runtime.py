@@ -160,5 +160,8 @@ class AdvertisingRuntime:
         elif decision == 'close':
             self._close(now)
         elif decision == 'none':
-            self._completed(now)
+            if left is None and self.state.get('spot_aired') and self.block.get('closing'):
+                self._close(now)
+            else:
+                self._completed(now)
         # 'wait' y 'continue': el temporizador reintenta hasta el cierre

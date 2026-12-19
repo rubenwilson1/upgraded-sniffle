@@ -44,6 +44,29 @@ class Publicidad(unittest.TestCase):
         runtime.timer(now)
         self.assertEqual(play, ['primera.wav','tono.wav'])
         self.assertEqual(stop, [1])
+    def test_natural_end_runs_closing_once_only_after_a_spot_aired(self):
+        now = dt.datetime(2026, 12, 19, 18)
+        for spot_aired in (True, False):
+            with self.subTest(spot_aired=spot_aired):
+                heard, interruptions, completed = [], [], []
+                def play(path):
+                    heard.append(path)
+                    return len(heard)
+                runtime = AdvertisingRuntime(play, interruptions.append, lambda: 7,
+                                             completed=lambda *_: completed.append(True))
+                runtime.offer({'name':'Bloque'}, {'sequence':[('apertura','jingle.wav'), ('cuña','cuña.wav')],
+                                                  'close_at':None, 'closing':['tono.wav', 'salida.wav']})
+                self.assertTrue(runtime.trigger(p.PLAY_ADVERTISING, now, hourly_voice=False, exclusions={}))
+                while runtime.current:
+                    token, kind = runtime.current
+                    if kind != 'cuña' or spot_aired:
+                        runtime.started(token)
+                    runtime.finished(token, now)
+                self.assertFalse(runtime.timer(now))
+                self.assertEqual(heard, ['jingle.wav', 'cuña.wav'] + (['tono.wav', 'salida.wav'] if spot_aired else []))
+                self.assertEqual(interruptions, [])
+                self.assertEqual(completed, [True])
+
     def test_pending_selection_only_picks_live_publicidad_without_mutating_queue(self):
         now = dt.datetime(2026, 12, 18, 12, 0)
         unrelated = {'name': 'Informativo', '_queued_at': 1}
@@ -132,10 +155,16 @@ class Publicidad(unittest.TestCase):
             plan = build(w,dict(spots=spots,block=spec),{},now)
             self.assertEqual([Path(path).name for _,path in plan['sequence']],
                 ['open.wav','old-first.wav','old-second.wav','folder.wav','pre.wav','spot1.wav','tone-71','post.wav','spot2.wav'])
+            spec['actions'].insert(0, dict(kind='DTMF',value='45',after=1))
+            spec['jingles'].append(dict(name='Tras tono de posición 1',anchor='after-tone',target='45',file=str(root/'saved/saved.wav')))
+            plan = build(w,dict(spots=spots,block=spec),{},now)
+            self.assertEqual([Path(path).name for _,path in plan['sequence']],
+                ['open.wav','old-first.wav','old-second.wav','folder.wav','tone-45','saved.wav',
+                 'pre.wav','spot1.wav','tone-71','post.wav','spot2.wav'])
             steps, pending = p.preview(spec,spots,now)
             self.assertFalse(pending)
             self.assertEqual([line[2] for line in steps if line[0]=='jingle'],
-                ['Guardado por carpeta','Carpeta después de posición 1','Fijo antes de posición 2','Después del tono'])
+                ['Guardado por carpeta','Carpeta después de posición 1','Tras tono de posición 1','Fijo antes de posición 2','Después del tono'])
 
     def test_empty_block_has_no_actions(self):
         block=dict(opening='start.wav',actions=[dict(kind='DTMF',value='A',after=1)])

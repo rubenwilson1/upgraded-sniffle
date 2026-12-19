@@ -17161,30 +17161,31 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 accessibility.speak_player(f"Publicidad: acción descartada: {exc}", interrupt=False)
                 return None
 
+        def append_position(kind, path, *, legacy_second=False):
+            nonlocal position
+            position += 1
+            add_jingles("before-position", position)
+            if path:
+                sequence.append((kind, path))
+            add_jingles("after-position", position, legacy_second=legacy_second)
+            for action in actions:
+                if action.get("after") == position:
+                    add_jingles("before-tone", action.get("value"))
+                    tone = tone_path(action)
+                    if tone:
+                        sequence.append(("tono", tone))
+                    add_jingles("after-tone", action.get("value"))
+
+        position = 0
         add_jingles("opening")
         first = publicidad.legacy_jingle_path(block_cfg, "opening")
         if first:
             sequence.append(("apertura", first))
-        position = 0
         if publicidad.legacy_jingle(block_cfg, "opening2"):
-            position += 1
-            add_jingles("before-position", position)
             second = publicidad.legacy_jingle_path(block_cfg, "opening2")
-            if second:
-                sequence.append(("apertura", second))
-            add_jingles("after-position", position, legacy_second=True)
+            append_position("apertura", second, legacy_second=True)
         for spot in spots:
-            position += 1
-            add_jingles("before-position", position)
-            sequence.append(("cuña", spot["path"]))
-            add_jingles("after-position", position)
-            for action in actions:
-                if action.get("after") == position:
-                    add_jingles("before-tone", action.get("value"))
-                    path = tone_path(action)
-                    if path:
-                        sequence.append(("tono", path))
-                    add_jingles("after-tone", action.get("value"))
+            append_position("cuña", spot["path"])
         add_jingles("after-last-spot")
         closing = []
         for action in actions:

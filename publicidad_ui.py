@@ -502,7 +502,7 @@ class PublicidadPanel(QWidget):
             field.setValue(value)
             field.setAccessibleName(label)
             form.addRow(label, field)
-        note = QLabel('El tiempo cuenta desde el primer audio, no desde la hora programada. Al llegar a cero se funde el audio y se ejecutan las acciones de cierre que hayas guardado, si las hay. 00:00 deja la duración en manos de Acciones o, sin temporizador allí, termina al acabar las cuñas. Se aplica al próximo bloque.', dialog)
+        note = QLabel('El tiempo cuenta desde el primer audio, no desde la hora programada. Al llegar a cero se funde el audio y se ejecutan las acciones de cierre que hayas guardado, si las hay. 00:00 deja la duración en manos de Acciones. Si no hay temporizador, las acciones de cierre se ejecutan al final del bloque. Se aplica al próximo bloque.', dialog)
         note.setWordWrap(True)
         form.addRow(note)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dialog)

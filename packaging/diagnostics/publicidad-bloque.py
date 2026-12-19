@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo'))
+p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad'))
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     root = Path(tmp)
@@ -88,6 +88,21 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 config['block']['actions'] = []
             else:
                 config['block']['actions'][0].pop('time')
+        if a.scenario == 'jingles-tonos-prioridad':
+            assets = {}
+            for name, hz in (('apertura', 211), ('segundo-inicio', 421), ('jingle-primera-posicion', 517),
+                             ('cuna-cero', 591), ('jingle-entre-cunas', 683), ('jingle-cierre', 931)):
+                f = root / (name + '.wav')
+                sf.write(f, tone(hz, .27), fs)
+                assets[name] = str(f)
+            config['spots'].append(dict(config['spots'][0], id='s0', name='Spot cero',
+                                        priority=0, path=assets['cuna-cero']))
+            config['block'].update(opening=assets['apertura'], opening2=assets['segundo-inicio'],
+                actions=[dict(kind='DTMF', value='1', after=1), dict(kind='DTMF', value='9', after='closing')],
+                jingles=[dict(name=name, file=assets[name], anchor=anchor, target=target)
+                         for name, anchor, target in [('jingle-primera-posicion', 'after-tone', '1'),
+                                                      ('jingle-entre-cunas', 'before-position', 3),
+                                                      ('jingle-cierre', 'after-tone', '9')]])
         data = Path(m.DATA_DIR); data.mkdir(parents=True, exist_ok=True)
         (data / 'publicidad-borrador.json').write_text(json.dumps(config), encoding='utf-8')
         e.system_settings['publicidad_enabled'] = a.scenario != 'desactivada'
@@ -184,7 +199,24 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             spot_a, filler_a = amplitudes[:2]
             dtmf_a = np.max(amplitudes[2:], axis=0)
             spot_on = np.flatnonzero(spot_a > .07); dtmf_on = np.flatnonzero(dtmf_a > .07)
-            if a.scenario == 'fundidos-archivo':
+            if a.scenario == 'jingles-tonos-prioridad':
+                # Distinct frequencies identify the audio actually captured by the broadcast bus.
+                sequence_freqs = (211, 421, 697, 517, 591, 683, 317, 852, 931)
+                basis = np.array([fn(2 * np.pi * hz * t) for hz in sequence_freqs
+                                  for fn in (np.sin, np.cos)]).T
+                fitted = pcm[:len(pcm) // n * n].reshape(-1, n) @ np.linalg.pinv(basis).T
+                energy = np.linalg.norm(fitted.reshape(-1, len(sequence_freqs), 2), axis=2).T
+                onsets = []
+                for hz, values in zip(sequence_freqs, energy):
+                    hits = np.flatnonzero(values > .065)
+                    # Ignore an edge bin with spectral leakage; require successive driven bins.
+                    runs = [run for run in np.split(hits, np.flatnonzero(np.diff(hits) != 1)+1) if len(run) >= 3]
+                    assert len(runs) == 1, (hz, [r.tolist() for r in runs], float(max(values)))
+                    onsets.append(int(runs[0][0]))
+                assert all(b > a for a, b in zip(onsets, onsets[1:])), onsets
+                assert len(closes) == 1 and closes[0] >= 1., closes
+                print('PASS Publicidad: orden ascendente, jingles y tonos en posiciones y cierre natural', onsets, flush=True)
+            elif a.scenario == 'fundidos-archivo':
                 peaks = []
                 for values in (spot_a,filler_a):
                     hits = np.flatnonzero(values > .018)
