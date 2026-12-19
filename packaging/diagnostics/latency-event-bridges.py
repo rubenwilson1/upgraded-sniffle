@@ -94,7 +94,8 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         e.folder_fades = [dict(folder=str(root), type='Música', enabled=True, **{'in':0., 'out':.5, 'overlap':.25})]
         assert e.fades_for(first)['enabled'], e.folder_fades
     exact='14:00:00'  if hourly else '13:59:58'
-    e.scheduled_events=[dict(name='Evento de prueba',param=event,action='Reproducir Archivo de Audio...',kind='Normal',immediate=False,schedules=[dict(time=exact,days=[0])])] if with_event else []
+    immediate = os.environ.get('SRB_FIXTURE_EVENT_IMMEDIATE') == '1'
+    e.scheduled_events=[dict(name='Evento de prueba',param=event,action='Reproducir Archivo de Audio...',kind='Normal',immediate=immediate,schedules=[dict(time=exact,days=[0])])] if with_event else []
     m3u = with_event and os.environ.get('SRB_FIXTURE_EVENT_M3U') == '1'
     list_opens=[]
     if m3u:

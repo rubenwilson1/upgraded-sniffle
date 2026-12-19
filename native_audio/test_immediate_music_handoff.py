@@ -159,12 +159,12 @@ class PreparedImmediateMusicHandoff(unittest.TestCase):
         ns = dict(math=math, time=S(monotonic=lambda:100.),
                   QTimer=S(singleShot=lambda *args: schedules.append(args)))
         exec(compile(ast.Module(body=[fn], type_ignores=[]), 'main_app.py', 'exec'), ns)
-        old = S(current_track='out.wav', _play_token=8, source_id='old', stop=lambda:stops.append('stop'),
+        old = S(current_track='out.wav', _play_token=8, source_id='old', is_playing=True, stop=lambda:stops.append('stop'),
                 begin_handoff_fade=lambda *args: (fades.append(args), True)[1])
         bus = S(sample_rate=48000, block_size=480, source_buffer_frames=lambda _:7200,
                 clear_source=lambda source:stops.append(source))
         prep = S(take=lambda path:(takes.append(path), 'decoded')[1])
-        obj = S(audio_engine=S(player_principal=old, master_bus=bus), _scheduled_audio_prep=prep,
+        obj = S(audio_engine=S(player_principal=old, principal_decks=[old, S(is_playing=False)], master_bus=bus), _scheduled_audio_prep=prep,
                 _protected_hourly_in_progress=lambda:False, _automatic_remote_busy=lambda:False,
                 _ordinary_overlap_track=lambda path:path in ('out.wav','next.wav'))
         obj._execute_scheduled_event = lambda ev: launches.append((ev,obj._crossfading))
@@ -187,6 +187,17 @@ class PreparedImmediateMusicHandoff(unittest.TestCase):
         old._play_token += 1
         schedules[0][1]()
         self.assertEqual(stops,[])
+
+    def test_m3u_uses_prepared_music_path_but_not_bulletin_or_locked_playlist(self):
+        fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()
+        ev.update(param='next.m3u', _prepared_m3u_first='next.wav')
+        for change in ({'_informativo_due': True}, {'_publicidad': True}, {'block': True}, {'_prepared_m3u_first': 'spoken.mp3'}):
+            self.assertFalse(fn(obj,dict(ev,**change),.05,[(old,8,100)]))
+        self.assertFalse(takes)
+        self.assertTrue(fn(obj,ev,.05,[(old,8,100)]))
+        self.assertEqual(takes,['next.wav'])
+        self.assertEqual(launches[0][0]['param'],'next.m3u')
+        self.assertTrue(launches[0][0]['_prepared_music_handoff'])
 
     def test_protection_and_recording_do_not_consume_cache_or_fade(self):
         fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()

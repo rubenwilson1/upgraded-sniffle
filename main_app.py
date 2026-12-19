@@ -10942,8 +10942,8 @@ class RadioAutomationMainWindow(QMainWindow):
             getattr(self, "_secondary_playing_rows", {}).pop(2, None)
             getattr(self, "_secondary_replaced_playing", set()).discard(2)
             if self.audio_engine.player_sintonias.is_playing and not getattr(self, "_ordinary_sintonias_return", False):
-                # Traspaso Sintonías -> Principal con el fundido global de salida.
-                self._stop_decks_with_fade([self.audio_engine.player_sintonias])
+                # Traspaso Sintonías -> Principal con el fundido de la pista que sale.
+                self._stop_decks_with_fade([self.audio_engine.player_sintonias], use_track_fades=True)
                 self._set_deck_status(2, "Detenido")
 
         now = native_clock.now()
@@ -11612,9 +11612,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._intro_timer.stop()
         if (self.audio_engine.player_principal.is_playing and handoff_pcm_at is None
                 and not getattr(self, "_hourly_sintonias_overlap", False)):
-            # Traspaso Principal -> Sintonías: el Principal baja con el fundido
-            # global de salida mientras entra Sintonías (Rubén, dic 2026).
-            self._stop_decks_with_fade([*self.audio_engine.principal_decks, self.audio_engine.player_intro])
+            # El Principal baja con el fundido de la pista mientras entra Sintonías.
+            self._stop_decks_with_fade([*self.audio_engine.principal_decks], use_track_fades=True)
+            self._stop_decks_with_fade([self.audio_engine.player_intro])
             self._playing_start_dt = None
             self._playing_duration_sec = 0.0
             self._set_deck_status(1, "Detenido")
@@ -12284,6 +12284,7 @@ class RadioAutomationMainWindow(QMainWindow):
         future = second + datetime.timedelta(seconds=2)
         pending = tuple(self._pending_scheduled_events)[:1]
         due = native_scheduler.due_events(self.audio_engine.scheduled_events, future, second)
+        waiting_for_m3u = False
         for ev in (*pending, *due):
             path = ev.get('param')
             if ev.get('action') != 'Reproducir Archivo de Audio...' or ev.get('kind', 'Normal') != 'Normal':
@@ -12298,6 +12299,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 entry = cache.get(os.path.normcase(os.path.abspath(path)))
                 if not entry:
                     self._prefetch_event_m3u()
+                    waiting_for_m3u = True
                     continue
                 candidates = entry[0]
                 path = candidates[0] if candidates else None
@@ -12307,7 +12309,11 @@ class RadioAutomationMainWindow(QMainWindow):
             if prep is None:
                 prep = self._scheduled_audio_prep = ScheduledAudioPrep()
             prep.offer(path, allow_mp3=True, streaming=True)
-            break
+            return
+        if waiting_for_m3u:
+            # One ordinary planner pulse can land before its list finishes reading.
+            # Try on the next pulse even if that is still the scheduled second.
+            self._scheduled_prep_second = None
 
     def _on_clock_tick(self):
         if time.monotonic() >= getattr(self, "_m3u_prefetch_at", 0):
@@ -12627,23 +12633,31 @@ class RadioAutomationMainWindow(QMainWindow):
                 return True
         return False
 
-    def _stop_decks_with_fade(self, decks):
-        """Para los decks dados con el fundido GLOBAL de salida (si está activo)
-        en vez de cortar en seco; solo para las reproducciones capturadas
-        (por token), de modo que una pista nueva en el mismo deck no se toca."""
+    def _stop_decks_with_fade(self, decks, *, use_track_fades=False):
+        """Stop only the captured play tokens; switches use the outgoing track's fade."""
         e = self.audio_engine
         decks = [d for d in decks if d.is_playing]
         if not decks:
             return
-        fades = e.fade_settings
-        seconds = max(0.0, float(fades.get("out", 0))) if fades.get("enabled") else 0.0
-        tokens = [(d, d._play_token) for d in decks]
-        def finish():
-            for d, t in tokens:
-                if d._play_token == t:
-                    d.stop()
-                    e.master_bus.clear_source(d.source_id)
-        self._fade_out_decks_then(seconds, finish, decks=decks, curve=fades.get("curve", "linear"))
+        def stop_group(group, fades):
+            seconds = max(0.0, float(fades.get("out", 0))) if fades.get("enabled") else 0.0
+            tokens = [(deck, deck._play_token) for deck in group]
+            def finish():
+                for deck, token in tokens:
+                    if deck._play_token == token:
+                        deck.stop()
+                        e.master_bus.clear_source(deck.source_id)
+            self._fade_out_decks_then(seconds, finish, decks=group, curve=fades.get("curve", "linear"))
+        if use_track_fades:
+            for deck in decks:
+                path = getattr(deck, "current_track", None)
+                current = getattr(self, "_current_track_fades", None)
+                fades = (current if deck is e.player_principal and current is not None
+                         else e.fades_for(path) if path else e.fade_settings)
+                stop_group([deck], fades)
+            return
+        # The ordinary stop command keeps its original global policy.
+        stop_group(decks, e.fade_settings)
 
     def _fade_out_decks_then(self, seconds, after, decks=None, curve="linear"):
         """Baja el volumen de los decks que suenan durante `seconds` y ejecuta
@@ -13007,15 +13021,17 @@ class RadioAutomationMainWindow(QMainWindow):
         """Start the already-open event on the other deck during the music fade."""
         e = self.audio_engine
         prep = getattr(self, '_scheduled_audio_prep', None)
+        path = ev.get('_prepared_m3u_first') or ev.get('param')
         if (prep is None or seconds <= 0 or len(decks) != 1 or decks[0][0] is not e.player_principal
                 or ev.get('kind', 'Normal') != 'Normal' or ev.get('action') != 'Reproducir Archivo de Audio...'
-                or any(ev.get(key) for key in ('_publicidad', '_publicidad_explicit_block', 'block', 'record_event', '_prepared_m3u_first'))
+                or any(ev.get(key) for key in ('_publicidad', '_publicidad_explicit_block', '_informativo_due', '_promo_quantity', 'block', 'record_event'))
                 or self._protected_hourly_in_progress() or self._automatic_remote_busy()
                 or not self._ordinary_overlap_track(e.player_principal.current_track)
-                or not self._ordinary_overlap_track(ev.get('param'))):
+                or not self._ordinary_overlap_track(path)):
             return False
         old, token, _ = decks[0]
-        path = ev['param']
+        if not old.is_playing or not any(d is not old and not d.is_playing for d in e.principal_decks):
+            return False
         ready = prep.take(path)
         if ready is None:
             return False  # The existing handoff is the fallback for cold files.
@@ -13029,7 +13045,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._crossfading = True
         try:
             self._execute_scheduled_event(dict(ev, _immediate_faded=True, _crossfade_dispatch=True,
-                                               _earliest_event_pcm_at=entry_at, _decoded_immediate=(path, ready)))
+                                               _earliest_event_pcm_at=entry_at, _decoded_immediate=(path, ready),
+                                               _prepared_music_handoff=True))
         finally:
             self._crossfading = False
         def retire_old():
@@ -13808,7 +13825,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
                 self._silence_timer.stop()
                 self._intro_timer.stop()
-                if ev.get("_prepared_m3u_first"):
+                if ev.get("_prepared_m3u_first") and not ev.get("_prepared_music_handoff"):
                     active_deck = self.audio_engine.player_principal
                     for other in self.audio_engine.principal_decks:
                         if other is not active_deck:
