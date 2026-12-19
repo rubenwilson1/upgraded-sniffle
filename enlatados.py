@@ -99,6 +99,21 @@ def inventory(master_order, available):
     return ordered
 
 
+def live_inventory(master_order, available):
+    """Only files that can be found now, retaining the relative saved order."""
+    return [(name,state) for name,state in inventory(master_order,available) if state != 'missing']
+
+
+def apply_live_order(master_order, display_order):
+    """Apply a visible reorder without shifting slots hidden by a missing file."""
+    visible = unique_files(display_order)
+    valid = {name.casefold() for name in visible}
+    sequence = iter(visible)
+    result = [next(sequence) if name.casefold() in valid else name for name in unique_files(master_order)]
+    result.extend(sequence)
+    return result
+
+
 AUDIO = 'Reproducir Archivo de Audio...'
 RSS = 'Reproducir podcast (RSS)'
 SOURCES = ('files','folder','podcasts')

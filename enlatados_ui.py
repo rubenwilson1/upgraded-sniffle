@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from enlatados import (clock_times, dated_positions, enabled, folder_files, inventory, make_times,
+from enlatados import (apply_live_order, clock_times, dated_positions, enabled, folder_files, live_inventory, make_times,
                         next_folder_selection, programme_source, source_choices, unique_files)
 from publicidad_ui import Table
 from programme_exclusions import DateExclusionFields, ExclusionsDialog, describe_exclusion_dates, programme_status, weekly_slots
@@ -249,7 +249,7 @@ class ProgramaEnlatadoDialog(QDialog):
         self.folder_status = QLabel()
         self.folder_status.setWordWrap(True)
         layout.addWidget(self.folder_status)
-        note = QLabel('Cada pase reproduce un archivo. Aleatorio incluye las subcarpetas. En orden, se usan los archivos de la carpeta elegida en los horarios de lunes a domingo.')
+        note = QLabel('Cada pase reproduce un archivo. Aleatorio incluye las subcarpetas. En orden, borrar un archivo de la carpeta no mueve los horarios guardados.')
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QHBoxLayout()
@@ -326,11 +326,11 @@ class ProgramaEnlatadoDialog(QDialog):
         except ValueError:
             self._available = []
             self._unavailable_folder = True
-        visible = inventory(self._working_order,self._available)
+        visible = live_inventory(self._working_order,self._available)
         previous = self.folder_list.currentRow()
         item = self.folder_list.currentItem()
         selected = item.data(Qt.UserRole).casefold() if item is not None else None
-        state_name = {'missing':' (no disponible)', 'new':' (nuevo)', 'ordered':''}
+        state_name = {'new':' (nuevo)', 'ordered':''}
         current = [(self.folder_list.item(i).data(Qt.UserRole),self.folder_list.item(i).text())
                    for i in range(self.folder_list.count())]
         names = [(name,name + state_name[state]) for name,state in visible]
@@ -354,8 +354,10 @@ class ProgramaEnlatadoDialog(QDialog):
             if names:
                 kept = next((i for i,(name,_) in enumerate(names) if name.casefold()==selected),None)
                 self.folder_list.setCurrentRow(kept if kept is not None else min(max(0,previous),len(names)-1))
-        text = ('No se pudo leer la carpeta. Se conserva el orden guardado. Se volverá a intentar.' if self._unavailable_folder else
-                f'{len(self._available)} archivos disponibles. La lista se actualiza sola. Los archivos nuevos se muestran al final.')
+        if not names:
+            self.folder_list.setCurrentRow(-1)
+        text = ('Carpeta sin conexión. No se cambia la programación. Se volverá a intentar.' if self._unavailable_folder else
+                f'{len(self._available)} archivos en la carpeta. La lista se actualiza sola. Los archivos nuevos se muestran al final.')
         if text != self.folder_status.text():
             self.folder_status.setText(text)
         self._order_buttons()
@@ -399,7 +401,7 @@ class ProgramaEnlatadoDialog(QDialog):
             item = self.folder_list.takeItem(start)
             self.folder_list.insertItem(finish,item)
             self.folder_list.setCurrentItem(item)
-            self._working_order = [self.folder_list.item(i).data(Qt.UserRole) for i in range(self.folder_list.count())]
+            self._working_order = apply_live_order(self._working_order,[self.folder_list.item(i).data(Qt.UserRole) for i in range(self.folder_list.count())])
             self.folder_list.setFocus(Qt.OtherFocusReason)
 
     def _podcasts(self):
@@ -468,8 +470,8 @@ class ProgramaEnlatadoDialog(QDialog):
         edited = dict(self.record, name=self.name.text().strip(),
             schedule_groups=[row for row in schedule_rows if not row.get('date')],
             files=[self.files.item(i).text() for i in range(self.files.count())], folder=self.folder.text(),
-            folder_mode=self.order.currentData(), folder_order=[self.folder_list.item(i).data(Qt.UserRole)
-                for i in range(self.folder_list.count())], podcast=self.podcast.text().strip())
+            folder_mode=self.order.currentData(), folder_order=apply_live_order(self._working_order,
+                [self.folder_list.item(i).data(Qt.UserRole) for i in range(self.folder_list.count())]), podcast=self.podcast.text().strip())
         dated = [row for row in schedule_rows if row.get('date')]
         if dated:
             edited['dated_schedule_groups'] = dated

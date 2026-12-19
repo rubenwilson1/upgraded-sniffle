@@ -1,6 +1,6 @@
 import unittest
 
-from enlatados import inventory, make_times
+from enlatados import apply_live_order, inventory, live_inventory, make_times
 
 
 class ProgramasEnlatados(unittest.TestCase):
@@ -13,6 +13,17 @@ class ProgramasEnlatados(unittest.TestCase):
         self.assertEqual(inventory(names, edited)[3], ('martes 2.mp3','missing'))
         self.assertEqual(inventory(names, edited)[-1], ('extra.mp3','new'))
         self.assertEqual(inventory(names, current), [(name,'ordered') for name in names])
+
+    def test_live_list_removes_deleted_files_without_rewriting_the_calendar(self):
+        saved = ['lunes 1.mp3','lunes 2.mp3','martes 1.mp3']
+        current = ['lunes 1.mp3','martes 1.mp3','reemplazo.mp3']
+        visible = live_inventory(saved,current)
+        self.assertEqual([name for name,_ in visible],current)
+        self.assertEqual(apply_live_order(saved,current),[*saved,'reemplazo.mp3'])
+        self.assertEqual(live_inventory(saved,[]),[])
+        self.assertEqual(apply_live_order(saved,[]),saved)
+        self.assertEqual(apply_live_order(saved,[current[1],current[0],current[2]]),
+                         [current[1],saved[1],current[0],current[2]])
 
     def test_each_hour_minute_and_second_combination_is_a_separate_pass(self):
         times = make_times([0,4], '14, 12', '25, 55', '1, 0')

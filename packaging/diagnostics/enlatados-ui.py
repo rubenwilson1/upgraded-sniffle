@@ -103,23 +103,49 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
     prior_item = automatic.folder_list.item(2)
     (Path(d)/'lunes 2.mp3').rename(Path(d)/'lunes nuevo.mp3')
     for _ in range(40):
-        if automatic.folder_list.item(1).text().endswith('(no disponible)'):
+        if all(automatic.folder_list.item(i).data(Qt.UserRole)!='lunes 2.mp3'
+               for i in range(automatic.folder_list.count())):
             break
         QTest.qWait(75)
-    assert automatic.folder_list.item(1).text()=='lunes 2.mp3 (no disponible)'
-    assert automatic.folder_list.item(2) is prior_item and automatic.folder_list.currentItem() is prior_item
+    assert automatic.folder_list.item(1) is prior_item and automatic.folder_list.currentItem() is prior_item
+    assert all('(no disponible)' not in automatic.folder_list.item(i).text() for i in range(automatic.folder_list.count()))
     assert automatic.folder_list.item(automatic.folder_list.count()-1).text()=='lunes nuevo.mp3 (nuevo)'
     assert automatic._working_order==order_saved
     if os.environ.get('SRB_ENLATADOS_AUTO_REFRESH_SCREENSHOT'):
         assert automatic.grab().save(os.environ['SRB_ENLATADOS_AUTO_REFRESH_SCREENSHOT'])
     automatic.reject()
     assert not automatic._folder_fallback.isActive() and not automatic._folder_watcher.directories()
-    print('PASS Enlatados refresco automatico: cambios sincronizados sin desplazar posiciones ni foco',flush=True)
+    print('PASS Enlatados refresco automatico: sin filas obsoletas y con el foco en el archivo que sigue',flush=True)
 
     reopen = ProgramaEnlatadoDialog(original=dlg.result_record)
-    assert reopen.folder_list.item(1).text()=='lunes 2.mp3 (no disponible)'
-    assert reopen.folder_list.item(2).text()=='martes 1.mp3'
+    assert reopen.folder_list.item(1).text()=='martes 1.mp3'
+    reopen.accept()
+    assert reopen.result_record['folder_order'][1]=='lunes 2.mp3'
+    assert reopen.result_record['folder_order'][2]=='martes 1.mp3'
     print('PASS orden visible y persistente de lunes a viernes por teclado',flush=True)
+
+    watched=Path(d)/'dropbox-temporal'; watched.mkdir()
+    for name in ('viejo-a.mp3','viejo-b.mp3'):
+        (watched/name).touch()
+    rescan=ProgramaEnlatadoDialog(original=dict(dlg.result_record,folder=str(watched),folder_order=['viejo-b.mp3','viejo-a.mp3']))
+    rescan.show(); rescan.tabs.setCurrentIndex(2);app.processEvents()
+    rescan._folder_fallback.start(250)
+    assert rescan.folder_list.count()==2
+    for name in ('viejo-a.mp3','viejo-b.mp3'):
+        (watched/name).unlink()
+    for _ in range(32):
+        if not rescan.folder_list.count(): break
+        QTest.qWait(75)
+    assert rescan.folder_list.count()==0 and rescan.folder_list.currentRow()==-1
+    (watched/'nuevo-a.mp3').touch()
+    for _ in range(32):
+        if rescan.folder_list.count(): break
+        QTest.qWait(75)
+    assert rescan.folder_list.count()==1 and rescan.folder_list.item(0).data(Qt.UserRole)=='nuevo-a.mp3'
+    assert rescan._working_order==['viejo-b.mp3','viejo-a.mp3']
+    rescan.reject()
+    print('PASS Enlatados carpeta vacía: se vacía la lista y reaparece contenido nuevo sin botón',flush=True)
+
 
     rss = ProgramaEnlatadoDialog(original={'id':'r','name':'RSS de prueba','podcast':'https://example.test/show.rss'})
     rss.show()
