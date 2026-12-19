@@ -42,6 +42,7 @@ class ProgramaEnlatadoDialog(QDialog):
     def __init__(self, parent=None, original=None, consumed=None):
         super().__init__(parent)
         self.record = deepcopy(original or {'id':uuid4().hex})
+        self._legacy_multi_source = len(source_choices(self.record)) > 1
         self.setWindowTitle('Editar programa enlatado' if original else 'Añadir programa enlatado')
         self.resize(710, 465)
         self._available = []
@@ -153,6 +154,9 @@ class ProgramaEnlatadoDialog(QDialog):
         _label(form,'Carpeta del programa:',self.folder)
         controls = QHBoxLayout()
         _button('Examinar carpeta…',controls,self._choose_folder)
+        detach = _button('Quitar carpeta',controls,self._clear_folder, name='Quitar carpeta del programa sin borrar sus archivos')
+        detach.setEnabled(bool(self.folder.text()))
+        self.folder.textChanged.connect(lambda text: detach.setEnabled(bool(text)))
         _button('Actualizar archivos ahora',controls,self._refresh_inventory,
                 name='Actualizar archivos ahora, la carpeta también se revisa automáticamente')
         form.addRow(controls)
@@ -219,15 +223,19 @@ class ProgramaEnlatadoDialog(QDialog):
         if path and path not in paths and os.path.isdir(path):
             self._folder_watcher.addPath(path)
 
-    def _choose_folder(self):
-        selected = QFileDialog.getExistingDirectory(self,'Elegir carpeta del programa',self.folder.text())
-        if not selected or selected==self.folder.text():
-            return
-        self.folder_list.clear()
+    def _set_folder(self,path):
         self._working_order = []
         self.record.pop('next_folder_file',None)
-        self.folder.setText(selected)
+        self.folder.setText(path)
         self._refresh_inventory()
+
+    def _choose_folder(self):
+        selected = QFileDialog.getExistingDirectory(self,'Elegir carpeta del programa',self.folder.text())
+        if selected and selected!=self.folder.text():
+            self._set_folder(selected)
+
+    def _clear_folder(self):
+        self._set_folder('')
 
     def _refresh_inventory(self):
         folder = self.folder.text()
@@ -336,13 +344,15 @@ class ProgramaEnlatadoDialog(QDialog):
         dialog.setWindowTitle('Configuración del programa enlatado')
         root = QVBoxLayout(dialog)
         form = QFormLayout()
-        source = QComboBox()
-        source.addItem('Automática si solo hay una fuente configurada','')
-        source.addItem('Archivos','files')
-        source.addItem('Carpetas','folder')
-        source.addItem('Podcasts','podcasts')
-        source.setCurrentIndex(max(0,source.findData(self.record.get('source',''))))
-        _label(form,'Fuente activa del programa:',source)
+        source = None
+        draft_sources = source_choices(self._folder_draft())
+        if self._legacy_multi_source and len(draft_sources) > 1:
+            source = QComboBox()
+            for key, label in (('files','Archivos'), ('folder','Carpeta'), ('podcasts','Podcast')):
+                if key in draft_sources:
+                    source.addItem(label,key)
+            source.setCurrentIndex(source.findData(self.record.get('source')))
+            _label(form,'Fuente activa (configuración anterior con varias fuentes):',source)
         timing = QComboBox()
         timing.addItem('Inmediato',True)
         timing.addItem('En espera',False)
@@ -360,7 +370,9 @@ class ProgramaEnlatadoDialog(QDialog):
         root.addWidget(note)
         _actions(dialog,root)
         if dialog.exec()==QDialog.Accepted:
-            self.record.update(source=source.currentData(), immediate=bool(timing.currentData()),wait_minutes=wait.value())
+            if source is not None and source.currentIndex() >= 0:
+                self.record['source'] = source.currentData()
+            self.record.update(immediate=bool(timing.currentData()),wait_minutes=wait.value())
             self._order_buttons()
 
     @staticmethod
@@ -390,9 +402,16 @@ class ProgramaEnlatadoDialog(QDialog):
             edited['podcast_download'] = True
         else:
             edited.pop('podcast_download',None)
-        if len(source_choices(edited))>1 and programme_source(edited) is None:
-            QMessageBox.warning(self,self.windowTitle(),'Hay más de una fuente configurada. Elige cuál se emite en Configuración.')
-            return
+        sources = source_choices(edited)
+        if len(sources)>1:
+            if not self._legacy_multi_source:
+                QMessageBox.warning(self,self.windowTitle(),'Usa una sola fuente por programa: Archivos, Carpeta o Podcast. Quita la que no corresponda antes de guardar.')
+                return
+            if programme_source(edited) is None:
+                QMessageBox.warning(self,self.windowTitle(),'Este programa anterior tiene varias fuentes. Deja solo una o elige cuál se emite en Configuración. Broadcaster no elegirá otra por su cuenta.')
+                return
+        elif edited.get('source') and edited['source'] not in sources:
+            edited.pop('source',None)
         self.result_record = edited
         super().accept()
 

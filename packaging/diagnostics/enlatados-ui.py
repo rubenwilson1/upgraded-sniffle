@@ -3,11 +3,12 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QMessageBox
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 from enlatados_ui import ProgramaEnlatadoDialog, ProgramasEnlatadosPanel
@@ -140,3 +141,41 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
     reopen_rss.accept()
     assert 'podcast_download' not in reopen_rss.result_record
     print('PASS descarga RSS de Enlatados: casilla accesible y persistente por programa',flush=True)
+
+    one = ProgramaEnlatadoDialog(original=dlg.result_record)
+    one.show(); app.processEvents()
+    def drive_single(child):
+        child.show(); app.processEvents()
+        combos = [box.accessibleName() for box in child.findChildren(QComboBox)]
+        assert combos == ['Entrada del programa'], combos
+        if os.environ.get('SRB_ENLATADOS_SINGLE_SOURCE_SCREENSHOT'):
+            assert child.grab().save(os.environ['SRB_ENLATADOS_SINGLE_SOURCE_SCREENSHOT'])
+        child.reject()
+        return QDialog.Rejected
+    with patch.object(QDialog,'exec',drive_single):
+        one._configuration()
+    one.podcast.setText('https://example.test/show.rss')
+    with patch.object(QMessageBox,'warning') as warning:
+        one.accept()
+        assert 'una sola fuente' in warning.call_args.args[-1]
+        assert not hasattr(one,'result_record')
+    one._clear_folder()
+    one.accept()
+    assert not one.result_record['folder'] and one.result_record['podcast'] and weekly.exists()
+    mixed = dict(dlg.result_record, files=[str(weekly)], source='folder')
+    legacy = ProgramaEnlatadoDialog(original=mixed)
+    legacy.show(); app.processEvents()
+    def drive_legacy(child):
+        source = next(box for box in child.findChildren(QComboBox) if box.accessibleName().startswith('Fuente activa'))
+        assert source.currentData() == 'folder' and source.count() == 2
+        child.accept()
+        return QDialog.Accepted
+    with patch.object(QDialog,'exec',drive_legacy):
+        legacy._configuration()
+    legacy.accept()
+    assert legacy.result_record['source']=='folder' and legacy.result_record['files']==[str(weekly)]
+    uncertain = ProgramaEnlatadoDialog(original=dict(mixed, source=''))
+    with patch.object(QMessageBox,'warning') as warning:
+        uncertain.accept()
+        assert 'no elegirá otra' in warning.call_args.args[-1]
+    print('PASS Enlatados fuente unica: sin selector redundante; perfiles antiguos sin cambio de fuente',flush=True)

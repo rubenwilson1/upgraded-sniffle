@@ -23,6 +23,7 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
         self.assertIn('PASS Enlatados próximo pase: botón accesible',output)
         self.assertIn('PASS Enlatados casilla activa:',output)
         self.assertIn('PASS Enlatados refresco automatico:',output)
+        self.assertIn('PASS Enlatados fuente unica:',output)
 
     def test_real_audio_each_pass_only_one_segment_with_ads_between(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM enlatados: lunes 1, publicidad, informativo, lunes 2; nunca jueves 1')
