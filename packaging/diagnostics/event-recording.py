@@ -1,5 +1,4 @@
-"""Real-app check: an event with 'Iniciar grabación al ejecutar el evento' must record
-for as long as the event plays and stop by itself when it ends. Isolated profile."""
+"""A legacy event can still play, but its old recording flag must never record."""
 from argparse import ArgumentParser
 from pathlib import Path
 import logging
@@ -18,7 +17,6 @@ from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
 p.add_argument('scenario', choices=('normal', 'immediate', 'overlay', 'm3u', 'scheduled', 'during-music', 'relay', 'remote'))
-p.add_argument('--no-record', action='store_true')
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-event-rec-') as tmp:
     root = Path(tmp)
@@ -72,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix='srb-event-rec-') as tmp:
             e.remote_controller.start_receiver = fake_start_receiver
             action, param = 'Activar recepción remota', '1'
         ev = {'name': 'Programa de recuerdos', 'action': action, 'param': param,
-              'kind': 'Superpuesto' if a.scenario == 'overlay' else 'Normal', 'record_event': not a.no_record,
+              'kind': 'Superpuesto' if a.scenario == 'overlay' else 'Normal', 'record_event': True,
               'immediate': a.scenario == 'immediate', 'schedules': []}
         if a.scenario in ('normal', 'm3u', 'overlay', 'relay', 'immediate', 'remote'):
             ev['_manual_dispatch'] = True
@@ -94,24 +92,12 @@ with tempfile.TemporaryDirectory(prefix='srb-event-rec-') as tmp:
         remote_off = False
         while time.monotonic() < until:
             app.processEvents(); time.sleep(.01)
-            if int(time.monotonic() * 10) % 2 == 0: w._check_event_recording()  # the real clock tick does this
             if a.scenario == 'remote' and not remote_off and time.monotonic() >= until - 2.5:
                 w._set_automatic_remote(0, False); remote_off = True  # the reception ends after 3 s
             samples.append((round(time.monotonic() - (until - duration - 2.5), 2), bool(rec.is_recording)))
-        early = [state for at, state in samples if 0.5 <= at <= 2.0]
-        late = [state for at, state in samples if at >= duration + 1.5]
         files = sorted((root / 'grabaciones').glob('*.wav')) if (root / 'grabaciones').exists() else []
-        frames = sf.info(str(files[-1])).frames if files else 0
-        print('EVENT RECORDING', a.scenario, 'no_record', a.no_record, 'recording_during_event', all(early) and bool(early),
-              'recording_after_event', any(late), 'files', [f.name for f in files], 'seconds_recorded', round(frames / fs, 2), flush=True)
-        if a.no_record:
-            assert not files and not any(s for _, s in samples), samples[:3]
-        else:
-            assert early and all(early), ('la grabación no siguió viva durante el evento', samples[::25])
-            if a.scenario not in ('relay', 'overlay', 'during-music'):
-                assert not any(late), ('la grabación no se paró al acabar el evento', samples[-5:])
-            assert len(files) == 1 and frames > 1.5 * fs, (files, frames)
-        print('PASS Event recording fixture', flush=True)
+        assert samples and not any(state for _, state in samples) and not files, (a.scenario, files, samples[::30])
+        print('PASS Planificador legado no inicia grabación:', a.scenario, flush=True)
     finally:
         encoder_manager.encoders = []
         if server is not None:

@@ -632,6 +632,8 @@ from mf_detector import MFDetector, generate_mf, LowMFSequenceDetector, parse_lo
 from stream_encoder import encoder_manager, Encoder, EncoderEditDialog, ENCODERS_JSON_PATH
 from server import integrated_server, IntegratedServerDialog
 from local_recorder import LocalRecorder
+from recording_schedule import (RecordingSchedule, SETTINGS_KEY as RECORDING_SCHEDULE_KEY,
+                                settings as recording_schedule_settings)
 from gate import NoiseGateEffect, MicGateConfigDialog
 from delay import StereoDelayEffect, MicDelayConfigDialog
 from rever import StereoReverbEffect, MicReverbConfigDialog
@@ -5344,7 +5346,6 @@ class RadioScheduler(QDialog):
             return child, form, button
         action_dialog, action_form, action_button = option_screen(settings_dialog, d_layout, "Acción del evento")
         kind_dialog, kind_form, kind_button = option_screen(settings_dialog, d_layout, "Tipo de evento y superposición")
-        record_dialog, record_form, record_button = option_screen(settings_dialog, d_layout, "Grabación")
         block_dialog, block_form, block_button = option_screen(settings_dialog, d_layout, "Bloqueo de eventos")
         wait_dialog, wait_form, wait_button = option_screen(settings_dialog, d_layout, "Tiempo de espera")
         rot_dialog, rot_form, rot_button = option_screen(settings_dialog, d_layout, "Rotación")
@@ -5428,9 +5429,6 @@ class RadioScheduler(QDialog):
             priority.setVisible(visible)
         immediate.toggled.connect(refresh_priority)
         refresh_priority()
-        record_event = QCheckBox("Iniciar grabación al ejecutar el evento")
-        record_event.setChecked(old.get("record_event", False))
-        record_form.addRow(record_event)
         event_metadata = QCheckBox("Enviar el nombre del evento a los metadatos del encoder")
         event_metadata.setChecked(old.get("event_metadata", False))
         kind_form.addRow(event_metadata)
@@ -5786,6 +5784,8 @@ class RadioScheduler(QDialog):
             if act in ("Activar recepción remota", "Desactivar recepción remota"):
                 p = remote_slot.currentData()
             event = {"id": event_id, "name": n, "action": act, "param": p, **saved_hours(selected_schedules)}
+            if 'record_event' in old:
+                event['record_event'] = old['record_event']
             if m3u_principal.isChecked() and _supports_event_m3u_principal(act, p, kind.currentText()):
                 event["m3u_principal"] = True
             if act in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
@@ -5796,7 +5796,7 @@ class RadioScheduler(QDialog):
             if event["category"] not in self.audio_engine.event_categories:
                 self.audio_engine.event_categories.append(event["category"])
             event.update(emission_dates=list(selected_dates), disabled=not enabled.isChecked(),
-                         kind=kind.currentText(), priority=priority.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
+                         kind=kind.currentText(), priority=priority.currentText(), immediate=immediate.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_duration_seconds=block_duration_seconds(), block_minutes=(block_duration_seconds() + 59) // 60, wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action="Descartar evento", expiry_bypass_lock=False)
             if act.startswith("Reproducir Archivo") and p.lower().endswith(".rot"):
@@ -6874,6 +6874,7 @@ class AudioSettingsDialog(QDialog):
         self.spin_split_mins.setValue(rec.split_interval_minutes if rec else 60)
         self.spin_split_mins.setSuffix(" minutos")
 
+        self.txt_rec_dir.setAccessibleName("Carpeta de grabación")
         l_rec.addRow(QLabel("Carpeta de Grabación:"), hb_dir)
         l_rec.addRow("Formato de Grabación:", self.combo_rec_format)
         l_rec.addRow("Calidad / Bitrate:", self.combo_rec_bitrate)
@@ -6898,7 +6899,11 @@ class AudioSettingsDialog(QDialog):
         l_rec.addRow(rec_note)
         l_rec.addRow(self.chk_split)
         l_rec.addRow(QLabel("Intervalo de archivo:"), self.spin_split_mins)
-        self.tabs.addTab(tab_rec, "Grabador Local")
+        audio_tabs.addTab(tab_rec, "Grabador local")
+        from recording_schedule_ui import RecordingSchedulePanel
+        self.recording_schedule_panel = RecordingSchedulePanel(
+            audio_tabs, self.engine.system_settings.get(RECORDING_SCHEDULE_KEY))
+        audio_tabs.addTab(self.recording_schedule_panel, "Grabación automática")
 
         # 8. Locuciones Horarias: misma organización que Publicidad.
         from hourly_managers_ui import HourlyManager
@@ -7274,7 +7279,8 @@ class AudioSettingsDialog(QDialog):
         output_tabs.removeTab(output_tabs.indexOf(tab_outputs))
         output_tabs.insertTab(0, device_tabs, "Dispositivos")
         output_tabs.setCurrentIndex(0)
-        self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "División de archivos")])
+        self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "Procesamiento"),
+                                         (7, "División de archivos")], container=audio_tabs)
         system_tab = QWidget()
         system_form = QFormLayout(system_tab)
         self.system_autostart = QCheckBox(ui_text('Iniciar automáticamente con Windows'))
@@ -7959,14 +7965,15 @@ class AudioSettingsDialog(QDialog):
         if dlg.exec()==QDialog.Accepted:
             self.folder_fade_rules=rules
 
-    def _section_tab(self, page, form, sections):
-        index = self.tabs.indexOf(page)
-        title = self.tabs.tabText(index)
+    def _section_tab(self, page, form, sections, *, container=None):
+        container = self.tabs if container is None else container
+        index = container.indexOf(page)
+        title = container.tabText(index)
         tabs = QTabWidget()
         tabs.setAccessibleName("Apartados de " + title)
         self._split_form(form, tabs, sections)
-        self.tabs.removeTab(index)
-        self.tabs.insertTab(index, tabs, title)
+        container.removeTab(index)
+        container.insertTab(index, tabs, title)
 
     def _split_form(self, form, tabs, sections):
         current = None
@@ -8665,6 +8672,10 @@ class AudioSettingsDialog(QDialog):
         old_ddns = system.get('ddns_providers')
         old_promos = system.get('promos')
         old_enlatados = system.get('enlatados')
+        old_recording_schedule = (RECORDING_SCHEDULE_KEY in system, system.get(RECORDING_SCHEDULE_KEY))
+        new_recording_schedule = self.recording_schedule_panel.value()
+        if new_recording_schedule != recording_schedule_settings(old_recording_schedule[1]):
+            system[RECORDING_SCHEDULE_KEY] = new_recording_schedule
         import enlatados
         edited_enlatados = self.enlatados_panel.value()
         if edited_enlatados != enlatados.settings(old_enlatados):
@@ -8692,6 +8703,10 @@ class AudioSettingsDialog(QDialog):
                 system.pop('enlatados', None)
             else:
                 system['enlatados'] = old_enlatados
+            if old_recording_schedule[0]:
+                system[RECORDING_SCHEDULE_KEY] = old_recording_schedule[1]
+            else:
+                system.pop(RECORDING_SCHEDULE_KEY, None)
             if old_ddns is None:
                 system.pop('ddns_providers', None)
             else:
@@ -9223,7 +9238,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self.btn_record.setFocusPolicy(Qt.NoFocus)  # visible para el ratón; no es parada de Tab (R y menú Herramientas)
         self.btn_record.setAccessibleName("Grabar")
         self.btn_record.setAccessibleDescription("Inicia o detiene la grabación local. Atajo: R")
-        self.btn_record.clicked.connect(self._toggle_recording)
+        self.btn_record.clicked.connect(self._manual_toggle_recording)
         main_layout.addWidget(self.btn_record)
 
         self._playlist_export_target = self.deck_principal_list
@@ -9257,6 +9272,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._playlist_session_timer.timeout.connect(self._save_playlist_session)
         self._playlist_session_timer.start(1000)
 
+        self._recording_schedule = RecordingSchedule()
         self.clock_timer = QTimer(self)
         self.clock_timer.setInterval(50)
         self.clock_timer.setTimerType(Qt.PreciseTimer)
@@ -9521,7 +9537,6 @@ class RadioAutomationMainWindow(QMainWindow):
             self._dtmf_events.clear()
             self.relay.local_break.clear()
             self._relay_metadata_event = {}
-            self._finish_event_recording("relay")
             accessibility.speak_player("Retransmisión detenida", interrupt=False)
         self._play_deck(1)
 
@@ -9573,7 +9588,7 @@ class RadioAutomationMainWindow(QMainWindow):
         menu.addAction("Detener (S)", lambda: self._stop_deck(1))
         menu.addAction("Siguiente Pista (N)", lambda: self._next_track_deck(1))
         menu.addSeparator()
-        menu.addAction("Iniciar / Detener Grabación (R)", self._toggle_recording)
+        menu.addAction("Iniciar / Detener Grabación (R)", self._manual_toggle_recording)
         menu.exec(self.sender().mapToGlobal(pos) if self.sender() else self.mapToGlobal(pos))
 
     def _play_focused_deck(self):
@@ -9641,7 +9656,7 @@ class RadioAutomationMainWindow(QMainWindow):
         sc_f3.activated.connect(self._toggle_scheduler_pause)
         self._shortcuts.append(sc_f3)
 
-        for key, callback in (("R", self._toggle_recording),
+        for key, callback in (("R", self._manual_toggle_recording),
                               ("M", self._toggle_manual_ducking),
                               ("P", self._play_focused_deck),
                               ("Ctrl+Shift+P", lambda: self._run_first_pending(require_focus=False)),
@@ -9915,11 +9930,28 @@ class RadioAutomationMainWindow(QMainWindow):
         is_active = self.audio_engine.toggle_line(line_num)
         accessibility.speak_player(f"Línea de entrada {line_num} {'activada' if is_active else 'desactivada'}", interrupt=True)
 
+    def _manual_toggle_recording(self):
+        schedule = getattr(self, '_recording_schedule', None)
+        if schedule is not None and self.audio_engine.recorder.is_recording:
+            schedule.manual_stop()
+        self._toggle_recording()
+
+    def _tick_automatic_recording(self):
+        recorder = self.audio_engine.recorder
+        def start():
+            ok, _, _ = recorder.start_recording()
+            logging.getLogger('programme').log(logging.INFO if ok else logging.WARNING,
+                'Grabación automática: %s', 'iniciada' if ok else 'no se pudo iniciar')
+            return ok
+        def stop():
+            recorder.stop_recording()
+            logging.getLogger('programme').info('Grabación automática: finalizada')
+        self._recording_schedule.tick(native_clock.now(),
+            self.audio_engine.system_settings.get(RECORDING_SCHEDULE_KEY), recorder, start, stop)
+
     def _toggle_recording(self):
         recorder = self.audio_engine.recorder
         if recorder.is_recording:
-            self._event_recording_owned = False
-            self._event_recording_owners = {}
             saved = recorder.stop_recording()
             accessibility.speak_player(f"Grabación local guardada: {os.path.basename(saved) if saved else ''}", interrupt=True)
         else:
@@ -10927,7 +10959,6 @@ class RadioAutomationMainWindow(QMainWindow):
             self._silence_timer.stop()
             self._intro_timer.stop()
             self.audio_engine.player_intro.stop()
-            self._finish_event_recording("principal")
             self._hidden_event_playback = None
             getattr(self, "_secondary_playing_rows", {}).pop(2, None)
             self._set_deck_status(2 if deck_num == 2 else 1, "Detenido")
@@ -10963,7 +10994,6 @@ class RadioAutomationMainWindow(QMainWindow):
             if self._hidden_event_playback and getattr(self, "_event_m3u_remaining", None):
                 if self._continue_event_m3u():
                     return
-            self._finish_event_recording("principal")
             self._event_m3u_remaining = deque()
             self._event_m3u_principal_source = None
             self._hidden_event_playback = None
@@ -11083,7 +11113,6 @@ class RadioAutomationMainWindow(QMainWindow):
             if not auto_advance and not self._crossfading and (self._hidden_event_active() or self._remote_event_active()
                     or getattr(self,'_planner_m3u_suspended',None) is not None):
                 self._cancel_manual_event_playback()
-            self._finish_event_recording("principal")
             self._hidden_event_playback = None
             self._silence_timer.stop()
             # Cancel secondary continuation even if its completion signal is already queued.
@@ -11431,14 +11460,12 @@ class RadioAutomationMainWindow(QMainWindow):
         self._dtmf_active = False
         self._dtmf_events.clear()
         self.relay.local_break.clear()
-        self._finish_event_recording("principal")
         self.audio_engine.stop_principal()
 
     def _stop_overlay_decks_for_immediate(self):
         """El inmediato de audio corta todo, también los Superpuestos que suenan
         (Rubén, 10-12-2026). Fuera de este corte los Superpuestos no cambian."""
         for deck in list(self._overlay_decks):
-            self._finish_event_recording(id(deck))
             deck.stop()
             self.audio_engine.master_bus.clear_source(deck.source_id)
         self._overlay_decks.clear()
@@ -11448,9 +11475,6 @@ class RadioAutomationMainWindow(QMainWindow):
         self._pause_return_token = None
         self._pause_return_waiting = False
         self._cancel_manual_event_playback()
-        self._finish_event_recording("principal")
-        for deck in self._overlay_decks:
-            self._finish_event_recording(id(deck))
         self._hidden_event_playback = None
         self._intro_timer.stop()
         self._silence_timer.stop()
@@ -12554,7 +12578,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if prepare is not None:
             prepare(native_clock.now())
         self._check_vst_peak_warnings()
-        self._check_event_recording()
+        automatic_recording = getattr(self, '_tick_automatic_recording', None)
+        if automatic_recording is not None:
+            automatic_recording()
         publicidad_clock = getattr(self, "_publicidad_clock", None)
         if publicidad_clock is not None:
             publicidad_clock()
@@ -12967,7 +12993,6 @@ class RadioAutomationMainWindow(QMainWindow):
         self._silence_timer.stop()
         self._presenter_pending = None
         self._stop_overlay_decks_for_immediate()
-        self._finish_event_recording("principal")
         self._event_m3u_remaining = deque()
         self._event_m3u_principal_source = None
         for deck in (*e.principal_decks, e.player_sintonias, e.player_intro, e.player_hora, e.player_toks):
@@ -13309,7 +13334,7 @@ class RadioAutomationMainWindow(QMainWindow):
         path = ev.get('_prepared_m3u_first') or ev.get('param')
         if (seconds <= 0 or (blend is not None and blend <= 0) or len(decks) != 1 or decks[0][0] is not e.player_principal
                 or ev.get('kind', 'Normal') != 'Normal' or ev.get('action') != 'Reproducir Archivo de Audio...'
-                or any(ev.get(key) for key in ('_publicidad', '_publicidad_explicit_block', '_informativo_due', '_promo_quantity', '_enlatado_show', 'block', 'record_event'))
+                or any(ev.get(key) for key in ('_publicidad', '_publicidad_explicit_block', '_informativo_due', '_promo_quantity', '_enlatado_show', 'block'))
                 or self._protected_hourly_in_progress() or self._automatic_remote_busy()
                 or not self._ordinary_overlap_track(e.player_principal.current_track)
                 or not self._ordinary_overlap_track(path)):
@@ -13781,22 +13806,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._queue_pending_events([ev])
             return
         if ev.get("action") in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
-            # La casilla de grabar también vale para recepciones remotas: la
-            # grabación dura lo que dure la recepción (Rubén, dic 2026).
-            self._finish_event_recording("principal")
-            self._start_event_recording(ev)
             self._execute_event_action(ev)
-            if ev.get("record_event") and getattr(self, "_event_recording_owned", False):
-                activate = ev.get("action", "").startswith("Activar")
-                receivers = self.audio_engine.master_bus.remote_audio.receivers
-                try:
-                    indices = range(10) if "todas" in ev.get("action", "") else (int(ev.get("param")) - 1,)
-                except (TypeError, ValueError):
-                    indices = ()
-                for index in indices:
-                    if activate and 0 <= index < 10 and receivers[index].automatic_active:
-                        self._event_recording_owners[("remote", index)] = index
-            self._check_event_recording()
             return
         if ev.get("immediate") and not ev.get("_immediate_dispatch"):
             self._execute_immediate_event(ev)
@@ -13854,29 +13864,12 @@ class RadioAutomationMainWindow(QMainWindow):
             self._dtmf_active = True
             self._pause_relay_for_event()
         logging.getLogger("programme").warning("Evento ejecutado: nombre=%s accion=%s inmediato=%s", ev.get("name"), action, ev.get("immediate"))
-        self._check_event_recording()
-        if not overlay and ev.get("action") != "Detener retransmisión":
-            self._finish_event_recording("principal")
-        before = set(id(d) for d in self._overlay_decks)
-        self._start_event_recording(ev)
         try:
             if overlay:
                 self._play_overlay_event(ev)
             else:
                 self._execute_event_action(ev)
         finally:
-            if ev.get("record_event") and getattr(self, "_event_recording_owned", False):
-                owners = self._event_recording_owners
-                if overlay:
-                    for deck in self._overlay_decks:
-                        if id(deck) not in before and deck.is_playing:
-                            owners[id(deck)] = (deck, deck._play_token)
-                elif ev.get("action") == "Iniciar retransmisión":
-                    if self.relay.thread and self.relay.thread.is_alive():
-                        owners["relay"] = self.relay.thread
-                elif self._hidden_event_active():
-                    owners["principal"] = self._hidden_event_playback
-                self._check_event_recording()
             if self._dtmf_active and not self._hidden_event_active() and not self.audio_engine.player_principal.is_playing:
                 QTimer.singleShot(0, self._dtmf_next)
 
@@ -13897,35 +13890,6 @@ class RadioAutomationMainWindow(QMainWindow):
     def _clear_relay_source_if_paused(self):
         if self.relay.local_break.is_set():
             self.audio_engine.master_bus.clear_source("relay")
-
-    def _start_event_recording(self, ev):
-        if ev.get("record_event", False) and not self.audio_engine.recorder.is_recording:
-            self._toggle_recording()
-            self._event_recording_owned = self.audio_engine.recorder.is_recording
-            self._event_recording_owners = {}
-
-    def _finish_event_recording(self, key):
-        getattr(self, "_event_recording_owners", {}).pop(key, None)
-        self._check_event_recording()
-
-    def _check_event_recording(self):
-        if not getattr(self, "_event_recording_owned", False):
-            return
-        owners = self._event_recording_owners
-        for key, state in list(owners.items()):
-            if key == "relay":
-                alive = state is self.relay.thread and state.is_alive() and not self.relay.stop_event.is_set()
-            elif isinstance(key, tuple):
-                alive = self.audio_engine.master_bus.remote_audio.receivers[state].automatic_active
-            else:
-                deck, token = state
-                alive = deck.is_playing and deck._play_token == token
-            if not alive:
-                owners.pop(key, None)
-        if not owners:
-            self._event_recording_owned = False
-            if self.audio_engine.recorder.is_recording:
-                self._toggle_recording()
 
     @staticmethod
     def _event_scheduled_elapsed(ev):
@@ -14171,8 +14135,6 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._planner_m3u_owner = self._hidden_event_playback
             if promo:
                 self._planner_m3u_promo = self._hidden_event_playback
-            if "principal" in getattr(self, "_event_recording_owners", {}):
-                self._event_recording_owners["principal"] = self._hidden_event_playback
             if self._event_lock and self._event_lock[0] is previous:
                 self._event_lock = (deck, deck._play_token, self._event_lock[2])
             return True
@@ -14463,7 +14425,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 folder_rule = getattr(self.audio_engine, 'folder_rule', lambda path: None)(resolved_path)
                 if (folder_rule and folder_rule.get('type') in ('Música', 'Indicativo')
                         and ev.get('kind', 'Normal') == 'Normal' and ev.get('_queued_at') is not None
-                        and not any(ev.get(key) for key in ('immediate', 'block', 'record_event', '_manual_dispatch', '_enlatado_show'))
+                        and not any(ev.get(key) for key in ('immediate', 'block', '_manual_dispatch', '_enlatado_show'))
                         and param == resolved_path and self._ordinary_overlap_track(resolved_path)):
                     self._ordinary_event_return = self._hidden_event_playback
                 if not enlatado:
@@ -15320,7 +15282,6 @@ class RadioAutomationMainWindow(QMainWindow):
             if state == "stopped":
                 self._clear_event_tones(-1)
                 self._relay_metadata_event = {}
-                self._finish_event_recording("relay")
             if self._dtmf_active:
                 self.relay_live = False
                 return
@@ -15469,9 +15430,6 @@ class RadioAutomationMainWindow(QMainWindow):
         if active and not router.receivers[index].enabled:
             router.set_receiver_automatic(index, False)
             return
-        if not active and getattr(self, "_event_recording_owned", False):
-            # Al acabar la recepción termina también su grabación (Rubén, dic 2026).
-            self._finish_event_recording(("remote", index))
         try:
             self._refresh_remote_monitor_buttons()
         except Exception:
@@ -16051,7 +16009,7 @@ class RadioAutomationMainWindow(QMainWindow):
             action.triggered.connect(lambda checked=False, i=index: self._select_remote_reception(i))
             remote_menu.addAction(action)
 
-        self.act_record_menu = QAction("Iniciar grabación (R)", self, triggered=self._toggle_recording)
+        self.act_record_menu = QAction("Iniciar grabación (R)", self, triggered=self._manual_toggle_recording)
         menu_tools.addAction(self.act_record_menu)
         menu_tools.addAction(QAction("Gestor de pisadores...", self, shortcut=QKeySequence("Ctrl+K"), shortcutContext=Qt.WindowShortcut, triggered=self._manage_pisadores))
         menu_tools.addAction(QAction("Detener pisador", self, shortcut=QKeySequence("Escape"), shortcutContext=Qt.WindowShortcut, triggered=self._stop_pisador))
@@ -17072,8 +17030,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                         on_first_pcm=lambda token, at, deck=deck: self.publicidad_first_pcm.emit(deck, token, at),
                         **fades)
         self._mark_hidden_event()
-        if "principal" in getattr(self, "_event_recording_owners", {}):
-            self._event_recording_owners["principal"] = self._hidden_event_playback
         return deck._play_token
 
     def _publicidad_interrupt(self, token):
