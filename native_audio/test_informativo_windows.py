@@ -16,6 +16,8 @@ class InformativoWindows(unittest.TestCase):
             ('informativo-hourly-pcm.py', '--directo', '--posiciones'),
             ('informativo-hourly-pcm.py', '--retardado', '--hour-format', '12'),
             ('informativo-hourly-pcm.py', '--missing-hour'),
+            ('informativo-hourly-pcm.py', '--directo', '--excluir-hora-anual'),
+            ('informativo-hourly-pcm.py', '--directo', '--excluir-informativo-anual'),
             ('informativo-hourly-pcm.py', '--directo', '--posiciones', '--promos'),
         )
         for case in cases:

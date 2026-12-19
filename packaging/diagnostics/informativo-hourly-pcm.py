@@ -29,6 +29,8 @@ from stream_encoder import encoder_manager
 hour_format = int(arguments[arguments.index('--hour-format')+1]) if '--hour-format' in arguments else 24
 immediate = '--retardado' not in arguments
 missing = '--missing-hour' in arguments
+exclude_hour = '--excluir-hora-anual' in arguments
+exclude_news = '--excluir-informativo-anual' in arguments
 with_promos = '--promos' in arguments
 app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
 w._presenter_timer.stop(); w.clock_timer.stop(); w._tone_timer.stop()
@@ -75,8 +77,13 @@ with tempfile.TemporaryDirectory() as tmp:
     e.informativo_exclusions={};e.time_announcement_enabled=True;e.time_announcement_format=hour_format
     e.time_announcement_folder=str(root);e.manual_time_folder='';e.automatic_time_minutes=[0];e.automatic_time_exclusions=[]
     e.toks_settings['enabled']=False;e.fade_settings['enabled']=False;e.time_fades['enabled']=False
+    if exclude_hour:
+        e.automatic_time_exclusions=[dict(annual_dates=['12-14'],days=[],schedules=[])]
+    if exclude_news:
+        from programme_exclusions import make_config
+        e.informativo_exclusions=make_config({},[dict(annual_dates=['12-14'],hours=None)])
     w._on_clock_tick();stamp[0]=dt.datetime(2026,12,14,14);w._on_clock_tick()
-    if not missing:
+    if not (missing or exclude_hour or exclude_news):
         assert w._protected_hourly_in_progress()
         assert len(w._pending_scheduled_events)==(3 if '--posiciones' in arguments else 1)+int(with_promos) and not dispatched
         assert w._pending_scheduled_events[0]['_after_hourly_voice']
@@ -92,13 +99,20 @@ with tempfile.TemporaryDirectory() as tmp:
     coefficients=windows@np.linalg.pinv(basis).T
     bands=np.linalg.norm(coefficients.reshape(-1,3,2),axis=2)
     voice,news,promos=[np.flatnonzero(bands[:,i]>.075) for i in range(3)]
+    if exclude_news:
+        assert len(voice)>=92 and not len(news) and not any(dispatched), (voice,news,dispatched)
+        print('PASS exclusión anual del informativo deja íntegra la locución horaria',flush=True)
+        encoder_manager.encoders=[];e.shutdown()
+        sys.exit(0)
     if with_promos:
         assert len(promos)>=38 and verified_disjoint_handoff(pcm, fs, (1031,761), news, promos, n), (promos, news)
         print('PASS Promo después de locución e informativo; promo_ms', [int(10*promos[0]),int(10*(promos[-1]+1))],flush=True)
     assert len(news)>=62 and dispatched.count(e.informativo_events[0]['_informativo_transfer'])==1
     assert w.list_tracks.count()==0
-    if missing:
+    if missing or exclude_hour:
         assert not len(voice)
+        if exclude_hour:
+            print('PASS exclusión anual de la locución deja salir el informativo',flush=True)
     else:
         if len(voice) and len(news) and news[0] <= voice[-1]:
             print('HANDOFF voice/news', handoff_fit(pcm, fs, (317,1031), voice, news, n), flush=True)
@@ -112,6 +126,6 @@ with tempfile.TemporaryDirectory() as tmp:
             assert verified_disjoint_handoff(pcm, fs, (317,1031), voice_low, news_low, n)
         assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())
     print('PASS transferred hidden M3U:',hour_format, 'Inmediato' if immediate else 'Retardado',
-          'hour absent' if missing else 'hour ends before bulletin',
-          'hour_ms',None if missing else [int(10*voice[0]),int(10*(voice[-1]+1))],'bulletin_ms',[int(10*news[0]),int(10*(news[-1]+1))],flush=True)
+          'hour absent' if missing or exclude_hour else 'hour ends before bulletin',
+          'hour_ms',None if missing or exclude_hour else [int(10*voice[0]),int(10*(voice[-1]+1))],'bulletin_ms',[int(10*news[0]),int(10*(news[-1]+1))],flush=True)
 encoder_manager.encoders=[];e.shutdown()
