@@ -16,6 +16,7 @@ from pcm_handoff_fit import verified_disjoint_handoff
 
 choose_next = "--next" in sys.argv
 pause_show = "--pause" in sys.argv
+sync_folder = "--sync" in sys.argv
 
 with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_errors=True) as tmp:
     root=Path(tmp)
@@ -90,6 +91,27 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             assert sum(map(len,audio))>=fs//2
             audio.clear()
         w._on_clock_tick()
+        if sync_folder:
+            e.informativo_events = []
+            fake_now[0]=dt.datetime(2026,12,14,12,0)
+            pump(.85,clock=True)
+            new_freq, new_duration = 2520, .52
+            tmp_download = root/'sincronizado.wav'
+            fresh = .23*np.sin(2*np.pi*new_freq*np.arange(round(fs*new_duration))/fs)
+            sf.write(tmp_download,np.column_stack((fresh,fresh)),fs)
+            tmp_download.replace(paths[3])  # same configured name, different contents
+            fake_now[0]=dt.datetime(2026,12,14,12,30)
+            pump(1.0,clock=True)
+            with lock:
+                pcm=np.concatenate(audio)
+            width=round(fs*.01); axis=np.arange(width)/fs
+            basis=np.array([fn(2*np.pi*f*axis) for f in (*freqs, new_freq) for fn in (np.sin,np.cos)]).T
+            fit=pcm[:len(pcm)//width*width].reshape(-1,width)@np.linalg.pinv(basis).T
+            bands=np.linalg.norm(fit.reshape(-1,len(freqs)+1,2),axis=2)
+            counts=np.count_nonzero(bands>.07,axis=0)
+            assert 45<=counts[0]<=55 and 47<=counts[-1]<=56 and not any(counts[1:-1]),counts
+            print('PASS PCM Enlatados sincronizado: reproduce archivo nuevo con el mismo nombre, sin refresco manual',counts,flush=True)
+            raise SystemExit(0)
         if pause_show:
             fake_now[0]=dt.datetime(2026,12,14,12,0)
             pump(.14,clock=True)

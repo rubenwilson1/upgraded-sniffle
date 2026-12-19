@@ -1,8 +1,9 @@
 """Edición de programas enlatados, sin modificar la lista de emisión."""
 from copy import deepcopy
+import os
 from uuid import uuid4
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QFileSystemWatcher, QTimer, Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
@@ -65,7 +66,7 @@ class ProgramaEnlatadoDialog(QDialog):
         self._files()
         self._folders()
         self._podcasts()
-        self.tabs.currentChanged.connect(self._order_buttons)
+        self.tabs.currentChanged.connect(self._folder_tab_changed)
         self._order_buttons()
         root.addWidget(_button('Configuración…', None, self._configuration, name='Configuración del programa enlatado'))
         _actions(self, root)
@@ -145,13 +146,15 @@ class ProgramaEnlatadoDialog(QDialog):
 
     def _folders(self):
         layout = self._page('Carpetas')
+        self._folder_tab = self.tabs.count() - 1
         form = QFormLayout()
         self.folder = QLineEdit(self.record.get('folder',''))
         self.folder.setReadOnly(True)
         _label(form,'Carpeta del programa:',self.folder)
         controls = QHBoxLayout()
         _button('Examinar carpeta…',controls,self._choose_folder)
-        _button('Actualizar archivos',controls,self._refresh_inventory)
+        _button('Actualizar archivos ahora',controls,self._refresh_inventory,
+                name='Actualizar archivos ahora, la carpeta también se revisa automáticamente')
         form.addRow(controls)
         self.order = QComboBox()
         self.order.addItem('Aleatorio','random')
@@ -177,7 +180,44 @@ class ProgramaEnlatadoDialog(QDialog):
         layout.addLayout(buttons)
         self.folder_list.currentRowChanged.connect(self._order_buttons)
         self.order.currentIndexChanged.connect(self._order_buttons)
+        self._folder_watcher = QFileSystemWatcher(self)
+        self._folder_fallback = QTimer(self)
+        self._folder_fallback.setInterval(7000)
+        self._folder_fallback.timeout.connect(self._refresh_inventory)
+        self._folder_debounce = QTimer(self)
+        self._folder_debounce.setSingleShot(True)
+        self._folder_debounce.setInterval(250)
+        self._folder_debounce.timeout.connect(self._refresh_inventory)
+        self._folder_watcher.directoryChanged.connect(lambda _: self._folder_debounce.start())
         self._refresh_inventory()
+
+    def showEvent(self,event):
+        super().showEvent(event)
+        self._folder_tab_changed()
+
+    def hideEvent(self,event):
+        self._folder_fallback.stop()
+        self._folder_debounce.stop()
+        self._sync_folder_watch('')
+        super().hideEvent(event)
+
+    def _folder_tab_changed(self,*_):
+        if self.isVisible() and self.tabs.currentIndex()==self._folder_tab:
+            self._refresh_inventory()
+            self._folder_fallback.start()
+        else:
+            self._folder_fallback.stop()
+            self._folder_debounce.stop()
+            self._sync_folder_watch('')
+        self._order_buttons()
+
+    def _sync_folder_watch(self,path):
+        paths = self._folder_watcher.directories()
+        for old in paths:
+            if old != path:
+                self._folder_watcher.removePath(old)
+        if path and path not in paths and os.path.isdir(path):
+            self._folder_watcher.addPath(path)
 
     def _choose_folder(self):
         selected = QFileDialog.getExistingDirectory(self,'Elegir carpeta del programa',self.folder.text())
@@ -190,24 +230,47 @@ class ProgramaEnlatadoDialog(QDialog):
         self._refresh_inventory()
 
     def _refresh_inventory(self):
+        folder = self.folder.text()
+        if self.isVisible() and self.tabs.currentIndex()==self._folder_tab:
+            self._sync_folder_watch(folder)
         try:
-            self._available = folder_files(self.folder.text())
+            self._available = folder_files(folder)
             self._unavailable_folder = False
         except ValueError:
             self._available = []
             self._unavailable_folder = True
-        available = inventory(self._working_order,self._available)
+        visible = inventory(self._working_order,self._available)
         previous = self.folder_list.currentRow()
-        self.folder_list.clear()
+        item = self.folder_list.currentItem()
+        selected = item.data(Qt.UserRole).casefold() if item is not None else None
         state_name = {'missing':' (no disponible)', 'new':' (nuevo)', 'ordered':''}
-        for name, status in available:
-            item = QListWidgetItem(name + state_name[status])
-            item.setData(Qt.UserRole,name)
-            self.folder_list.addItem(item)
-        if available:
-            self.folder_list.setCurrentRow(min(max(0, previous),len(available)-1))
-        self.folder_status.setText('No se pudo leer la carpeta. Se conserva el orden guardado.' if self._unavailable_folder else
-            f'{len(self._available)} archivos disponibles. Los archivos nuevos se muestran al final y puedes moverlos.')
+        current = [(self.folder_list.item(i).data(Qt.UserRole),self.folder_list.item(i).text())
+                   for i in range(self.folder_list.count())]
+        names = [(name,name + state_name[state]) for name,state in visible]
+        if names != current:
+            # Keep row objects for unchanged filenames, especially the row
+            # under the keyboard when a sync adds a file at the end.
+            for i,(name,caption) in enumerate(names):
+                old = self.folder_list.item(i)
+                if old is None or old.data(Qt.UserRole).casefold()!=name.casefold():
+                    found = next((j for j in range(i+1,self.folder_list.count())
+                                  if self.folder_list.item(j).data(Qt.UserRole).casefold()==name.casefold()),None)
+                    old = self.folder_list.takeItem(found) if found is not None else QListWidgetItem(caption)
+                    old.setData(Qt.UserRole,name)
+                    self.folder_list.insertItem(i,old)
+                if old.data(Qt.UserRole)!=name:
+                    old.setData(Qt.UserRole,name)
+                if old.text()!=caption:
+                    old.setText(caption)
+            while self.folder_list.count() > len(names):
+                self.folder_list.takeItem(self.folder_list.count()-1)
+            if names:
+                kept = next((i for i,(name,_) in enumerate(names) if name.casefold()==selected),None)
+                self.folder_list.setCurrentRow(kept if kept is not None else min(max(0,previous),len(names)-1))
+        text = ('No se pudo leer la carpeta. Se conserva el orden guardado. Se volverá a intentar.' if self._unavailable_folder else
+                f'{len(self._available)} archivos disponibles. La lista se actualiza sola. Los archivos nuevos se muestran al final.')
+        if text != self.folder_status.text():
+            self.folder_status.setText(text)
         self._order_buttons()
 
     def _order_buttons(self,*_):

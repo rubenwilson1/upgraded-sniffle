@@ -119,3 +119,19 @@ class ProgramasEnlatados(unittest.TestCase):
             self.assertEqual(bool(due(cfg,[at],at)), state is not False)
             self.assertEqual(bool(list(upcoming_downloads(cfg,now,at))), state is not False)
             self.assertEqual(show['schedule_groups'],row['schedule_groups'])
+
+    def test_same_relative_filename_uses_fresh_contents_without_shifting_missing_slot(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from enlatados import media
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            first, later = root/'lunes 1.wav', root/'lunes 2.wav'
+            first.write_bytes(b'semana uno'); later.touch()
+            show = dict(folder=folder,folder_mode='ordered',folder_order=[first.name,later.name])
+            self.assertEqual(Path(media(show,0)[0][1]).read_bytes(),b'semana uno')
+            downloaded = root/'download.tmp'; downloaded.write_bytes(b'semana dos'); downloaded.replace(first)
+            self.assertEqual(Path(media(show,0)[0][1]).read_bytes(),b'semana dos')
+            first.rename(root/'lunes nuevo.wav')
+            self.assertIsNone(media(show,0)[0])
+            self.assertEqual(Path(media(show,1)[0][1]).name,later.name)

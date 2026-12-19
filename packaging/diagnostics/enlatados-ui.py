@@ -89,7 +89,32 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
     assert picker.result_record['next_folder_file'] == selection
     print('PASS Enlatados próximo pase: botón accesible, cancelar y orden intacto',flush=True)
 
-    (Path(d)/'lunes 2.mp3').unlink()
+    automatic = ProgramaEnlatadoDialog(original=dlg.result_record)
+    automatic.show()
+    automatic.tabs.setCurrentIndex(2)
+    automatic.folder_list.setCurrentRow(2)
+    automatic.folder_list.setFocus(Qt.TabFocusReason)
+    app.processEvents()
+    assert automatic._folder_fallback.isActive()
+    automatic._folder_fallback.start(400)  # exercise the same fallback if this CI filesystem misses a notification
+    weekly = Path(d)/'lunes 1.mp3'
+    fresh = Path(d)/'dropbox-sync.tmp'; fresh.write_bytes(b'contenido nuevo'); fresh.replace(weekly)
+    prior_item = automatic.folder_list.item(2)
+    (Path(d)/'lunes 2.mp3').rename(Path(d)/'lunes nuevo.mp3')
+    for _ in range(40):
+        if automatic.folder_list.item(1).text().endswith('(no disponible)'):
+            break
+        QTest.qWait(75)
+    assert automatic.folder_list.item(1).text()=='lunes 2.mp3 (no disponible)'
+    assert automatic.folder_list.item(2) is prior_item and automatic.folder_list.currentItem() is prior_item
+    assert automatic.folder_list.item(automatic.folder_list.count()-1).text()=='lunes nuevo.mp3 (nuevo)'
+    assert automatic._working_order==order_saved
+    if os.environ.get('SRB_ENLATADOS_AUTO_REFRESH_SCREENSHOT'):
+        assert automatic.grab().save(os.environ['SRB_ENLATADOS_AUTO_REFRESH_SCREENSHOT'])
+    automatic.reject()
+    assert not automatic._folder_fallback.isActive() and not automatic._folder_watcher.directories()
+    print('PASS Enlatados refresco automatico: cambios sincronizados sin desplazar posiciones ni foco',flush=True)
+
     reopen = ProgramaEnlatadoDialog(original=dlg.result_record)
     assert reopen.folder_list.item(1).text()=='lunes 2.mp3 (no disponible)'
     assert reopen.folder_list.item(2).text()=='martes 1.mp3'
