@@ -6859,9 +6859,13 @@ class AudioSettingsDialog(QDialog):
         l_rec.addRow(QLabel("Intervalo de archivo:"), self.spin_split_mins)
         self.tabs.addTab(tab_rec, "Grabador Local")
 
-        # 8. Locuciones Horarias
-        tab_time_ann = QWidget()
-        l_time_ann = QFormLayout(tab_time_ann)
+        # 8. Locuciones Horarias: misma organización que Publicidad.
+        from hourly_managers_ui import HourlyManager
+        curr_enabled = getattr(parent.audio_engine if parent else None, 'time_announcement_enabled', True)
+        tab_time_ann = self.hourly_manager = HourlyManager(self, 'Locuciones horarias',
+            'Activar locuciones horarias automáticas', curr_enabled,
+            'Gestiona los minutos automáticos, las carpetas de audio y sus fundidos.')
+        self.chk_time_ann_enabled = tab_time_ann.enabled_box
 
         curr_folder = getattr(parent.audio_engine if parent else None, 'time_announcement_folder', '')
         self.txt_time_ann_dir = QLineEdit(curr_folder)
@@ -6878,18 +6882,13 @@ class AudioSettingsDialog(QDialog):
         hb_time_dir.addWidget(self.txt_time_ann_dir)
         hb_time_dir.addWidget(btn_browse_time)
 
-        curr_enabled = getattr(parent.audio_engine if parent else None, 'time_announcement_enabled', True)
-        self.chk_time_ann_enabled = QCheckBox("Activar locuciones horarias automáticas")
-        self.chk_time_ann_enabled.setChecked(curr_enabled)
-
-        l_time_ann.addRow(QLabel("Carpeta de Locuciones (hXXmYY.mp3):"), hb_time_dir)
-        l_time_ann.addRow(self.chk_time_ann_enabled)
+        self.txt_time_ann_dir.setAccessibleName('Carpeta de locuciones horarias automáticas')
+        btn_browse_time.setAccessibleName('Examinar: carpeta de locuciones horarias automáticas')
         self.time_ann_format = QComboBox()
         self.time_ann_format.addItem("24 horas", 24)
         self.time_ann_format.addItem("12 horas", 12)
         self.time_ann_format.setAccessibleName("Formato de locución horaria")
         self.time_ann_format.setCurrentIndex(1 if getattr(parent.audio_engine if parent else None, "time_announcement_format", 24) == 12 else 0)
-        l_time_ann.addRow("Formato de locución horaria:", self.time_ann_format)
         self.manual_time_dir = QLineEdit(parent.audio_engine.manual_time_folder)
         self.manual_time_dir.setAccessibleName("Carpeta de locuciones manuales H")
         manual_browse = QPushButton("Examinar locuciones manuales")
@@ -6901,9 +6900,7 @@ class AudioSettingsDialog(QDialog):
         manual_row = QHBoxLayout()
         manual_row.addWidget(self.manual_time_dir)
         manual_row.addWidget(manual_browse)
-        l_time_ann.addRow("Carpeta de locuciones manuales H:", manual_row)
         self.auto_minutes = list(parent.audio_engine.automatic_time_minutes)
-        minute_button = QPushButton("Configurar minutos de locuciones automáticas")
         def choose_minutes():
             dialog = QDialog(self)
             dialog.setWindowTitle("Minutos de locuciones automáticas")
@@ -6930,12 +6927,16 @@ class AudioSettingsDialog(QDialog):
             layout.addWidget(buttons)
             if dialog.exec() == QDialog.Accepted:
                 self.auto_minutes = [i for i, check in enumerate(checks) if check.isChecked()]
-        minute_button.clicked.connect(choose_minutes)
-        l_time_ann.addRow(minute_button)
+        self.hourly_minutes = tab_time_ann.add_minute_editor(lambda: self.auto_minutes,
+            lambda values: setattr(self,'auto_minutes',values), choose_minutes)
+        l_time_ann = tab_time_ann.add_form('Archivos')
+        l_time_ann.addRow('Carpeta de locuciones (hXXmYY.mp3):', hb_time_dir)
+        l_time_ann.addRow('Formato de locución horaria:', self.time_ann_format)
+        l_time_ann.addRow('Carpeta de locuciones manuales H:', manual_row)
+        l_time_ann = tab_time_ann.add_form('Fundidos')
         self.auto_exclusions = json.loads(json.dumps(parent.audio_engine.automatic_time_exclusions))
-        exclusions_button = QPushButton("Gestionar exclusiones de locuciones automáticas")
-        exclusions_button.clicked.connect(lambda: self._manage_time_exclusions(self.auto_exclusions, False))
-        l_time_ann.addRow(exclusions_button)
+        tab_time_ann.set_exclusions('Gestionar exclusiones de locuciones automáticas',
+            lambda: self._manage_time_exclusions(self.auto_exclusions, False), self.auto_exclusions)
         self.time_advance = QDoubleSpinBox()
         self.time_advance.setRange(0, 30)
         self.time_advance.setDecimals(2)
@@ -6953,12 +6954,12 @@ class AudioSettingsDialog(QDialog):
             spin.setAccessibleName(label)
             l_time_ann.addRow(label + " (segundos)", spin)
             self.time_fade_fields[key] = spin
-        tab_toks = QWidget()
-        l_toks = QFormLayout(tab_toks)
         toks = parent.audio_engine.toks_settings
-        self.toks_enabled = QCheckBox("Activar tonos horarios")
-        self.toks_enabled.setChecked(bool(toks.get("enabled", False)))
-        l_toks.addRow(self.toks_enabled)
+        tab_toks = self.tocks_manager = HourlyManager(self, 'Tocks horarios', 'Activar tonos horarios',
+            bool(toks.get('enabled',False)), 'Consulta los pases de media hora y en punto, sus fundidos y exclusiones.')
+        self.toks_enabled = tab_toks.enabled_box
+        self.tocks_schedule = tab_toks.add_tock_schedule(bool(toks.get('half',True)),bool(toks.get('hour',True)))
+        l_toks = tab_toks.add_form('Fundidos')
         for key, label in (("in", "Fundido de entrada de toks"), ("out", "Fundido de salida de toks")):
             spin = QDoubleSpinBox()
             spin.setRange(0, 30)
@@ -6983,9 +6984,8 @@ class AudioSettingsDialog(QDialog):
         l_toks.addRow("Duración del fundido previo (segundos):", self.toks_previous_duration)
         # El volumen del tono horario ya no se muestra: se conserva el nivel guardado.
         self.toks_exclusions = json.loads(json.dumps(toks.get("exclusions", [])))
-        toks_exclusions_button = QPushButton("Gestionar exclusiones de toks horarios")
-        toks_exclusions_button.clicked.connect(lambda: self._manage_time_exclusions(self.toks_exclusions, True))
-        l_toks.addRow(toks_exclusions_button)
+        toks_exclusions_button = tab_toks.set_exclusions('Gestionar exclusiones de tocks horarios',
+            lambda: self._manage_time_exclusions(self.toks_exclusions, True), self.toks_exclusions)
         # Con "Activar tonos horarios" desmarcada, el resto de ajustes queda deshabilitado.
         _toks_dependents = [*self.toks_fade_fields.values(), self.toks_fade_stop, self.toks_previous_duration, toks_exclusions_button]
         def _toks_sync_enabled(on=None):
