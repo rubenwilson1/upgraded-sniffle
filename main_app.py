@@ -12513,32 +12513,38 @@ class RadioAutomationMainWindow(QMainWindow):
         future = second + datetime.timedelta(seconds=2)
         pending = tuple(self._pending_scheduled_events)[:1]
         due = native_scheduler.due_events(self.audio_engine.scheduled_events, future, second)
+        pending_news = next((ev for ev in pending if ev.get('_informativo_due')), None)
+        due_news = informativo.upcoming(self.audio_engine, second, future)
         waiting_for_m3u = False
-        for ev in (*pending, *due):
-            path = ev.get('param')
-            if ev.get('action') != 'Reproducir Archivo de Audio...' or ev.get('kind', 'Normal') != 'Normal':
-                continue
-            if (isinstance(path, str) and os.path.isabs(path) and path.lower().endswith('.m3u')
-                    and not path.startswith(('//', chr(92)*2))):
-                # The list cache is parsed in a worker. Do not resolve random or
-                # missing entries early. If the list changes, the regular
-                # dispatcher validates it; the prepared PCM is only used for
-                # that exact file identity.
-                cache = getattr(self, '_m3u_cache', {})
-                entry = cache.get(os.path.normcase(os.path.abspath(path)))
-                if not entry:
-                    self._prefetch_event_m3u()
-                    waiting_for_m3u = True
+
+        def prepare(rows, cache_name):
+            nonlocal waiting_for_m3u
+            for ev in rows:
+                path = ev.get('param')
+                if ev.get('action') != 'Reproducir Archivo de Audio...' or ev.get('kind', 'Normal') != 'Normal':
                     continue
-                candidates = entry[0]
-                path = candidates[0] if candidates else None
-            if not safe_local_audio(path, allow_mp3=True):
-                continue
-            prep = getattr(self, '_scheduled_audio_prep', None)
-            if prep is None:
-                prep = self._scheduled_audio_prep = ScheduledAudioPrep()
-            prep.offer(path, allow_mp3=True, streaming=True)
-            return
+                if (isinstance(path, str) and os.path.isabs(path) and path.lower().endswith('.m3u')
+                        and not path.startswith(('//', chr(92)*2))):
+                    # Do not resolve random or missing entries early; the dispatcher
+                    # still validates the M3U and takes only this exact file identity.
+                    entry = getattr(self, '_m3u_cache', {}).get(os.path.normcase(os.path.abspath(path)))
+                    if not entry:
+                        self._prefetch_event_m3u()
+                        waiting_for_m3u = True
+                        continue
+                    candidates = entry[0]
+                    path = candidates[0] if candidates else None
+                if not safe_local_audio(path, allow_mp3=True):
+                    continue
+                prep = getattr(self, cache_name, None)
+                if prep is None:
+                    prep = ScheduledAudioPrep()
+                    setattr(self, cache_name, prep)
+                prep.offer(path, allow_mp3=True, streaming=True)
+                return
+
+        prepare((pending_news, *due_news) if pending_news is not None else due_news, '_informativo_audio_prep')
+        prepare((*(ev for ev in pending if ev is not pending_news), *due), '_scheduled_audio_prep')
         if waiting_for_m3u:
             # One ordinary planner pulse can land before its list finishes reading.
             # Try on the next pulse even if that is still the scheduled second.
@@ -14428,11 +14434,11 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._send_event_metadata(event)
                     marks['started'] = mark_enlatado_started
                 ready_immediate = ev.pop('_decoded_immediate', None)
+                prep = getattr(self, '_informativo_audio_prep' if ev.get('_informativo_due') else '_scheduled_audio_prep', None)
                 if ready_immediate is not None and ready_immediate[0] == resolved_path:
                     prepared_audio = {'prepared_audio': lambda candidate: ready_immediate[1] if candidate == resolved_path else None}
-                elif (getattr(self, '_scheduled_audio_prep', None) is not None
-                      and not ev.get('_manual_dispatch') and ev.get('_queued_at') is not None):
-                    prepared_audio = {'prepared_audio': self._scheduled_audio_prep.take}
+                elif prep is not None and not ev.get('_manual_dispatch') and ev.get('_queued_at') is not None:
+                    prepared_audio = {'prepared_audio': prep.take}
                 else:
                     prepared_audio = {}
                 if ev.get('_podcast_reader') is not None:
