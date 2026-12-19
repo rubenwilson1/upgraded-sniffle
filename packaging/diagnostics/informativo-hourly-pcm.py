@@ -29,6 +29,9 @@ from stream_encoder import encoder_manager
 hour_format = int(arguments[arguments.index('--hour-format')+1]) if '--hour-format' in arguments else 24
 immediate = '--retardado' not in arguments
 missing = '--missing-hour' in arguments
+invalid_hour = '--bad-mp3' in arguments
+mp3_hour = invalid_hour or '--valid-mp3' in arguments
+expected_absent = missing or invalid_hour
 exclude_hour = '--excluir-hora-anual' in arguments
 exclude_news = '--excluir-informativo-anual' in arguments
 with_promos = '--promos' in arguments
@@ -53,10 +56,18 @@ def trace(ev):
 w._execute_event_action=trace
 fs=e.master_bus.sample_rate
 with tempfile.TemporaryDirectory() as tmp:
-    root=Path(tmp); hour=root/('h02m00.wav' if hour_format==12 else 'h14m00.wav'); bulletin=root/'bulletin.wav'; m3u=root/'bulletin.m3u'
+    root=Path(tmp); hour=root/(('h02m00' if hour_format==12 else 'h14m00')+('.mp3' if mp3_hour else '.wav')); bulletin=root/'bulletin.wav'; m3u=root/'bulletin.m3u'
     for p,f,length in ((hour,317,1.0),(bulletin,1031,.7)):
-        if p==hour and missing:continue
+        if p==hour and expected_absent:continue
         t=np.arange(round(fs*length))/fs;y=.26*np.sin(2*np.pi*f*t); sf.write(p,np.column_stack((y,y)),fs)
+    if invalid_hour:
+        hour.write_bytes(b'Not playable audio')
+        original_open = sf.SoundFile
+        def slow_bad_file(file, *args, **kwargs):
+            if str(file)==str(hour) and threading.current_thread() is not threading.main_thread():
+                time.sleep(1.10)
+            return original_open(file,*args,**kwargs)
+        sf.SoundFile=slow_bad_file
     m3u.write_text('bulletin.wav\n',encoding='utf-8')
     original=dict(name='Informativo aislado',action='Reproducir Archivo de Audio...',param=str(m3u),kind='Normal',
                  schedules=[dict(time='14:00:00',days=[0])],immediate=immediate)
@@ -83,13 +94,13 @@ with tempfile.TemporaryDirectory() as tmp:
         from programme_exclusions import make_config
         e.informativo_exclusions=make_config({},[dict(annual_dates=['12-14'],hours=None)])
     w._on_clock_tick();stamp[0]=dt.datetime(2026,12,14,14);w._on_clock_tick()
-    if not (missing or exclude_hour or exclude_news):
+    if not (expected_absent or exclude_hour or exclude_news):
         assert w._protected_hourly_in_progress()
         assert len(w._pending_scheduled_events)==(3 if '--posiciones' in arguments else 1)+int(with_promos) and not dispatched
         assert w._pending_scheduled_events[0]['_after_hourly_voice']
         assert w._pending_scheduled_events[0]['_informativo_due'] and '_planner_position_rank' not in w._pending_scheduled_events[0]
         assert [ev['_planner_position_rank'][1] for ev in list(w._pending_scheduled_events)[1:] if not ev.get('_promo_quantity')] == ([0, 1] if '--posiciones' in arguments else [])
-    end=time.monotonic()+(3.0 if with_promos else 2.25)
+    end=time.monotonic()+(6 if invalid_hour else 3.0 if with_promos else 2.25)
     while time.monotonic()<end:app.processEvents();time.sleep(.005)
     with lk: pcm=np.concatenate(chunks)
     n=round(fs*.01);t=np.arange(n)/fs
@@ -107,9 +118,11 @@ with tempfile.TemporaryDirectory() as tmp:
     if with_promos:
         assert len(promos)>=38 and verified_disjoint_handoff(pcm, fs, (1031,761), news, promos, n), (promos, news)
         print('PASS Promo después de locución e informativo; promo_ms', [int(10*promos[0]),int(10*(promos[-1]+1))],flush=True)
+    if expected_absent:
+        print('Missing/invalid hour latency:', int(news[0])*10 if len(news) else None, 'ms, dispatches:',len(dispatched),flush=True)
     assert len(news)>=62 and dispatched.count(e.informativo_events[0]['_informativo_transfer'])==1
     assert w.list_tracks.count()==0
-    if missing or exclude_hour:
+    if expected_absent or exclude_hour:
         assert not len(voice)
         if exclude_hour:
             print('PASS exclusión anual de la locución deja salir el informativo',flush=True)
@@ -125,7 +138,9 @@ with tempfile.TemporaryDirectory() as tmp:
             voice_low,news_low=[np.flatnonzero(bands[:,i]>.06) for i in (0,1)]
             assert verified_disjoint_handoff(pcm, fs, (317,1031), voice_low, news_low, n)
         assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())
+    if expected_absent:
+        assert int(news[0])*10 <= 300, ('informativo retenido con locución ausente',int(news[0])*10)
     print('PASS transferred hidden M3U:',hour_format, 'Inmediato' if immediate else 'Retardado',
-          'hour absent' if missing or exclude_hour else 'hour ends before bulletin',
-          'hour_ms',None if missing or exclude_hour else [int(10*voice[0]),int(10*(voice[-1]+1))],'bulletin_ms',[int(10*news[0]),int(10*(news[-1]+1))],flush=True)
+          'hour absent' if expected_absent or exclude_hour else 'hour ends before bulletin',
+          'hour_ms',None if expected_absent or exclude_hour else [int(10*voice[0]),int(10*(voice[-1]+1))],'bulletin_ms',[int(10*news[0]),int(10*(news[-1]+1))],flush=True)
 encoder_manager.encoders=[];e.shutdown()

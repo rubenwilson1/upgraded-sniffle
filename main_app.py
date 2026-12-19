@@ -12291,7 +12291,16 @@ class RadioAutomationMainWindow(QMainWindow):
         if filepath:
             filename = os.path.basename(filepath)
             if exclusive:
+                # Finding the name does not prove the file is playable. Don't
+                # interrupt the programme or make a bulletin wait on an empty
+                # or invalid automatic announcement (e.g. a half-written MP3).
+                dur_sec = get_audio_duration_seconds(filepath) if filepath.lower().endswith('.mp3') else self._get_cached_duration(filepath, sync=True)
+                if filepath.lower().endswith('.mp3') and (not math.isfinite(dur_sec) or dur_sec <= 0):
+                    logging.getLogger('programme').warning('Locución horaria automática omitida: archivo sin audio utilizable: %s', filename)
+                    return False
                 self._interrupt_for_hourly_voice()
+            else:
+                dur_sec = self._get_cached_duration(filepath, sync=True)
             if self.audio_engine.player_sintonias.is_playing:
                 self.audio_engine.player_sintonias.stop()
                 self._set_deck_status(2, "Detenido")
@@ -12300,7 +12309,6 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._playing_start_dt = None
                 self._playing_duration_sec = 0.0
 
-            dur_sec = self._get_cached_duration(filepath, sync=True)
             self._current_track_fades = dict(self.audio_engine.time_fades)
             if from_playlist:
                 self._playing_duration_sec = dur_sec
