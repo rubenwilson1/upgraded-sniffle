@@ -15,3 +15,11 @@ class HourlyManagersWindows(unittest.TestCase):
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         self.assertIn('PASS gestores horarios Qt:',run.stdout)
         self.assertIn('PASS Ducking dentro de Audio:',run.stdout)
+
+    def test_profile_language_selector_persists_across_launches(self):
+        root=Path(__file__).resolve().parents[1]
+        run=subprocess.run([sys.executable,'-u',str(root/'packaging/diagnostics/ui-language.py')],
+                           cwd=root,capture_output=True,text=True,errors='replace',timeout=90)
+        print(run.stdout,flush=True)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        self.assertIn('PASS selector de idioma real:',run.stdout)

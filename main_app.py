@@ -670,6 +670,8 @@ os.environ["PATH"] = os.pathsep.join(_path_parts) + os.pathsep + os.environ.get(
 
 DATA_DIR = os.environ.get("SRB_PROFILE_DIR") or os.environ.get("SRB_MAIN_DATA_DIR") or BASE_DIR
 CONFIG_JSON_PATH = os.path.join(DATA_DIR, "radio_config.json")
+from ui_language import LANGUAGE_KEY, add_language_selector, load_profile as load_ui_language, normalize as normalize_ui_language, tr as ui_text
+load_ui_language(CONFIG_JSON_PATH)
 ERROR_LOG_PATH = os.path.join(DATA_DIR, "error_inicio.txt")
 VALID_AUDIO_EXTENSIONS = {".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".alac", ".aiff", ".aif", ".rot"}
 
@@ -6311,7 +6313,7 @@ class AudioSettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setUpdatesEnabled(False)
-        self.setWindowTitle("Configuración - Servicios Radio Broadcaster")
+        self.setWindowTitle(ui_text('Configuración - Servicios Radio Broadcaster'))
         area = self.screen().availableGeometry()
         self.resize(min(760, area.width()-40), min(580, area.height()-80))
         self.engine = parent.audio_engine if parent else None
@@ -7241,31 +7243,31 @@ class AudioSettingsDialog(QDialog):
         self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "División de archivos")])
         system_tab = QWidget()
         system_form = QFormLayout(system_tab)
-        self.system_autostart = QCheckBox("Iniciar automáticamente con Windows")
+        self.system_autostart = QCheckBox(ui_text('Iniciar automáticamente con Windows'))
         self.system_autostart.setChecked(self.engine.system_settings["autostart"])
         self.system_autostart.setEnabled(sys.platform == "win32")
         system_form.addRow(self.system_autostart)
-        self.system_start_minimized = QCheckBox("Iniciar el programa minimizado")
+        self.system_start_minimized = QCheckBox(ui_text('Iniciar el programa minimizado'))
         self.system_start_minimized.setAccessibleDescription(
-            "Restaura la ventana desde la barra de tareas de Windows.")
+            ui_text('Restaura la ventana desde la barra de tareas de Windows.'))
         self.system_start_minimized.setChecked(self.engine.system_settings.get("start_minimized", False))
         self.system_start_minimized.setEnabled(sys.platform == "win32")
         system_form.addRow(self.system_start_minimized)
-        self.system_playlist_autoplay = QCheckBox("Iniciar automáticamente la lista principal al abrir el programa")
+        self.system_playlist_autoplay = QCheckBox(ui_text('Iniciar automáticamente la lista principal al abrir el programa'))
         self.system_playlist_autoplay.setChecked(self.engine.system_settings.get("playlist_autoplay", False))
-        self.system_playlist_autoplay.setAccessibleName("Iniciar automáticamente la lista principal al abrir el programa")
+        self.system_playlist_autoplay.setAccessibleName(ui_text('Iniciar automáticamente la lista principal al abrir el programa'))
         self.system_seek_seconds = QComboBox()
         for sec in range(1, 31):
-            self.system_seek_seconds.addItem(f"{sec} segundo" if sec == 1 else f"{sec} segundos", sec)
-        self.system_seek_seconds.setAccessibleName("Salto de Control+AvPág y Control+RePág")
+            self.system_seek_seconds.addItem(ui_text('{number} segundo' if sec==1 else '{number} segundos',number=sec),sec)
+        self.system_seek_seconds.setAccessibleName(ui_text('Salto de Control+AvPág y Control+RePág'))
         self.system_seek_seconds.setCurrentIndex(max(0, self.system_seek_seconds.findData(seek_step_from(self.engine.system_settings))))
-        self.system_development = QCheckBox("Activar canal de desarrollo (usuarios avanzados)")
+        self.system_development = QCheckBox(ui_text('Activar canal de desarrollo (usuarios avanzados)'))
         self.system_development.setChecked(self.engine.system_settings.get("development_updates", False))
-        self.system_development.setAccessibleDescription("Recibir versiones experimentales que pueden contener errores")
+        self.system_development.setAccessibleDescription(ui_text('Recibir versiones experimentales que pueden contener errores'))
         system_form.addRow(self.system_development)
-        system_form.addRow(QLabel("Búsqueda automática de actualizaciones cada 24 horas."))
-        backup_button = QPushButton("Crear copia de seguridad...")
-        restore_button = QPushButton("Restaurar copia de seguridad...")
+        system_form.addRow(QLabel(ui_text('Búsqueda automática de actualizaciones cada 24 horas.')))
+        backup_button = QPushButton(ui_text('Crear copia de seguridad...'))
+        restore_button = QPushButton(ui_text('Restaurar copia de seguridad...'))
         backup_button.clicked.connect(self._create_data_backup)
         restore_button.clicked.connect(self._restore_data_backup)
         system_form.addRow(backup_button)
@@ -7273,19 +7275,23 @@ class AudioSettingsDialog(QDialog):
         players_tab = QWidget()
         players_form = QFormLayout(players_tab)
         players_form.addRow(self.system_playlist_autoplay)
-        players_form.addRow("Salto de adelantar y retroceder (Ctrl+AvPág / Ctrl+RePág):", self.system_seek_seconds)
+        players_form.addRow(ui_text('Salto de adelantar y retroceder (Ctrl+AvPág / Ctrl+RePág):'), self.system_seek_seconds)
         scheduler_tab = QWidget()
         scheduler_form = QFormLayout(scheduler_tab)
         self.handoff_inherit, self.handoff_seconds = add_handoff_settings(
             scheduler_form, self.engine.immediate_music_handoff_seconds)
         system_tabs = QTabWidget()
-        system_tabs.setAccessibleName("Apartados de Sistema")
-        system_tabs.addTab(system_tab, "Opciones de inicio y actualización")
-        system_tabs.addTab(players_tab, "Reproductores")
+        system_tabs.setAccessibleName(ui_text('Apartados de Sistema'))
+        system_tabs.addTab(system_tab, ui_text('Opciones de inicio y actualización'))
+        language_tab = QWidget()
+        language_form = QFormLayout(language_tab)
+        self.system_ui_language = add_language_selector(language_form,self.engine.system_settings.get(LANGUAGE_KEY))
+        system_tabs.addTab(language_tab, ui_text('Idioma'))
+        system_tabs.addTab(players_tab, ui_text('Reproductores'))
         system_tabs.addTab(scheduler_tab, "Planificador")
         system_tabs.addTab(tab_performance, "Rendimiento y estabilidad")
-        self.tabs.addTab(system_tabs, "Sistema")
-        self.tabs.setAccessibleName("Categorías de configuración")
+        self.tabs.addTab(system_tabs, ui_text('Sistema'))
+        self.tabs.setAccessibleName(ui_text('Categorías de configuración'))
         self.tabs.setCurrentIndex(0)
         self._vst_placeholder = QWidget()
         system_tabs.addTab(self._vst_placeholder, "Plugins VST")
@@ -8645,6 +8651,10 @@ class AudioSettingsDialog(QDialog):
         audio_engine.toks_settings = {"half": _half, "hour": _hour, "enabled": self.toks_enabled.isChecked(), "volume": self.toks_volume.value(), "generated": 1, "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked(), "previous_fade_duration": self.toks_previous_duration.value(), "fades": {k: v.value() for k, v in self.toks_fade_fields.items()}}
 
         system = audio_engine.system_settings
+        old_language = (LANGUAGE_KEY in system,system.get(LANGUAGE_KEY))
+        language = normalize_ui_language(self.system_ui_language.currentData())
+        if language != normalize_ui_language(old_language[1]):
+            system[LANGUAGE_KEY] = language
         old_ddns = system.get('ddns_providers')
         old_promos = system.get('promos')
         old_enlatados = system.get('enlatados')
@@ -8666,6 +8676,10 @@ class AudioSettingsDialog(QDialog):
         if not ConfigManager.save(audio_engine, playlist_items=playlist_items):
             audio_engine.scheduled_events, audio_engine.informativo_events = old_programming
             audio_engine.informativo_exclusions = old_exclusions
+            if old_language[0]:
+                system[LANGUAGE_KEY] = old_language[1]
+            else:
+                system.pop(LANGUAGE_KEY,None)
             if old_promos is None:
                 system.pop('promos', None)
             else:
@@ -8683,7 +8697,7 @@ class AudioSettingsDialog(QDialog):
         owner = self.parentWidget()
         if owner is not None and hasattr(owner, '_ddns_service'):
             owner._ddns_service.configure(system['ddns_providers'])
-        accessibility.speak_player("Configuración guardada correctamente", interrupt=True)
+        accessibility.speak_player(ui_text('Configuración guardada correctamente'), interrupt=True)
         return True
 
 
@@ -8884,7 +8898,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Servicios Radio Broadcaster - Perfil: " + (PROFILE_NAME or "Principal"))
+        self.setWindowTitle(ui_text('Servicios Radio Broadcaster - Perfil: {profile}',profile=PROFILE_NAME or ui_text('Principal')))
         self.resize(1180, 800)
         # Enumerar antes de iniciar los flujos de audio.
         try:
@@ -15995,9 +16009,9 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_lista.addAction(QAction("3. Eliminar Pista Seleccionada", self, triggered=self._menu_remove_item))
         menu_lista.addAction(QAction("5. Insertar Pista Aleatoria (Carpeta)...", self, shortcut=QKeySequence("Ctrl+L"), shortcutContext=Qt.WindowShortcut, triggered=self._menu_add_random_folder))
 
-        menu_config = menu_bar.addMenu("&Configuración")
-        menu_config.addAction(QAction("Gestionar perfiles...", self, shortcut=QKeySequence("Ctrl+N"), triggered=self._manage_profiles))
-        menu_config.addAction(QAction("Ajustes de Audio, Dispositivos y Encoders...", self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
+        menu_config = menu_bar.addMenu(ui_text('&Configuración'))
+        menu_config.addAction(QAction(ui_text('Gestionar perfiles...'), self, shortcut=QKeySequence("Ctrl+N"), triggered=self._manage_profiles))
+        menu_config.addAction(QAction(ui_text('Ajustes de Audio, Dispositivos y Encoders...'), self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
@@ -17882,14 +17896,14 @@ if __name__ == "__main__":
         except Exception as exc:
             logging.getLogger("programme").warning(
                 "Recuperación de ventana: falló la solicitud local (%s)", type(exc).__name__)
-        QMessageBox.warning(None, "Perfil en uso", "Este perfil ya está abierto o no se puede bloquear.")
+        QMessageBox.warning(None, ui_text('Perfil en uso'), ui_text('Este perfil ya está abierto o no se puede bloquear.'))
         sys.exit(1)
     # Marcas de arranque y cierre en el error.log (nivel WARNING): sin ellas no se ve si el programa se reinicio
     import atexit
     logging.getLogger("programme").warning("Arranque del programa: pid=%s", os.getpid())
     atexit.register(lambda: logging.getLogger("programme").warning("Cierre del programa: pid=%s", os.getpid()))
     try:
-        accessibility.speak("Servicios de Radio Broadcaster iniciando", interrupt=False)
+        accessibility.speak(ui_text('Servicios de Radio Broadcaster iniciando'), interrupt=False)
     except Exception:
         logging.getLogger("programme").exception("Aviso de inicio no disponible")
     accessibility_forms = AccessibleForms(app)
