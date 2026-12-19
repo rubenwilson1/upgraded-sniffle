@@ -3,6 +3,7 @@ import ast
 from datetime import datetime
 from functools import partial
 import logging
+import math
 import os
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -29,13 +30,13 @@ class GreetingOrder(unittest.TestCase):
         self.stages = []
         self.clock_action = lambda: False
         self.pending_action = lambda: None
-        self.intro = NS(is_playing=False, play_track=self.play_clip, _play_token=1)
+        self.intro = NS(is_playing=False, play_track=self.play_clip, _play_token=1, source_id="intro")
         self.hour = NS(is_playing=False, _play_token=1)
         self.event = NS(is_playing=False, _play_token=2)
         self.toks = NS(is_playing=False)
         self.engine = NS(presenter_settings={'rules': [self.rule]}, scheduler_paused=False,
                          player_intro=self.intro, player_hora=NS(is_playing=False), player_toks=self.toks,
-                         master_bus=NS())
+                         master_bus=NS(sample_rate=48000, block_size=480, source_buffer_frames=lambda _: 960))
         self.app = NS(audio_engine=self.engine, relay_live=False, _presenter_pending=None,
                       _presenter_shift_intro_due=None, _overlay_decks=[], _event_lock=False,
                       _dtmf_active=False, _automatic_time_playback=None,
@@ -49,9 +50,11 @@ class GreetingOrder(unittest.TestCase):
         self.app._presenter_clip = self.prepare_clip
         self.app._clock_due_events = lambda: self.clock_action()
         self.app._dispatch_pending_clock_event = lambda: self.pending_action()
-        ns = dict(logging=logging, os=os, time=NS(monotonic=lambda: 0), _REMOTE_RECEPTION_ACTIONS=(),
+        self.mono = 0
+        self.timers = []
+        ns = dict(logging=logging, math=math, os=os, time=NS(monotonic=lambda: self.mono), _REMOTE_RECEPTION_ACTIONS=(),
                   native_clock=NS(now=lambda: self.now), presentador=NS(clock_events=self.due_once,
-                    exclude_advertising=presentador.exclude_advertising, pause_call_schedule=presentador.pause_call_schedule), QTimer=NS(singleShot=lambda *x: None),
+                    exclude_advertising=presentador.exclude_advertising, pause_call_schedule=presentador.pause_call_schedule), QTimer=NS(singleShot=lambda *x: self.timers.append(x)),
                   DATA_DIR="fixture",
                   audio_config=NS(emision_use_dsp=False, principal_volume=100))
         for node in ast.walk(TREE):
@@ -196,6 +199,11 @@ class GreetingOrder(unittest.TestCase):
         self.assertFalse(self.presented)
         self.hour.is_playing = False
         self.assertTrue(self.app._continue_m3u_after_pause_return())
+        self.assertFalse(self.presented)
+        delay, drain = self.timers.pop()
+        self.assertEqual(delay, 40)
+        self.mono = 0.041
+        drain()
         self.assertFalse(self.app._continue_m3u_after_pause_return())
         self.assertEqual(self.presented, ['song'])
 

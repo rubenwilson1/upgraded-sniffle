@@ -97,12 +97,26 @@ with tempfile.TemporaryDirectory(prefix='srb-podcast-fades-', ignore_cleanup_err
         indices = np.flatnonzero(envelope > .01)
         assert len(indices)>65 and indices[-1]-indices[0]<90
         mid = float(np.max(envelope))
-        attack = float(np.mean(envelope[indices[0]+2:indices[0]+8])/mid)
-        release = float(np.mean(envelope[indices[-1]-8:indices[-1]-2])/mid)
-        limit = .34 if mode=='live-global' else .68
-        assert .20 < mid < .30 and .06 < attack < limit and .06 < release < limit, (mid,attack,release)
-        if mode!='live-global':
-            assert attack>.26 and release>.26, (attack,release)
-        print('PASS Podcast',mode,'ataque',round(attack,3),'salida',round(release,3),'sin cortar música mientras prepara el episodio',flush=True)
+        assert .20 < mid < .30, mid
+        # Measure several successive real intermediate gains on each edge,
+        # rather than a mean tied to the first non-silent 10 ms bin. The latter
+        # shifts with how the mixer aligns its submissions to this capture.
+        def ramp(edge):
+            candidates = np.flatnonzero((edge > .18) & (edge < .82))
+            assert len(candidates) >= 5, edge
+            pieces = np.split(candidates, np.flatnonzero(np.diff(candidates)>1)+1)
+            window = max(pieces, key=len)
+            assert len(window)>=5 and edge[window[-1]] > edge[window[0]] + .30, (edge, window)
+            assert np.count_nonzero(np.diff(edge[window])>0) >= len(window)-2, edge[window]
+            return len(window) * .01
+        center = (indices[0]+indices[-1])//2
+        normalized = envelope/mid
+        attack = ramp(normalized[indices[0]:center])
+        release = ramp(normalized[center:indices[-1]+1][::-1])
+        if mode == 'live-global':
+            assert .10 <= attack <= .19 and .10 <= release <= .19, (attack,release)
+        else:
+            assert .05 <= attack <= .09 and .055 <= release <= .105, (attack,release)
+        print('PASS Podcast',mode,'tramo medido de ataque y salida',attack,release,'sin cortar música durante la preparación',flush=True)
     finally:
         server.shutdown(); server.server_close(); encoder_manager.encoders=[]; engine.shutdown()

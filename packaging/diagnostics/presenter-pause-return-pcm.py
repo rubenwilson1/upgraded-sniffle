@@ -1,14 +1,31 @@
-import datetime as dt, pathlib, tempfile, time, threading, sys
+import datetime as dt, faulthandler, os, pathlib, tempfile, time, threading, sys
+from unittest.mock import patch
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 import numpy as np, soundfile as sf
 from PySide6.QtWidgets import QApplication
-import main_app as m, presentador as p
-from stream_encoder import encoder_manager
-app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
-w._presenter_timer.stop();m.accessibility.speak_player=lambda *a,**k:None
 midnight = '--midnight' in sys.argv
 m3u = '--m3u' in sys.argv
-now=[dt.datetime(2026,12,14,23,59,58) if '--midnight' in sys.argv else dt.datetime(2026,12,14,11,59,58)]; m.native_clock.now=lambda: now[0]
+isolation = tempfile.TemporaryDirectory(prefix='srb-pause-return-', ignore_cleanup_errors=True)
+os.environ.update(LOCALAPPDATA=isolation.name, APPDATA=isolation.name, SRB_MAIN_DATA_DIR=isolation.name)
+sys.argv[:] = [sys.argv[0], '--profile', 'PauseReturnLab']
+faulthandler.dump_traceback_later(25)
+import accessibility_manager
+with patch.object(accessibility_manager.AccessibilityManager, '_init_speech', lambda _: None):
+ import main_app as m
+import native_mixer, presentador as p
+from stream_encoder import encoder_manager
+sys.excepthook=sys.__excepthook__
+for key in ('_startup_services','_start_configured_remote_server','_start_remote_services','_check_updates'):
+ setattr(m.RadioAutomationMainWindow, key, lambda *_, **__: None)
+if sys.platform!='win32':
+ m.NativeBusQueue.open=classmethod(lambda cls,frames,cap: cls(native_mixer._lib,frames,cap))
+m.sd.query_devices=lambda *_,**__:[]
+m.accessibility.speak_player=lambda *a,**k:None
+app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
+for key in ('clock_timer','_presenter_timer','_tone_timer'):
+ getattr(w,key).stop()
+encoder_manager.stop_auto_connect()
+now=[dt.datetime(2026,12,14,23,59,58) if midnight else dt.datetime(2026,12,14,11,59,58)]; m.native_clock.now=lambda: now[0]
 lock=threading.Lock(); chunks=[]
 class Sink:
  _op_lock=threading.RLock(); id='synthetic'; is_connected=True; processed=True; volume=100; auto_connect=False; send_metadata=False
@@ -53,4 +70,4 @@ with tempfile.TemporaryDirectory() as root:
  assert np.max(np.sum(bands[:positions[-1][1]+1]>.09,axis=1))==1
  if m3u: assert w.list_tracks.get_item_path(w.list_tracks.item(1)) == str(paths[-1])
  print('PASS M3U pause return without overlap:' if m3u else 'PASS mixed PCM complete and no overlap:',[(round(a*.02,3),round((b+1)*.02,3)) for a,b in positions],flush=True)
-encoder_manager.encoders=[];encoder_manager.stop_auto_connect();e.shutdown()
+encoder_manager.encoders=[];encoder_manager.stop_auto_connect();e.shutdown();faulthandler.cancel_dump_traceback_later();isolation.cleanup()

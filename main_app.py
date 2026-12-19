@@ -10425,6 +10425,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if not self._pause_return_before_playlist() or getattr(self, "_pause_return_token", None) is None:
             return False
         self._presenter_m3u_resume = (e.player_principal, e.player_principal._play_token, continuation)
+        self._presenter_m3u_drain_deadline = None
         return True
 
     def _continue_m3u_after_pause_return(self):
@@ -10441,7 +10442,30 @@ class RadioAutomationMainWindow(QMainWindow):
                 or getattr(self, "_immediate_fade_active", False) or self._dtmf_active
                 or getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None):
             return True
+        deadline = getattr(self, "_presenter_m3u_drain_deadline", None)
+        now = time.monotonic()
+        if deadline is None:
+            # Producer EOF can arrive while the last voice PCM is still queued
+            # for the mixer. Keep the programme lock and let those blocks drain.
+            bus = e.master_bus
+            rate = max(1, bus.sample_rate)
+            frames = bus.source_buffer_frames(e.player_intro.source_id)
+            wait = min(.5, frames / rate) + 2 * bus.block_size / rate
+            self._presenter_m3u_drain_deadline = now + wait
+            def resume_drained():
+                if getattr(self, "_presenter_m3u_resume", None) is not pending:
+                    return
+                remaining = self._presenter_m3u_drain_deadline - time.monotonic()
+                if remaining > 0:
+                    QTimer.singleShot(max(1, math.ceil(remaining * 1000)), resume_drained)
+                else:
+                    self._continue_m3u_after_pause_return()
+            QTimer.singleShot(max(1, math.ceil(wait * 1000)), resume_drained)
+            return True
+        if now < deadline:
+            return True
         self._presenter_m3u_resume = None
+        self._presenter_m3u_drain_deadline = None
         self._pause_return_token = None
         self._pause_return_waiting = False
         resume()
