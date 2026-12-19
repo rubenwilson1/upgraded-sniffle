@@ -14,3 +14,4 @@ class HourlyManagersWindows(unittest.TestCase):
         print(run.stdout,flush=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         self.assertIn('PASS gestores horarios Qt:',run.stdout)
+        self.assertIn('PASS Ducking dentro de Audio:',run.stdout)

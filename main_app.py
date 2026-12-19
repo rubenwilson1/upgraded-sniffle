@@ -6740,6 +6740,7 @@ class AudioSettingsDialog(QDialog):
         self.spin_duck_val.setRange(0, 100)
         self.spin_duck_val.setValue(getattr(audio_config, 'ducking_attenuation_pct', 30))
         self.spin_duck_val.setSuffix(" %")
+        self.spin_duck_val.setAccessibleName("Nivel de música con atenuador activo")
 
         self.chk_ducking.hide()
         l_att.addRow(QLabel("Pulse M para activar o desactivar el atenuador."))
@@ -6773,7 +6774,7 @@ class AudioSettingsDialog(QDialog):
         duck_spin("ducking_voice_up_ms", "Automática: tiempo de subida", 0, 10000, " ms")
         duck_spin("ducking_presenter_down_ms", "Presentador: tiempo de bajada", 0, 10000, " ms")
         duck_spin("ducking_presenter_up_ms", "Presentador: tiempo de subida", 0, 10000, " ms")
-        self.tabs.addTab(tab_att, "Ducking")
+        audio_tabs.insertTab(2, tab_att, "Ducking")
 
         # Red: Encoders (se construye al abrir la pestaña) y DNS dinámico.
         red_tabs = QTabWidget()

@@ -40,6 +40,9 @@ with tempfile.TemporaryDirectory(prefix='srb-hourly-managers-',ignore_cleanup_er
                                 fades={'in':.3,'out':.6})
     original_tocks=deepcopy(engine.toks_settings)
     original_rules=deepcopy(engine.automatic_time_exclusions)
+    m.audio_config.ducking_attenuation_pct=28
+    m.audio_config.ducking_voice_enabled=True
+    m.audio_config.ducking_voice_sources=['mic_1']
     def go_to(dialog,panel):
         general=next(n for n in range(dialog.tabs.count()) if dialog.tabs.tabText(n)=='Locuciones')
         dialog.tabs.setCurrentIndex(general)
@@ -89,7 +92,24 @@ with tempfile.TemporaryDirectory(prefix='srb-hourly-managers-',ignore_cleanup_er
         assert engine.toks_settings==original_tocks # changes are staged
         QTest.keyClick(stage.toks_enabled,Qt.Key_Space)
         assert stage.toks_previous_duration.isEnabled()
+        base_tabs=[stage.tabs.tabText(i) for i in range(stage.tabs.count())]
+        assert 'Ducking' not in base_tabs
+        stage.tabs.setCurrentIndex(base_tabs.index('Audio'))
+        audio_tabs=stage.tabs.currentWidget()
+        assert isinstance(audio_tabs,QTabWidget) and name(audio_tabs)=='Apartados de Audio'
+        audio_tabs.setCurrentIndex(1)
+        audio_tabs.tabBar().setFocus(Qt.TabFocusReason)
+        QTest.keyClick(audio_tabs.tabBar(),Qt.Key_Right)
+        assert audio_tabs.tabText(audio_tabs.currentIndex())=='Ducking'
+        assert stage.spin_duck_val.isVisible() and name(stage.spin_duck_val)=='Nivel de música con atenuador activo'
+        assert stage.spin_duck_val.value()==28 and stage.duck_voice_enabled.isChecked()
+        if os.getenv('SRB_DUCKING_MANAGER_SHOT'): assert audio_tabs.grab().save(os.environ['SRB_DUCKING_MANAGER_SHOT'])
+        stage.spin_duck_val.setFocus(Qt.TabFocusReason);stage.spin_duck_val.selectAll()
+        QTest.keyClicks(stage.spin_duck_val,'37');QTest.keyClick(stage.spin_duck_val,Qt.Key_Tab)
+        assert m.audio_config.ducking_attenuation_pct==28  # commit is explicit
         stage.save_settings(engine,playlist_items=[])
+        assert m.audio_config.ducking_attenuation_pct==37
+        assert m.audio_config.ducking_voice_enabled and m.audio_config.ducking_voice_sources==['mic_1']
         assert engine.automatic_time_minutes==[0,30]
         assert engine.toks_settings==original_tocks
         assert engine.automatic_time_exclusions==original_rules
@@ -97,6 +117,8 @@ with tempfile.TemporaryDirectory(prefix='srb-hourly-managers-',ignore_cleanup_er
         stage.close()
         reopened=m.AudioSettingsDialog(window)
         assert [reopened.hourly_minutes.item(i).data(Qt.UserRole) for i in range(2)]==[0,30]
+        assert reopened.spin_duck_val.value()==37
+        print('PASS Ducking dentro de Audio: teclado, controles y persistencia',flush=True)
         reopened.reject()
         assert engine.automatic_time_minutes==[0,30] and engine.toks_settings==original_tocks
         print('PASS gestores horarios Qt: diseño por apartados, teclado y configuración original preservada',flush=True)
