@@ -235,15 +235,41 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 tones=[row for row in chosen if row[0].startswith('publicidad_')]
                 assert len(tones)==2 and all(row[1:]==(0,0,0) for row in tones),chosen
                 assert chosen[0][3]==0 and chosen[2][3]==.25 and len(closes)==1 and abs(closes[0]-2.0)<.06,(chosen,closes)
-                width=round(fs*.005); time_axis=np.arange(width)/fs
-                frequencies=(317,697,1209,517,1777,852,1477)
-                paired=np.array([fn(2*np.pi*hz*time_axis) for hz in frequencies for fn in (np.sin,np.cos)]).T
-                power=np.linalg.norm((pcm[:len(pcm)//width*width].reshape(-1,width)@np.linalg.pinv(paired).T).reshape(-1,len(frequencies),2),axis=2)
-                hit=[np.flatnonzero(values>.08) for values in power.T]
-                assert all(len(rows)>15 for rows in hit),(chosen,[len(rows) for rows in hit])
-                assert max(hit[0])<min(hit[1]) and max(hit[2])<min(hit[3]) and min(hit[3])<min(hit[4]),[[(int(x[0]),int(x[-1]))] for x in hit]
-                assert len(set(hit[3]) & set(hit[4]))>22 and max(hit[4])<min(hit[5]),[[(int(x[0]),int(x[-1]))] for x in hit]
-                print('PASS Publicidad: no cruza tonos, conserva jingle y la cuenta de cierre',chosen,closes,flush=True)
+                width=round(fs*.02); time_axis=np.arange(width)/fs
+                frequencies=(317,517,1777)
+                basis=np.array([fn(2*np.pi*hz*time_axis) for hz in frequencies for fn in (np.sin,np.cos)]).T
+                def amplitudes(signal):
+                    return np.linalg.norm((signal[:len(signal)//width*width].reshape(-1,width)@np.linalg.pinv(basis).T).reshape(-1,len(frequencies),2),axis=2)
+                audio_hits=[np.flatnonzero(values>.07) for values in amplitudes(pcm).T]
+                def locate_tone(name):
+                    reference, rate=sf.read(data/'tonos_dtmf'/name,dtype='float32',always_2d=True)
+                    if rate!=fs:
+                        reference=m.resample_stereo(m.ensure_stereo_float32(reference),rate,fs)
+                    ref=reference[:,0].astype(float)
+                    total=len(pcm)+len(ref)-1
+                    pad=1<<(total-1).bit_length()
+                    scores=np.fft.irfft(np.fft.rfft(pcm,pad)*np.fft.rfft(ref[::-1],pad),pad)[len(ref)-1:len(pcm)]
+                    energy=np.r_[0.,np.cumsum(pcm.astype(float)**2)]
+                    reference_power=float(ref@ref)
+                    power=energy[len(ref):]-energy[:-len(ref)]
+                    enough=power>reference_power*.10
+                    scores[~enough]=-1
+                    scores[enough]/=np.sqrt(power[enough]*reference_power)
+                    best=int(np.argmax(scores))
+                    part=pcm[best:best+len(ref)].astype(float)
+                    direct=float(part@ref)
+                    similarity=direct / np.sqrt(float(part@part)*reference_power)
+                    residual=part-ref*(direct/reference_power)
+                    assert similarity>.985 and float(np.max(amplitudes(residual)))<.025,(name,similarity,float(np.max(amplitudes(residual))))
+                    excited=np.flatnonzero(np.abs(ref)>.035)
+                    return best+int(excited[0]),best+int(excited[-1]),round(similarity,6)
+                middle, closing=[locate_tone(row[0]) for row in tones]
+                assert all(len(rows)>8 for rows in audio_hits),(chosen,[len(rows) for rows in audio_hits])
+                first,jingle,second=audio_hits
+                assert int(first[-1])*width<middle[0] and middle[1]<int(jingle[0]+1)*width,(middle,closing,[[(int(x[0]),int(x[-1]))] for x in audio_hits],width)
+                assert jingle[0]<second[0] and len(set(jingle)&set(second))>=6
+                assert int(second[-1])*width<closing[0]
+                print('PASS Publicidad: no cruza tonos, conserva jingle y la cuenta de cierre',chosen,closes,middle,closing,flush=True)
             elif a.scenario == 'fundidos-cruce':
                 assert chosen==[('cuna.wav',.12,.15,.25),('cuna-2.wav',.12,.15,0)],chosen
                 sa,fa=spot_a,filler_a
