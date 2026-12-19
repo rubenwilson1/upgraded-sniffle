@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'inmediato-vencido'))
+p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'inmediato-vencido', 'posiciones-ensayo'))
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     root = Path(tmp)
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 config['block']['actions'] = []
             else:
                 config['block']['actions'][0].pop('time')
-        if a.scenario == 'jingles-tonos-prioridad':
+        if a.scenario in ('jingles-tonos-prioridad','posiciones-ensayo'):
             assets = {}
             for name, hz in (('apertura', 211), ('segundo-inicio', 421), ('jingle-primera-posicion', 517),
                              ('cuna-cero', 591), ('jingle-entre-cunas', 683), ('jingle-cierre', 931)):
@@ -103,6 +103,32 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                          for name, anchor, target in [('jingle-primera-posicion', 'after-tone', '1'),
                                                       ('jingle-entre-cunas', 'before-position', 3),
                                                       ('jingle-cierre', 'after-tone', '9')]])
+        if a.scenario == 'posiciones-ensayo':
+            from publicidad_positions import snapshot_legacy
+            from publicidad_positions_lab import PositionsLab
+            reference = fake_now
+            config['spots'][-1]['expires'] = reference.date().isoformat()
+            config['block']['actions'][0]['after'] = 2
+            config['block']['duration_seconds'] = 3
+            config['fillers'] = []
+            fake_now += dt.timedelta(days=1)
+            original = snapshot_legacy(config,reference)
+            lab = PositionsLab(original,fake_now)
+            lab.show(); lab.activateWindow(); app.processEvents()
+            old_count = lab.entries.count()
+            b = next(i for i in range(old_count) if lab.entries.item(i).text().endswith('Cuña: Spot'))
+            lab.entries.setCurrentRow(b); lab.entries.setFocus(); app.processEvents()
+            QTest.keyClick(lab.entries,Qt.Key.Key_Tab)
+            assert lab.up.hasFocus(), lab.focusWidget()
+            QTest.keyClick(lab.up,Qt.Key.Key_Space)
+            app.processEvents()
+            assert lab.entries.hasFocus() and lab.entries.currentRow()==b-1
+            assert lab.entries.item(b).text().endswith('jingle-entre-cunas')
+            assert 'No sale' in next(lab.entries.item(i).text() for i in range(old_count)
+                                     if 'Cuña: Spot cero' in lab.entries.item(i).text())
+            QTest.keyClick(lab.entries,Qt.Key.Key_Escape)
+            assert not lab.isVisible()
+            w._publicidad_positions_lab = lab.layout_data
         if a.scenario == 'inmediato-vencido':
             config['times'][0]['immediate'] = True
             config['times'].append(dict(name='Sigue esperando', days='1,2,3,4,5,6,7', time='12:01:00',
@@ -110,7 +136,9 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             config['spots'][0]['scheduled_slots']['minutes'] = [0,1]
             fake_now = fake_now.replace(hour=11, minute=59, second=59)
         data = Path(m.DATA_DIR); data.mkdir(parents=True, exist_ok=True)
-        (data / 'publicidad-borrador.json').write_text(json.dumps(config), encoding='utf-8')
+        profile = data / 'publicidad-borrador.json'
+        profile_bytes = json.dumps(config).encode('utf-8')
+        profile.write_bytes(profile_bytes)
         e.system_settings['publicidad_enabled'] = a.scenario != 'desactivada'
         e.fade_settings['enabled'] = False
         if a.scenario == 'fundidos-archivo':
@@ -225,9 +253,10 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             spot_a, filler_a = amplitudes[:2]
             dtmf_a = np.max(amplitudes[2:], axis=0)
             spot_on = np.flatnonzero(spot_a > .07); dtmf_on = np.flatnonzero(dtmf_a > .07)
-            if a.scenario == 'jingles-tonos-prioridad':
+            if a.scenario in ('jingles-tonos-prioridad','posiciones-ensayo'):
                 # Distinct frequencies identify the audio actually captured by the broadcast bus.
-                sequence_freqs = (211, 421, 697, 517, 591, 683, 317, 852, 931)
+                sequence_freqs = ((211,421,697,517,317,683,852,931,591) if a.scenario=='posiciones-ensayo' else
+                                  (211,421,697,517,591,683,317,852,931))
                 basis = np.array([fn(2 * np.pi * hz * t) for hz in sequence_freqs
                                   for fn in (np.sin, np.cos)]).T
                 fitted = pcm[:len(pcm) // n * n].reshape(-1, n) @ np.linalg.pinv(basis).T
@@ -237,11 +266,23 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                     hits = np.flatnonzero(values > .065)
                     # Ignore an edge bin with spectral leakage; require successive driven bins.
                     runs = [run for run in np.split(hits, np.flatnonzero(np.diff(hits) != 1)+1) if len(run) >= 3]
+                    if a.scenario=='posiciones-ensayo' and hz==591:
+                        assert not runs, ('sonó la cuña vencida', [r.tolist() for r in runs])
+                        continue
                     assert len(runs) == 1, (hz, [r.tolist() for r in runs], float(max(values)))
                     onsets.append(int(runs[0][0]))
                 assert all(b > a for a, b in zip(onsets, onsets[1:])), onsets
-                assert len(closes) == 1 and closes[0] >= 1., closes
-                print('PASS Publicidad: orden ascendente, jingles y tonos en posiciones y cierre natural', onsets, flush=True)
+                if a.scenario == 'posiciones-ensayo':
+                    assert len(closes)==1 and 3.0 <= closes[0] < 3.15, closes
+                    assert profile.read_bytes() == profile_bytes
+                    del w._publicidad_positions_lab
+                    rollback = w._publicidad_build_block(config, {'_publicidad_scheduled_at': reference}, reference)
+                    assert ('cuña',assets['cuna-cero']) in rollback['sequence']
+                    assert rollback['close_at']=='00:03'
+                    print('PASS Publicidad: orden de teclado en PCM, tono y jingle sin cuña vencida, cierre y reversión intactos',onsets,flush=True)
+                else:
+                    assert len(closes) == 1 and closes[0] >= 1., closes
+                    print('PASS Publicidad: orden ascendente, jingles y tonos en posiciones y cierre natural', onsets, flush=True)
             elif a.scenario == 'fundidos-archivo':
                 peaks = []
                 for values in (spot_a,filler_a):
