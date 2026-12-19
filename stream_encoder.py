@@ -875,17 +875,14 @@ class EncoderManager:
         for enc in self.encoders:
             enc.disconnect(manual=True)
 
-    def save(self, path: str = ENCODERS_JSON_PATH):
+    def save(self, path: str = ENCODERS_JSON_PATH, *, encoder_override=None):
         with self._save_lock:
             try:
                 os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-                data = [e.to_dict() for e in self.encoders]
-                tmp = path + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=4, ensure_ascii=False)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp, path)
+                data = [encoder_override[1] if encoder_override is not None and e is encoder_override[0]
+                        else e.to_dict() for e in self.encoders]
+                from atomic_profile_json import write_profile_json
+                write_profile_json(path,data)
                 return True
             except Exception as e:
                 logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
@@ -1199,12 +1196,11 @@ class EncoderEditDialog(QDialog):
 
     def apply_to_encoder(self, enc: Encoder):
         with enc._op_lock:
-            self._apply_encoder_settings(enc)
+            return self._apply_encoder_settings(enc)
 
     def _apply_encoder_settings(self, enc: Encoder):
         previous = enc.to_dict()
         was_connected = enc.is_connected
-        enc._manual_disconnect = True
         enc.name = self.txt_name.text().strip()
         enc.server_type = self.combo_server.currentText()
         is_integrated = (enc.server_type == "Servidor Integrado")
@@ -1232,12 +1228,24 @@ class EncoderEditDialog(QDialog):
         enc.bitrate = self.combo_bitrate.currentData()
         enc.channels = self.combo_channels.currentData()
         enc.auto_connect = self.chk_auto_connect.isChecked()
-        enc.processed = self.chk_processed.isChecked()
-        enc.procesor = self.chk_procesor.isChecked()
-        enc.agc = self.chk_agc.isChecked()
+        processing = {"processed": self.chk_processed.isChecked(),
+                      "procesor": self.chk_procesor.isChecked(), "agc": self.chk_agc.isChecked()}
         enc.volume = self.encoder_volume.value()
         enc.send_metadata = self.chk_metadata.isChecked()
-        if was_connected and previous != enc.to_dict():
+        current = dict(enc.to_dict(), **processing)
+        changed = {key for key in current if current[key] != previous.get(key)}
+        if changed and changed <= processing.keys() and not self._tls_drafts and enc in encoder_manager.encoders:
+            # Save the new flags before applying them to the active route.
+            # The transport and the integrated server file are unchanged.
+            if not encoder_manager.save(encoder_override=(enc, current)):
+                return False
+            for name, value in processing.items():
+                setattr(enc, name, value)
+            return True
+        enc._manual_disconnect = True
+        for name, value in processing.items():
+            setattr(enc, name, value)
+        if was_connected and changed:
             enc.disconnect(manual=False)
 
         encoder_manager.save()
