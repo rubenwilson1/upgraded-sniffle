@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
         lengths=(.51,.44,.56,.52,.48)
         for index,(path,f,duration) in enumerate(zip(paths,freqs,lengths)):
             wave=.25*np.sin(2*np.pi*f*np.arange(round(fs*duration))/fs)
-            if live_pending or live_once:
+            if live_pending or live_once or (choose_next and index in (0,4)):
                 wave=add_fixture_marker(wave,fs,outgoing=index==0)
             sf.write(path,np.column_stack((wave,wave)),fs)
         traces=capture_input_pcm(e,paths,fs) if live_pending or live_once else None
@@ -83,7 +83,9 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             freqs += (2520,)
             lengths += (.55,)
             extra = .25*np.sin(2*np.pi*freqs[-1]*np.arange(round(fs*lengths[-1]))/fs)
+            extra = add_fixture_marker(add_fixture_marker(extra,fs,outgoing=False),fs,outgoing=True)
             sf.write(replacement,np.column_stack((extra,extra)),fs)
+            next_traces = capture_input_pcm(e,(paths[0],paths[4],replacement),fs)
             e.informativo_events = []
             e.system_settings['enlatados']['programmes'][0]['schedule_groups']=[dict(weekdays=[1],hours='12',minutes='00,01,02',seconds='00')]
         cfg={'spots':[dict(path=str(paths[1]),kind='file',scheduled_slots=dict(days=[0],hours=[12],minutes=[15]))],
@@ -314,8 +316,12 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             for i in (0,5,4):
                 assert (lengths[i]-.05)*100<=len(hit[i])<=(lengths[i]+.04)*100,(i,len(hit[i]))
                 bounds.append((int(hit[i][0]),int(hit[i][-1])))
-            for i,j in ((0,5),(5,4)):
-                assert verified_disjoint_handoff(pcm,fs,(freqs[i],freqs[j]),hit[i],hit[j],width),bounds
+            outgoing,incoming=[np.concatenate(next_traces[str(paths[k])]) for k in (0,5)]
+            result=verified_decoded_cut(pcm,fs,outgoing,incoming,(int(hit[0][-1])+1)*width,int(hit[5][0])*width)
+            assert len(outgoing)==round(lengths[0]*fs) and len(incoming)==round(lengths[5]*fs),result
+            assert 0<=result['gap_samples']<=round(.10*fs) and 'shared' not in result,result
+            assert verified_disjoint_handoff(pcm,fs,(freqs[5],freqs[4]),hit[5],hit[4],width),bounds
+            print('PASS PCM Enlatados próximo pase con final íntegro:',result,flush=True)
             assert e.system_settings['enlatados']['programmes'][0]['folder_order']==order
             print('PASS PCM Enlatados próximo pase: conserva bloque actual, una sola sustitución y vuelve al orden',bounds,flush=True)
             raise SystemExit(0)
