@@ -1,7 +1,7 @@
 """Disposable audio proof: the migrated bulletin starts after the whole hour voice."""
 import datetime as dt
 from pcm_handoff_fit import handoff_fit, verified_disjoint_handoff
-from pcm_reference_boundary import decoded_boundary
+from pcm_reference_boundary import add_fixture_marker, capture_input_pcm, decoded_boundary, verified_decoded_cut
 import os
 from unittest.mock import patch
 from pathlib import Path
@@ -56,19 +56,15 @@ def trace(ev):
     dispatched.append(ev.get('_informativo_transfer'));return original_execute(ev)
 w._execute_event_action=trace
 fs=e.master_bus.sample_rate
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     root=Path(tmp); hour=root/(('h02m00' if hour_format==12 else 'h14m00')+('.mp3' if mp3_hour else '.wav')); bulletin=root/'bulletin.wav'; m3u=root/'bulletin.m3u'
     for p,f,length in ((hour,317,1.0),(bulletin,1031,.7)):
         if p==hour and expected_absent:continue
         t=np.arange(round(fs*length))/fs;y=.26*np.sin(2*np.pi*f*t)
         if mp3_hour and not invalid_hour:
-            # Distinct chirps make decoder-aware sample alignment unambiguous.
-            if p==hour:
-                marker = np.clip((t-(length-.28))/.015,0,1)
-            else:
-                marker = np.clip((.28-t)/.015,0,1)
-            y += marker*.055*np.sin(2*np.pi*(653*t+427*t*t))
+            y = add_fixture_marker(y,fs,outgoing=p==hour)
         sf.write(p,np.column_stack((y,y)),fs)
+    traces=capture_input_pcm(e,(hour,bulletin),fs) if mp3_hour and not invalid_hour else None
     if invalid_hour:
         hour.write_bytes(b'Not playable audio')
         original_open = sf.SoundFile
@@ -144,16 +140,6 @@ with tempfile.TemporaryDirectory() as tmp:
             decoded_news,sr_news=sf.read(bulletin,always_2d=True,dtype='float32')
             assert sr_hour==fs==sr_news
             decoded_hour,decoded_news=decoded_hour[:,0],decoded_news[:,0]
-            result=decoded_boundary(pcm,fs,decoded_hour,decoded_news,int(voice[-1]+1)*n,int(news[0])*n)
-            shared_fit = result.get('shared')
-            if shared_fit:
-                # A decoded MP3 reference can extend slightly past the render
-                # block boundary. Require a clean exclusive cut, never a sum.
-                assert -round(fs*.002)<=result['gap_samples']<0,result
-                assert shared_fit['best_cut_rms']<.00008 and shared_fit['simultaneous_rms']>.008,result
-            else:
-                assert 0<=result['gap_samples']<=round(fs*.135),result
-            print('PASS MP3 válido: frontera medida sobre audio decodificado',result,flush=True)
             for overlap_ms in (0,3,9,22):
                 lead=round(fs*.30)
                 overlap=round(overlap_ms*fs/1000)
@@ -168,6 +154,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert control['shared']['simultaneous_rms']<.00008,(overlap_ms,control)
                     assert control['shared']['best_cut_rms']>.008,(overlap_ms,control)
             print('PASS control positivo MP3: distingue 3, 9 y 22 ms de solape del corte exacto',flush=True)
+            actual_voice,actual_news=[np.concatenate(traces[str(path)]) for path in (hour,bulletin)]
+            print('PCM decoder y entregado:', [(len(reference),len(actual)) for reference,actual in
+                  ((decoded_hour,actual_voice),(decoded_news,actual_news))],flush=True)
+            assert len(actual_voice)>=round(fs*.95) and len(actual_news)>=round(fs*.64)
+            result=verified_decoded_cut(pcm,fs,actual_voice,actual_news,int(voice[-1]+1)*n,int(news[0])*n)
+            print('PASS MP3 válido: frontera medida sobre el PCM real entregado al mezclador',result,flush=True)
         else:
             assert verified_disjoint_handoff(pcm, fs, (317,1031), voice, news, n), (voice,news)
         shared = np.flatnonzero((bands[:,0]>.06)&(bands[:,1]>.06))
