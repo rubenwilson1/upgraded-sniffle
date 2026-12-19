@@ -79,3 +79,29 @@ class ProgramasEnlatados(unittest.TestCase):
         self.assertEqual([row['param'] for row in upcoming_downloads(cfg,start,end)], [first['podcast']])
         cfg['exclusions'] = {'days':[1]}
         self.assertEqual(list(upcoming_downloads(cfg,start,end)),[])
+
+    def test_random_folder_includes_nested_audio_without_changing_ordered_mode(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from enlatados import AUDIO, folder_files, media, random_folder_files
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            expected={Path('corte.wav'),Path('uno/corte.wav'),Path('uno/dos/corte.wav')}
+            for path in expected | {Path('uno/dos/texto.txt'),Path('uno/.hidden.mp3')}:
+                target=root/path
+                target.parent.mkdir(parents=True,exist_ok=True)
+                target.touch()
+            try:
+                (root/'uno/dos/volver').symlink_to(root,target_is_directory=True)
+            except OSError:
+                pass  # Windows runners may disallow creation of symbolic links
+            self.assertEqual({Path(x) for x in random_folder_files(root)},expected)
+            self.assertEqual(folder_files(root),['corte.wav'])
+            show=dict(folder=str(root),folder_mode='random')
+            def choose_audio_pool(choices):
+                self.assertEqual({Path(x) for x in choices},expected)
+                return str(Path('uno/dos/corte.wav'))
+            self.assertEqual(media(show,4,choose=choose_audio_pool),((AUDIO,str(root/'uno/dos/corte.wav')),None))
+            show.update(folder_mode='ordered',folder_order=['corte.wav'])
+            self.assertEqual(media(show,0),((AUDIO,str(root/'corte.wav')),None))
+            self.assertIsNone(media(show,1)[0])

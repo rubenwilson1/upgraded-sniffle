@@ -154,7 +154,7 @@ class ProgramaEnlatadoDialog(QDialog):
         self.folder_status = QLabel()
         self.folder_status.setWordWrap(True)
         layout.addWidget(self.folder_status)
-        note = QLabel('Cada pase reproduce un archivo. En orden, las posiciones siguen los horarios de lunes a domingo.')
+        note = QLabel('Cada pase reproduce un archivo. Aleatorio incluye las subcarpetas. En orden, se usan los archivos de la carpeta elegida en los horarios de lunes a domingo.')
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QHBoxLayout()

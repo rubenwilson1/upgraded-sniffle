@@ -3,6 +3,7 @@ from datetime import datetime, time, timedelta
 import ntpath
 import os
 import re
+import stat
 
 from promos import AUDIO_EXTENSIONS
 
@@ -45,6 +46,38 @@ def folder_files(path):
             return unique_files(sorted((item.name for item in entries if item.is_file()), key=str.casefold))
     except OSError as exc:
         raise ValueError('No se pudo leer la carpeta seleccionada.') from exc
+
+
+def random_folder_files(path):
+    """Return distinct relative audio paths in this folder and its subfolders."""
+    if not path:
+        return []
+    result = []
+    pending = [(path,'')]
+    while pending:
+        current, prefix = pending.pop()
+        try:
+            with os.scandir(current) as entries:
+                for item in entries:
+                    try:
+                        # Do not leave the selected tree via a link or a Windows
+                        # junction; a junction can also loop back to its parent.
+                        if item.is_symlink():
+                            continue
+                        relative = os.path.join(prefix,item.name)
+                        if item.is_dir(follow_symlinks=False):
+                            if os.name=='nt' and (item.stat(follow_symlinks=False).st_file_attributes
+                                                  & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                                continue
+                            pending.append((item.path,relative))
+                        elif audio_name(item.name) and item.is_file(follow_symlinks=False):
+                            result.append(relative)
+                    except OSError:
+                        continue  # one vanishing entry must not hide the others
+        except OSError as exc:
+            if not prefix:
+                raise ValueError('No se pudo leer la carpeta seleccionada.') from exc
+    return sorted(result,key=lambda name:(os.path.normcase(name),name))
 
 
 def inventory(master_order, available):
@@ -155,7 +188,7 @@ def media(show, slot, *, choose=None):
             path = os.path.join(show['folder'],order[slot])
         else:
             try:
-                choices = folder_files(show['folder'])
+                choices = random_folder_files(show['folder'])
             except ValueError as exc:
                 return None, str(exc)
             if not choices:
