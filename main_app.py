@@ -10828,7 +10828,8 @@ class RadioAutomationMainWindow(QMainWindow):
         retienen el evento: son inevitables y suenan siempre; el evento sale
         justo después, pegado a su fin (Rubén, dic 2026). También retienen:
         otro evento sonando, relé, recepción remota automática, DTMF, un fundido
-        inmediato, el bloqueo de eventos o el planificador en pausa."""
+        inmediato o el bloqueo de eventos. La pausa aparta solo las filas propias
+        del Planificador antes de llegar a esta cola compartida."""
         if not self._pending_scheduled_events:
             return "sin eventos"
         if getattr(self, "_presenter_music_resume", None) is not None:
@@ -10843,6 +10844,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return "cierre de Publicidad pendiente"
         if first.get('_enlatado_show') and ad_state is not None:
             return "cierre de Publicidad pendiente para el programa enlatado"
+        if first.get('_publicidad') and ad_state is not None:
+            return "otro bloque de Publicidad en curso"
         # Superponer no desplaza el audio en curso; al salir de la cola
         # conserva exactamente su ruta de reproducción y su volumen.
         if first.get("kind") == "Superpuesto":
@@ -12627,7 +12630,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 urgent = next((ev for ev in pending_queue
                                if ev.get("immediate") and not ev.get("_after_hourly_voice") and not ev.get("disabled", False)
                                and not (ev.get("_informativo_due") and ad_state and ad_state.get("presenter_turn") is not None)
-                               and not (ev.get('_enlatado_show') and advertising_active)
+                               and not ((ev.get('_enlatado_show') or ev.get('_publicidad')) and advertising_active)
                                and (not self._event_lock or ev.get("kind") == "Superpuesto")
                                and (not ev.get("_promo_quantity") or not advertising_active)
                                and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or not getattr(self, "_immediate_fade_active", False))), None)
@@ -13261,6 +13264,9 @@ class RadioAutomationMainWindow(QMainWindow):
             self._next_track_deck(1, auto_advance=True)
 
     def _event_wait_expired(self, ev, now=None):
+        if ev.get('_publicidad') and ev.get('immediate') and ev.get('_publicidad_scheduled_at') is not None:
+            from publicidad import missed_immediate_pass
+            return missed_immediate_pass(ev,native_clock.now(),time.monotonic() if now is None else now)
         limit = int(ev.get("wait_minutes", 0)) * 60 + int(ev.get("wait_seconds", 0))
         started = ev.get("_queued_at")
         if limit <= 0:
@@ -13281,6 +13287,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 ev.setdefault("_queued_wall", time.time())
                 if not self._event_wait_expired(ev, now):
                     kept.append(ev)
+                elif ev.get('_publicidad') and ev.get('immediate'):
+                    logging.getLogger('programme').warning('Publicidad: pase inmediato descartado fuera de su segundo: %s',ev.get('name'))
                 else:
                     logging.getLogger("programme").warning("Evento descartado: nombre=%s accion=%s inmediato=%s motivo=tiempo de espera agotado espera_real=%.3fs limite=%ss", ev.get("name"), ev.get("action"), ev.get("immediate"), now - ev["_queued_at"], int(ev.get("wait_minutes", 0))*60 + int(ev.get("wait_seconds", 0)))
                     accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')}: tiempo de espera agotado. Evento descartado.", interrupt=False)
@@ -13581,6 +13589,12 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._intro_timer.stop()
                     start = time.monotonic()
 
+                    # This continuation belongs to a fade opened by the on-time
+                    # dispatch, not to a block recovered from a waiting queue.
+                    ad_fade_until = (start + seconds + .75 if ev.get('_publicidad') and ev.get('immediate')
+                                     and ev.get('_publicidad_scheduled_at') is not None and not self._event_wait_expired(ev)
+                                     else None)
+
                     def finish_handoff():
                         paused = getattr(self,'_hold_paused_planner_event',None)
                         if paused is not None and paused(ev):
@@ -13592,7 +13606,10 @@ class RadioAutomationMainWindow(QMainWindow):
                         park = getattr(self,'_park_planner_for_immediate_promo',None)
                         if not self._protected_hourly_in_progress() and park is not None and park(ev,finish_handoff):
                             return
-                        if ev.get("_publicidad_explicit_block") is not None and self._event_wait_expired(ev):
+                        handoff = dict(ev, _immediate_faded=True)
+                        if ad_fade_until is not None:
+                            handoff['_publicidad_ontime_fade_until'] = ad_fade_until
+                        if (ev.get('_publicidad') or ev.get("_publicidad_explicit_block") is not None) and self._event_wait_expired(handoff):
                             for deck, token, volume in decks:
                                 if deck._play_token == token:
                                     deck.volume_pct = volume
@@ -13619,7 +13636,7 @@ class RadioAutomationMainWindow(QMainWindow):
                                 for deck, token, volume in decks:
                                     deck.volume_pct = volume
                             self._immediate_fade_active = False
-                        self._execute_immediate_event(dict(ev, _immediate_faded=True))
+                        self._execute_immediate_event(handoff)
 
                     def wait_for_independent_handoff():
                         if (time.monotonic() - start < seconds + 0.5 and any(

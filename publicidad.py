@@ -263,6 +263,23 @@ def preview_hidden_playlist(playlist, block, spots, now):
     return {'visible_playlist': tuple(playlist), 'publicidad': steps, 'unresolved': unresolved}
 
 
+def missed_immediate_pass(event, now, monotonic_now):
+    """No catch-up for an immediate pass outside its scheduled civil second.
+
+    A boundary handoff that actually started on time may finish its configured
+    fade, but a queued or blocked pass never acquires that allowance.
+    """
+    scheduled = event.get('_publicidad_scheduled_at')
+    if not event.get('_publicidad') or not event.get('immediate') or scheduled is None:
+        return False
+    if now.replace(microsecond=0) == scheduled:
+        return False
+    fade_until = event.get('_publicidad_ontime_fade_until')
+    if event.get('_immediate_faded') and isinstance(fade_until,(float,int)) and monotonic_now <= fade_until:
+        return False
+    return True
+
+
 def hidden_event(schedule, block_file):
     """Descriptor del Planificador; no inserta ni reemplaza la playlist."""
     weekdays = schedule['days']

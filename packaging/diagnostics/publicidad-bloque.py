@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad'))
+p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'inmediato-vencido'))
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     root = Path(tmp)
@@ -103,6 +103,12 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                          for name, anchor, target in [('jingle-primera-posicion', 'after-tone', '1'),
                                                       ('jingle-entre-cunas', 'before-position', 3),
                                                       ('jingle-cierre', 'after-tone', '9')]])
+        if a.scenario == 'inmediato-vencido':
+            config['times'][0]['immediate'] = True
+            config['times'].append(dict(name='Sigue esperando', days='1,2,3,4,5,6,7', time='12:01:00',
+                                        wait_minutes=2, immediate=False))
+            config['spots'][0]['scheduled_slots']['minutes'] = [0,1]
+            fake_now = fake_now.replace(hour=11, minute=59, second=59)
         data = Path(m.DATA_DIR); data.mkdir(parents=True, exist_ok=True)
         (data / 'publicidad-borrador.json').write_text(json.dumps(config), encoding='utf-8')
         e.system_settings['publicidad_enabled'] = a.scenario != 'desactivada'
@@ -121,6 +127,26 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
         with lock:
             assert sum(map(len, blocks)) >= fs//2, 'la mezcla no se estabilizó antes de la prueba'
             blocks.clear()
+        if a.scenario == 'inmediato-vencido':
+            w._publicidad_clock()  # The process was already observing at :59:59.
+            protected = [True]
+            w._protected_hourly_in_progress = lambda: protected[0]
+            fake_now = fake_now.replace(hour=12, minute=0, second=0)
+            w._on_clock_tick()
+            assert any(ev.get('_publicidad') and ev.get('immediate') for ev in w._pending_scheduled_events)
+            assert not getattr(w._publicidad_runtime, 'state', None)
+            fake_now += dt.timedelta(seconds=1)
+            protected[0] = False
+            w._on_clock_tick()
+            app.processEvents()
+            assert not any(ev.get('_publicidad') for ev in w._pending_scheduled_events)
+            assert w._take_explicit_publicidad() is None  # tones and shortcuts cannot recover it
+            assert not getattr(w._publicidad_runtime, 'state', None)
+            with lock:
+                spent = np.concatenate(blocks) if blocks else np.zeros(1)
+                assert np.max(np.abs(spent)) < .001
+                blocks.clear()
+            fake_now = fake_now.replace(minute=1, second=21)
         playlist_before = w.list_tracks.count()
         w._publicidad_clock()
         w._publicidad_clock()  # El horario solo se encola una vez por pase.
@@ -294,6 +320,8 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 leaking = np.linalg.norm(mixed.reshape(-1,len(freqs),2)[:,1,:],axis=1)
                 assert np.max(leaking)<.018, ('quedó relleno durante el tono de cierre',leaking)
                 print('PASS Publicidad bloque funcional, cierre alineado al PCM', int(boundary), round(float(scores[index]),5), flush=True)
+        if a.scenario == 'inmediato-vencido':
+            print('PASS Publicidad inmediato vencido: no sale tarde ni por tono; En espera conserva su pase',flush=True)
         print('PASS escenario', a.scenario, flush=True)
     finally:
         encoder_manager.encoders = []

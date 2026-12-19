@@ -9,6 +9,18 @@ import publicidad as p
 from publicidad_runtime import AdvertisingRuntime
 
 class Publicidad(unittest.TestCase):
+    def test_immediate_ad_expires_after_its_second_unless_own_fade_started_on_time(self):
+        at = dt.datetime(2026, 12, 19, 19, 0)
+        event = dict(_publicidad=True, _publicidad_scheduled_at=at, immediate=True)
+        self.assertFalse(p.missed_immediate_pass(event,at.replace(microsecond=999999),1.9))
+        self.assertTrue(p.missed_immediate_pass(event,at+dt.timedelta(seconds=1),2.0))
+        self.assertTrue(p.missed_immediate_pass(event,at-dt.timedelta(seconds=1),.1))
+        self.assertFalse(p.missed_immediate_pass(dict(event,immediate=False),at+dt.timedelta(seconds=40),41.0))
+        during = dict(event,_immediate_faded=True,_publicidad_ontime_fade_until=4.5)
+        self.assertFalse(p.missed_immediate_pass(during,at+dt.timedelta(seconds=3),4))
+        self.assertTrue(p.missed_immediate_pass(during,at+dt.timedelta(seconds=4),5))
+        self.assertTrue(p.missed_immediate_pass(dict(during,_immediate_faded=False),at+dt.timedelta(seconds=3),4))
+
     def test_block_duration_is_independent_and_preserves_older_closing(self):
         self.assertIsNone(p.block_closing_time({'actions': []}))
         self.assertEqual(p.block_closing_time({'duration_seconds': 75, 'actions': []}), '01:15')
