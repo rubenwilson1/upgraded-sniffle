@@ -11393,6 +11393,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._planner_m3u_owner = None
         self._planner_m3u_promo = None
         self._planner_m3u_suspended = None
+        self._promo_playout_sources = {}
         self._presenter_music_resume = None
         self._cancel_remote_event_playback()
         self._hidden_event_playback = None
@@ -12929,6 +12930,7 @@ class RadioAutomationMainWindow(QMainWindow):
         self._planner_m3u_owner = None
         self._planner_m3u_promo = None
         self._planner_m3u_suspended = None
+        self._promo_playout_sources = {}
         e = self.audio_engine
         self._intro_timer.stop()
         self._silence_timer.stop()
@@ -14074,6 +14076,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if state['source'] and self._playlist_file != state['source']:
             return False  # The operator replaced Principal while the promo played.
         self._event_m3u_remaining = deque(state['remaining'])
+        self._promo_playout_sources = {}
         self._event_m3u_principal_source = state['source']
         if state['source'] and 0 <= state['row'] < self.list_tracks.count():
             self._playing_row = state['row']
@@ -14107,6 +14110,9 @@ class RadioAutomationMainWindow(QMainWindow):
             return False
         while self._event_m3u_remaining:
             raw = self._event_m3u_remaining.popleft()
+            source = getattr(self,'_promo_playout_sources',{}).get(raw)
+            if source and not self._promo_source_valid_now(source):
+                continue
             path, _, error = self._resolve_playable_path(raw)
             if error or not path or not (os.path.isfile(path) or virtual_spec(path) is not None):
                 continue
@@ -14281,6 +14287,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._planner_m3u_suspended = None
             self._planner_m3u_owner = None
             self._planner_m3u_promo = None
+            self._promo_playout_sources = ev.get('_promo_sources',{}) if promo_tracks else {}
             self._event_m3u_remaining = deque()
             self._event_m3u_principal_source = None
             if param.lower().endswith(".m3u") or promo_tracks:
@@ -14294,6 +14301,10 @@ class RadioAutomationMainWindow(QMainWindow):
                 first_row = len(visible_entries) - len(entries) if visible_entries is not None else 0
                 while entries:
                     raw_entry = entries.popleft()
+                    source = self._promo_playout_sources.get(raw_entry)
+                    if source and not self._promo_source_valid_now(source):
+                        first_row += 1
+                        continue
                     resolved_path, is_random, err_msg = self._resolve_playable_path(raw_entry)
                     if not err_msg and resolved_path and (os.path.isfile(resolved_path) or virtual_spec(resolved_path) is not None):
                         if (visible_entries is not None and not ev.get("immediate") and not ev.get("_manual_dispatch")
@@ -17461,23 +17472,36 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         config = promos.config_from(self.audio_engine.system_settings.get('promos'))
         return not self._event_wait_expired(ev) and promos.eligible_event(config, ev, native_clock.now())
 
+    def _promo_source_valid_now(self,source):
+        import promos
+        config = promos.config_from(self.audio_engine.system_settings.get('promos'))
+        key = os.path.normcase(os.path.normpath(source))
+        now = native_clock.now()
+        return (config['enabled'] and not excluded(now,config['exclusions']) and any(
+            isinstance(row.get('path'),str) and os.path.normcase(os.path.normpath(row['path']))==key
+            and promos.item_eligible(row,now) for row in config['items']))
+
     def _prepare_promos_event(self, ev):
         import promos
         if not self._promos_still_eligible(ev):
             return None
         if ev.get('_promo_tracks'):
-            return ev
+            sources = ev.get('_promo_sources',{})
+            tracks = tuple(track for track in ev['_promo_tracks']
+                           if track not in sources or self._promo_source_valid_now(sources[track]))
+            return dict(ev,param=tracks[0],_promo_tracks=tracks) if tracks else None
         config = promos.config_from(self.audio_engine.system_settings.get('promos'))
         def next_rotation(path):
             chosen, _, error = self._resolve_playable_path(path)
             return chosen if not error else None
+        sources = {}
         selected, cursor = promos.select_tanda(config['items'], ev['_promo_quantity'], getattr(self, '_promos_cursor', None),
-                                               rotation_next=next_rotation)
+                                               rotation_next=next_rotation,now=native_clock.now(),selected_sources=sources)
         if not selected:
             logging.getLogger('programme').warning('%s: descartado, no hay promos accesibles', ev['name'])
             return None
         self._promos_cursor = cursor
-        return dict(ev, param=selected[0], _promo_tracks=selected)
+        return dict(ev, param=selected[0], _promo_tracks=selected, _promo_sources=sources)
 
     def _open_settings(self):
         if getattr(self, "_settings_opening", False):

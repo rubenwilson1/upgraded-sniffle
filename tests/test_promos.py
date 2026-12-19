@@ -94,3 +94,31 @@ class Promos(unittest.TestCase):
             selected,cursor = promos.select_tanda(items,2,cursor,rotation_next=choose)
             self.assertEqual(selected,(a,c))
             self.assertEqual(used,[rotation,rotation])
+
+
+class PromoValidity(unittest.TestCase):
+    def test_dates_are_inclusive_and_applied_at_the_actual_play_time(self):
+        import datetime as dt
+        item = dict(enabled=True,starts='2026-12-24',expires='2026-12-25')
+        self.assertFalse(promos.item_eligible(item,dt.datetime(2026,12,23,23,59)))
+        self.assertTrue(promos.item_eligible(item,dt.datetime(2026,12,24)))
+        self.assertTrue(promos.item_eligible(item,dt.datetime(2026,12,25,23,59)))
+        self.assertFalse(promos.item_eligible(item,dt.datetime(2026,12,26)))
+        self.assertFalse(promos.item_eligible(dict(item,expires='12-25'),dt.datetime(2026,12,25)))
+        self.assertTrue(promos.item_eligible({},dt.datetime(2026,12,26)))
+
+    def test_expired_folder_and_future_rotation_do_not_get_selected(self):
+        import datetime as dt
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            live,future,expired = map(str,(base/'live.wav',base/'future.rot',base/'expired'))
+            items = [dict(path=expired,kind=promos.FOLDER,expires='2026-12-25'),
+                     dict(path=future,kind=promos.ROT,starts='2026-12-27'),dict(path=live)]
+            sources={}
+            result,_ = promos.select_tanda(items,5,now=dt.datetime(2026,12,26),isfile=lambda _:True,
+                       folder_files=lambda _:self.fail('expired folder opened'),
+                       rotation_next=lambda _:self.fail('future rotation opened'),selected_sources=sources)
+            self.assertEqual(result,(live,))
+            self.assertEqual(sources,{live:live})

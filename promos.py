@@ -1,6 +1,6 @@
 """Reloj y selección de promos. Nunca toma cuñas, rellenos ni jingles."""
 from collections import deque
-from datetime import time
+from datetime import date, time
 import os
 from random import shuffle
 
@@ -57,7 +57,21 @@ def eligible_event(config, event, now):
     return config['enabled'] and not excluded(now, config['exclusions']) and not excluded(event['_promo_scheduled_at'], config['exclusions'])
 
 
-def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile, folder_files=None, randomize=shuffle, rotation_next=None):
+def item_eligible(item, now):
+    """Absolute, inclusive validity, evaluated when the promo is about to air."""
+    if not item.get('enabled',True):
+        return False
+    today = now.date()
+    try:
+        start = date.fromisoformat(item['starts']) if item.get('starts') else None
+        end = date.fromisoformat(item['expires']) if item.get('expires') else None
+    except (TypeError,ValueError):
+        return False
+    return (start is None or today >= start) and (end is None or today <= end)
+
+
+def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile, folder_files=None,
+                 randomize=shuffle, rotation_next=None, now=None, selected_sources=None):
     """Rota las fuentes; baraja cada carpeta y no repite pistas en la tanda."""
     if folder_files is None:
         from media_probe_native import audio_files
@@ -65,7 +79,7 @@ def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile, fold
     sources = {}
     for row in items:
         path = row.get('path')
-        if not row.get('enabled', True) or not isinstance(path, str) or not path or not os.path.isabs(path):
+        if not row.get('enabled', True) or (now is not None and not item_eligible(row,now)) or not isinstance(path, str) or not path or not os.path.isabs(path):
             continue
         key = os.path.normcase(os.path.normpath(path))
         if key in sources:
@@ -104,6 +118,8 @@ def select_tanda(items, quantity, last_path=None, *, isfile=os.path.isfile, fold
                 continue
             played.add(key)
             chosen.append(track)
+            if selected_sources is not None:
+                selected_sources[track] = source
             cursor = source
             break
         if tracks:

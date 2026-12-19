@@ -1,14 +1,15 @@
 """Gestor de promos independiente de Publicidad y Rellenos."""
 from copy import deepcopy
+from datetime import date
 import os
 from uuid import uuid4
 
-from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget,
     QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
 import promos
 from publicidad_ui import Table, _schedule_groups, _schedule_rows, _schedule_values
-from programme_exclusions import ExclusionsDialog, programme_status, weekly_slots
+from programme_exclusions import DateExclusionFields, ExclusionsDialog, programme_status, weekly_slots
 
 
 class PromosPanel(QWidget):
@@ -59,7 +60,17 @@ class PromosPanel(QWidget):
         self.exclusions_status.setText(text)
         self.exclusions_status.setAccessibleName(text)
         self.exclusions_status.setVisible(bool(text))
-        for listing, labels in ((self.items, [("Desactivada; " if not row.get('enabled', True) else '') + row['name'] for row in self.draft['items']]),
+        def promo_label(row):
+            caption = ("Desactivada; " if not row.get('enabled', True) else '') + row['name']
+            for key,prefix in (('starts','desde'),('expires','hasta')):
+                if row.get(key):
+                    try:
+                        text = date.fromisoformat(row[key]).strftime('%d/%m/%Y')
+                    except (TypeError,ValueError):
+                        text = 'fecha no válida'
+                    caption += f'; {prefix} {text}'
+            return caption
+        for listing, labels in ((self.items, [promo_label(row) for row in self.draft['items']]),
                                 (self.schedules, [self._label(group) for group in _schedule_groups(self.draft['schedules'])])):
             previous = listing.currentRow()
             listing.clear()
@@ -97,7 +108,16 @@ class PromosPanel(QWidget):
                 raise ValueError()
             if any(row is not old and os.path.normcase(os.path.normpath(row['path'])) == os.path.normcase(path) for row in items):
                 raise ValueError()
+            starts = start_fields.value()[1]
+            expires = end_fields.value()[1]
+            if starts and expires and starts[0] > expires[0]:
+                raise ValueError('La caducidad no puede ser anterior al inicio.')
             result = dict(old, name=values['name'], path=path, enabled=values['enabled'])
+            for key,values_for_date in (('starts',starts),('expires',expires)):
+                if values_for_date:
+                    result[key] = values_for_date[0]
+                else:
+                    result.pop(key,None)
             if kind != promos.FILE:
                 result['kind'] = kind
             else:
@@ -109,6 +129,27 @@ class PromosPanel(QWidget):
                                                       ('Carpeta (pistas al azar)', promos.FOLDER),
                                                       ('Archivo de rotación (.rot)', promos.ROT))),
                         ('path','Ruta de la promo',''), ('enabled','Promo disponible para emisión',True)), old, parse)
+        form = dialog.layout()
+        def date_block(title,context,key):
+            group = QGroupBox(title,dialog)
+            fields = QFormLayout(group)
+            try:
+                old_date = date.fromisoformat(old[key]).isoformat()
+            except (KeyError,TypeError,ValueError):
+                old_date = None
+            date_fields = DateExclusionFields(group,fields,{'dates':[old_date] if old_date else []},
+                                               absolute=True,context=context)
+            form.insertRow(form.rowCount()-1,group)
+            return date_fields
+        start_fields = date_block('Fecha de inicio','inicio','starts')
+        end_fields = date_block('Fecha de caducidad','caducidad','expires')
+        note = QLabel('Ambos días cuentan. Deja una fecha vacía si no quieres ese límite. Las versiones anteriores no aplican estas fechas.',dialog)
+        note.setWordWrap(True)
+        form.insertRow(form.rowCount()-1,note)
+        controls = [dialog.fields['enabled'],*start_fields.fields,*end_fields.fields,
+                    dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok)]
+        for before,after in zip(controls,controls[1:]):
+            dialog.setTabOrder(before,after)
         dialog.resize(560, dialog.sizeHint().height())
         source = dialog.fields['kind']
         def from_folder():

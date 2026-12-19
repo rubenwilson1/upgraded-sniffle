@@ -19,7 +19,7 @@ class PromosWindows(unittest.TestCase):
                 print(result.stdout.strip(), flush=True)
 
     def test_planner_m3u_resumes_after_the_entire_promo_tanda(self):
-        for case in ('wait-hidden','wait-visible','wait-expired','wait-twice','now-hidden','now-visible','now-fade'):
+        for case in ('wait-hidden','wait-visible','wait-expired','wait-twice','now-hidden','now-visible','now-fade','now-midnight'):
             with self.subTest(case=case):
                 result = subprocess.run([sys.executable,'-u',str(ROOT/'packaging'/'diagnostics'/'promos-planner-m3u.py'),case],
                                         cwd=ROOT,capture_output=True,text=True,errors='replace',timeout=45)

@@ -16,6 +16,7 @@ visible=case.endswith('-visible')
 immediate=case.startswith('now-')
 expires=case=='wait-expired'
 twice=case=='wait-twice'
+midnight=case=='now-midnight'
 with tempfile.TemporaryDirectory(prefix='srb-promos-m3u-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp)
     sys.argv[:]=[sys.argv[0],'--profile','PromoPlannerLab']
@@ -42,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-m3u-',ignore_cleanup_errors=
     pcm=[]; calls=[]; original_samples=[]; resumed_samples=[]
     fs=e.master_bus.sample_rate
     tones={'uno':317,'dos':569,'tres':773,'promo-a':1091,'promo-b':1433}
-    durations={'uno':3.8,'dos':1.65 if twice else .65,'tres':.70,'promo-a':.30,'promo-b':.34}
+    durations={'uno':3.8,'dos':1.65 if twice else .65,'tres':.70,'promo-a':1.2 if midnight else .30,'promo-b':.34}
     for name,f in tones.items():
         n=round(fs*durations[name]); t=np.arange(n)/fs
         other=.13*np.sin(2*np.pi*(211*t+19*t*t)) if name=='uno' else .08*np.sin(2*np.pi*f*t)
@@ -75,14 +76,16 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-m3u-',ignore_cleanup_errors=
     fades=(0. if immediate else .12) if case!='now-fade' else .18
     e.fade_settings.update(enabled=bool(fades),curve='linear',**{'in':0.,'out':fades,'overlap':fades},trim_silence=False)
     e.system_settings['publicidad_enabled']=False
-    promo_start='13:00:01'
+    promo_start='23:59:59' if midnight else '13:00:01'
     e.system_settings['promos']=dict(enabled=True,items=[dict(name=name,path=str(Path(tmp)/(name+'.wav'))) for name in ('promo-a','promo-b')],
         schedules=[dict(name='Tanda de prueba',days='1',time=promo_start,quantity=2,immediate=immediate,
                         wait_seconds=1 if expires else 10)])
     if twice:
         e.system_settings['promos']['schedules'].append(dict(name='Segunda tanda',days='1',time='13:00:05',
                                                             quantity=2,immediate=False,wait_seconds=10))
-    wall=dt.datetime(2026,12,14,13,0,0)
+    if midnight:
+        e.system_settings['promos']['items'][1]['expires']='2026-12-14'
+    wall=dt.datetime(2026,12,14,23,59,58) if midnight else dt.datetime(2026,12,14,13,0,0)
     started=time.monotonic()
     m.native_clock.now=lambda:wall+dt.timedelta(seconds=time.monotonic()-started)
     m.native_clock.offset_us=lambda:0
@@ -99,11 +102,13 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-m3u-',ignore_cleanup_errors=
         expected=['uno','dos','tres'] if expires else ['uno','promo-a','promo-b']+(['uno'] if immediate else [])+['dos','tres']
         if twice:
             expected=['uno','promo-a','promo-b','dos','promo-a','promo-b','tres']
+        if midnight:
+            expected=['uno','promo-a','uno','dos','tres']
         assert [name for name,_ in calls[:len(expected)]]==expected, (case,calls,expected)
         if expires:
             assert not any(name.startswith('promo-') for name,_ in calls)
         if immediate:
-            offset=calls[3][1]
+            offset=calls[2 if midnight else 3][1]
             assert .65<offset<2.0,(case,calls)
             resumed=np.concatenate(resumed_samples)
             reference=sf.read(Path(tmp)/'uno.wav',dtype='float32',always_2d=True)[0][:,1]

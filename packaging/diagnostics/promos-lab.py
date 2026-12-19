@@ -26,8 +26,9 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
     import native_mixer
     import numpy as np
     import soundfile as sf
-    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QLineEdit, QMessageBox, QPushButton
     from PySide6.QtGui import QAccessible
+    from PySide6.QtTest import QTest
     from publicidad_ui import Table
     from stream_encoder import encoder_manager
     for key in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
@@ -92,6 +93,16 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
             def add(dialog):
                 dialog.fields['name'].setText('Promo de ensayo')
                 dialog.fields['path'].setText(paths['a.wav'])
+                dialog.show(); app.processEvents()
+                for suffix,values in (('inicio',('01','12','2026')),('caducidad',('31','12','2026'))):
+                    for piece,value in zip(('Día','Mes','Año'),values):
+                        name=f'{piece} de {suffix}'
+                        field=next(f for f in dialog.findChildren(QLineEdit) if f.accessibleName()==name)
+                        assert QAccessible.queryAccessibleInterface(field).text(QAccessible.Text.Name)==name
+                        field.setFocus(); QTest.keyClicks(field,value)
+                capture = os.environ.get('SRB_PROMOS_SCREENSHOTS')
+                if capture:
+                    assert dialog.grab().save(str(Path(capture)/'promo-inicio-y-caducidad.png'))
                 dialog._validate()
                 return dialog.result()
             def schedule(dialog):
@@ -148,6 +159,8 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
             cfg = json.loads(Path(m.CONFIG_JSON_PATH).read_text(encoding='utf-8'))['system']['promos']
             assert cfg['enabled'] and len(cfg['items'])==3
             assert 'kind' not in cfg['items'][0]
+            assert (cfg['items'][0]['starts'],cfg['items'][0]['expires'])==('2026-12-01','2026-12-31')
+            assert all('starts' not in item and 'expires' not in item for item in cfg['items'][1:])
             assert cfg['items'][1]['kind']=='folder' and Path(cfg['items'][1]['path'])==folder
             assert cfg['items'][2]['kind']=='rotation' and Path(cfg['items'][2]['path'])==rotation
             assert [row['time'] for row in cfg['schedules']]==['14:02:00','15:02:00']

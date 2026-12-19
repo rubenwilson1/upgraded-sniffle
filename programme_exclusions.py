@@ -164,20 +164,21 @@ def _description(rule):
 
 class DateExclusionFields:
     """The same date inputs and validation for each exclusion manager."""
-    def __init__(self, parent, form, row):
+    def __init__(self, parent, form, row, *, absolute=False, context=''):
         self.form = form
+        self.absolute = absolute
         def date_field(label, length, hint, maximum):
             field = QLineEdit(parent)
             field.setMaxLength(length)
             field.setValidator(QIntValidator(1,maximum,field))
-            field.setAccessibleName(label)
+            field.setAccessibleName(label + (' de '+context if context else ''))
             field.setAccessibleDescription(hint)
             field.setPlaceholderText('DD' if label=='Día' else 'MM' if label=='Mes' else 'AAAA')
             form.addRow(label,field)
             return field
         self.day = date_field('Día',2,'Día del mes en dos cifras, de 01 a 31.',31)
         self.month = date_field('Mes',2,'Mes en dos cifras, de 01 a 12.',12)
-        self.year = date_field('Año (opcional)',4,'Deja el año vacío para repetir cada año.',9999)
+        self.year = date_field('Año',4,'Año de cuatro cifras.',9999) if absolute else date_field('Año (opcional)',4,'Deja el año vacío para repetir cada año.',9999)
         original = next(iter(row.get('dates',())),None)
         repeated = next(iter(row.get('annual_dates',())),None)
         if original or repeated:
@@ -193,12 +194,17 @@ class DateExclusionFields:
             self.form.setRowVisible(field,visible)
 
     def value(self):
+        if self.absolute and not any(field.text() for field in self.fields):
+            return 'dates',[]
         if not self.month.hasAcceptableInput() or not self.day.hasAcceptableInput():
-            raise ValueError('Escribe el día y el mes de la exclusión.')
+            raise ValueError('Escribe el día y el mes.')
         month,day = int(self.month.text()),int(self.day.text())
         year = self.year.text()
+        if self.absolute and not year:
+            raise ValueError('Para fijar una fecha de inicio o caducidad, escribe el año con cuatro cifras.')
         if year and (len(year)!=4 or not self.year.hasAcceptableInput()):
-            raise ValueError('Escribe el año con cuatro cifras, o déjalo vacío para repetir cada año.')
+            raise ValueError('Escribe el año con cuatro cifras.' if self.absolute else
+                             'Escribe el año con cuatro cifras, o déjalo vacío para repetir cada año.')
         try:
             if not year:
                 tag, scope = 'annual_dates', [_annual_date(month,day)]
