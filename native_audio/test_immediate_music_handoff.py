@@ -207,12 +207,20 @@ class PreparedImmediateMusicHandoff(unittest.TestCase):
         self.assertEqual(launches[0][0]['param'],'next.m3u')
         self.assertTrue(launches[0][0]['_prepared_music_handoff'])
 
-    def test_protection_and_recording_do_not_consume_cache_or_fade(self):
+    def test_protection_does_not_consume_cache_or_fade(self):
         fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()
-        self.assertFalse(fn(obj,dict(ev,record_event=True),.05,[(old,8,100)]))
         obj._protected_hourly_in_progress = lambda: True
         self.assertFalse(fn(obj,ev,.05,[(old,8,100)]))
+        self.assertFalse(fn(obj,dict(ev,record_event=True),.05,[(old,8,100)]))
         self.assertEqual((takes,fades,launches,schedules),([],[],[],[]))
+
+    def test_old_recording_setting_no_longer_changes_handoff(self):
+        fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()
+        self.assertTrue(fn(obj,dict(ev,record_event=True),.05,[(old,8,100)]))
+        self.assertEqual(takes,['next.wav'])
+        self.assertEqual(fades,[(8,.05)])
+        self.assertEqual(len(launches),1)
+        self.assertTrue(launches[0][0]['_prepared_music_handoff'])
 
     def test_cold_file_keeps_current_audio_until_prepared(self):
         fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()
