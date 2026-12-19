@@ -7070,7 +7070,6 @@ class AudioSettingsDialog(QDialog):
         publicidad_tabs.addTab(self.publicidad_panel, "Bloques de publicidad")
         publicidad_tabs.addTab(self.rellenos_panel, "Rellenos")
         locuciones_tabs.addTab(publicidad_tabs, "Publicidad")
-        self._informativo_restores = []
         self._informativo_original = copy.deepcopy(parent.audio_engine.informativo_events)
         self._informativo_draft = copy.deepcopy(self._informativo_original)
         self._informativo_exclusions = copy.deepcopy(parent.audio_engine.informativo_exclusions)
@@ -7093,9 +7092,6 @@ class AudioSettingsDialog(QDialog):
         self._informativo_exclusions_status.setWordWrap(True)
         bulletin_layout.addWidget(self._informativo_exclusions_status)
         self._refresh_news_list()
-        restore = QPushButton("Devolver al Planificador…", bulletin_page)
-        restore.clicked.connect(self._stage_news_restore)
-        bulletin_layout.addWidget(restore)
         exclusions = QPushButton("Gestionar exclusiones del Informativo", bulletin_page)
         exclusions.clicked.connect(self._edit_news_exclusions)
         bulletin_layout.addWidget(exclusions)
@@ -8456,8 +8452,6 @@ class AudioSettingsDialog(QDialog):
             item.setToolTip(detail)
             item.setData(Qt.AccessibleDescriptionRole, detail)
             self._informativo_list.addItem(item)
-        for _, title in self._informativo_restores:
-            self._informativo_list.addItem("Vuelta al Planificador pendiente de guardar: " + title)
         if self._informativo_list.count():
             self._informativo_list.setCurrentRow(max(0, min(row, self._informativo_list.count()-1)))
 
@@ -8485,21 +8479,6 @@ class AudioSettingsDialog(QDialog):
                 self._informativo_draft[index] = dialog.result_event
         self._refresh_news_list(index)
 
-    def _stage_news_restore(self):
-        index = self._informativo_list.currentRow()
-        if not 0 <= index < len(self._informativo_draft):
-            return
-        bulletin = self._informativo_draft[index]
-        key = bulletin.get("_informativo_transfer")
-        if not key:
-            QMessageBox.information(self, "Informativo", "Este informativo se creó aquí y no tiene original en el Planificador.")
-            return
-        question = "Al guardar, se reactivará el original con sus horarios del Planificador y se quitará esta copia de Informativo. ¿Quieres continuar?"
-        if QMessageBox.question(self, "Devolver al Planificador", question) == QMessageBox.Yes:
-            self._informativo_restores.append((key, bulletin.get("name", "")))
-            self._informativo_draft.pop(index)
-            self._refresh_news_list(index)
-
     def _edit_news_exclusions(self):
         dialog = ExclusionsDialog(self, "Informativo", self._informativo_exclusions,
                                   recurring=self._informativo_weekly_slots(), date_fields=True)
@@ -8508,22 +8487,12 @@ class AudioSettingsDialog(QDialog):
             self._refresh_news_list(self._informativo_list.currentRow())
 
     def save_settings(self, audio_engine: MultiDeckAudioEngine, playlist_items=None):
-        transfer = None
         owner = self.parentWidget()
         pending = [ev for attr in ("_pending_scheduled_events", "_blocked_events", "_dtmf_events") for ev in getattr(owner, attr, ())]
         removed_or_changed = [ev for ev in self._informativo_original if ev not in self._informativo_draft]
         if any(informativo.same_event(ev, old) for ev in pending for old in removed_or_changed):
             QMessageBox.warning(self, "Informativo", "Hay un pase en espera. Deja que termine antes de cambiarlo.")
             return
-        if self._informativo_restores:
-            try:
-                changed_planner = audio_engine.scheduled_events
-                for key, _ in self._informativo_restores:
-                    changed_planner = informativo.restore_original(changed_planner, key)
-                transfer = changed_planner, self._informativo_draft
-            except ValueError as exc:
-                QMessageBox.warning(self, "Informativo", str(exc))
-                return
         ntp_next = self._ntp_fields()
         if native_clock.AVAILABLE and ntp_next != self._ntp_saved:
             if native_clock.configure(ntp_next):
@@ -8704,15 +8673,12 @@ class AudioSettingsDialog(QDialog):
         if self.promos_panel.draft != promos.config_from(old_promos):
             system['promos'] = self.promos_panel.draft
         system['ddns_providers'] = self._ddns_page.providers
-        old_programming = audio_engine.scheduled_events, audio_engine.informativo_events
+        old_bulletins = audio_engine.informativo_events
         old_exclusions = audio_engine.informativo_exclusions
         audio_engine.informativo_exclusions = self._informativo_exclusions
-        if transfer is not None:
-            audio_engine.scheduled_events, audio_engine.informativo_events = transfer
-        else:
-            audio_engine.informativo_events = copy.deepcopy(self._informativo_draft)
+        audio_engine.informativo_events = copy.deepcopy(self._informativo_draft)
         if not ConfigManager.save(audio_engine, playlist_items=playlist_items):
-            audio_engine.scheduled_events, audio_engine.informativo_events = old_programming
+            audio_engine.informativo_events = old_bulletins
             audio_engine.informativo_exclusions = old_exclusions
             if old_language[0]:
                 system[LANGUAGE_KEY] = old_language[1]

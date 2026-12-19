@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory(prefix='srb-informativo-ui-', ignore_cleanup_er
     try:
         assert QAccessible.queryAccessibleInterface(stage._informativo_list).text(QAccessible.Text.Name)=='Informativos y pases configurados'
         assert not any(b.text().startswith('Trasladar desde el Planificador') for b in stage.findChildren(QPushButton))
-        assert button(stage, 'Devolver al Planificador…').isVisible()
+        assert not any(b.text().startswith('Devolver al Planificador') for b in stage.findChildren(QPushButton))
         def drive_schedule(dialog):
             assert isinstance(dialog, Table)
             for key, value in dict(hours='14,15', minutes='00', seconds='02').items():
@@ -128,18 +128,21 @@ with tempfile.TemporaryDirectory(prefix='srb-informativo-ui-', ignore_cleanup_er
         assert [r['time'] for r in data['informativo'][0]['schedules']]==['14:00:02','15:00:02']
         assert engine.scheduled_events==[original] and not window.list_tracks.count()
         stage.close()
-        # Pre-existing migration fixture. Its restoration must survive the UI removal.
+        # A historical transfer must keep its active bulletin and disabled
+        # original. Removing the two buttons must not move or enable anything.
         engine.scheduled_events,engine.informativo_events = m.informativo.staged_transfer(
             engine.scheduled_events,engine.informativo_events,0,original)
+        legacy_planner=copy.deepcopy(engine.scheduled_events)
+        legacy_news=copy.deepcopy(engine.informativo_events)
         stage = open_editor()
-        stage._informativo_list.setCurrentRow(1)
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
-            button(stage, 'Devolver al Planificador…').click()
-        assert engine.scheduled_events[0]['disabled'] and len(engine.informativo_events)==2
+        assert not any(b.text().startswith(('Trasladar desde el Planificador','Devolver al Planificador'))
+                       for b in stage.findChildren(QPushButton))
+        if render_dir:
+            stage.grab().save(str(Path(render_dir)/'informativo-sin-traslado-ni-devolucion.png'))
         assert stage.save_settings(engine, window._get_playlist_items())
-        assert len(engine.informativo_events)==1 and not engine.scheduled_events[0]['disabled']
-        assert engine.scheduled_events[0]['schedules']==original['schedules']
-        print('PASS Informativo real Qt: añadir, pases, sin botón de traslado, fallo de escritura, guardado y vuelta al Planificador', flush=True)
+        assert engine.scheduled_events==legacy_planner and engine.informativo_events==legacy_news
+        assert engine.scheduled_events[0]['disabled'] and not engine.informativo_events[-1].get('disabled')
+        print('PASS Informativo real Qt: añadir, pases, sin traslado ni devolución, guardado y datos anteriores intactos', flush=True)
     finally:
         stage.close()
         encoder_manager.encoders=[]
