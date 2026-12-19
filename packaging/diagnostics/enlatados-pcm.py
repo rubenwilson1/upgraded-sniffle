@@ -20,6 +20,10 @@ sync_folder = "--sync" in sys.argv
 planner_paused = "--planner-paused" in sys.argv
 autonomous_clocks = "--autonomous-clocks" in sys.argv
 dated_show = "--dated" in sys.argv
+live_delete = "--live-delete" in sys.argv
+live_pending = "--live-pending" in sys.argv
+live_once = "--live-once" in sys.argv
+live_date = "--live-date" in sys.argv
 
 with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_errors=True) as tmp:
     root=Path(tmp)
@@ -127,6 +131,73 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             w._toggle_scheduler_pause()
             assert e.scheduler_paused and not w._pending_scheduled_events
         w._on_clock_tick()
+        if live_delete or live_pending or live_once or live_date:
+            from enlatados_folder_state import snapshot
+            monitor = w._enlatados_folder_monitor()
+            clock = time.monotonic() + 60
+            def observed(elapsed):
+                monitor.observe(str(show_dir),snapshot(show_dir),clock+elapsed)
+            observed(0)
+            row = e.system_settings['enlatados']['programmes'][0]
+            row['schedule_groups'] = [dict(weekdays=[1],hours='12',minutes='00,01,02',seconds='00')]
+            order = row['folder_order'][:]
+            e.informativo_events = []
+            if live_date:
+                row['dated_schedule_groups'] = [dict(date='2026-12-14',hours='12',minutes='0',seconds='0',
+                    folder=str(show_dir),folder_file=paths[4].name)]
+                paths[4].unlink()
+                observed(1); observed(18)
+                fake_now[0] = dt.datetime(2026,12,14,12,0)
+                pump(.7,clock=True)
+                fake_now[0] = dt.datetime(2026,12,21,12,0)
+                pump(.9,clock=True)
+                expected = (0,)
+            else:
+                fake_now[0] = dt.datetime(2026,12,14,12,0)
+                pump(.15,clock=True)
+                deck = e.player_principal
+                assert deck.is_playing
+                token = deck._play_token
+                if live_delete:
+                    pump(.6,clock=True)
+                    paths[0].unlink()
+                    observed(1)
+                    assert monitor.ordered(str(show_dir),order)==order
+                    observed(18)
+                    assert monitor.ordered(str(show_dir),order)==order[1:]
+                    fake_now[0] = dt.datetime(2026,12,21,12,0)
+                    pump(.9,clock=True)
+                    expected=(0,3)
+                else:
+                    if live_once:
+                        row['next_folder_file'] = dict(folder=str(show_dir),file=paths[4].name,token='removed-once')
+                    fake_now[0] = dt.datetime(2026,12,14,12,1)
+                    w._on_clock_tick()
+                    queued=[ev for ev in w._pending_scheduled_events if ev.get('_enlatado_show')]
+                    assert len(queued)==1 and queued[0]['param']==str(paths[4 if live_once else 3]),queued
+                    paths[4 if live_once else 3].unlink()
+                    observed(1); observed(18)
+                    assert deck.is_playing and deck._play_token==token
+                    pump(1.2,clock=True)
+                    if live_once:
+                        assert w._enlatados_next_consumed()=={'hshow':'removed-once'}
+                    expected=(0,3 if live_once else 4)
+            with lock:
+                pcm=np.concatenate(audio)
+            width=round(fs*.01); axis=np.arange(width)/fs
+            basis=np.array([fn(2*np.pi*f*axis) for f in freqs for fn in (np.sin,np.cos)]).T
+            fit=pcm[:len(pcm)//width*width].reshape(-1,width)@np.linalg.pinv(basis).T
+            bands=np.linalg.norm(fit.reshape(-1,len(freqs),2),axis=2)
+            hits=[np.flatnonzero(bands[:,i]>.07) for i in range(len(freqs))]
+            assert all(len(hits[i])==0 for i in range(len(freqs)) if i not in expected),[len(x) for x in hits]
+            assert all(abs(len(hits[i])-lengths[i]*100)<=5 for i in expected),[len(x) for x in hits]
+            bounds=[(int(hits[i][0]),int(hits[i][-1])) for i in expected]
+            for i,j in zip(expected,expected[1:]):
+                assert verified_disjoint_handoff(pcm,fs,(freqs[i],freqs[j]),hits[i],hits[j],width),bounds
+            assert row['folder_order']==order
+            name=('live-delete' if live_delete else 'live-pending' if live_pending else 'live-once' if live_once else 'live-date')
+            print(f'PASS PCM Enlatados {name}: {expected} {bounds}',flush=True)
+            raise SystemExit(0)
         if dated_show:
             row = e.system_settings['enlatados']['programmes'][0]
             order = row['folder_order'][:]
@@ -232,7 +303,8 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             for i in (0,5,4):
                 assert (lengths[i]-.05)*100<=len(hit[i])<=(lengths[i]+.04)*100,(i,len(hit[i]))
                 bounds.append((int(hit[i][0]),int(hit[i][-1])))
-            assert bounds[0][1]<bounds[1][0] and bounds[1][1]<bounds[2][0],bounds
+            for i,j in ((0,5),(5,4)):
+                assert verified_disjoint_handoff(pcm,fs,(freqs[i],freqs[j]),hit[i],hit[j],width),bounds
             assert e.system_settings['enlatados']['programmes'][0]['folder_order']==order
             print('PASS PCM Enlatados próximo pase: conserva bloque actual, una sola sustitución y vuelve al orden',bounds,flush=True)
             raise SystemExit(0)

@@ -252,8 +252,8 @@ def same_programme_for_pending(first, second):
     return authored(first) == authored(second)
 
 
-def media(show, slot, *, choose=None):
-    """Select exactly one source item. Never shift a later ordered file forward."""
+def media(show, slot, *, choose=None, folder_monitor=None):
+    """Select one file in the live order; a dated choice stays bound to its file."""
     from urllib.parse import urlsplit
     from random import choice
     source = programme_source(show)
@@ -266,9 +266,12 @@ def media(show, slot, *, choose=None):
             return None,'la fuente guardada para la fecha ya no está configurada'
     if source == 'folder':
         if show.get('folder_mode') == 'ordered':
-            order = unique_files(show.get('folder_order',[]))
+            order = (folder_monitor.ordered(show['folder'],show.get('folder_order',[])) if folder_monitor
+                     else unique_files(show.get('folder_order',[])))
             if scheduled_date is not None:
                 selected = scheduled_date.get('folder_file')
+                if folder_monitor and selected:
+                    selected = folder_monitor.resolve(show['folder'],selected) or selected
                 match = (scheduled_date.get('folder') == show['folder'] and
                          selected_folder_audio(show,selected))
                 return (match,None) if match else (None,'no está disponible el archivo asignado a la fecha')

@@ -3,14 +3,16 @@ from copy import deepcopy
 from datetime import date
 import os
 from uuid import uuid4
+from time import monotonic
 
 from PySide6.QtCore import QFileSystemWatcher, QTimer, Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from enlatados import (apply_live_order, clock_times, dated_positions, enabled, folder_files, live_inventory, make_times,
+from enlatados import (apply_live_order, clock_times, dated_positions, enabled, folder_files, make_times,
                         next_folder_selection, programme_source, source_choices, unique_files)
+from enlatados_folder_state import FolderMonitor, snapshot
 from publicidad_ui import Table
 from programme_exclusions import DateExclusionFields, ExclusionsDialog, describe_exclusion_dates, programme_status, weekly_slots
 from promos import validity_date
@@ -42,8 +44,9 @@ def _actions(dialog, layout):
 
 
 class ProgramaEnlatadoDialog(QDialog):
-    def __init__(self, parent=None, original=None, consumed=None):
+    def __init__(self, parent=None, original=None, consumed=None, folder_monitor=None):
         super().__init__(parent)
+        self._folder_monitor = folder_monitor or FolderMonitor()
         self.record = deepcopy(original or {'id':uuid4().hex})
         self._legacy_multi_source = len(source_choices(self.record)) > 1
         self.setWindowTitle('Editar programa enlatado' if original else 'Añadir programa enlatado')
@@ -164,7 +167,15 @@ class ProgramaEnlatadoDialog(QDialog):
         file_options, key = [], None
         if source == 'folder' and draft.get('folder_mode')=='ordered':
             key = 'folder_file'
-            file_options = [(name,name) for name in unique_files(self._working_order+self._available)]
+            names = [name for name,_ in self._folder_monitor.visible(draft['folder'],self._working_order)]
+            bound = seed.get(key) if seed.get('folder') == draft['folder'] else None
+            if bound:
+                current = self._folder_monitor.resolve(draft['folder'],bound)
+                if current:
+                    seed = dict(seed,folder_file=current)
+                elif bound not in names:
+                    names.append(bound)  # Existing binding: do not silently choose a different episode.
+            file_options = [(name if name in self._available else f'{name} (asignado; ausente)',name) for name in names]
         elif source == 'files' and len(draft['files'])>1:
             key = 'fixed_file'
             file_options = [(path,path) for path in draft['files']]
@@ -249,7 +260,7 @@ class ProgramaEnlatadoDialog(QDialog):
         self.folder_status = QLabel()
         self.folder_status.setWordWrap(True)
         layout.addWidget(self.folder_status)
-        note = QLabel('Cada pase reproduce un archivo. Aleatorio incluye las subcarpetas. En orden, borrar un archivo de la carpeta no mueve los horarios guardados.')
+        note = QLabel('Cada pase reproduce un archivo. Si se sustituye con el mismo nombre, conserva su puesto. Si el archivo sigue ausente al estabilizarse la carpeta, avanza el siguiente. Aleatorio incluye las subcarpetas.')
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QHBoxLayout()
@@ -320,13 +331,17 @@ class ProgramaEnlatadoDialog(QDialog):
         folder = self.folder.text()
         if self.isVisible() and self.tabs.currentIndex()==self._folder_tab:
             self._sync_folder_watch(folder)
+        stamp = monotonic()
         try:
-            self._available = folder_files(folder)
+            entries = snapshot(folder) if folder else {}
+            self._available = sorted((entry[0] for entry in entries.values()),key=str.casefold)
             self._unavailable_folder = False
-        except ValueError:
+        except OSError:
+            entries = None
             self._available = []
             self._unavailable_folder = True
-        visible = live_inventory(self._working_order,self._available)
+        self._folder_monitor.observe(folder,entries,stamp)
+        visible = self._folder_monitor.visible(folder,self._working_order)
         previous = self.folder_list.currentRow()
         item = self.folder_list.currentItem()
         selected = item.data(Qt.UserRole).casefold() if item is not None else None
@@ -401,7 +416,8 @@ class ProgramaEnlatadoDialog(QDialog):
             item = self.folder_list.takeItem(start)
             self.folder_list.insertItem(finish,item)
             self.folder_list.setCurrentItem(item)
-            self._working_order = apply_live_order(self._working_order,[self.folder_list.item(i).data(Qt.UserRole) for i in range(self.folder_list.count())])
+            effective = self._folder_monitor.ordered(self.folder.text(),self._working_order)
+            self._working_order = apply_live_order(effective,[self.folder_list.item(i).data(Qt.UserRole) for i in range(self.folder_list.count())])
             self.folder_list.setFocus(Qt.OtherFocusReason)
 
     def _podcasts(self):
@@ -470,9 +486,18 @@ class ProgramaEnlatadoDialog(QDialog):
         edited = dict(self.record, name=self.name.text().strip(),
             schedule_groups=[row for row in schedule_rows if not row.get('date')],
             files=[self.files.item(i).text() for i in range(self.files.count())], folder=self.folder.text(),
-            folder_mode=self.order.currentData(), folder_order=apply_live_order(self._working_order,
-                [self.folder_list.item(i).data(Qt.UserRole) for i in range(self.folder_list.count())]), podcast=self.podcast.text().strip())
-        dated = [row for row in schedule_rows if row.get('date')]
+            folder_mode=self.order.currentData(), folder_order=([self._folder_monitor.resolve(self.folder.text(),name) or name
+                for name in self._working_order] or [self.folder_list.item(i).data(Qt.UserRole)
+                for i in range(self.folder_list.count())]), podcast=self.podcast.text().strip())
+        dated = []
+        for row in schedule_rows:
+            if not row.get('date'):
+                continue
+            if row.get('folder') == edited['folder'] and row.get('folder_file'):
+                current = self._folder_monitor.resolve(edited['folder'],row['folder_file'])
+                if current:
+                    row = dict(row,folder_file=current)
+            dated.append(row)
         if dated:
             edited['dated_schedule_groups'] = dated
         else:
@@ -483,8 +508,11 @@ class ProgramaEnlatadoDialog(QDialog):
             edited['enabled'] = False
         if self._one_shot_edited and self._working_order and self._working_order == self.record.get('folder_order'):
             edited['folder_order'] = self._working_order[:]
-        if next_folder_selection(edited,self._consumed.get(edited['id'])) is None:
+        selection = next_folder_selection(edited,self._consumed.get(edited['id']))
+        if selection is None:
             edited.pop('next_folder_file',None)
+        elif resolved := self._folder_monitor.resolve(edited['folder'],selection['file']):
+            edited['next_folder_file'] = dict(edited['next_folder_file'],file=resolved)
         if self.podcast_download.isChecked():
             edited['podcast_download'] = True
         else:
@@ -504,8 +532,9 @@ class ProgramaEnlatadoDialog(QDialog):
 
 
 class ProgramasEnlatadosPanel(QWidget):
-    def __init__(self,parent=None,config=None,consumed=None):
+    def __init__(self,parent=None,config=None,consumed=None,folder_monitor=None):
         super().__init__(parent)
+        self._folder_monitor = folder_monitor or FolderMonitor()
         config = config or {}
         self._consumed = consumed or (lambda: {})
         self.programmes = deepcopy(config.get('programmes', []))
@@ -550,7 +579,7 @@ class ProgramasEnlatadosPanel(QWidget):
         row = self.listing.currentRow()
         if edit and row < 0:
             return
-        dlg = ProgramaEnlatadoDialog(self,self.programmes[row] if edit else None,self._consumed())
+        dlg = ProgramaEnlatadoDialog(self,self.programmes[row] if edit else None,self._consumed(),self._folder_monitor)
         if dlg.exec()==QDialog.Accepted:
             item = dlg.result_record
             if edit:

@@ -38,6 +38,11 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
     def test_synced_same_name_reads_new_pcm_at_next_pass(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM Enlatados sincronizado:', '--sync')
 
+    def test_real_pcm_with_live_folder_projection(self):
+        for scenario in ('live-delete','live-pending','live-once','live-date'):
+            with self.subTest(scenario=scenario):
+                self.run_fixture('enlatados-pcm.py',f'PASS PCM Enlatados {scenario}:', '--'+scenario)
+
     def test_planner_pause_leaves_other_managers_on_air(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM pausa Planificador:', '--planner-paused')
 

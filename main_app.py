@@ -7106,8 +7106,10 @@ class AudioSettingsDialog(QDialog):
         locuciones_tabs.addTab(self.promos_panel, "Promos")
         from enlatados import settings as enlatados_settings
         from enlatados_ui import ProgramasEnlatadosPanel
+        get_folders = getattr(parent, '_enlatados_folder_monitor', None)
         self.enlatados_panel = ProgramasEnlatadosPanel(self, enlatados_settings(parent.audio_engine.system_settings.get('enlatados')),
-                                                       consumed=getattr(parent, '_enlatados_next_consumed', None))
+                                                       consumed=getattr(parent, '_enlatados_next_consumed', None),
+                                                       folder_monitor=get_folders() if get_folders is not None else None)
         locuciones_tabs.addTab(self.enlatados_panel, "Programas enlatados")
         self.locuciones_tabs = locuciones_tabs
         self.tabs.addTab(locuciones_tabs, "Locuciones")
@@ -12644,6 +12646,9 @@ class RadioAutomationMainWindow(QMainWindow):
         automatic_recording = getattr(self, '_tick_automatic_recording', None)
         if automatic_recording is not None:
             automatic_recording()
+        observe_folders = getattr(self, '_poll_enlatados_folders', None)
+        if observe_folders is not None:
+            observe_folders()
         publicidad_clock = getattr(self, "_publicidad_clock", None)
         if publicidad_clock is not None:
             publicidad_clock()
@@ -17571,6 +17576,22 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 self._enlatados_next_state_unreadable = True
         return consumed
 
+    def _enlatados_folder_monitor(self):
+        monitor = getattr(self, '_enlatados_folders', None)
+        if monitor is None:
+            from enlatados_folder_state import FolderMonitor
+            monitor = self._enlatados_folders = FolderMonitor()
+        return monitor
+
+    def _poll_enlatados_folders(self):
+        import enlatados
+        config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
+        paths = [row.get('folder') for row in config['programmes']
+                 if enlatados.enabled(row) and row.get('folder_mode')=='ordered'
+                 and enlatados.programme_source(row)=='folder']
+        if paths:
+            self._enlatados_folder_monitor().poll(paths)
+
     def _choose_enlatado_pass(self, event):
         show = event.get('_enlatado_show')
         if show is None:
@@ -17588,7 +17609,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return None
         path = os.path.join(DATA_DIR, 'enlatados-proximo-usado.json')
         token = selection['token']
-        offered = enlatados.selected_folder_audio(show, selection['file'])
+        display_name = self._enlatados_folder_monitor().resolve(show.get('folder'),selection['file']) or selection['file']
+        offered = enlatados.selected_folder_audio(show, display_name)
         updated = dict(consumed)
         updated[show['id']] = token
         try:
@@ -17600,8 +17622,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             return None
         consumed[show['id']] = token
         if offered is None:
-            log.warning('Enlatados: archivo elegido para el próximo pase no disponible; pase omitido: %s', show['name'])
-            return None
+            log.warning('Enlatados: elección de próximo pase retirada; se usa solo su archivo normal si existe: %s', show['name'])
+            return None if event.get('_enlatado_no_default') else dict(event,immediate=False)
         action, audio = offered
         # The explicit one-time choice cannot interrupt the current audio.
         return dict(event, action=action, param=audio, immediate=False, _enlatado_no_default=False)
@@ -17612,7 +17634,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         result = []
         consumed = None
         for at, show, position in enlatados.due(config, stamps, now):
-            media, reason = enlatados.media(show, position)
+            media, reason = enlatados.media(show, position, folder_monitor=self._enlatados_folder_monitor())
             if isinstance(position,dict) and position.get('conflict'):
                 logging.getLogger('programme').warning('Enlatados: pase de %s omitido: %s',show['name'],reason)
                 continue
@@ -17631,7 +17653,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             immediate = show.get('immediate') is True
             event = dict(name=show['name'], action=action, param=path, kind='Normal',
                 immediate=immediate, wait_minutes=0 if immediate else wait, wait_seconds=0,
-                event_metadata=True, _enlatado_show=show, _enlatado_stamp=at, _enlatado_no_default=media is None)
+                event_metadata=True, _enlatado_show=show, _enlatado_stamp=at, _enlatado_position=position,
+                _enlatado_no_default=media is None)
             if action == enlatados.RSS and show.get('podcast_download') is True:
                 event['podcast_download'] = True
             result.append(event)
@@ -17651,6 +17674,12 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         path = event.get('param', '')
         if (event.get('action') == enlatados.AUDIO and not event.get('_podcast_fade_feed')
                 and not os.path.isfile(path)):
+            position = event.get('_enlatado_position')
+            if position is not None and enlatados.programme_source(show)=='folder':
+                current,_ = enlatados.media(show,position,folder_monitor=self._enlatados_folder_monitor())
+                if current is not None and current[0]==enlatados.AUDIO:
+                    event['param'] = current[1]
+                    return True
             logging.getLogger("programme").warning("Programa enlatado %s: el archivo del pase ya no está disponible", show['name'])
             return False
         return True

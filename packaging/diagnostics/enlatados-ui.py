@@ -107,9 +107,9 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
                for i in range(automatic.folder_list.count())):
             break
         QTest.qWait(75)
-    assert automatic.folder_list.item(1) is prior_item and automatic.folder_list.currentItem() is prior_item
+    assert automatic.folder_list.item(2) is prior_item and automatic.folder_list.currentItem() is prior_item
     assert all('(no disponible)' not in automatic.folder_list.item(i).text() for i in range(automatic.folder_list.count()))
-    assert automatic.folder_list.item(automatic.folder_list.count()-1).text()=='lunes nuevo.mp3 (nuevo)'
+    assert automatic.folder_list.item(1).text()=='lunes nuevo.mp3'
     assert automatic._working_order==order_saved
     if os.environ.get('SRB_ENLATADOS_AUTO_REFRESH_SCREENSHOT'):
         assert automatic.grab().save(os.environ['SRB_ENLATADOS_AUTO_REFRESH_SCREENSHOT'])
@@ -117,10 +117,10 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
     assert not automatic._folder_fallback.isActive() and not automatic._folder_watcher.directories()
     print('PASS Enlatados refresco automatico: sin filas obsoletas y con el foco en el archivo que sigue',flush=True)
 
-    reopen = ProgramaEnlatadoDialog(original=dlg.result_record)
-    assert reopen.folder_list.item(1).text()=='martes 1.mp3'
+    reopen = ProgramaEnlatadoDialog(original=dlg.result_record,folder_monitor=automatic._folder_monitor)
+    assert reopen.folder_list.item(1).text()=='lunes nuevo.mp3'
     reopen.accept()
-    assert reopen.result_record['folder_order'][1]=='lunes 2.mp3'
+    assert reopen.result_record['folder_order'][1]=='lunes nuevo.mp3'
     assert reopen.result_record['folder_order'][2]=='martes 1.mp3'
     print('PASS orden visible y persistente de lunes a viernes por teclado',flush=True)
 
