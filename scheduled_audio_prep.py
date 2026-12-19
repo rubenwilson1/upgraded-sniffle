@@ -1,4 +1,5 @@
 """Bounded, optional look-ahead for a single plain local scheduled audio file."""
+import io
 import os
 import threading
 
@@ -81,21 +82,36 @@ class PreparedStream:
 
 
 class ScheduledAudioPrep:
-    def __init__(self):
+    def __init__(self, *, detached_stream=False):
+        self._detached_stream = bool(detached_stream)
         self._lock=threading.Lock()
         self._active=None
         self._next=None
         self._ready=None
 
     @staticmethod
-    def _load(path, *, streaming=False):
+    def _load(path, *, streaming=False, detached_stream=False):
         media = None
         try:
             import soundfile as sf
             key = playback_cache_key(path)
             if not streaming and key[3] > MAX_PCM_BYTES:
                 return None
-            media = _open_reader(path) if streaming else sf.SoundFile(path)
+            if detached_stream:
+                if key[3]>MAX_PCM_BYTES:
+                    return None  # never hold the replaceable source file open until airtime
+                with open(path,'rb') as source:
+                    encoded = source.read(MAX_PCM_BYTES+1)
+                if len(encoded)!=key[3] or playback_cache_key(path)!=key:
+                    return None
+                memory = io.BytesIO(encoded)
+                try:
+                    media = _SharedReader(sf.SoundFile(memory),memory)
+                except (OSError,RuntimeError,ValueError):
+                    memory.close()
+                    return None
+            else:
+                media = _open_reader(path) if streaming else sf.SoundFile(path)
             count, channels, rate = media.frames, media.channels, media.samplerate
             if count <= 0 or channels not in (1, 2):
                 return None
@@ -135,7 +151,10 @@ class ScheduledAudioPrep:
             candidate=job
             while candidate is not None:
                 source, stream = candidate
-                prepared=self._load(source, streaming=True) if stream else self._load(source)
+                if self._detached_stream:
+                    prepared=self._load(source,streaming=stream,detached_stream=True)
+                else:
+                    prepared=self._load(source, streaming=True) if stream else self._load(source)
                 with self._lock:
                     next_path=self._next
                     self._next=None

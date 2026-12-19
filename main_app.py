@@ -12538,7 +12538,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     continue
                 prep = getattr(self, cache_name, None)
                 if prep is None:
-                    prep = ScheduledAudioPrep()
+                    prep = ScheduledAudioPrep(detached_stream=cache_name=='_informativo_audio_prep')
                     setattr(self, cache_name, prep)
                 prep.offer(path, allow_mp3=True, streaming=True)
                 return
