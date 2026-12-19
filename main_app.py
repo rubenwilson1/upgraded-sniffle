@@ -4938,8 +4938,10 @@ class RadioScheduler(QDialog):
         category.setCurrentText(old.get("category", self.category_filter.currentText()))
 
         combo_action = QComboBox()
+        combo_action.setAccessibleName("Acción del evento")
         combo_action.addItems([
             "Reproducir Archivo de Audio...",
+            "Insertar pista aleatoria",
             "Reproducir podcast (RSS)",
             "Emitir secuencia DTMF",
             "Iniciar retransmisión",
@@ -4953,7 +4955,7 @@ class RadioScheduler(QDialog):
         # se muestran al editar para no cambiarlas al guardar.
         if legacy_action in ("Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas", "Eliminar Pista Seleccionada"):
             combo_action.addItem(legacy_action)
-        combo_action.setCurrentText("Reproducir Archivo de Audio..." if legacy_action in LEGACY_INSERT_ACTIONS + ("Reproducir rotación (.rot)",) else old.get("action", combo_action.currentText()))
+        combo_action.setCurrentText("Reproducir Archivo de Audio..." if legacy_action in ("Insertar rotación (.rot)", "Reproducir rotación (.rot)") else old.get("action", combo_action.currentText()))
         txt_file = QLineEdit(old.get("param", ""))
         btn_browse = QPushButton("Examinar...")
 
@@ -5350,7 +5352,9 @@ class RadioScheduler(QDialog):
         wait_dialog, wait_form, wait_button = option_screen(settings_dialog, d_layout, "Tiempo de espera")
         rot_dialog, rot_form, rot_button = option_screen(settings_dialog, d_layout, "Rotación")
         action_form.addRow("Acción a realizar:", combo_action)
-        action_form.addRow("Parámetro de la acción:", h_f)
+        parameter_label = QLabel("Parámetro de la acción:")
+        parameter_label.setBuddy(txt_file)
+        action_form.addRow(parameter_label, h_f)
         remote_slot = QComboBox()
         remote_slot.setAccessibleName("Recepción remota")
         for i, receiver in enumerate(self.audio_engine.master_bus.remote_audio.receivers):
@@ -5652,6 +5656,7 @@ class RadioScheduler(QDialog):
                 action_form.setRowVisible(field, action in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"))
             txt_file.setEnabled(browse or action in labels)
             btn_browse.setEnabled(browse)
+            parameter_label.setText("Carpeta musical:" if action == "Insertar pista aleatoria" else "Parámetro de la acción:")
             txt_file.setAccessibleName(labels.get(action, "Archivo de audio"))
             txt_file.setPlaceholderText(labels.get(action, ""))
         open_line.toggled.connect(refresh_action)
@@ -5757,8 +5762,8 @@ class RadioScheduler(QDialog):
                     if context is None or any(other == slot for _, other in context):
                         QMessageBox.warning(diag, "Posición y fechas", "Las fechas propuestas cambian la coincidencia de un horario con posición. Restaure las fechas anteriores o quite su posición antes de cambiar las fechas.")
                         return
-            playable = action.startswith("Reproducir Archivo") or action in ("Reproducir podcast (RSS)", "Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")
-            if kind.currentText() == "Superpuesto" and p.lower().endswith(".m3u"):
+            playable = action.startswith("Reproducir Archivo") or action in ("Insertar pista aleatoria", "Reproducir podcast (RSS)", "Reproducir rotación (.rot)", "Insertar / Reproducir Locución Horaria", "Emitir secuencia DTMF")
+            if kind.currentText() == "Superpuesto" and action != "Insertar pista aleatoria" and p.lower().endswith(".m3u"):
                 QMessageBox.warning(diag, "Superpuesto", "Las listas M3U requieren un evento normal.")
                 return
             if kind.currentText() == "Superpuesto" and not playable:
@@ -13392,9 +13397,12 @@ class RadioAutomationMainWindow(QMainWindow):
                     wav.writeframes(gen.sequence_pcm(sequence))
             elif not (action.startswith("Reproducir Archivo") or action == "Reproducir rotación (.rot)"):
                 raise ValueError("Acción no compatible con superposición")
-            if param.lower().endswith(".m3u"):
-                raise ValueError("Las listas M3U requieren un evento normal")
-            path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
+            if ev.get("_prepared_random_track"):
+                path, error = ev["_prepared_random_track"], ""
+            else:
+                if param.lower().endswith(".m3u") and ev.get("_legacy_action") != "Insertar pista aleatoria":
+                    raise ValueError("Las listas M3U requieren un evento normal")
+                path, _, error = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
             if error or not path or not (path.startswith("stream+") or os.path.isfile(path) or virtual_spec(path) is not None):
                 raise ValueError(error or "Archivo no disponible")
             self._overlay_serial += 1
@@ -13571,11 +13579,18 @@ class RadioAutomationMainWindow(QMainWindow):
         # Rubén 10-12-2026 19:05: el inmediato corta todo lo que suene (eventos, lista,
         # locución horaria y toks). Solo lo frena el bloqueo de eventos (arriba).
         ev = dict(ev, _immediate_dispatch=True)
-        # Immediate insertion of audio must play it, not just enqueue it.
-        if ev.get("action") in ("Insertar pista aleatoria", "Insertar rotación (.rot)"):
-            ev["action"] = "Reproducir Archivo de Audio..."
+        # Find one usable file before an immediate event can fade the programme.
+        # The saved event and its source folder stay unchanged.
+        if ev.get("_legacy_action") == "Insertar pista aleatoria" and not ev.get("_prepared_random_track"):
+            folder = ev.get("param", "")
+            path, _, error = self._resolve_playable_path(folder) if os.path.isdir(folder) else (None, True, "Carpeta no disponible")
+            if error or not path or not os.path.isfile(path):
+                accessibility.speak_player("Pista aleatoria: " + (error or "No hay audio disponible"), interrupt=True)
+                return
+            ev["_prepared_random_track"] = path
         if ev.get("kind") != "Superpuesto":
-            if "_prepared_m3u_first" not in ev and "Reproducir Archivo" in ev.get("action", "") and ev.get("param", "").lower().endswith(".m3u"):
+            if ("_prepared_m3u_first" not in ev and ev.get("_legacy_action") != "Insertar pista aleatoria"
+                    and "Reproducir Archivo" in ev.get("action", "") and ev.get("param", "").lower().endswith(".m3u")):
                 entries = deque(self._expand_m3u_files([ev["param"]]))
                 if not entries:
                     accessibility.speak_player("Evento inmediato: lista M3U vacía o inaccesible", interrupt=True)
@@ -14412,7 +14427,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._promo_playout_sources = ev.get('_promo_sources',{}) if promo_tracks else {}
             self._event_m3u_remaining = deque()
             self._event_m3u_principal_source = None
-            if param.lower().endswith(".m3u") or promo_tracks:
+            is_m3u = param.lower().endswith(".m3u") and ev.get("_legacy_action") != "Insertar pista aleatoria"
+            if is_m3u or promo_tracks:
                 load_principal = (ev.get("m3u_principal") is True and
                                   _supports_event_m3u_principal(action, param, ev.get("kind")))
                 prepared = ev.get("_prepared_m3u")
@@ -14440,6 +14456,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     first_row += 1
                 else:
                     resolved_path, is_random, err_msg = None, False, "Lista vacía o inaccesible"
+            elif ev.get("_prepared_random_track"):
+                resolved_path, is_random, err_msg = ev["_prepared_random_track"], True, ""
             else:
                 resolved_path, is_random, err_msg = self._resolve_playable_path(param, int(ev.get("rot_position", 0)), ev.get("rot_mode") == "Aleatoria")
             if not err_msg and resolved_path and (resolved_path.startswith("stream+") or os.path.exists(resolved_path) or virtual_spec(resolved_path) is not None):
@@ -14505,7 +14523,7 @@ class RadioAutomationMainWindow(QMainWindow):
                             ev_name, round((time.monotonic() - t0) * 1000))
                         prev_mark()
                     marks["started"] = started_mark_with_gap
-                if param.lower().endswith(".m3u"):
+                if is_m3u:
                     self._event_m3u_started_marks(marks, self.audio_engine.player_principal, resolved_path)
                 enlatado = bool(ev.get('_enlatado_show'))
                 if enlatado:
