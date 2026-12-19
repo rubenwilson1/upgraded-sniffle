@@ -32,6 +32,12 @@ missing = '--missing-hour' in arguments
 exclude_hour = '--excluir-hora-anual' in arguments
 exclude_news = '--excluir-informativo-anual' in arguments
 with_promos = '--promos' in arguments
+cold_news = '--boletin-frio' in arguments
+with_toks = '--tocks' in arguments
+renewed_news = '--boletin-renovado' in arguments
+long_renewed_news = '--boletin-renovado-largo' in arguments
+renewed_news = renewed_news or long_renewed_news
+news_freq = 1379 if renewed_news else 2123 if with_toks else 1031
 app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
 w._presenter_timer.stop(); w.clock_timer.stop(); w._tone_timer.stop()
 m.accessibility.speak_player=lambda *a,**kw:None
@@ -53,11 +59,11 @@ def trace(ev):
 w._execute_event_action=trace
 fs=e.master_bus.sample_rate
 with tempfile.TemporaryDirectory() as tmp:
-    root=Path(tmp); hour=root/('h02m00.wav' if hour_format==12 else 'h14m00.wav'); bulletin=root/'bulletin.wav'; m3u=root/'bulletin.m3u'
-    for p,f,length in ((hour,317,1.0),(bulletin,1031,.7)):
+    root=Path(tmp); hour=root/('h02m00.wav' if hour_format==12 else 'h14m00.wav'); bulletin=root/('bulletin.mp3' if renewed_news else 'bulletin.wav'); m3u=root/'bulletin.m3u'
+    for p,f,length in ((hour,317,1.0),(bulletin,1031 if renewed_news else news_freq,70. if long_renewed_news else .7)):
         if p==hour and missing:continue
         t=np.arange(round(fs*length))/fs;y=.26*np.sin(2*np.pi*f*t); sf.write(p,np.column_stack((y,y)),fs)
-    m3u.write_text('bulletin.wav\n',encoding='utf-8')
+    m3u.write_text(bulletin.name+'\n',encoding='utf-8')
     original=dict(name='Informativo aislado',action='Reproducir Archivo de Audio...',param=str(m3u),kind='Normal',
                  schedules=[dict(time='14:00:00',days=[0])],immediate=immediate)
     if '--directo' in arguments:
@@ -76,12 +82,58 @@ with tempfile.TemporaryDirectory() as tmp:
             schedules=[dict(name='Prueba conjunta',days='1',time='14:00:00',quantity=1,immediate=True)])
     e.informativo_exclusions={};e.time_announcement_enabled=True;e.time_announcement_format=hour_format
     e.time_announcement_folder=str(root);e.manual_time_folder='';e.automatic_time_minutes=[0];e.automatic_time_exclusions=[]
-    e.toks_settings['enabled']=False;e.fade_settings['enabled']=False;e.time_fades['enabled']=False
+    e.toks_settings['enabled']=with_toks;e.fade_settings['enabled']=False;e.time_fades['enabled']=False
+    if with_toks:
+        stamp[0]=dt.datetime(2026,12,14,13,59,54)
+        w._on_clock_tick()
+        stamp[0]=dt.datetime(2026,12,14,13,59,55)
+        w._on_clock_tick()
+        assert w._hourly_tok_playback[0].is_playing
+        stamp[0]=dt.datetime(2026,12,14,13,59,59)
     if exclude_hour:
         e.automatic_time_exclusions=[dict(annual_dates=['12-14'],days=[],schedules=[])]
     if exclude_news:
         from programme_exclusions import make_config
         e.informativo_exclusions=make_config({},[dict(annual_dates=['12-14'],hours=None)])
+    if cold_news:
+        import scheduled_audio_prep
+        original_open = sf.SoundFile
+        prep_open = scheduled_audio_prep._open_reader
+        delayed_threads = set()
+        def delay_open(path):
+            if str(path) == str(bulletin) and threading.current_thread() is not threading.main_thread():
+                ident = threading.get_ident()
+                if ident not in delayed_threads:
+                    delayed_threads.add(ident)
+                    time.sleep(.36)
+        def slow_playback(file, *args, **kwargs):
+            delay_open(file)
+            return original_open(file, *args, **kwargs)
+        def slow_prepare(file):
+            delay_open(file)
+            return prep_open(file)
+        sf.SoundFile = slow_playback
+        scheduled_audio_prep._open_reader = slow_prepare
+    if cold_news or renewed_news:
+        w._on_clock_tick()
+        ready_at = time.monotonic()+(.90 if renewed_news else .65)
+        while time.monotonic()<ready_at:
+            app.processEvents(); w._on_clock_tick(); time.sleep(.03)
+        if renewed_news:
+            from scheduled_audio_prep import playback_cache_key, PreparedStream
+            prep = w._informativo_audio_prep
+            old_key = playback_cache_key(str(bulletin))
+            with prep._lock:
+                assert prep._ready is not None and prep._ready[1]==old_key
+                if long_renewed_news:
+                    assert isinstance(prep._ready[2],PreparedStream)
+            replacement=root/'replacement.mp3'
+            t=np.arange(round(fs*.7))/fs
+            y=.26*np.sin(2*np.pi*news_freq*t)
+            sf.write(replacement,np.column_stack((y,y)),fs)
+            os.replace(replacement,bulletin)  # same published filename, different actual contents
+            assert playback_cache_key(str(bulletin)) != old_key
+        with lk: chunks.clear()
     w._on_clock_tick();stamp[0]=dt.datetime(2026,12,14,14);w._on_clock_tick()
     if not (missing or exclude_hour or exclude_news):
         assert w._protected_hourly_in_progress()
@@ -89,23 +141,27 @@ with tempfile.TemporaryDirectory() as tmp:
         assert w._pending_scheduled_events[0]['_after_hourly_voice']
         assert w._pending_scheduled_events[0]['_informativo_due'] and '_planner_position_rank' not in w._pending_scheduled_events[0]
         assert [ev['_planner_position_rank'][1] for ev in list(w._pending_scheduled_events)[1:] if not ev.get('_promo_quantity')] == ([0, 1] if '--posiciones' in arguments else [])
-    end=time.monotonic()+(3.0 if with_promos else 2.25)
+    end=time.monotonic()+(9.0 if with_toks else 3.0 if with_promos else 2.25)
     while time.monotonic()<end:app.processEvents();time.sleep(.005)
     with lk: pcm=np.concatenate(chunks)
     n=round(fs*.01);t=np.arange(n)/fs
     windows=pcm[:len(pcm)//n*n].reshape(-1,n)
     # Fit the frequencies jointly to remove spectral leakage from finite windows.
-    basis=np.array([fn(2*np.pi*f*t) for f in (317,1031,761) for fn in (np.sin,np.cos)]).T
+    frequencies = (317,news_freq,761) + ((1031,) if renewed_news else ()) + ((1000,) if with_toks else ())
+    basis=np.array([fn(2*np.pi*f*t) for f in frequencies for fn in (np.sin,np.cos)]).T
     coefficients=windows@np.linalg.pinv(basis).T
-    bands=np.linalg.norm(coefficients.reshape(-1,3,2),axis=2)
+    bands=np.linalg.norm(coefficients.reshape(-1,len(frequencies),2),axis=2)
     voice,news,promos=[np.flatnonzero(bands[:,i]>.075) for i in range(3)]
+    if renewed_news:
+        assert np.max(bands[:,3])<.025, ('sonó el boletín antiguo',float(np.max(bands[:,3])))
+        print('PASS boletín renovado: solo el MP3 nuevo y después de la voz',flush=True)
     if exclude_news:
         assert len(voice)>=92 and not len(news) and not any(dispatched), (voice,news,dispatched)
         print('PASS exclusión anual del informativo deja íntegra la locución horaria',flush=True)
         encoder_manager.encoders=[];e.shutdown()
         sys.exit(0)
     if with_promos:
-        assert len(promos)>=38 and verified_disjoint_handoff(pcm, fs, (1031,761), news, promos, n), (promos, news)
+        assert len(promos)>=38 and verified_disjoint_handoff(pcm, fs, (news_freq,761), news, promos, n), (promos, news)
         print('PASS Promo después de locución e informativo; promo_ms', [int(10*promos[0]),int(10*(promos[-1]+1))],flush=True)
     assert len(news)>=62 and dispatched.count(e.informativo_events[0]['_informativo_transfer'])==1
     assert w.list_tracks.count()==0
@@ -115,15 +171,19 @@ with tempfile.TemporaryDirectory() as tmp:
             print('PASS exclusión anual de la locución deja salir el informativo',flush=True)
     else:
         if len(voice) and len(news) and news[0] <= voice[-1]:
-            print('HANDOFF voice/news', handoff_fit(pcm, fs, (317,1031), voice, news, n), flush=True)
+            print('HANDOFF voice/news', handoff_fit(pcm, fs, (317,news_freq), voice, news, n), flush=True)
+        if cold_news:
+            gap_ms = int(news[0]-voice[-1]-1)*10
+            print('Boletín frío: PCM entre fin de voz y primer boletín',gap_ms,'ms',flush=True)
+            assert gap_ms <= 80, gap_ms
         assert len(voice)>=92 and news[0]-voice[-1]<=15,(voice,news)
-        assert verified_disjoint_handoff(pcm, fs, (317,1031), voice, news, n), (voice,news)
+        assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice, news, n), (voice,news)
         shared = np.flatnonzero((bands[:,0]>.06)&(bands[:,1]>.06))
         if len(shared):
             # A lower-threshold coincident bin still needs the same sample proof.
             assert len(shared)==1
             voice_low,news_low=[np.flatnonzero(bands[:,i]>.06) for i in (0,1)]
-            assert verified_disjoint_handoff(pcm, fs, (317,1031), voice_low, news_low, n)
+            assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice_low, news_low, n)
         assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())
     print('PASS transferred hidden M3U:',hour_format, 'Inmediato' if immediate else 'Retardado',
           'hour absent' if missing or exclude_hour else 'hour ends before bulletin',
