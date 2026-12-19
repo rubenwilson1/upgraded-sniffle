@@ -52,10 +52,17 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
     media_ext = '.mp3' if os.environ.get('SRB_FIXTURE_NEXT_MP3') == '1' else '.wav'
     eventname, aftername = 'event'+media_ext, 'music-next'+media_ext
     first,event,after=[str(root/name) for name in (oldname,eventname,aftername)]
+    voice_root = root
+    if hourly and os.environ.get('SRB_FIXTURE_LONG_RETURN') == '1':
+        voice_root = root/'hour'
+        voice_root.mkdir()
+        first = str(voice_root/oldname)
     frequencies=(317,1031,587)
     durations=(12.,10.,10.) if mode=='global-capture' or hour_capture else (2.9,1.45,2.6)
     if long_m3u:
         durations=(durations[0],300.,durations[2])
+    if os.environ.get('SRB_FIXTURE_LONG_RETURN') == '1':
+        durations = (*durations[:2],28.)
     for path,f,duration in zip((first,event,after),frequencies,durations):
         t=np.arange(min(fs,round(duration*fs)))/fs
         tone=.30*np.sin(2*np.pi*f*t)
@@ -74,7 +81,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
     e.system_settings['publicidad_enabled']=False
     e.toks_settings['enabled']=False
     e.time_announcement_enabled=hourly
-    e.time_announcement_folder=str(root) if hourly else ''
+    e.time_announcement_folder=str(voice_root) if hourly else ''
     e.time_announcement_format=12
     e.automatic_time_minutes=[0]
     e.automatic_time_exclusions=[]
@@ -87,6 +94,9 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         e.immediate_music_handoff_seconds = float(planner_fade)
     if hour_capture:
         e.time_fades.update(**{'in':0.,'out':0.,'overlap':capture_overlap})
+    if hourly and os.environ.get('SRB_FIXTURE_HOUR_BLEND') is not None:
+        e.time_fades['overlap'] = float(os.environ['SRB_FIXTURE_HOUR_BLEND'])
+        e.time_fades['out'] = e.time_fades['overlap']
     if mode == 'global-capture' and os.environ.get('SRB_FIXTURE_MUSIC_EVENT') == '1':
         e.folder_fades=[dict(folder=str(root), type='Música')]
     if mode == 'folder':
@@ -147,8 +157,19 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
                 return payload
             kwargs['prepared_audio'] = trace_prepared
         return original_play(deck,path,*args,**kwargs)
-    if os.environ.get('SRB_FIXTURE_EVENT_COLD') == '1':
+    cold = os.environ.get('SRB_FIXTURE_EVENT_COLD') == '1'
+    if cold:
+        import scheduled_audio_prep
         w._prepare_upcoming_event_audio = lambda *_: None
+        source_open = scheduled_audio_prep._open_reader
+        def slow_scheduled_open(path):
+            if str(path) == event and sys.platform == 'win32':
+                # Windows opens an existing shared handle, not a path passed to
+                # SoundFile, so the ordinary injection would miss that worker.
+                opens.append((Path(path).name,threading.current_thread().name,round((time.monotonic()-start)*1000,2)))
+                time.sleep(slow)
+            return source_open(path)
+        scheduled_audio_prep._open_reader = slow_scheduled_open
     player.sf.SoundFile=open_media
     player.AudioPlayerDeck.play_track=play
     class Sink:
@@ -206,7 +227,24 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
                     assert plays[0][2] == [0.,0.,capture_overlap], plays
                 assert abs(nominal[0]) <= 40, (nominal, plays)
                 assert levels[spans[0][0]+round(durations[0]*100)-20,0]/levels[spans[0][0]+80,0] > .90
-        print(json.dumps(dict(mode=mode,list_music_seconds=1800 if long_m3u and m3u else None,
+        precise = None
+        if os.environ.get('SRB_FIXTURE_FINE_OVERLAP') == '1':
+            fine = round(fs*.002)
+            tiny = np.arange(fine)/fs
+            fit_basis = np.array([fn(2*np.pi*f*tiny) for f in frequencies for fn in (np.sin,np.cos)]).T
+            coeff = pcm[:len(pcm)//fine*fine].reshape(-1,fine)@np.linalg.pinv(fit_basis).T
+            band = np.linalg.norm(coeff.reshape(-1,3,2),axis=2)
+            step_ms = fine/fs*1000
+            # Restrict the measurement to the first event ingress. There is
+            # also a different event->song handoff later in this fixture.
+            entrant = indexes[1]
+            cut = round((runs[entrant][0]*10)/step_ms)
+            earlier = max(0,cut-10)
+            later = min(len(band),cut+round(1250/step_ms))
+            band = band[earlier:later,[0,entrant]]
+            precise = {str(level): round(step_ms * np.count_nonzero(np.all(band>level,axis=1)),2)
+                       for level in (.003,.01,.08)}
+        print(json.dumps(dict(mode=mode, fine_overlap_ms=precise, list_music_seconds=1800 if long_m3u and m3u else None,
             first_event_sha256=hashlib.sha256(Path(event).read_bytes()).hexdigest() if long_m3u else None,simulated_slow_open_ms=round(slow*1000),
             audible_gaps_ms=gaps, nominal_gaps_ms=nominal,
             voice_tail_rms_ratio=round(levels[spans[0][0]+round(durations[0]*100)-20,0]/levels[spans[0][0]+80,0],3),

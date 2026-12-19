@@ -32,7 +32,8 @@ def add_handoff_settings(form, value):
     duration.setEnabled(not inherit.isChecked())
     inherit.toggled.connect(duration.setDisabled)
     form.addRow('Fundido al entrar un evento programado (segundos):', duration)
-    note = QLabel('Este ajuste no cambia los fundidos entre canciones ni el fundido de entrada del propio archivo del evento.')
+    note = QLabel('En una entrada musical inmediata, el archivo y la música se oyen juntos durante el fundido si el audio está listo. '
+                  'Cero evita el cruce. No cambia el fundido entre canciones ni el del propio archivo del evento.')
     note.setWordWrap(True)
     form.addRow(note)
     return inherit, duration

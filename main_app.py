@@ -1781,6 +1781,7 @@ class BroadcastMasterBus:
                 logging.getLogger(__name__).exception("Bus nativo: error al recibir audio; vuelvo a Python")
                 self._nbus = None
         with self._lock:
+            getattr(self,'_reserved_local_decks',set()).discard(source_id)
             for store, chunk in entries:
                 buf = store.get(source_id)
                 if buf is None:
@@ -1831,6 +1832,30 @@ class BroadcastMasterBus:
         if not enabled:
             self.clear_source(f"remote:{index+1}")
 
+    def reserve_local_source(self, source_id):
+        """Attach a silent, empty deck route before a music handoff.
+
+        Discovering the second source at its first PCM restarts the native
+        pump for that block. Reserve the queue early without inserting audio.
+        """
+        with self._lock:
+            fresh = source_id not in self._sources and source_id not in self._dry
+            for store in (self._sources, self._dry):
+                if source_id in store:
+                    continue
+                try:
+                    store[source_id] = NativeAudioQueue() if os.environ.get('SRB_NATIVE_LOCAL_QUEUE', '1')=='1' else AudioChunkBuffer()
+                except (RuntimeError, AttributeError, MemoryError):
+                    store[source_id] = AudioChunkBuffer()
+            if fresh:
+                self.__dict__.setdefault('_reserved_local_decks',set()).add(source_id)
+
+    def reset_timed_deck_source(self, source_id):
+        with self._lock:
+            if source_id in getattr(self,'_reserved_local_decks',()):
+                return  # A newly reserved route has never contained playable PCM.
+        self.clear_source(source_id)
+
     def source_buffer_frames(self, source_id):
         with self._lock:
             buf = self._sources.get(source_id)
@@ -1840,6 +1865,7 @@ class BroadcastMasterBus:
         if getattr(self, "_nbus", None) is not None:
             self._nbus.clear_source(source_id)
         with self._lock:
+            getattr(self,'_reserved_local_decks',set()).discard(source_id)
             self._remote_primed.discard(source_id)
             self._remote_last_sample.pop(source_id, None)
             for store in (self._sources, self._dry):
@@ -10011,7 +10037,10 @@ class RadioAutomationMainWindow(QMainWindow):
         self._prune_priority_queue()
         hourly = getattr(self, "_time_fade_token", None) == (e.player_principal, e.player_principal._play_token)
         if hourly and getattr(self, "_protected_hourly_voice", None) == (e.player_principal, play_token):
-            return  # La voz horaria llega al final antes de abrir otro audio.
+            handoff = getattr(self, '_hourly_playlist_handoff', None)
+            if handoff is not None:
+                handoff(deck_num, play_token)
+            return  # News and other events still wait for the entire hour voice.
         if (hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
                 and not self._event_lock and not self.relay_live and not getattr(self, "_dtmf_active", False)
                 and self._pending_scheduled_events and not e.scheduler_paused
@@ -11156,33 +11185,98 @@ class RadioAutomationMainWindow(QMainWindow):
             encoder_manager.update_music_metadata(os.path.splitext(os.path.basename(track_text))[0])
         self._refresh_playlist_schedule()
 
-    def _offer_playlist_audio(self, path, *, allow_mp3=False):
+    def _offer_playlist_audio(self, path, *, allow_mp3=False, streaming=False):
         from scheduled_audio_prep import ScheduledAudioPrep, safe_local_audio
         if not safe_local_audio(path, allow_mp3=allow_mp3):
             return False
         cache = getattr(self, '_playlist_audio_prep', None)
         if cache is None:
             cache = self._playlist_audio_prep = ScheduledAudioPrep()
-        cache.offer(path, allow_mp3=allow_mp3)
+        cache.offer(path, allow_mp3=allow_mp3, streaming=streaming)
         return True
+
+    def _hourly_playlist_handoff(self, deck_num, token):
+        """Open the ordinary next song against the voice's existing timeline.
+
+        The voice stays on its own deck, with its complete tail and configured
+        envelope. Keep full priority over any waiting news or scheduled event.
+        """
+        from scheduled_audio_prep import safe_local_audio
+        e = self.audio_engine
+        voice = e.player_principal
+        state = (voice, token)
+        duration = voice.duration_seconds
+        played_at = getattr(voice, 'first_submit_at', None)
+        queue = getattr(self, '_priority_queue', [])
+        if (voice.deck_num != deck_num or voice._play_token != token or not voice.is_playing
+                or self._hidden_event_playback != state or played_at is None or duration <= 0
+                or getattr(self, '_programme_deck', 1) != 1 or self._event_lock or self.relay_live
+                or self._dtmf_active or self._automatic_remote_busy() or getattr(self, '_immediate_fade_active', False)
+                or self._pending_scheduled_events or queue or self.list_tracks.count() == 0
+                or getattr(self, '_pause_return_due', None) or getattr(self, '_pause_return_waiting', False)
+                or getattr(self, '_presenter_music_resume', None) is not None
+                or (getattr(self, '_stop_after_track', None) == (deck_num, token))
+                or any(d is not voice and d.is_playing for d in e.principal_decks)):
+            return False
+        overlap = max(0., min(float(e.time_fades.get('overlap', 0)),duration/2))
+        if overlap <= 0:
+            return False  # Explicit zero uses the normal natural end with its preopened media.
+        if self._event_due_soon(overlap + 2) or self._hourly_due_soon(overlap + 2):
+            return False
+        current = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
+        row = (current+1) % self.list_tracks.count() if current >= 0 else 0
+        item = self.list_tracks.item(row)
+        raw = self.list_tracks.get_item_path(item)
+        if (item.data(self.EVENT_ENTRY_ROLE) or not safe_local_audio(raw, allow_mp3=True)
+                or not self._ordinary_overlap_track(raw) or e.track_type(raw) != "Música"):
+            return False
+        anchor = threading.Event()
+        times = []
+        period = e.master_bus.block_size / e.master_bus.sample_rate
+        def tail_arrival(at):
+            times.append(at)
+            anchor.set()
+        if not voice.schedule_tail_anchor(token, overlap, tail_arrival):
+            return False
+        def release_song():
+            # Submit one cycle before the audible boundary. The master bus
+            # consumes the just-submitted PCM on its next native mix cycle.
+            anchor.wait(.30)
+            return times[0] - period / 2 if times else played_at + duration + period
+        self._principal_song_handoff_at = (raw, release_song)
+        self._crossfading = True
+        self._hidden_event_playback = None
+        self._automatic_time_playback = None
+        try:
+            self.list_tracks.setCurrentRow(row)
+            self._play_deck(1, auto_advance=True)
+        finally:
+            self._crossfading = False
+            self._principal_song_handoff_at = None
+            self._automatic_time_playback = state
+            self._hidden_event_playback = state
+            if e.player_principal is not voice:
+                self._ordinary_event_return = state
+                e.master_bus.scheduled_event_deck = state
+        return e.player_principal is not voice
 
     def _prepare_programme_return(self):
         """Look at the next visible file; do not advance the row or the queue."""
         queue = getattr(self, '_priority_queue', [])
         if queue:
-            self._offer_playlist_audio(queue[0][1], allow_mp3=True)
+            self._offer_playlist_audio(queue[0][1], allow_mp3=True, streaming=True)
             return
         if getattr(self, '_programme_deck', 1) == 2:
             listing = self.deck_sintonias_list
             if listing.count():
                 current = getattr(self, '_secondary_playing_rows', {}).get(2, -1)
-                self._offer_playlist_audio(listing.item((current+1) % listing.count()).data(Qt.UserRole), allow_mp3=True)
+                self._offer_playlist_audio(listing.item((current+1) % listing.count()).data(Qt.UserRole), allow_mp3=True, streaming=True)
             return
         count = self.list_tracks.count()
         if count:
             current = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
             next_row = (current+1) % count if current >= 0 else 0
-            self._offer_playlist_audio(self.list_tracks.get_item_path(self.list_tracks.item(next_row)), allow_mp3=True)
+            self._offer_playlist_audio(self.list_tracks.get_item_path(self.list_tracks.item(next_row)), allow_mp3=True, streaming=True)
 
     def _refresh_queue_pcm(self):
         deck = getattr(self, '_programme_deck', 1)
@@ -12783,9 +12877,14 @@ class RadioAutomationMainWindow(QMainWindow):
     def _start_automatic_hourly_announcement(self, scheduled_time=None):
         played = self._play_time_announcement_action(hidden=True, scheduled_time=scheduled_time, exclusive=True)
         if played:
-            deck = self.audio_engine.player_principal
+            e = self.audio_engine
+            deck = e.player_principal
             self._automatic_time_playback = (deck, deck._play_token)
             self._protected_hourly_voice = self._automatic_time_playback
+            spare = next((candidate for candidate in getattr(e,'principal_decks',()) if candidate is not deck),None)
+            reserve = getattr(getattr(e,'master_bus',None),'reserve_local_source',None)
+            if spare is not None and reserve is not None:
+                reserve(spare.source_id)
             self._drop_hourly_fade_out_for_events()
             prepare_return = getattr(self, '_prepare_programme_return', None)
             if prepare_return is not None:
@@ -13110,21 +13209,26 @@ class RadioAutomationMainWindow(QMainWindow):
         path = ev.get('_prepared_m3u_first') or ev.get('param')
         if (seconds <= 0 or (blend is not None and blend <= 0) or len(decks) != 1 or decks[0][0] is not e.player_principal
                 or ev.get('kind', 'Normal') != 'Normal' or ev.get('action') != 'Reproducir Archivo de Audio...'
-                or any(ev.get(key) for key in ('_publicidad', '_publicidad_explicit_block', '_informativo_due', '_promo_quantity', 'block', 'record_event'))
+                or any(ev.get(key) for key in ('_publicidad', '_publicidad_explicit_block', '_informativo_due', '_promo_quantity', '_enlatado_show', 'block', 'record_event'))
                 or self._protected_hourly_in_progress() or self._automatic_remote_busy()
                 or not self._ordinary_overlap_track(e.player_principal.current_track)
                 or not self._ordinary_overlap_track(path)):
             return False
         old, token, _ = decks[0]
-        if not old.is_playing or not any(d is not old and not d.is_playing for d in e.principal_decks):
+        spare = next((d for d in e.principal_decks if d is not old and not d.is_playing),None)
+        if not old.is_playing or spare is None:
             return False
+        reserve_source = getattr(e.master_bus,'reserve_local_source',None)
+        if reserve_source is not None:
+            reserve_source(spare.source_id)
         offered = ev.get('_music_handoff_decoded')
         ready = offered if offered is not None else prep.take(path) if prep is not None else None
         if ready is None:
             if (ev.get('_music_handoff_checked') or not safe_local_audio(path, allow_mp3=True)
                     or getattr(old, 'first_submit_at', None) is None):
                 return False
-            budget = min(.32, seconds)
+            # Disk readiness is independent of the chosen overlap duration.
+            budget = .32
             if (old.first_submit_at + old.duration_seconds - time.monotonic() < seconds + budget + .20
                     or self._hourly_due_soon(seconds + budget)):
                 return False
@@ -13148,12 +13252,21 @@ class RadioAutomationMainWindow(QMainWindow):
             return True
         bus = e.master_bus
         reserve = min(.5, bus.source_buffer_frames(old.source_id) / max(1, bus.sample_rate))
-        if not old.begin_handoff_fade(token, seconds):
-            return False
-        # Publish the incoming block one mixer period before the buffered
-        # music boundary, so two sources can actually meet in that cycle.
         wanted = seconds if blend is None else min(seconds,blend)
-        entry_at = time.monotonic() + max(0., reserve + (seconds - wanted) - bus.block_size / bus.sample_rate)
+        period = bus.block_size / bus.sample_rate
+        estimates = []
+        fade_submitted = threading.Event()
+        fallback_at = time.monotonic() + max(0., reserve + seconds - wanted - period)
+        def anchor(at, queued):
+            # Use the first samples of the real outgoing ramp, not the moment
+            # the Planificador posted the command to the producer thread.
+            estimates.append(at + max(0., queued + seconds - wanted - period))
+            fade_submitted.set()
+        if not old.begin_handoff_fade(token, seconds, anchor):
+            return False
+        def entry_at():
+            fade_submitted.wait(.10)
+            return estimates[0] if estimates else fallback_at
         self._crossfading = True
         try:
             self._execute_scheduled_event(dict(ev, _immediate_faded=True, _crossfade_dispatch=True,
@@ -13167,7 +13280,18 @@ class RadioAutomationMainWindow(QMainWindow):
                 bus.clear_source(old.source_id)
         # The music producer has already applied the fade to its own PCM. Its
         # final queued block must reach the mixer before the old source is freed.
-        QTimer.singleShot(max(1, math.ceil((reserve + seconds + 3 * bus.block_size / bus.sample_rate)*1000)), retire_old)
+        # Readiness is signalled by the producer; only retire after its actual
+        # ramp has been submitted and the remaining buffered audio has drained.
+        started = time.monotonic()
+        def retire_after_ramp():
+            if old._play_token != token:
+                return
+            if not old.handoff_fade_finished(token) and time.monotonic() - started < seconds + .5:
+                QTimer.singleShot(10, retire_after_ramp)
+                return
+            queued = min(.5,bus.source_buffer_frames(old.source_id) / max(1,bus.sample_rate))
+            QTimer.singleShot(max(1,math.ceil((queued + period)*1000)),retire_old)
+        QTimer.singleShot(max(1,math.ceil(seconds*1000)),retire_after_ramp)
         return True
 
     def _execute_immediate_event(self, ev):

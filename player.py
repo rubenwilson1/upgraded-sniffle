@@ -757,13 +757,24 @@ class AudioPlayerDeck:
         self.duration_seconds = 0.0
         self.fade_parameters = (0.0, 0.0, 0.0)
         self._handoff_fade = None
+        self._handoff_pcm_anchor = None
+        self._tail_pcm_anchor = None
 
-    def begin_handoff_fade(self, token, seconds):
+    def schedule_tail_anchor(self, token, seconds_before_end, callback):
+        """Report the actual submitted sample position within this track's tail."""
+        with self._stream_lock:
+            if self._play_token != token or not self.is_playing or self._timeline is None:
+                return False
+            self._tail_pcm_anchor = (seconds_before_end, callback)
+            return True
+
+    def begin_handoff_fade(self, token, seconds, on_first_faded_pcm=None):
         """An independent, sample-wise fade to zero for this playback only."""
         with self._stream_lock:
             if self._play_token != token or not self.is_playing:
                 return False
             self._handoff_fade = (seconds, 0)
+            self._handoff_pcm_anchor = on_first_faded_pcm
             return True
 
     def handoff_fade_finished(self, token):
@@ -787,6 +798,8 @@ class AudioPlayerDeck:
         self.current_track = "Detenido"
         self._play_token += 1
         self._handoff_fade = None
+        self._handoff_pcm_anchor = None
+        self._tail_pcm_anchor = None
         if self._stream is not None:
             try:
                 self._stream.abort()
@@ -815,7 +828,9 @@ class AudioPlayerDeck:
         with self._stream_lock:
             self._stop_locked()
             if engine and engine.master_bus and send_to_broadcast:
-                engine.master_bus.clear_source(self.source_id)
+                bus = engine.master_bus
+                reset = getattr(bus,'reset_timed_deck_source',None) if earliest_pcm_at is not None else None
+                (reset or bus.clear_source)(self.source_id)
             self.stop_requested = stop_requested
             self.volume_pct = volume_pct
             self.fade_parameters = (float(fade_in), float(fade_out), float(overlap))
@@ -1063,7 +1078,8 @@ class AudioPlayerDeck:
 
                 # The new deck can open/decode early; do not offer its PCM to
                 # the mixer before the outgoing deck's requested handoff.
-                if earliest_pcm_at is not None and stop_requested.wait(max(0., earliest_pcm_at - time.monotonic())):
+                entry_at = earliest_pcm_at() if callable(earliest_pcm_at) else earliest_pcm_at
+                if entry_at is not None and stop_requested.wait(max(0., entry_at - time.monotonic())):
                     return
                 reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
                 timeline = DeckTimeline(samplerate, total_frames, local_stream is None, reserve, stop_requested)
@@ -1184,16 +1200,38 @@ class AudioPlayerDeck:
                             underflows += 1
 
                     first_pcm_at = None
+                    fade_anchor = tail_anchor = None
                     with self._stream_lock:
                         if my_token != self._play_token or stop_requested.is_set():
                             break
                         if send_to_broadcast and engine and engine.master_bus:
                             if pos == 0 and base == 0 and self.first_submit_at is None:
                                 first_pcm_at = self.first_submit_at = time.monotonic()
+                            if (handoff is not None and self._handoff_fade is handoff
+                                    and sent == 0 and self._handoff_pcm_anchor is not None):
+                                bus = engine.master_bus
+                                queued = bus.source_buffer_frames(self.source_id)
+                                fade_anchor = (self._handoff_pcm_anchor, time.monotonic(), queued / max(1,bus.sample_rate))
+                                self._handoff_pcm_anchor = None
+                            if self._tail_pcm_anchor is not None:
+                                lead, callback = self._tail_pcm_anchor
+                                sample = max(0,total_frames-round(lead*samplerate))
+                                if pos+len(chunk) >= sample:
+                                    bus = engine.master_bus
+                                    queued_seconds = bus.source_buffer_frames(self.source_id) / max(1,bus.sample_rate)
+                                    offset = max(0, sample-pos) / samplerate
+                                    tail_anchor = (callback, time.monotonic()+queued_seconds+offset)
+                                    self._tail_pcm_anchor = None
                             engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
                         if handoff is not None and self._handoff_fade is handoff and sent >= 0:
                             self._handoff_fade = (seconds, -1 if sent + len(chunk) >= frames else sent + len(chunk))
 
+                    if fade_anchor is not None:
+                        callback, at, reserve = fade_anchor
+                        callback(at, reserve)
+                    if tail_anchor is not None:
+                        callback, at = tail_anchor
+                        callback(at)
                     if first_pcm_at is not None and on_first_pcm is not None:
                         on_first_pcm(my_token, first_pcm_at)
                     if pos == 0 and on_started is not None:

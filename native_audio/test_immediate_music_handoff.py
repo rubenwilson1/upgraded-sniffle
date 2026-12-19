@@ -2,6 +2,7 @@ import ast
 import collections
 import logging
 import math
+import threading
 from pathlib import Path
 from types import SimpleNamespace as S
 import unittest
@@ -157,12 +158,16 @@ class PreparedImmediateMusicHandoff(unittest.TestCase):
         fn_name = '_try_prepared_immediate_music_handoff'
         fn = next(n for n in ast.walk(root) if isinstance(n, ast.FunctionDef) and n.name == fn_name)
         stops, schedules, launches, fades, takes = [], [], [], [], []
-        ns = dict(math=math, time=S(monotonic=lambda:100.),
+        ns = dict(math=math, threading=threading, time=S(monotonic=lambda:100.),
                   QTimer=S(singleShot=lambda *args: schedules.append(args)))
         exec(compile(ast.Module(body=[fn], type_ignores=[]), 'main_app.py', 'exec'), ns)
+        def begin(token,seconds,anchor):
+            fades.append((token,seconds))
+            anchor(100.,.15)
+            return True
         old = S(current_track='out.wav', _play_token=8, source_id='old', is_playing=True, first_submit_at=99.0,
                 duration_seconds=4.0, stop=lambda:stops.append('stop'),
-                begin_handoff_fade=lambda *args: (fades.append(args), True)[1])
+                begin_handoff_fade=begin, handoff_fade_finished=lambda _:True)
         bus = S(sample_rate=48000, block_size=480, source_buffer_frames=lambda _:7200,
                 clear_source=lambda source:stops.append(source))
         prep = S(take=lambda path:(takes.append(path), 'decoded')[1])
@@ -183,10 +188,10 @@ class PreparedImmediateMusicHandoff(unittest.TestCase):
         entry, crossfading = launches[0]
         self.assertTrue(crossfading)
         self.assertTrue(entry['_immediate_faded'])
-        self.assertAlmostEqual(entry['_earliest_event_pcm_at'],100.14)
+        self.assertAlmostEqual(entry['_earliest_event_pcm_at'](),100.14)
         self.assertEqual(entry['_decoded_immediate'],('next.wav','decoded'))
         self.assertFalse(obj._crossfading)
-        self.assertGreaterEqual(schedules[0][0],230)
+        self.assertEqual(schedules[0][0],50)
         old._play_token += 1
         schedules[0][1]()
         self.assertEqual(stops,[])
@@ -240,4 +245,4 @@ class PreparedImmediateMusicHandoff(unittest.TestCase):
         fn,obj,ev,old,stops,schedules,launches,fades,takes = self.setup_case()
         self.assertTrue(fn(obj,ev,.4,[(old,8,100)],blend=.2))
         self.assertEqual(fades,[(8,.4)])
-        self.assertAlmostEqual(launches[0][0]['_earliest_event_pcm_at'],100.34)
+        self.assertAlmostEqual(launches[0][0]['_earliest_event_pcm_at'](),100.34)

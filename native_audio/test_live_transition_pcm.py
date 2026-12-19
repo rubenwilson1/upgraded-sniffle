@@ -33,3 +33,44 @@ class LiveTransitionPCM(unittest.TestCase):
                             SRB_FIXTURE_PLANNER_FADE=".4", SRB_FIXTURE_EVENT_M3U="1", SRB_FIXTURE_M3U_PRINCIPAL="1")
         self.assertLess(data['audible_gaps_ms'][0],-160,data)
         self.assertIn('event.wav', data['prepared_pcm_used'], data)
+
+    def test_immediate_m3u_100ms_overlap_remains_audible_with_a_cold_first_file(self):
+        data = self.run_lab('latency-event-bridges.py', ['folder','150'], SRB_FIXTURE_EVENT_IMMEDIATE='1',
+            SRB_FIXTURE_PLANNER_FADE='.10', SRB_FIXTURE_EVENT_M3U='1', SRB_FIXTURE_M3U_PRINCIPAL='1',
+            SRB_FIXTURE_EVENT_COLD='1', SRB_FIXTURE_FINE_OVERLAP='1')
+        self.assertIn('event.wav',data['prepared_pcm_used'],data)
+        self.assertTrue(94 <= data['fine_overlap_ms']['0.003'] <= 110,data)
+        self.assertTrue(90 <= data['fine_overlap_ms']['0.01'] <= 110,data)
+        self.assertGreaterEqual(data['fine_overlap_ms']['0.08'],65,data)
+
+    def test_immediate_m3u_b3_cross_is_not_shortened_to_default(self):
+        data = self.run_lab('latency-event-bridges.py', ['folder','150'], SRB_FIXTURE_EVENT_IMMEDIATE='1',
+            SRB_FIXTURE_PLANNER_FADE='1.0', SRB_FIXTURE_EVENT_M3U='1', SRB_FIXTURE_M3U_PRINCIPAL='1',
+            SRB_FIXTURE_EVENT_COLD='1', SRB_FIXTURE_FINE_OVERLAP='1')
+        self.assertIn('event.wav',data['prepared_pcm_used'],data)
+        self.assertTrue(920 <= data['fine_overlap_ms']['0.01'] <= 1020,data)
+        self.assertGreaterEqual(data['fine_overlap_ms']['0.08'],680,data)
+
+    def test_inherited_overlap_uses_folder_window_with_the_same_audio(self):
+        data = self.run_lab('latency-event-bridges.py', ['folder','150'], SRB_FIXTURE_EVENT_IMMEDIATE='1',
+            SRB_FIXTURE_EVENT_M3U='1', SRB_FIXTURE_M3U_PRINCIPAL='1', SRB_FIXTURE_EVENT_COLD='1',
+            SRB_FIXTURE_FINE_OVERLAP='1')
+        self.assertIn('event.wav',data['prepared_pcm_used'],data)
+        self.assertTrue(215 <= data['fine_overlap_ms']['0.003'] <= 260,data)
+
+    def test_hourly_voice_to_long_music_uses_configured_overlap(self):
+        data = self.run_lab('latency-event-bridges.py', ['hora-sola','150'], SRB_FIXTURE_LONG_RETURN='1',
+                            SRB_FIXTURE_HOUR_BLEND='.10', SRB_FIXTURE_FINE_OVERLAP='1')
+        self.assertIn('music-next.wav',data['prepared_pcm_used'],data)
+        self.assertEqual(data['plays'][0][2],[0.0,.10,.10],data)
+        self.assertGreaterEqual(data['voice_tail_rms_ratio'],.90,data)
+        self.assertTrue(85 <= data['fine_overlap_ms']['0.003'] <= 115,data)
+        self.assertGreaterEqual(data['fine_overlap_ms']['0.08'],60,data)
+
+    def test_hourly_voice_to_long_music_at_zero_overlap_keeps_both_intact(self):
+        data = self.run_lab('latency-event-bridges.py', ['hora-sola','150'], SRB_FIXTURE_LONG_RETURN='1',
+                            SRB_FIXTURE_HOUR_BLEND='0', SRB_FIXTURE_FINE_OVERLAP='1')
+        self.assertIn('music-next.wav',data['prepared_pcm_used'],data)
+        self.assertGreaterEqual(data['voice_tail_rms_ratio'],.90,data)
+        self.assertLessEqual(data['fine_overlap_ms']['0.003'],5,data)
+        self.assertLessEqual(abs(data['audible_gaps_ms'][0]),10,data)
