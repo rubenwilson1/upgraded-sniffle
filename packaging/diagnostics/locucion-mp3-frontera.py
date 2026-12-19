@@ -1,0 +1,185 @@
+"""Disposable audio proof: the migrated bulletin starts after the whole hour voice."""
+import datetime as dt
+from pcm_handoff_fit import handoff_fit, verified_disjoint_handoff
+from pcm_reference_boundary import decoded_boundary
+import os
+from unittest.mock import patch
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+
+from_profile = tempfile.TemporaryDirectory(prefix='srb-informativo-pcm-',ignore_cleanup_errors=True)
+os.environ.update(LOCALAPPDATA=from_profile.name, APPDATA=from_profile.name, SRB_MAIN_DATA_DIR=from_profile.name)
+arguments = sys.argv[:]
+sys.argv[:] = [sys.argv[0], '--profile', 'InformativoLab']
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+import numpy as np
+import soundfile as sf
+from PySide6.QtWidgets import QApplication
+import informativo
+import accessibility_manager
+with patch.object(accessibility_manager.AccessibilityManager, '_init_speech', lambda self: None):
+    import main_app as m
+sys.excepthook = sys.__excepthook__
+for key in ('_startup_services', '_start_configured_remote_server', '_start_remote_services', '_check_updates'):
+    setattr(m.RadioAutomationMainWindow, key, lambda *_, **__: None)
+from stream_encoder import encoder_manager
+
+hour_format = int(arguments[arguments.index('--hour-format')+1]) if '--hour-format' in arguments else 24
+immediate = '--retardado' not in arguments
+missing = '--missing-hour' in arguments
+invalid_hour = '--bad-mp3' in arguments
+mp3_hour = invalid_hour or '--valid-mp3' in arguments
+expected_absent = missing or invalid_hour
+exclude_hour = '--excluir-hora-anual' in arguments
+exclude_news = '--excluir-informativo-anual' in arguments
+with_promos = '--promos' in arguments
+app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
+w._presenter_timer.stop(); w.clock_timer.stop(); w._tone_timer.stop()
+m.accessibility.speak_player=lambda *a,**kw:None
+stamp=[dt.datetime(2026,12,14,13,59,59)]
+m.native_clock.now=lambda:stamp[0]
+m.native_clock.offset_us=lambda:0
+encoder_manager.stop_auto_connect()
+chunks=[]; dispatched=[]; lk=threading.Lock()
+class Sink:
+    _op_lock=threading.RLock(); id='fixture'; is_connected=True; processed=True; volume=100; auto_connect=False; send_metadata=False
+    def send_audio(self,block,*a,**kw):
+        with lk: chunks.append(block[:,0].copy())
+    def disconnect(self,*a,**kw): pass
+encoder_manager.encoders=[Sink()]
+encoder_manager.send_audio=lambda wet,**k:encoder_manager.encoders[0].send_audio(wet)
+original_execute=w._execute_event_action
+def trace(ev):
+    dispatched.append(ev.get('_informativo_transfer'));return original_execute(ev)
+w._execute_event_action=trace
+fs=e.master_bus.sample_rate
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp); hour=root/(('h02m00' if hour_format==12 else 'h14m00')+('.mp3' if mp3_hour else '.wav')); bulletin=root/'bulletin.wav'; m3u=root/'bulletin.m3u'
+    for p,f,length in ((hour,317,1.0),(bulletin,1031,.7)):
+        if p==hour and expected_absent:continue
+        t=np.arange(round(fs*length))/fs;y=.26*np.sin(2*np.pi*f*t)
+        if mp3_hour and not invalid_hour:
+            # Distinct chirps make decoder-aware sample alignment unambiguous.
+            if p==hour:
+                marker = np.clip((t-(length-.28))/.015,0,1)
+            else:
+                marker = np.clip((.28-t)/.015,0,1)
+            y += marker*.055*np.sin(2*np.pi*(653*t+427*t*t))
+        sf.write(p,np.column_stack((y,y)),fs)
+    if invalid_hour:
+        hour.write_bytes(b'Not playable audio')
+        original_open = sf.SoundFile
+        def slow_bad_file(file, *args, **kwargs):
+            if str(file)==str(hour) and threading.current_thread() is not threading.main_thread():
+                time.sleep(1.10)
+            return original_open(file,*args,**kwargs)
+        sf.SoundFile=slow_bad_file
+    m3u.write_text('bulletin.wav\n',encoding='utf-8')
+    original=dict(name='Informativo aislado',action='Reproducir Archivo de Audio...',param=str(m3u),kind='Normal',
+                 schedules=[dict(time='14:00:00',days=[0])],immediate=immediate)
+    if '--directo' in arguments:
+        e.scheduled_events=[]
+        e.informativo_events=[dict(original, _informativo_transfer='fixture-directo')]
+    else:
+        e.scheduled_events,e.informativo_events=informativo.staged_transfer([original],[],0,original)
+    if '--posiciones' in arguments:
+        e.scheduled_events.extend(dict(name=f'Planificador {i}', kind='Normal', action='Reproducir Archivo de Audio...', param=str(root/f'{i}.wav'), schedules=[dict(time='14:00:00', days=[0], planner_position=i)], priority='Alta') for i in (1, 2))
+    if with_promos:
+        promo=root/'promo.wav'
+        t=np.arange(round(fs*.45))/fs
+        y=.26*np.sin(761*2*np.pi*t)
+        sf.write(promo,np.column_stack((y,y)),fs)
+        e.system_settings['promos']=dict(enabled=True,items=[dict(name='Promo aislada',path=str(promo))],
+            schedules=[dict(name='Prueba conjunta',days='1',time='14:00:00',quantity=1,immediate=True)])
+    e.informativo_exclusions={};e.time_announcement_enabled=True;e.time_announcement_format=hour_format
+    e.time_announcement_folder=str(root);e.manual_time_folder='';e.automatic_time_minutes=[0];e.automatic_time_exclusions=[]
+    e.toks_settings['enabled']=False;e.fade_settings['enabled']=False;e.time_fades['enabled']=False
+    if exclude_hour:
+        e.automatic_time_exclusions=[dict(annual_dates=['12-14'],days=[],schedules=[])]
+    if exclude_news:
+        from programme_exclusions import make_config
+        e.informativo_exclusions=make_config({},[dict(annual_dates=['12-14'],hours=None)])
+    w._on_clock_tick();stamp[0]=dt.datetime(2026,12,14,14);w._on_clock_tick()
+    if not (expected_absent or exclude_hour or exclude_news):
+        assert w._protected_hourly_in_progress()
+        assert len(w._pending_scheduled_events)==(3 if '--posiciones' in arguments else 1)+int(with_promos) and not dispatched
+        assert w._pending_scheduled_events[0]['_after_hourly_voice']
+        assert w._pending_scheduled_events[0]['_informativo_due'] and '_planner_position_rank' not in w._pending_scheduled_events[0]
+        assert [ev['_planner_position_rank'][1] for ev in list(w._pending_scheduled_events)[1:] if not ev.get('_promo_quantity')] == ([0, 1] if '--posiciones' in arguments else [])
+    end=time.monotonic()+(6 if invalid_hour else 3.0 if with_promos else 2.25)
+    while time.monotonic()<end:app.processEvents();time.sleep(.005)
+    with lk: pcm=np.concatenate(chunks)
+    n=round(fs*.01);t=np.arange(n)/fs
+    windows=pcm[:len(pcm)//n*n].reshape(-1,n)
+    # Fit the frequencies jointly to remove spectral leakage from finite windows.
+    basis=np.array([fn(2*np.pi*f*t) for f in (317,1031,761) for fn in (np.sin,np.cos)]).T
+    coefficients=windows@np.linalg.pinv(basis).T
+    bands=np.linalg.norm(coefficients.reshape(-1,3,2),axis=2)
+    voice,news,promos=[np.flatnonzero(bands[:,i]>.075) for i in range(3)]
+    if exclude_news:
+        assert len(voice)>=92 and not len(news) and not any(dispatched), (voice,news,dispatched)
+        print('PASS exclusión anual del informativo deja íntegra la locución horaria',flush=True)
+        encoder_manager.encoders=[];e.shutdown()
+        sys.exit(0)
+    if with_promos:
+        assert len(promos)>=38 and verified_disjoint_handoff(pcm, fs, (1031,761), news, promos, n), (promos, news)
+        print('PASS Promo después de locución e informativo; promo_ms', [int(10*promos[0]),int(10*(promos[-1]+1))],flush=True)
+    if expected_absent:
+        print('Missing/invalid hour latency:', int(news[0])*10 if len(news) else None, 'ms, dispatches:',len(dispatched),flush=True)
+    assert len(news)>=62 and dispatched.count(e.informativo_events[0]['_informativo_transfer'])==1
+    assert w.list_tracks.count()==0
+    if expected_absent or exclude_hour:
+        assert not len(voice)
+        if exclude_hour:
+            print('PASS exclusión anual de la locución deja salir el informativo',flush=True)
+    else:
+        if not mp3_hour and len(voice) and len(news) and news[0] <= voice[-1]:
+            print('HANDOFF voice/news', handoff_fit(pcm, fs, (317,1031), voice, news, n), flush=True)
+        assert len(voice)>=92 and news[0]-voice[-1]<=15,(voice,news)
+        if mp3_hour and not invalid_hour:
+            decoded_hour,sr_hour=sf.read(hour,always_2d=True,dtype='float32')
+            decoded_news,sr_news=sf.read(bulletin,always_2d=True,dtype='float32')
+            assert sr_hour==fs==sr_news
+            decoded_hour,decoded_news=decoded_hour[:,0],decoded_news[:,0]
+            result=decoded_boundary(pcm,fs,decoded_hour,decoded_news,int(voice[-1]+1)*n,int(news[0])*n)
+            shared_fit = result.get('shared')
+            if shared_fit:
+                # A decoded MP3 reference can extend slightly past the render
+                # block boundary. Require a clean exclusive cut, never a sum.
+                assert -round(fs*.002)<=result['gap_samples']<0,result
+                assert shared_fit['best_cut_rms']<.00008 and shared_fit['simultaneous_rms']>.008,result
+            else:
+                assert 0<=result['gap_samples']<=round(fs*.135),result
+            print('PASS MP3 válido: frontera medida sobre audio decodificado',result,flush=True)
+            for overlap_ms in (0,3,9,22):
+                lead=round(fs*.30)
+                overlap=round(overlap_ms*fs/1000)
+                old_end=lead+len(decoded_hour)
+                new_start=old_end-overlap
+                positive=np.zeros(new_start+len(decoded_news)+lead,dtype=np.float32)
+                positive[lead:old_end]+=decoded_hour
+                positive[new_start:new_start+len(decoded_news)]+=decoded_news
+                control=decoded_boundary(positive,fs,decoded_hour,decoded_news,old_end,new_start)
+                assert control['gap_samples']==-overlap,(overlap_ms,control)
+                if overlap:
+                    assert control['shared']['simultaneous_rms']<.00008,(overlap_ms,control)
+                    assert control['shared']['best_cut_rms']>.008,(overlap_ms,control)
+            print('PASS control positivo MP3: distingue 3, 9 y 22 ms de solape del corte exacto',flush=True)
+        else:
+            assert verified_disjoint_handoff(pcm, fs, (317,1031), voice, news, n), (voice,news)
+        shared = np.flatnonzero((bands[:,0]>.06)&(bands[:,1]>.06))
+        if len(shared) and not mp3_hour:
+            # A lower-threshold coincident bin still needs the same sample proof.
+            assert len(shared)==1
+            voice_low,news_low=[np.flatnonzero(bands[:,i]>.06) for i in (0,1)]
+            assert verified_disjoint_handoff(pcm, fs, (317,1031), voice_low, news_low, n)
+        assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())
+    if expected_absent:
+        assert int(news[0])*10 <= 300, ('informativo retenido con locución ausente',int(news[0])*10)
+    print('PASS transferred hidden M3U:',hour_format, 'Inmediato' if immediate else 'Retardado',
+          'hour absent' if expected_absent or exclude_hour else 'hour ends before bulletin',
+          'hour_ms',None if expected_absent or exclude_hour else [int(10*voice[0]),int(10*(voice[-1]+1))],'bulletin_ms',[int(10*news[0]),int(10*(news[-1]+1))],flush=True)
+encoder_manager.encoders=[];e.shutdown()
