@@ -21,12 +21,16 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
     def test_visible_order_with_keyboard_and_missing_file_keeps_position(self):
         output = self.run_fixture('enlatados-ui.py','PASS orden visible y persistente de lunes a viernes por teclado')
         self.assertIn('PASS Enlatados próximo pase: botón accesible',output)
+        self.assertIn('PASS Enlatados casilla activa:',output)
 
     def test_real_audio_each_pass_only_one_segment_with_ads_between(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM enlatados: lunes 1, publicidad, informativo, lunes 2; nunca jueves 1')
 
     def test_next_choice_preserves_playing_block_and_resets_after_use(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM Enlatados próximo pase: conserva bloque actual', '--next')
+
+    def test_pausing_cancels_pending_but_keeps_playing_block(self):
+        self.run_fixture('enlatados-pcm.py','PASS PCM Enlatados desactivado:', '--pause')
 
     def test_local_pcm_from_scheduled_rss_after_prefetch_and_nested_random_folder(self):
         output = self.run_fixture('enlatados-rss-pcm.py','PASS PCM RSS Enlatados: precarga íntegra y reproducción local')

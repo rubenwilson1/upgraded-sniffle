@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from enlatados import folder_files, inventory, make_times, next_folder_selection, programme_source, source_choices
+from enlatados import enabled, folder_files, inventory, make_times, next_folder_selection, programme_source, source_choices
 from publicidad_ui import Table
 from programme_exclusions import ExclusionsDialog, programme_status, weekly_slots
 
@@ -52,6 +52,11 @@ class ProgramaEnlatadoDialog(QDialog):
         identity = QFormLayout()
         self.name = QLineEdit(self.record.get('name',''))
         _label(identity, 'Nombre del programa:', self.name)
+        self.enabled_box = QCheckBox('Programa enlatado activo',self)
+        self.enabled_box.setAccessibleName('Programa enlatado activo')
+        self.enabled_box.setAccessibleDescription('Desmarcado: no salen pases nuevos ni pendientes. Si ya está sonando, no se corta.')
+        self.enabled_box.setChecked(enabled(self.record))
+        identity.addRow(self.enabled_box)
         root.addLayout(identity)
         self.tabs = QTabWidget()
         self.tabs.setAccessibleName('Apartados del programa enlatado')
@@ -310,6 +315,10 @@ class ProgramaEnlatadoDialog(QDialog):
             files=[self.files.item(i).text() for i in range(self.files.count())], folder=self.folder.text(),
             folder_mode=self.order.currentData(), folder_order=[self.folder_list.item(i).data(Qt.UserRole)
                 for i in range(self.folder_list.count())], podcast=self.podcast.text().strip())
+        if self.enabled_box.isChecked():
+            edited.pop('enabled',None)
+        else:
+            edited['enabled'] = False
         if self._one_shot_edited and self._working_order and self._working_order == self.record.get('folder_order'):
             edited['folder_order'] = self._working_order[:]
         if next_folder_selection(edited,self._consumed.get(edited['id'])) is None:
@@ -355,13 +364,14 @@ class ProgramasEnlatadosPanel(QWidget):
         return deepcopy(dict(programmes=self.programmes,exclusions=self.exclusions))
 
     def _schedule_rows(self):
-        return [row for programme in self.programmes for group in programme.get('schedule_groups',[])
+        return [row for programme in self.programmes if enabled(programme) for group in programme.get('schedule_groups',[])
                 for row in group.get('times',[])]
 
     def _refresh(self, row=0):
         self.listing.clear()
         for programme in self.programmes:
-            self.listing.addItem(programme['name'])
+            state = 'Activo' if enabled(programme) else 'Desactivado'
+            self.listing.addItem(f"{programme['name']}. {state}")
         if self.listing.count():
             self.listing.setCurrentRow(min(max(0,row),self.listing.count()-1))
         self.status.setText(programme_status(self.exclusions,weekly_slots(self._schedule_rows())))

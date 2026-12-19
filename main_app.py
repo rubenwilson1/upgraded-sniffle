@@ -8717,6 +8717,8 @@ class AudioSettingsDialog(QDialog):
         owner = self.parentWidget()
         if owner is not None and hasattr(owner, '_ddns_service'):
             owner._ddns_service.configure(system['ddns_providers'])
+        if owner is not None and hasattr(owner, '_discard_paused_enlatados'):
+            owner._discard_paused_enlatados()
         accessibility.speak_player(ui_text('Configuración guardada correctamente'), interrupt=True)
         return True
 
@@ -17447,6 +17449,18 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         except Exception:
             logging.getLogger(__name__).exception("Publicidad: error en el reloj de bloques")
 
+    def _discard_paused_enlatados(self):
+        import enlatados
+        config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
+        paused = {row.get('id') for row in config['programmes'] if not enlatados.enabled(row)}
+        if not paused:
+            return
+        for queue in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events):
+            keep = [event for event in queue if (event.get('_enlatado_show') or {}).get('id') not in paused]
+            if len(keep) != len(queue):
+                queue.clear()
+                queue.extend(keep)
+
     def _enlatados_next_consumed(self):
         consumed = getattr(self, '_enlatados_consumed', None)
         if consumed is None:
@@ -17533,7 +17547,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
         show = event['_enlatado_show']
         now = native_clock.now()
-        still_saved = any(enlatados.same_programme_for_pending(row, show) for row in config['programmes'])
+        still_saved = any(enlatados.enabled(row) and enlatados.same_programme_for_pending(row, show)
+                          for row in config['programmes'])
         if not still_saved or excluded(now, config['exclusions']) or excluded(event['_enlatado_stamp'], config['exclusions']):
             logging.getLogger("programme").warning("Programa enlatado %s: pase descartado por cambio o exclusión", show['name'])
             return False

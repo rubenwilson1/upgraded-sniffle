@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication
 from pcm_handoff_fit import verified_disjoint_handoff
 
 choose_next = "--next" in sys.argv
+pause_show = "--pause" in sys.argv
 
 with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_errors=True) as tmp:
     root=Path(tmp)
@@ -89,6 +90,34 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             assert sum(map(len,audio))>=fs//2
             audio.clear()
         w._on_clock_tick()
+        if pause_show:
+            fake_now[0]=dt.datetime(2026,12,14,12,0)
+            pump(.14,clock=True)
+            deck = e.player_principal
+            assert deck.is_playing
+            token = deck._play_token
+            show = e.system_settings['enlatados']['programmes'][0]
+            waiting = w._enlatados_due([dt.datetime(2026,12,14,12,30)], fake_now[0])[0]
+            w._pending_scheduled_events.append(waiting)
+            e.system_settings['enlatados']['programmes'][0] = dict(show, enabled=False)
+            w._discard_paused_enlatados()
+            assert not w._pending_scheduled_events and deck.is_playing and deck._play_token == token
+            assert not w._enlatado_still_eligible(waiting)
+            assert not w._enlatados_due([dt.datetime(2026,12,14,12,30)],fake_now[0])
+            pump(.75,clock=True)
+            with lock:
+                pcm=np.concatenate(audio)
+            width=round(fs*.01); axis=np.arange(width)/fs
+            basis=np.array([fn(2*np.pi*f*axis) for f in freqs for fn in (np.sin,np.cos)]).T
+            fit=pcm[:len(pcm)//width*width].reshape(-1,width)@np.linalg.pinv(basis).T
+            bands=np.linalg.norm(fit.reshape(-1,len(freqs),2),axis=2)
+            counts=np.count_nonzero(bands>.07,axis=0)
+            assert (lengths[0]-.05)*100<=counts[0]<=(lengths[0]+.04)*100 and not any(counts[1:]),counts
+            e.system_settings['enlatados']['programmes'][0] = show
+            relevant = w._enlatados_due([dt.datetime(2026,12,14,12,30)], fake_now[0])[0]
+            assert relevant['param']==str(paths[3])
+            print('PASS PCM Enlatados desactivado: sin cortar el bloque ni arrancar pases pendientes',counts,flush=True)
+            raise SystemExit(0)
         if choose_next:
             fake_now[0]=dt.datetime(2026,12,14,12,0)
             pump(.16,clock=True)

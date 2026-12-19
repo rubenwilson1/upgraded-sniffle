@@ -105,3 +105,17 @@ class ProgramasEnlatados(unittest.TestCase):
             show.update(folder_mode='ordered',folder_order=['corte.wav'])
             self.assertEqual(media(show,0),((AUDIO,str(root/'corte.wav')),None))
             self.assertIsNone(media(show,1)[0])
+
+    def test_paused_program_has_no_pass_or_download_until_enabled(self):
+        from datetime import datetime
+        from enlatados import due, settings, upcoming_downloads
+        now = datetime(2026,12,14,12)
+        at = datetime(2026,12,14,12,1)
+        row = dict(id='show',name='H Show',podcast='https://example.test/podcast',podcast_download=True,
+                   schedule_groups=[dict(weekdays=[1],hours='12',minutes='01',seconds='0')])
+        for state in (None, False, True):
+            show = dict(row) if state is None else dict(row,enabled=state)
+            cfg = settings({'programmes':[show]})
+            self.assertEqual(bool(due(cfg,[at],at)), state is not False)
+            self.assertEqual(bool(list(upcoming_downloads(cfg,now,at))), state is not False)
+            self.assertEqual(show['schedule_groups'],row['schedule_groups'])

@@ -10,7 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
-from enlatados_ui import ProgramaEnlatadoDialog
+from enlatados_ui import ProgramaEnlatadoDialog, ProgramasEnlatadosPanel
 
 app = QApplication([])
 week = ('lunes','martes','miércoles','jueves','viernes')
@@ -63,6 +63,22 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
         assert picker.grab().save(os.environ['SRB_ENLATADOS_NEXT_SCREENSHOT'])
     picker.accept()
     assert 'next_folder_file' not in dlg.result_record
+    assert dlg.enabled_box.isChecked() and 'enabled' not in dlg.result_record
+    checkbox = ProgramaEnlatadoDialog(original=picker.result_record)
+    checkbox.show(); app.processEvents()
+    checkbox.enabled_box.setFocus(Qt.TabFocusReason)
+    QTest.keyClick(checkbox.enabled_box,Qt.Key_Space)
+    assert QAccessible.queryAccessibleInterface(checkbox.enabled_box).text(QAccessible.Text.Name)=='Programa enlatado activo'
+    checkbox.accept()
+    assert checkbox.result_record['enabled'] is False and checkbox.result_record['folder_order']==order_saved
+    panel = ProgramasEnlatadosPanel(config={'programmes':[checkbox.result_record]})
+    assert panel.listing.item(0).text().endswith('Desactivado')
+    if os.environ.get('SRB_ENLATADOS_ENABLED_SCREENSHOT'):
+        assert checkbox.grab().save(os.environ['SRB_ENLATADOS_ENABLED_SCREENSHOT'])
+    resumed = ProgramaEnlatadoDialog(original=checkbox.result_record)
+    resumed.enabled_box.setChecked(True); resumed.accept()
+    assert 'enabled' not in resumed.result_record
+    print('PASS Enlatados casilla activa: teclado, estado visible y orden intacto',flush=True)
     selection = picker.result_record['next_folder_file']
     assert selection['file'] == 'lunes 2.mp3' and picker.result_record['folder_order'] == order_saved
     consumed = ProgramaEnlatadoDialog(original=picker.result_record, consumed={'h':selection['token']})

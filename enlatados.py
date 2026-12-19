@@ -108,6 +108,11 @@ def settings(value):
                 exclusions=value.get('exclusions') if isinstance(value.get('exclusions'),dict) else {})
 
 
+def enabled(show):
+    """Existing programs have always aired unless excluded; preserve that default."""
+    return show.get('enabled', True) is not False
+
+
 def source_choices(show):
     return [source for source, field in zip(SOURCES, ('files','folder','podcast')) if show.get(field)]
 
@@ -138,7 +143,7 @@ def due(config, stamps, now):
         return []
     occurrences = []
     for show in config['programmes']:
-        if not (isinstance(show.get('id'),str) and show.get('id') and show.get('name') and programme_source(show)):
+        if not enabled(show) or not (isinstance(show.get('id'),str) and show.get('id') and show.get('name') and programme_source(show)):
             continue
         slots = {key:i for i,key in enumerate(positions(show))}
         for at in stamps:
@@ -153,7 +158,7 @@ def upcoming_downloads(config, now, end):
     from programme_exclusions import excluded
     names = set()
     for show in config['programmes']:
-        if (show.get('podcast_download') is not True or programme_source(show) != 'podcasts'
+        if (not enabled(show) or show.get('podcast_download') is not True or programme_source(show) != 'podcasts'
                 or not isinstance(show.get('id'),str) or not show.get('id') or not show.get('name')):
             continue
         item,_ = media(show,0)
@@ -197,7 +202,7 @@ def selected_folder_audio(show, name):
 def same_programme_for_pending(first, second):
     """Choosing a one-time next file must not cancel a pending/sounding pass."""
     def authored(row):
-        return {key: value for key, value in row.items() if key != 'next_folder_file'}
+        return {key: value for key, value in row.items() if key not in ('next_folder_file','enabled')}
     return authored(first) == authored(second)
 
 
