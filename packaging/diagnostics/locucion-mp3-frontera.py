@@ -159,6 +159,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
                   ((decoded_hour,actual_voice),(decoded_news,actual_news))],flush=True)
             assert len(actual_voice)>=round(fs*.95) and len(actual_news)>=round(fs*.64)
             result=verified_decoded_cut(pcm,fs,actual_voice,actual_news,int(voice[-1]+1)*n,int(news[0])*n)
+            assert result['gap_samples']>=0 and 'shared' not in result,result
             print('PASS MP3 válido: frontera medida sobre el PCM real entregado al mezclador',result,flush=True)
         else:
             assert verified_disjoint_handoff(pcm, fs, (317,1031), voice, news, n), (voice,news)

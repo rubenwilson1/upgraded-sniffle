@@ -194,6 +194,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             actual_voice,actual_news=[np.concatenate(traces[str(path)]) for path in (hour,bulletin)]
             assert len(actual_voice)>=round(fs*.95) and len(actual_news)>=round(fs*.64)
             result=verified_decoded_cut(pcm,fs,actual_voice,actual_news,int(voice[-1]+1)*n,int(news[0])*n)
+            assert result['gap_samples']>=0 and 'shared' not in result,result
             print('PASS boletín renovado tras voz: frontera sobre PCM entregado',result,flush=True)
         else:
             assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice, news, n), (voice,news)
