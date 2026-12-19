@@ -821,11 +821,11 @@ class IntegratedRadioServerManager:
             logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             print(f"Error cargando server_config.json: {e}")
 
-    def save_config(self, path: str = SERVER_CONFIG_PATH):
+    def save_config(self, path: str = SERVER_CONFIG_PATH, *, encoder_configs=None):
         data = {
             "default_bind_host": self.default_bind_host,
             "default_max_listeners": self.default_max_listeners,
-            "encoders": self._encoder_configs,
+            "encoders": self._encoder_configs if encoder_configs is None else encoder_configs,
             "tls": self.tls_configs,
             "distribution": dict(self.distribution_config),
         }
@@ -837,10 +837,8 @@ class IntegratedRadioServerManager:
                 distribution.pop("password_dpapi", None)
                 distribution.pop("password_keyring", None)
                 distribution.update(protect(password, path))
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4, ensure_ascii=False)
-            os.replace(tmp, path)
+            from atomic_profile_json import write_profile_json
+            write_profile_json(path,data)
         except Exception as e:
             logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
             print(f"Error guardando server_config.json: {e}")
@@ -987,8 +985,10 @@ class IntegratedRadioServerManager:
         cfg["codec"] = str(getattr(enc, "codec", "") or cfg["codec"])
         cfg["bitrate"] = int(getattr(enc, "bitrate", 0) or cfg["bitrate"])
         cfg["enabled"] = True
-        self._encoder_configs[self._encoder_key(enc)] = cfg
-        self.save_config()
+        key = self._encoder_key(enc)
+        pending = {**self._encoder_configs, key: cfg}
+        self.save_config(encoder_configs=pending)
+        self._encoder_configs[key] = cfg
         return self.start_for_encoder(enc, cfg)
 
     def auto_start_from_encoders(self, enc_manager):

@@ -8045,7 +8045,10 @@ class AudioSettingsDialog(QDialog):
         enc = encoder_manager.encoders[row]
         dlg = EncoderEditDialog(enc, self)
         if dlg.exec() == QDialog.Accepted:
-            dlg.apply_to_encoder(enc)
+            if dlg.apply_to_encoder(enc) is False:
+                QMessageBox.warning(self, "Error de guardado",
+                    "No se guardaron los cambios de VST, Procesador o AGC del encoder. No se reinició la conexión.")
+                return
             self.engine.configure_vst()
             self._refresh_encoders_list()
             accessibility.speak_player(f"Encoder {enc.name} modificado", interrupt=True)
