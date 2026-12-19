@@ -37,6 +37,9 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
     def test_synced_same_name_reads_new_pcm_at_next_pass(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM Enlatados sincronizado:', '--sync')
 
+    def test_planner_pause_leaves_other_managers_on_air(self):
+        self.run_fixture('enlatados-pcm.py','PASS PCM pausa Planificador:', '--planner-paused')
+
     def test_local_pcm_from_scheduled_rss_after_prefetch_and_nested_random_folder(self):
         output = self.run_fixture('enlatados-rss-pcm.py','PASS PCM RSS Enlatados: precarga íntegra y reproducción local')
         self.assertIn('PASS PCM carpeta aleatoria Enlatados: un solo archivo dos niveles por debajo',output)

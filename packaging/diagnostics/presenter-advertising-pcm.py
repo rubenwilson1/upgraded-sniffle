@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication
 from pcm_handoff_fit import verified_disjoint_handoff
 
 scenario = sys.argv[1]
+planner_paused = "--planner-paused" in sys.argv
 assert scenario in ('fits', 'short', 'immediate', 'excluded', 'm3u')
 with tempfile.TemporaryDirectory(prefix='srb-presenter-ad-', ignore_cleanup_errors=True) as tmp:
     root = Path(tmp)
@@ -86,6 +87,9 @@ with tempfile.TemporaryDirectory(prefix='srb-presenter-ad-', ignore_cleanup_erro
         e.toks_settings['enabled'] = False
         e.informativo_events = []
         e.scheduled_events = []
+        if planner_paused:
+            w._toggle_scheduler_pause()
+            assert e.scheduler_paused
         # '13:00' retains the normal notice (not the last-pass farewell).
         config = dict(spots=[dict(path=str(spot), kind='file', scheduled_slots=dict(days=[0], hours=[12, 13], minutes=[0]))],
                       times=[dict(name='Bloque', days='1', time='12:00:00', immediate=scenario=='immediate'),
@@ -171,6 +175,8 @@ with tempfile.TemporaryDirectory(prefix='srb-presenter-ad-', ignore_cleanup_erro
             assert not len(indexes[7]) and getattr(w, '_publicidad_runtime', None) is None
             assert bool(len(indexes[3])) == (scenario == 'm3u')
         print('PASS PCM Presentador por bloque:', scenario, flush=True)
+        if planner_paused:
+            print('PASS PCM pausa Planificador: locucion, Publicidad y retorno de Presentador',flush=True)
     finally:
         encoder_manager.encoders = []
         encoder_manager.stop_auto_connect()

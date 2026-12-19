@@ -24,3 +24,7 @@ class PresenterAdvertisingWindows(unittest.TestCase):
         for scenario in ('fits', 'short', 'immediate', 'excluded', 'm3u'):
             with self.subTest(scenario=scenario):
                 self.run_fixture('presenter-advertising-pcm.py', 'PASS PCM Presentador por bloque: ' + scenario, scenario)
+
+    def test_hourly_voice_and_ads_still_work_during_planner_pause(self):
+        self.run_fixture('presenter-advertising-pcm.py',
+                         'PASS PCM pausa Planificador: locucion', 'short', '--planner-paused')

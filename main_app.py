@@ -10046,7 +10046,7 @@ class RadioAutomationMainWindow(QMainWindow):
         if (token is None or getattr(self, '_ordinary_event_return', None) != state
                 or self._hidden_event_playback != state or deck_num != outgoing.deck_num
                 or not outgoing.is_playing or self._programme_deck != 1
-                or self._event_lock or self.relay_live or self._dtmf_active or e.scheduler_paused
+                or self._event_lock or self.relay_live or self._dtmf_active
                 or self._pending_scheduled_events or self._priority_queue or getattr(self, "_pause_return_due", None)
                 or self._protected_hourly_in_progress() or self._automatic_remote_busy()
                 or getattr(self, '_pause_return_token', None) is not None
@@ -10128,7 +10128,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return  # News and other events still wait for the entire hour voice.
         if (hourly and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
                 and not self._event_lock and not self.relay_live and not getattr(self, "_dtmf_active", False)
-                and self._pending_scheduled_events and not e.scheduler_paused
+                and self._pending_scheduled_events
                 and not self._pending_scheduled_events[0].get("_podcast_wait")
                 and self._pending_scheduled_events[0].get("action") != "Reproducir podcast (RSS)"
                 and not self._pending_scheduled_events[0].get('_enlatado_show')
@@ -10552,7 +10552,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._pause_return_due = None
             self._pause_return_waiting = False
             return False
-        if ((self._pending_scheduled_events and not e.scheduler_paused) or self._crossfading or self._programme_track_busy()
+        if ((self._pending_scheduled_events) or self._crossfading or self._programme_track_busy()
                 or self._hidden_event_active() or self._automatic_time_is_playing()
                 or getattr(self, "_remote_event_active", lambda: False)()
                 or any(d.is_playing for d in self._overlay_decks)
@@ -10831,8 +10831,6 @@ class RadioAutomationMainWindow(QMainWindow):
         inmediato, el bloqueo de eventos o el planificador en pausa."""
         if not self._pending_scheduled_events:
             return "sin eventos"
-        if self.audio_engine.scheduler_paused:
-            return "planificador pausado"
         if getattr(self, "_presenter_music_resume", None) is not None:
             return "vuelta del Presentador antes de retomar la música"
         first = self._pending_scheduled_events[0]
@@ -10895,10 +10893,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if getattr(self, "_presenter_music_resume", None) is None:
                     deck = self.audio_engine.player_principal
                     def advance_normal_playlist():
-                        if self.audio_engine.scheduler_paused:
-                            self._next_track_deck(1, auto_advance=True)
-                        else:
-                            self._resume_programme_if_idle()
+                        self._resume_programme_if_idle()
                     self._presenter_music_resume = (deck, deck._play_token, advance_normal_playlist)
                     self._presenter_voice_drain_deadline = None
                 self._resume_music_after_pause_return()
@@ -11011,7 +11006,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if self._pending_scheduled_events:
                     logging.getLogger("programme").warning("Fin de pista ignorado: deck=%s token=%s motivo=retransmisión en curso (eventos_en_cola=%d)", deck_num, play_token, len(self._pending_scheduled_events))
                 return
-            if (self._pending_scheduled_events and not self.audio_engine.scheduler_paused
+            if (self._pending_scheduled_events
                     and self._pending_scheduled_events[0].get("kind") != "Superpuesto"):
                 blocker = self._pending_event_dispatch_blocker()
                 if blocker is not None:
@@ -11037,7 +11032,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 getattr(self, "_secondary_replaced_playing", set()).discard(2)
                 self._set_deck_status(2, "Detenido")
                 return
-            if (not self._event_lock and self._pending_scheduled_events and not self.audio_engine.scheduler_paused
+            if (not self._event_lock and self._pending_scheduled_events
                     and self._pending_scheduled_events[0].get("kind") != "Superpuesto"):
                 self._execute_scheduled_event(dict(self._pending_scheduled_events.popleft(), _queue_dispatch=True, _finish_mono=time.monotonic()))
                 return
@@ -11565,7 +11560,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 if self._pending_scheduled_events:
                     logging.getLogger("programme").warning("Avance detenido con eventos en cola (%d): motivo=bloqueo=%s dtmf=%s", len(self._pending_scheduled_events), bool(self._event_lock), self._dtmf_active)
                 return
-            if (self._pending_scheduled_events and not self.audio_engine.scheduler_paused
+            if (self._pending_scheduled_events
                     and self._pending_scheduled_events[0].get("kind") != "Superpuesto"):
                 if not self._programme_track_busy():
                     self._execute_scheduled_event(self._pending_scheduled_events.popleft())
@@ -11662,7 +11657,8 @@ class RadioAutomationMainWindow(QMainWindow):
         now = native_clock.now()
         horizon = now + datetime.timedelta(minutes=10)
         try:
-            due = native_scheduler.due_events(self.audio_engine.scheduled_events, horizon, now)
+            due = ([] if self.audio_engine.scheduler_paused else
+                   native_scheduler.due_events(self.audio_engine.scheduled_events,horizon,now))
             due += informativo.upcoming(self.audio_engine, now, horizon)
             import enlatados
             config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
@@ -11676,7 +11672,8 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _prefetch_event_m3u(self):
         """Lee en segundo plano los .m3u de los eventos para que al vencer el evento no haya lectura en el hilo de la interfaz."""
-        paths = sorted({ev.get("param", "") for ev in (*self.audio_engine.scheduled_events, *self.audio_engine.informativo_events)
+        planner = () if self.audio_engine.scheduler_paused else self.audio_engine.scheduled_events
+        paths = sorted({ev.get("param", "") for ev in (*planner, *self.audio_engine.informativo_events)
                         if ev.get("param", "").lower().endswith(".m3u") and not ev.get("disabled", False)})
         if not paths or getattr(self, "_m3u_prefetching", False):
             return
@@ -12010,12 +12007,43 @@ class RadioAutomationMainWindow(QMainWindow):
         if hasattr(self, "_mouse_scheduler_pause"):
             self._mouse_scheduler_pause.setText("Activar planificador" if self.audio_engine.scheduler_paused else "Desactivar planificador")
 
+    @staticmethod
+    def _belongs_to_planner(event):
+        return not any(event.get(key) for key in ("_informativo_due", "_enlatado_show", "_publicidad",
+                                                   "_publicidad_explicit_block", "_promo_quantity"))
+
+    def _hold_paused_planner_event(self,event):
+        if (not self.audio_engine.scheduler_paused or event.get('_manual_dispatch')
+                or not self._belongs_to_planner(event)):
+            return False
+        if not event.get('disabled') and not self._event_wait_expired(event):
+            held = self.__dict__.setdefault('_planner_pause_hold',deque())
+            held.append(dict(event))
+        return True
+
+    def _sync_planner_pause_queues(self):
+        if self.audio_engine.scheduler_paused:
+            for queue in (self._pending_scheduled_events,self._dtmf_events):
+                kept = [event for event in queue if not self._hold_paused_planner_event(event)]
+                if len(kept)!=len(queue):
+                    queue.clear()
+                    queue.extend(kept)
+        else:
+            held = getattr(self,'_planner_pause_hold',None)
+            if held:
+                self._pending_scheduled_events.extend(event for event in held if not self._event_wait_expired(event))
+                held.clear()
+                self._sort_pending_events_by_priority()
+
     def _toggle_scheduler_pause(self):
         self.audio_engine.scheduler_paused = not self.audio_engine.scheduler_paused
+        if not self.audio_engine.scheduler_paused:
+            self._planner_resume_after = native_clock.now().replace(microsecond=0)
+        self._sync_planner_pause_queues()
         self._refresh_mouse_scheduler()
         status = "Pausados" if self.audio_engine.scheduler_paused else "Reanudados"
         ConfigManager.save(self.audio_engine, self._get_playlist_items())
-        accessibility.speak_player(f"Eventos programados {status}", interrupt=True)
+        accessibility.speak_player(f"Eventos del Planificador {status.lower()}", interrupt=True)
 
     def _open_dtmf_generator(self):
         if QApplication.activeModalWidget() is not None:
@@ -12531,7 +12559,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _prepare_upcoming_event_audio(self, now):
         from scheduled_audio_prep import ScheduledAudioPrep, safe_local_audio
-        if self.audio_engine.scheduler_paused or self._event_lock:
+        if self._event_lock:
             return
         second = now.replace(microsecond=0)
         if second == getattr(self, '_scheduled_prep_second', None):
@@ -12539,7 +12567,8 @@ class RadioAutomationMainWindow(QMainWindow):
         self._scheduled_prep_second = second
         future = second + datetime.timedelta(seconds=2)
         pending = tuple(self._pending_scheduled_events)[:1]
-        due = native_scheduler.due_events(self.audio_engine.scheduled_events, future, second)
+        due = ([] if self.audio_engine.scheduler_paused else
+               native_scheduler.due_events(self.audio_engine.scheduled_events,future,second))
         waiting_for_m3u = False
         for ev in (*pending, *due):
             path = ev.get('param')
@@ -12588,7 +12617,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if publicidad_clock is not None:
             publicidad_clock()
         self._update_record_button()
-        if not self.audio_engine.scheduler_paused and not self._protected_hourly_in_progress():
+        sync_pause = getattr(self,"_sync_planner_pause_queues",None)
+        if sync_pause is not None:
+            sync_pause()
+        if not self._protected_hourly_in_progress():
             for pending_queue in (self._pending_scheduled_events, self._dtmf_events):
                 ad_state = getattr(getattr(self, "_publicidad_runtime", None), "state", None)
                 advertising_active = ad_state is not None
@@ -12622,7 +12654,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if getattr(self, "_presenter_shift_intro_due", None) is not None:
             self._dispatch_presenter_shift_intro()
-        if (getattr(self, "_pause_return_waiting", False) and (not self._pending_scheduled_events or self.audio_engine.scheduler_paused)
+        if (getattr(self, "_pause_return_waiting", False) and not self._pending_scheduled_events
                 and not self.audio_engine.player_intro.is_playing
                 and not any(d.is_playing for d in self._overlay_decks)):
             self._resume_programme_if_idle()
@@ -12763,14 +12795,16 @@ class RadioAutomationMainWindow(QMainWindow):
             else:
                 time_ann_started = self._start_automatic_hourly_announcement()
 
-        if not self.audio_engine.scheduler_paused:
-            matching_events = native_scheduler.due_events(
-                self.audio_engine.scheduled_events, second_key, stamps=due_seconds)
-            due_news = informativo.eligible_at(self.audio_engine.informativo_events, second_key,
-                                               due_seconds, self.audio_engine.informativo_exclusions)
-            news_ids = {id(ev) for ev in due_news}
-            shows_due = getattr(self, '_enlatados_due', None)
-            matching_events = due_news + matching_events + (shows_due(due_seconds, now) if shows_due is not None else [])
+        resume_at = getattr(self,'_planner_resume_after',None)
+        planner_stamps = [stamp for stamp in due_seconds if resume_at is None or stamp >= resume_at]
+        planner_due = (native_scheduler.due_events(self.audio_engine.scheduled_events,second_key,stamps=planner_stamps)
+                       if planner_stamps and not self.audio_engine.scheduler_paused else [])
+        due_news = informativo.eligible_at(self.audio_engine.informativo_events,second_key,
+                                          due_seconds,self.audio_engine.informativo_exclusions)
+        news_ids = {id(event) for event in due_news}
+        shows_due = getattr(self,'_enlatados_due',None)
+        matching_events = due_news + planner_due + (shows_due(due_seconds,now) if shows_due is not None else [])
+        if matching_events:
             def event_key(ev):
                 if ev.get('_enlatado_stamp') is not None:
                     return ('enlatado', ev['_enlatado_show']['id'], ev['_enlatado_stamp'].isoformat())
@@ -13097,6 +13131,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 ev["_waiting_announced"] = True
                 logging.getLogger("programme").warning("Evento en espera: nombre=%s inmediato=%s accion=%s pistas=%s", ev.get("name"), ev.get("immediate"), ev.get("action"), ev.get("_wait_for_tracks"))
                 accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} en espera", interrupt=False)
+            paused = getattr(self,'_hold_paused_planner_event',None)
+            if paused is not None and paused(ev):
+                continue
             if front:
                 self._pending_scheduled_events.appendleft(ev)
             else:
@@ -13209,7 +13246,7 @@ class RadioAutomationMainWindow(QMainWindow):
         # Tras un evento caducado o fallido, no dejar la emisión parada: si no
         # suena nada, volver a la playlist como si no hubiera evento (pedido de
         # Rubén, dic 2026).
-        if (self.audio_engine.scheduler_paused or self._event_lock
+        if (self._event_lock
                 or self._programme_track_busy() or self._automatic_remote_busy()
                 or self.relay_live or self._hidden_event_active()
                 or self._automatic_time_is_playing()
@@ -13431,6 +13468,9 @@ class RadioAutomationMainWindow(QMainWindow):
         return True
 
     def _execute_immediate_event(self, ev):
+        planner_paused = getattr(self,'_hold_paused_planner_event',None)
+        if planner_paused is not None and planner_paused(ev):
+            return
         ev = play_instead_of_insert(ev)
         if ev.get('_enlatado_show'):
             if not self._enlatado_still_eligible(ev):
@@ -13542,6 +13582,13 @@ class RadioAutomationMainWindow(QMainWindow):
                     start = time.monotonic()
 
                     def finish_handoff():
+                        paused = getattr(self,'_hold_paused_planner_event',None)
+                        if paused is not None and paused(ev):
+                            for deck, token, volume in decks:
+                                if deck._play_token == token:
+                                    deck.volume_pct = volume
+                            self._immediate_fade_active = False
+                            return
                         park = getattr(self,'_park_planner_for_immediate_promo',None)
                         if not self._protected_hourly_in_progress() and park is not None and park(ev,finish_handoff):
                             return
@@ -13787,6 +13834,9 @@ class RadioAutomationMainWindow(QMainWindow):
             self._execute_scheduled_event(ready)
 
     def _execute_scheduled_event(self, ev):
+        planner_paused = getattr(self,'_hold_paused_planner_event',None)
+        if planner_paused is not None and planner_paused(ev):
+            return
         ev = play_instead_of_insert(ev)
         logging.getLogger("programme").warning("Evento solicitado: nombre=%s accion=%s inmediato=%s manual=%s espera=%s relay=%s dtmf=%s", ev.get("name"), ev.get("action"), ev.get("immediate"), ev.get("_manual_dispatch"), ev.get("_wait_for_tracks"), getattr(self, "relay_live", False), getattr(self, "_dtmf_active", False))
         if self._event_wait_expired(ev) and not ev.get("_manual_dispatch"):
@@ -13972,7 +14022,7 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _promo_due_at_planner_m3u_boundary(self,deck,token):
         if (getattr(self,'_planner_m3u_owner',None) != (deck,token)
-                or self._event_lock or self.audio_engine.scheduler_paused
+                or self._event_lock
                 or self._protected_hourly_in_progress() or self._automatic_remote_busy()
                 or not self._pending_scheduled_events or getattr(self,'_stop_after_track',None)==(deck.deck_num,token)
                 or getattr(getattr(self,'_publicidad_runtime',None),'state',None) is not None):
@@ -14973,16 +15023,15 @@ class RadioAutomationMainWindow(QMainWindow):
                         self._dtmf_break()
                     continue
                 if not connecting and ev.get("tone_action") == "Reproducir publicidad":
-                    if not self.audio_engine.scheduler_paused:
-                        close = (lambda: self._set_tone_line(int(ev.get("tone_line", 1)), False)) if ev.get("disconnect_close_line") else None
-                        self._run_first_pending(require_focus=False, only_publicidad=True, before_dispatch=close)
+                    close = (lambda: self._set_tone_line(int(ev.get("tone_line", 1)), False)) if ev.get("disconnect_close_line") else None
+                    self._run_first_pending(require_focus=False, only_publicidad=True, before_dispatch=close)
                     continue
                 if not connecting and ev.get("tone_action") == "Ejecutar eventos pendientes":
                     queues = (self._pending_scheduled_events, self._dtmf_events)
                     if not any(not pending.get("disabled", False) for q in queues for pending in q):
                         accessibility.speak_player("No hay eventos pendientes", interrupt=False)
                         continue
-                    if self._automatic_time_is_playing() or self.audio_engine.scheduler_paused:
+                    if self._automatic_time_is_playing():
                         continue
                     if ev.get("disconnect_close_line"):
                         self._set_tone_line(int(ev.get("tone_line",1)), False)
@@ -15010,18 +15059,17 @@ class RadioAutomationMainWindow(QMainWindow):
                     self._set_tone_line(line_no, True)
                     continue
                 if ev.get("tone_action") == "Reproducir publicidad":
-                    if not self.audio_engine.scheduler_paused:
-                        def close():
-                            self._set_tone_line(line_no, False)
-                            self._clear_event_tones(target)
-                        self._run_first_pending(require_focus=False, only_publicidad=True, before_dispatch=close)
+                    def close():
+                        self._set_tone_line(line_no, False)
+                        self._clear_event_tones(target)
+                    self._run_first_pending(require_focus=False, only_publicidad=True, before_dispatch=close)
                     continue
                 if ev.get("tone_action") == "Ejecutar eventos pendientes":
                     queues = (self._pending_scheduled_events, self._dtmf_events)
                     if not any(not pending.get("disabled", False) for q in queues for pending in q):
                         accessibility.speak_player("No hay eventos pendientes", interrupt=False)
                         continue
-                    if self._automatic_time_is_playing() or self.audio_engine.scheduler_paused:
+                    if self._automatic_time_is_playing():
                         continue
                 self._set_tone_line(line_no, False)
                 self._clear_event_tones(target)
@@ -15167,7 +15215,7 @@ class RadioAutomationMainWindow(QMainWindow):
             close = lambda: self._set_tone_line(getattr(self.relay, "tone_line", 1), False)
             if action != "Reproducir publicidad":
                 close()
-        if (self._event_lock and self._event_lock[0] != "relay") or not self.relay_live or self._dtmf_active or self.audio_engine.scheduler_paused or self.relay.detector is None:
+        if (self._event_lock and self._event_lock[0] != "relay") or not self.relay_live or self._dtmf_active or self.relay.detector is None:
             return
         if action == "Sin acción":
             return
@@ -15211,7 +15259,7 @@ class RadioAutomationMainWindow(QMainWindow):
             QTimer.singleShot(0, self._dtmf_next)
             return
         if (self._pending_scheduled_events and not self._pending_scheduled_events[0].get("_podcast_wait")
-                and not self._event_lock and not self.audio_engine.scheduler_paused and not self._programme_track_busy()):
+                and not self._event_lock and not self._programme_track_busy()):
             self._execute_scheduled_event(self._pending_scheduled_events.popleft())
             if not self._hidden_event_active():
                 QTimer.singleShot(0, self._dtmf_next)
@@ -17346,7 +17394,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         config = self._publicidad_config()
         if not config:
             return
-        if (self.relay_live or self._event_lock or self._dtmf_active or e.scheduler_paused
+        if (self.relay_live or self._event_lock or self._dtmf_active
                 or self._protected_hourly_in_progress() or self._automatic_remote_busy()
                 or self._hidden_event_active() or e.player_hora.is_playing or e.player_toks.is_playing
                 or getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None
@@ -17570,8 +17618,6 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                     kept = [ev for ev in queue if not ev.get('_promo_quantity')]
                     queue.clear()
                     queue.extend(kept)
-            return
-        if self.audio_engine.scheduler_paused:
             return
         self._promos_fired = {key for key in getattr(self, '_promos_fired', set()) if key[0] == now.date()}
         events = promos.offers(config, now, self._promos_fired)

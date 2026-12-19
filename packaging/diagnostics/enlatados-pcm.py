@@ -17,6 +17,7 @@ from pcm_handoff_fit import verified_disjoint_handoff
 choose_next = "--next" in sys.argv
 pause_show = "--pause" in sys.argv
 sync_folder = "--sync" in sys.argv
+planner_paused = "--planner-paused" in sys.argv
 
 with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_errors=True) as tmp:
     root=Path(tmp)
@@ -90,6 +91,15 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
         with lock:
             assert sum(map(len,audio))>=fs//2
             audio.clear()
+        if planner_paused:
+            missed = dict(name='Solo Planificador',action='Reproducir Archivo de Audio...',param=str(paths[4]),
+                          immediate=True,schedules=[dict(days=[0],time='12:15:00')])
+            held = dict(missed, name='Pendiente ordinario', immediate=False, wait_minutes=1,
+                        _queued_at=time.monotonic()-70)
+            w._pending_scheduled_events.append(held)
+            e.scheduled_events=[missed]
+            w._toggle_scheduler_pause()
+            assert e.scheduler_paused and not w._pending_scheduled_events
         w._on_clock_tick()
         if sync_folder:
             e.informativo_events = []
@@ -214,7 +224,13 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
                 else:
                     assert count==0,(idx,tone,count,marks,bounds)
         assert verified_disjoint_handoff(pcm,fs,freqs[2:4],bands_by_tone[2],bands_by_tone[3],width),bounds
-        assert not w.list_tracks.count() and not e.scheduled_events
+        assert not w.list_tracks.count()
+        if planner_paused:
+            w._toggle_scheduler_pause()
+            assert not e.scheduler_paused and not w._pending_scheduled_events
+            print('PASS PCM pausa Planificador: Publicidad, Informativo y Enlatados siguen; evento propio no suena',flush=True)
+        else:
+            assert not e.scheduled_events
         print('PASS PCM enlatados: lunes 1, publicidad, informativo, lunes 2; nunca jueves 1:',bounds,flush=True)
     finally:
         encoder_manager.encoders=[];encoder_manager.stop_auto_connect();e.shutdown()
