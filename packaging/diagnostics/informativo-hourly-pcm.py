@@ -1,5 +1,7 @@
 """Disposable audio proof: the migrated bulletin starts after the whole hour voice."""
+import builtins
 import datetime as dt
+import io
 from pcm_handoff_fit import handoff_fit, verified_disjoint_handoff
 import os
 from unittest.mock import patch
@@ -99,6 +101,7 @@ with tempfile.TemporaryDirectory() as tmp:
         import scheduled_audio_prep
         original_open = sf.SoundFile
         prep_open = scheduled_audio_prep._open_reader
+        original_raw_open = builtins.open
         delayed_threads = set()
         def delay_open(path):
             if str(path) == str(bulletin) and threading.current_thread() is not threading.main_thread():
@@ -112,8 +115,12 @@ with tempfile.TemporaryDirectory() as tmp:
         def slow_prepare(file):
             delay_open(file)
             return prep_open(file)
+        def slow_raw_file(file, *args, **kwargs):
+            delay_open(file)
+            return original_raw_open(file,*args,**kwargs)
         sf.SoundFile = slow_playback
         scheduled_audio_prep._open_reader = slow_prepare
+        builtins.open = slow_raw_file
     if cold_news or renewed_news:
         w._on_clock_tick()
         ready_at = time.monotonic()+(.90 if renewed_news else .65)
@@ -127,6 +134,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert prep._ready is not None and prep._ready[1]==old_key
                 if long_renewed_news:
                     assert isinstance(prep._ready[2],PreparedStream)
+                    assert isinstance(prep._ready[2]._media._raw,io.BytesIO), 'la precarga no debe retener el MP3 en disco'
             replacement=root/'replacement.mp3'
             t=np.arange(round(fs*.7))/fs
             y=.26*np.sin(2*np.pi*news_freq*t)
