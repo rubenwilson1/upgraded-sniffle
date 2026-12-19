@@ -18,6 +18,7 @@ choose_next = "--next" in sys.argv
 pause_show = "--pause" in sys.argv
 sync_folder = "--sync" in sys.argv
 planner_paused = "--planner-paused" in sys.argv
+autonomous_clocks = "--autonomous-clocks" in sys.argv
 
 with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_errors=True) as tmp:
     root=Path(tmp)
@@ -91,6 +92,30 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
         with lock:
             assert sum(map(len,audio))>=fs//2
             audio.clear()
+        if autonomous_clocks:
+            w._toggle_scheduler_pause()
+            assert e.scheduler_paused
+            e.toks_settings.update(enabled=True,half=True,hour=False,volume=100)
+            e.informativo_events=[]
+            e.system_settings['enlatados']={}
+            fake_now[0]=dt.datetime(2026,12,14,12,29,54)
+            w._on_clock_tick()
+            fake_now[0]+=dt.timedelta(seconds=1)
+            pump(6.5,clock=True)
+            e.system_settings['promos']=dict(enabled=True,items=[dict(name='Promo',path=str(paths[3]))],
+                schedules=[dict(name='Pase promo',days='1',time='12:30:05',quantity=1,immediate=False)])
+            fake_now[0]=dt.datetime(2026,12,14,12,30,5)
+            pump(1.2,clock=True)
+            with lock:
+                pcm=np.concatenate(audio)
+            width=round(fs*.01); axis=np.arange(width)/fs
+            basis=np.array([fn(2*np.pi*f*axis) for f in (1000,1500) for fn in (np.sin,np.cos)]).T
+            fit=pcm[:len(pcm)//width*width].reshape(-1,width)@np.linalg.pinv(basis).T
+            bands=np.linalg.norm(fit.reshape(-1,2,2),axis=2)
+            first, second = [np.flatnonzero(bands[:,i]>.07) for i in (0,1)]
+            assert len(first)>=30 and 46<=len(second)<=56 and first[-1]<second[0],(len(first),len(second))
+            print('PASS PCM pausa Planificador: Tocks y Promos independientes',len(first),len(second),flush=True)
+            raise SystemExit(0)
         if planner_paused:
             missed = dict(name='Solo Planificador',action='Reproducir Archivo de Audio...',param=str(paths[4]),
                           immediate=True,schedules=[dict(days=[0],time='12:15:00')])
