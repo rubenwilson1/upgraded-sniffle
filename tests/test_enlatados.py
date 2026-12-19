@@ -135,3 +135,29 @@ class ProgramasEnlatados(unittest.TestCase):
             first.rename(root/'lunes nuevo.wav')
             self.assertIsNone(media(show,0)[0])
             self.assertEqual(Path(media(show,1)[0][1]).name,later.name)
+
+    def test_specific_and_annual_dates_do_not_change_weekly_positions(self):
+        from datetime import datetime
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from enlatados import due, media, positions, settings, upcoming_downloads
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            names = ['lunes 1.wav','lunes 2.wav','especial anual.wav','especial de este año.wav']
+            for name in names:
+                (root/name).touch()
+            show = dict(id='h',name='H Show',folder=folder,folder_mode='ordered',folder_order=names[:2],
+                        schedule_groups=[dict(weekdays=[1],hours='12',minutes='0,30',seconds='0')],
+                        dated_schedule_groups=[dict(date='12-14',folder=folder,folder_file=names[2],hours='12',minutes='30',seconds='0'),
+                                               dict(date='2026-12-14',folder=folder,folder_file=names[3],hours='12',minutes='30',seconds='0')])
+            stamps = [datetime(2026,12,14,12,30), datetime(2026,12,21,12,30), datetime(2027,12,14,12,30)]
+            runs = due(settings({'programmes':[show]}),stamps+[stamps[0]],stamps[-1])
+            self.assertEqual(len(runs),3)
+            self.assertEqual([Path(media(row,slot)[0][1]).name for _,row,slot in runs], [names[3],names[1],names[2]])
+            self.assertEqual(len(positions(show)),2)
+            self.assertIsNone(media(show,dict(runs[0][2],folder_file='../../outside.wav'))[0])
+            rss = dict(id='rss',name='Solo fecha',podcast='https://example.test/show.rss',podcast_download=True,
+                       dated_schedule_groups=[dict(date='02-29',hours='12',minutes='30',seconds='0')])
+            cfg = settings({'programmes':[rss]})
+            self.assertTrue(list(upcoming_downloads(cfg,datetime(2028,2,29,12),datetime(2028,2,29,13))))
+            self.assertFalse(list(upcoming_downloads(cfg,datetime(2027,2,28,12),datetime(2027,2,28,13))))

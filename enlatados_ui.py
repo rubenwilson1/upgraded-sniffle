@@ -1,5 +1,6 @@
 """Edición de programas enlatados, sin modificar la lista de emisión."""
 from copy import deepcopy
+from datetime import date
 import os
 from uuid import uuid4
 
@@ -8,9 +9,11 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from enlatados import enabled, folder_files, inventory, make_times, next_folder_selection, programme_source, source_choices
+from enlatados import (clock_times, dated_positions, enabled, folder_files, inventory, make_times,
+                        next_folder_selection, programme_source, source_choices, unique_files)
 from publicidad_ui import Table
-from programme_exclusions import ExclusionsDialog, programme_status, weekly_slots
+from programme_exclusions import DateExclusionFields, ExclusionsDialog, describe_exclusion_dates, programme_status, weekly_slots
+from promos import validity_date
 
 
 def _label(form, caption, widget):
@@ -92,16 +95,23 @@ class ProgramaEnlatadoDialog(QDialog):
         self.schedules = self._list(layout, 'Horarios del programa')
         actions = QHBoxLayout()
         _button('Añadir horario…',actions,lambda: self._edit_schedule(False))
+        _button('Añadir por fecha…',actions,lambda: self._edit_date_schedule())
         _button('Editar horario…',actions,lambda: self._edit_schedule(True))
         _button('Quitar horario',actions,lambda: self._remove(self.schedules))
         self.schedules.itemDoubleClicked.connect(lambda *_: self._edit_schedule(True))
         layout.addLayout(actions)
         for group in self.record.get('schedule_groups', []):
             self._add_schedule(group)
+        for group in self.record.get('dated_schedule_groups', []):
+            self._add_schedule(group)
 
     def _add_schedule(self, group, row=None):
         from programme_exclusions import DAYS
-        days = ', '.join(DAYS[d-1] for d in group['weekdays'])
+        if group.get('date'):
+            key = 'dates' if len(group['date'])==10 else 'annual_dates'
+            days = 'Fecha de emisión: ' + describe_exclusion_dates({key:[group['date']]})
+        else:
+            days = ', '.join(DAYS[d-1] for d in group['weekdays'])
         desc = (f"{days}. Horas: {group['hours']}. Minutos: {group['minutes']}. Segundos: {group['seconds']}.")
         item = QListWidgetItem(desc)
         item.setData(Qt.UserRole, group)
@@ -117,6 +127,8 @@ class ProgramaEnlatadoDialog(QDialog):
         if edit and item is None:
             return
         seed = item.data(Qt.UserRole) if edit else {}
+        if seed.get('date'):
+            return self._edit_date_schedule(item)
         def parse(values):
             days = [d-1 for d in values['weekdays']]
             return dict(values, times=make_times(days, values['hours'],values['minutes'],values['seconds']))
@@ -124,8 +136,75 @@ class ProgramaEnlatadoDialog(QDialog):
             ('hours','Horas de 0 a 23, separadas por comas',''),
             ('minutes','Minutos de 0 a 59, separados por comas','0'),
             ('seconds','Segundos de 0 a 59, separados por comas','0')),seed,parse)
+        week = dialog.fields['weekdays']
+        bulk = QHBoxLayout()
+        def mark_days(value):
+            for field in week.checks:
+                field.setChecked(value)
+        mark = _button('Marcar todos',bulk,lambda: mark_days(True),name='Marcar todos los días de la semana')
+        clear = _button('Desmarcar todos',bulk,lambda: mark_days(False),name='Desmarcar todos los días de la semana')
+        dialog.layout().insertRow(0,bulk)
+        dialog.setTabOrder(mark,clear)
+        dialog.setTabOrder(clear,week.checks[0])
+        mark.setFocus()
         if dialog.exec()==QDialog.Accepted:
             self._add_schedule(dialog.result_item,self.schedules.currentRow() if edit else None)
+
+    def _edit_date_schedule(self,item=None):
+        seed = item.data(Qt.UserRole) if item is not None else {}
+        saved_date = seed.get('date','')
+        try:
+            day_from_config = validity_date(saved_date) if saved_date else None
+        except ValueError:
+            day_from_config = None
+        presets = ({'dates':[saved_date]} if isinstance(day_from_config,date) else
+                   {'annual_dates':[saved_date]} if day_from_config else {})
+        draft = self._folder_draft()
+        source = programme_source(draft)
+        file_options, key = [], None
+        if source == 'folder' and draft.get('folder_mode')=='ordered':
+            key = 'folder_file'
+            file_options = [(name,name) for name in unique_files(self._working_order+self._available)]
+        elif source == 'files' and len(draft['files'])>1:
+            key = 'fixed_file'
+            file_options = [(path,path) for path in draft['files']]
+        clock_fields = [('hours','Horas de 0 a 23, separadas por comas',''),
+                        ('minutes','Minutos de 0 a 59, separados por comas','0'),
+                        ('seconds','Segundos de 0 a 59, separados por comas','0')]
+        if key is not None:
+            clock_fields.append((key,'Archivo de este pase por fecha',tuple([('Seleccionar archivo…',''),*file_options])))
+        def parse(values):
+            _, date_values = day_fields.value()
+            rule_day = date_values[0]
+            clock = set(clock_times(values['hours'],values['minutes'],values['seconds']))
+            if key is not None and not values.get(key):
+                raise ValueError('Selecciona el archivo de esta fecha. Si la lista está vacía, configura primero la fuente.')
+            other = [self.schedules.item(i).data(Qt.UserRole) for i in range(self.schedules.count())
+                     if self.schedules.item(i) is not item and self.schedules.item(i).data(Qt.UserRole).get('date')]
+            if any(row['date']==rule_day and clock.intersection(times)
+                   for _,times,row in dated_positions({'dated_schedule_groups':other})):
+                raise ValueError('Ya hay un pase a esa hora en esta misma fecha.')
+            result = dict(values,date=rule_day)
+            if key == 'folder_file':
+                result['folder'] = draft['folder']
+            return result
+        dialog = Table(self,'Editar pase por fecha' if item is not None else 'Añadir pase por fecha',clock_fields,seed,parse)
+        buttons = dialog.findChild(QDialogButtonBox)
+        buttons.button(QDialogButtonBox.Ok).setText('Aceptar')
+        buttons.button(QDialogButtonBox.Cancel).setText('Cancelar')
+        date_group = QWidget(dialog)
+        group_form = QFormLayout(date_group)
+        day_fields = DateExclusionFields(date_group,group_form,presets,context='emisión')
+        dialog.layout().insertRow(0,date_group)
+        note = QLabel('Es un día de emisión, no una caducidad. Con año es un pase puntual; sin año se repite cada año. Si coincide con un horario semanal, solo se emite este pase.',dialog)
+        note.setWordWrap(True)
+        dialog.layout().insertRow(dialog.layout().rowCount()-1,note)
+        sequence = [*day_fields.fields,*dialog.fields.values()]
+        for first,second in zip(sequence,sequence[1:]):
+            dialog.setTabOrder(first,second)
+        day_fields.day.setFocus()
+        if dialog.exec()==QDialog.Accepted:
+            self._add_schedule(dialog.result_item,self.schedules.row(item) if item is not None else None)
 
     def _files(self):
         layout = self._page('Archivos')
@@ -385,11 +464,17 @@ class ProgramaEnlatadoDialog(QDialog):
             QMessageBox.warning(self,self.windowTitle(),'Escribe un nombre para este programa.')
             self.name.setFocus()
             return
+        schedule_rows = [self.schedules.item(i).data(Qt.UserRole) for i in range(self.schedules.count())]
         edited = dict(self.record, name=self.name.text().strip(),
-            schedule_groups=[self.schedules.item(i).data(Qt.UserRole) for i in range(self.schedules.count())],
+            schedule_groups=[row for row in schedule_rows if not row.get('date')],
             files=[self.files.item(i).text() for i in range(self.files.count())], folder=self.folder.text(),
             folder_mode=self.order.currentData(), folder_order=[self.folder_list.item(i).data(Qt.UserRole)
                 for i in range(self.folder_list.count())], podcast=self.podcast.text().strip())
+        dated = [row for row in schedule_rows if row.get('date')]
+        if dated:
+            edited['dated_schedule_groups'] = dated
+        else:
+            edited.pop('dated_schedule_groups',None)
         if self.enabled_box.isChecked():
             edited.pop('enabled',None)
         else:

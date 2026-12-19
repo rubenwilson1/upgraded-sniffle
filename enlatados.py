@@ -1,11 +1,11 @@
 """Datos y orden explícito del Gestor de programas enlatados."""
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 import ntpath
 import os
 import re
 import stat
 
-from promos import AUDIO_EXTENSIONS
+from promos import AUDIO_EXTENSIONS, validity_date
 
 
 def clock_values(text, maximum):
@@ -15,12 +15,16 @@ def clock_values(text, maximum):
     return sorted({int(value) for value in values})
 
 
+def clock_times(hours, minutes, seconds):
+    return tuple(time(h,m,s) for h in clock_values(hours,23)
+                 for m in clock_values(minutes,59) for s in clock_values(seconds,59))
+
+
 def make_times(days, hours, minutes, seconds):
     weekdays = sorted({d for d in days if type(d) is int and 0 <= d <= 6})
     if not weekdays:
         raise ValueError('Marca al menos un día de la semana.')
-    return [dict(days=weekdays, time=time(h,m,s).isoformat()) for h in clock_values(hours,23)
-            for m in clock_values(minutes,59) for s in clock_values(seconds,59)]
+    return [dict(days=weekdays,time=clock.isoformat()) for clock in clock_times(hours,minutes,seconds)]
 
 
 def audio_name(value):
@@ -137,6 +141,20 @@ def positions(show):
     return tuple(sorted(found))
 
 
+def dated_positions(show):
+    for row in show.get('dated_schedule_groups', ()):
+        try:
+            day = validity_date(row['date'])
+            if day is not None:
+                yield (day, clock_times(row['hours'],row['minutes'],row['seconds']), row)
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
+
+
+def dated_match(rule_day, civil_day):
+    return rule_day == civil_day if isinstance(rule_day,date) else rule_day == (civil_day.month,civil_day.day)
+
+
 def due(config, stamps, now):
     from programme_exclusions import excluded
     if not config.get('programmes') or excluded(now,config['exclusions']):
@@ -146,10 +164,22 @@ def due(config, stamps, now):
         if not enabled(show) or not (isinstance(show.get('id'),str) and show.get('id') and show.get('name') and programme_source(show)):
             continue
         slots = {key:i for i,key in enumerate(positions(show))}
-        for at in stamps:
-            slot = slots.get((at.weekday(),at.time().replace(microsecond=0)))
-            if slot is not None and not excluded(at,config['exclusions']):
-                occurrences.append((at,show,slot))
+        explicit = tuple(dated_positions(show))
+        for at in set(stamps):
+            if excluded(at,config['exclusions']):
+                continue
+            clock = at.time().replace(microsecond=0)
+            matched = [(isinstance(day,date),row) for day,times,row in explicit
+                       if dated_match(day,at.date()) and clock in times]
+            if matched:
+                most_specific = max(fixed for fixed,_ in matched)
+                named = [row for fixed,row in matched if fixed == most_specific]
+                # Never play two blocks or guess between conflicting saved rows.
+                occurrences.append((at,show,named[0] if len(named)==1 else {'conflict': True}))
+            else:
+                slot = slots.get((at.weekday(),clock))
+                if slot is not None:
+                    occurrences.append((at,show,slot))
     return sorted(occurrences, key=lambda row:row[0])
 
 
@@ -165,11 +195,12 @@ def upcoming_downloads(config, now, end):
         if item is None or item[0] != RSS or item[1] in names:
             continue
         authored = positions(show)
+        explicit = tuple(dated_positions(show))
         day = now.date()
         while day <= end.date():
-            for weekday, at in authored:
-                if day.weekday() != weekday:
-                    continue
+            clocks = {at for weekday,at in authored if day.weekday()==weekday}
+            clocks.update(at for when,values,_ in explicit if dated_match(when,day) for at in values)
+            for at in sorted(clocks):
                 stamp = datetime.combine(day,at,tzinfo=now.tzinfo)
                 if now < stamp <= end and not excluded(stamp,config['exclusions']):
                     names.add(item[1])
@@ -211,12 +242,24 @@ def media(show, slot, *, choose=None):
     from urllib.parse import urlsplit
     from random import choice
     source = programme_source(show)
+    scheduled_date = slot if isinstance(slot,dict) else None
+    if scheduled_date is not None:
+        if scheduled_date.get('conflict'):
+            return None,'hay más de un archivo asignado a la misma fecha y hora'
+        if ((scheduled_date.get('folder_file') and (source != 'folder' or show.get('folder_mode') != 'ordered'))
+                or (scheduled_date.get('fixed_file') and source != 'files')):
+            return None,'la fuente guardada para la fecha ya no está configurada'
     if source == 'folder':
         if show.get('folder_mode') == 'ordered':
             order = unique_files(show.get('folder_order',[]))
+            if scheduled_date is not None:
+                selected = scheduled_date.get('folder_file')
+                match = (scheduled_date.get('folder') == show['folder'] and
+                         selected_folder_audio(show,selected))
+                return (match,None) if match else (None,'no está disponible el archivo asignado a la fecha')
             if not 0 <= slot < len(order):
                 return None, 'no hay archivo colocado para este horario'
-            path = os.path.join(show['folder'],order[slot])
+            path = os.path.join(show['folder'], order[slot])
         else:
             try:
                 choices = random_folder_files(show['folder'])
@@ -227,9 +270,14 @@ def media(show, slot, *, choose=None):
             path = os.path.join(show['folder'],(choose or choice)(choices))
     elif source == 'files':
         files = show['files']
-        if not files or (len(files)>1 and not 0 <= slot < len(files)):
-            return None,'no hay archivo colocado para este horario'
-        path = files[slot if len(files)>1 else 0]
+        if scheduled_date is not None and (len(files)>1 or scheduled_date.get('fixed_file')):
+            path = scheduled_date.get('fixed_file')
+            if path not in files:
+                return None,'falta el archivo concreto asignado a esta fecha'
+        else:
+            if not files or (len(files)>1 and not 0 <= slot < len(files)):
+                return None,'no hay archivo colocado para este horario'
+            path = files[slot if len(files)>1 else 0]
     elif source == 'podcasts':
         feed = show['podcast']
         try:

@@ -19,6 +19,7 @@ pause_show = "--pause" in sys.argv
 sync_folder = "--sync" in sys.argv
 planner_paused = "--planner-paused" in sys.argv
 autonomous_clocks = "--autonomous-clocks" in sys.argv
+dated_show = "--dated" in sys.argv
 
 with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_errors=True) as tmp:
     root=Path(tmp)
@@ -126,6 +127,28 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             w._toggle_scheduler_pause()
             assert e.scheduler_paused and not w._pending_scheduled_events
         w._on_clock_tick()
+        if dated_show:
+            row = e.system_settings['enlatados']['programmes'][0]
+            order = row['folder_order'][:]
+            row['dated_schedule_groups'] = [dict(date='2026-12-14',hours='12',minutes='30',seconds='0',
+                folder=str(show_dir),folder_file=paths[4].name)]
+            e.informativo_events = []
+            fake_now[0]=dt.datetime(2026,12,14,12,30)
+            pump(1.0,clock=True)
+            fake_now[0]=dt.datetime(2026,12,21,12,30)
+            pump(1.0,clock=True)
+            with lock:
+                pcm=np.concatenate(audio)
+            width=round(fs*.01); axis=np.arange(width)/fs
+            basis=np.array([fn(2*np.pi*f*axis) for f in freqs for fn in (np.sin,np.cos)]).T
+            fit=pcm[:len(pcm)//width*width].reshape(-1,width)@np.linalg.pinv(basis).T
+            bands=np.linalg.norm(fit.reshape(-1,len(freqs),2),axis=2)
+            hits = [np.flatnonzero(bands[:,i]>.07) for i in range(len(freqs))]
+            assert all(not len(hits[i]) for i in (0,1,2))
+            assert 42<=len(hits[4])<=52 and 46<=len(hits[3])<=56 and hits[4][-1]<hits[3][0], [len(x) for x in hits]
+            assert row['folder_order']==order
+            print('PASS PCM Enlatados por fecha: solo el especial y la semana siguiente vuelve su horario',len(hits[4]),len(hits[3]),flush=True)
+            raise SystemExit(0)
         if sync_folder:
             e.informativo_events = []
             fake_now[0]=dt.datetime(2026,12,14,12,0)

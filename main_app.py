@@ -17585,6 +17585,9 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         consumed = None
         for at, show, position in enlatados.due(config, stamps, now):
             media, reason = enlatados.media(show, position)
+            if isinstance(position,dict) and position.get('conflict'):
+                logging.getLogger('programme').warning('Enlatados: pase de %s omitido: %s',show['name'],reason)
+                continue
             if show.get('next_folder_file') and consumed is None:
                 consumed = self._enlatados_next_consumed()
             selection = enlatados.next_folder_selection(show, (consumed or {}).get(show['id']))

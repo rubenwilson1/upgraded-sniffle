@@ -24,6 +24,7 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
         self.assertIn('PASS Enlatados casilla activa:',output)
         self.assertIn('PASS Enlatados refresco automatico:',output)
         self.assertIn('PASS Enlatados fuente unica:',output)
+        self.assertIn('PASS Enlatados por fecha:',output)
 
     def test_real_audio_each_pass_only_one_segment_with_ads_between(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM enlatados: lunes 1, publicidad, informativo, lunes 2; nunca jueves 1')
@@ -42,6 +43,9 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
 
     def test_tocks_and_promos_still_follow_own_clocks_during_pause(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM pausa Planificador: Tocks y Promos', '--autonomous-clocks')
+
+    def test_specific_date_sounds_once_over_weekly_slot(self):
+        self.run_fixture('enlatados-pcm.py','PASS PCM Enlatados por fecha:', '--dated')
 
     def test_local_pcm_from_scheduled_rss_after_prefetch_and_nested_random_folder(self):
         output = self.run_fixture('enlatados-rss-pcm.py','PASS PCM RSS Enlatados: precarga íntegra y reproducción local')

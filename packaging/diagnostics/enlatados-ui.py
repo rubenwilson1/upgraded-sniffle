@@ -179,3 +179,35 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
         uncertain.accept()
         assert 'no elegirá otra' in warning.call_args.args[-1]
     print('PASS Enlatados fuente unica: sin selector redundante; perfiles antiguos sin cambio de fuente',flush=True)
+
+    dated = ProgramaEnlatadoDialog(original=dlg.result_record)
+    dated.show(); app.processEvents()
+    def drive_dated(child):
+        child.show(); app.processEvents()
+        from PySide6.QtWidgets import QLineEdit, QDialogButtonBox
+        controls = {field.accessibleName():field for field in child.findChildren(QLineEdit)}
+        day = controls['Día de emisión']; month = controls['Mes de emisión']; year = controls['Año (opcional) de emisión']
+        day.setFocus(Qt.TabFocusReason)
+        QTest.keyClicks(day,'14'); QTest.keyClick(day,Qt.Key_Tab)
+        assert app.focusWidget() is month
+        QTest.keyClicks(month,'12'); QTest.keyClick(month,Qt.Key_Tab)
+        assert app.focusWidget() is year
+        QTest.keyClick(year,Qt.Key_Tab)
+        hour = app.focusWidget(); assert hour.accessibleName().startswith('Horas')
+        QTest.keyClicks(hour,'19')
+        picker = next(box for box in child.findChildren(QComboBox) if box.accessibleName()=='Archivo de este pase por fecha')
+        picker.setCurrentIndex(picker.findData('martes 1.mp3'))
+        if os.environ.get('SRB_ENLATADOS_DATED_SCREENSHOT'):
+            assert child.grab().save(os.environ['SRB_ENLATADOS_DATED_SCREENSHOT'])
+        QTest.keyClick(child.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok),Qt.Key_Space)
+        assert child.result()==QDialog.Accepted
+        return child.result()
+    with patch.object(QDialog,'exec',drive_dated):
+        dated._edit_date_schedule()
+    assert 'cada año' in dated.schedules.item(0).text()
+    dated.accept()
+    saved = dated.result_record['dated_schedule_groups'][0]
+    assert saved['date']=='12-14' and saved['hours']=='19' and saved['folder_file']=='martes 1.mp3'
+    assert dated.result_record['schedule_groups']==dlg.result_record['schedule_groups']
+    assert 'cada año' in ProgramaEnlatadoDialog(original=dated.result_record).schedules.item(0).text()
+    print('PASS Enlatados por fecha: dia, mes, teclado, anio opcional y archivo concreto',flush=True)
