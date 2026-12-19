@@ -42,6 +42,17 @@ with tempfile.TemporaryDirectory() as root:
  e.presenter_settings['rules']=[p.normalize_rule({'name':'synthetic', 'schedules':[{'days':[0],'start':'22:00' if midnight else '08:00','end':'02:00' if midnight else '20:00','profile':{'music_folders':[str(music)],'sections':{'pause_return':{'folders':[str(ret)],'no_background':True}}}}]})]
  w.list_tracks.clear();w.list_tracks.add_track_path(str(paths[-1]));w._playing_row=-1
  event=lambda n,f: dict(name=n,action='Reproducir Archivo de Audio...',param=str(f),kind='Normal',_queue_dispatch=True)
+ # Let both the native mixer and the worker queues reach their steady cadence.
+ # A cold Windows runner can take longer than the programme to start callbacks.
+ warm_deadline=time.monotonic()+8
+ while time.monotonic()<warm_deadline:
+  app.processEvents(); time.sleep(.008)
+  with lock:
+   if sum(map(len,chunks))>=fs//2:
+    chunks.clear()
+    break
+ else:
+  raise AssertionError('La mezcla de pruebas no se inició')
  w._presenter_tick(); w._execute_scheduled_event(event('Informativo',paths[0]))
  if m3u:
   playlist=d/'programme.m3u';playlist.write_text(f"#EXTM3U\n{paths[1]}\n{paths[-1]}\n",encoding='utf-8')
@@ -50,7 +61,7 @@ with tempfile.TemporaryDirectory() as root:
   w._queue_pending_events([event('Segundo',paths[1])])
  now[0] = dt.datetime(2026,12,15,0,0) if midnight else dt.datetime(2026,12,14,12,0);w._presenter_tick()
  assert w._pause_return_due and not e.player_intro.is_playing
- limit=time.monotonic()+7.0
+ limit=time.monotonic()+13.0
  while time.monotonic()<limit:
   app.processEvents()
   if m3u and getattr(w, '_presenter_music_resume', None) is not None:
@@ -66,7 +77,7 @@ with tempfile.TemporaryDirectory() as root:
  for i,n in enumerate(lens):
   k=np.flatnonzero(bands[:,i]>.07);assert len(k)>0, (i,bands.max(axis=0))
   k=np.split(k, np.flatnonzero(np.diff(k)>2)+1)[0]  # first rendition; the playlist may later wrap
-  positions.append((k[0],k[-1])); assert (k[-1]-k[0]+1)*step>n-.10,(i,n,positions)
+  positions.append((k[0],k[-1])); assert (k[-1]-k[0]+1)*step>n-.10,(i,n,positions,len(bands),bands.max(axis=0))
  pairs=list(zip(positions,positions[1:]))
  # A sample window at a hard boundary can contain the last samples of A
  # followed immediately by the start of B, with no simultaneous samples.

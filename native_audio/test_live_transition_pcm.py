@@ -32,4 +32,4 @@ class LiveTransitionPCM(unittest.TestCase):
         data = self.run_lab("latency-event-bridges.py", ["folder", "150"], SRB_FIXTURE_EVENT_IMMEDIATE="1",
                             SRB_FIXTURE_PLANNER_FADE=".4", SRB_FIXTURE_EVENT_M3U="1", SRB_FIXTURE_M3U_PRINCIPAL="1")
         self.assertLess(data['audible_gaps_ms'][0],-160,data)
-        self.assertTrue(any('preparar-audio-local' in path[1] and path[0] == 'event.wav' for path in data['opens']),data)
+        self.assertIn('event.wav', data['prepared_pcm_used'], data)

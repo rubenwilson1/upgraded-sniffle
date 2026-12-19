@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         e.scheduled_events[0].update(block=True, block_minutes=0)
     w._playlist_replace(entries,None,w.deck_principal_list,announce=False)
     w.list_tracks.setCurrentRow(0)
-    opens=[]; plays=[]; track_eof={}; capture=[]
+    opens=[]; plays=[]; used_prepared=[]; track_eof={}; capture=[]
     lock=threading.Lock()
     old_open=player.sf.SoundFile
     def open_media(path,*args,**kwargs):
@@ -138,6 +138,14 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
     original_play=player.AudioPlayerDeck.play_track
     def play(deck,path,*args,**kwargs):
         plays.append((Path(path).name,round((time.monotonic()-start)*1000,2),[kwargs.get(k) for k in ('fade_in','fade_out','overlap')]))
+        get_pcm = kwargs.get('prepared_audio')
+        if get_pcm is not None:
+            def trace_prepared(candidate):
+                payload = get_pcm(candidate)
+                if payload is not None:
+                    used_prepared.append(Path(candidate).name)
+                return payload
+            kwargs['prepared_audio'] = trace_prepared
         return original_play(deck,path,*args,**kwargs)
     player.sf.SoundFile=open_media
     player.AudioPlayerDeck.play_track=play
@@ -197,7 +205,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
             first_event_sha256=hashlib.sha256(Path(event).read_bytes()).hexdigest() if long_m3u else None,simulated_slow_open_ms=round(slow*1000),
             audible_gaps_ms=gaps, nominal_gaps_ms=nominal,
             voice_tail_rms_ratio=round(levels[spans[0][0]+round(durations[0]*100)-20,0]/levels[spans[0][0]+80,0],3),
-            starts_ms=[a*10 for a,_ in spans],list_reads=list_opens,opens=opens,plays=plays),ensure_ascii=False),flush=True)
+            starts_ms=[a*10 for a,_ in spans],list_reads=list_opens,opens=opens,prepared_pcm_used=used_prepared,plays=plays),ensure_ascii=False),flush=True)
     finally:
         encoder_manager.encoders=[]
         e.shutdown()
