@@ -3,7 +3,7 @@ import copy
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -336,8 +336,18 @@ class _SlotProfileDialog(QDialog):
                 controls[field] = control
             self._controls[kind] = controls
             if kind == "pause_call":
+                self.pause_source = QComboBox(page)
+                self.pause_source.setAccessibleName("Cuándo habla el Presentador antes y después de la pausa")
+                self.pause_source.addItem("Por horario", "clock")
+                self.pause_source.addItem("Por bloque de Publicidad", "advertising")
+                self.pause_source.setCurrentIndex(1 if presentador.pause_uses_advertising({"profile": profile}) else 0)
+                self.pause_source.setAccessibleDescription(
+                    "Por bloque de Publicidad: avisa antes solo si cabe sin retrasar el bloque. "
+                    "La vuelta espera al cierre y a los informativos pendientes.")
+                opts.addRow("Aviso y vuelta de la pausa:", self.pause_source)
                 minutes = presentador.pause_call_schedule(rule, {"profile": profile})
                 self._legacy_pause_minute = profile.get("pause_call_minute", rule["pause_call"]["minute"])
+                self._unchanged_pause_minutes = [minute for minute, _ in minutes]
                 self.pause_call_minutes = QLineEdit(", ".join(str(minute) for minute, _ in minutes), page)
                 self.pause_call_minutes.setAccessibleName("Minutos de las pausas publicitarias, separados por comas")
                 self.pause_call_minutes.setAccessibleDescription(
@@ -345,7 +355,18 @@ class _SlotProfileDialog(QDialog):
                     "Estos minutos son independientes del Planificador y sus exclusiones. "
                     "En error.log, busca Presentador para ver cuándo debía sonar y qué pasó.")
                 opts.addRow("Minutos de las pausas publicitarias:", self.pause_call_minutes)
-                opts.addRow(QLabel("Escribe minutos de 0 a 59 separados por comas. Por ejemplo: 25, 55.", page))
+                pause_help = QLabel(page)
+                pause_help.setWordWrap(True)
+                opts.addRow(pause_help)
+
+                def update_pause_source(*_):
+                    clock = self.pause_source.currentData() == "clock"
+                    self.pause_call_minutes.setEnabled(clock)
+                    pause_help.setText("Escribe minutos de 0 a 59 separados por comas. Por ejemplo: 25, 55."
+                        if clock else "Se conservan los minutos para el modo Por horario. Este modo sigue al gestor Publicidad.")
+
+                self.pause_source.currentIndexChanged.connect(update_pause_source)
+                update_pause_source()
             rows.addLayout(opts)
             purpose = (("own_folders", "Locuciones para las canciones"), ("backgrounds", "Fondos musicales")) if kind == "songs" else (("folders", "Locuciones"), ("backgrounds", "Fondos musicales"))
             fields = {}
@@ -431,9 +452,17 @@ class _SlotProfileDialog(QDialog):
         self.tabs.tabBar().setAccessibleName("Pestañas de contenido")
         self.tabs.tabBar().setFocus(Qt.OtherFocusReason)
 
+    def _pause_minutes_value(self):
+        try:
+            return presentador.parse_pause_call_minutes(self.pause_call_minutes.text())
+        except ValueError:
+            if self.pause_source.currentData() == "advertising":
+                return self._unchanged_pause_minutes
+            raise
+
     def accept(self):
         try:
-            presentador.parse_pause_call_minutes(self.pause_call_minutes.text())
+            self._pause_minutes_value()
         except ValueError as error:
             self.tabs.setCurrentIndex(3)
             QMessageBox.warning(self, "Minutos de la pausa publicitaria", str(error))
@@ -443,7 +472,7 @@ class _SlotProfileDialog(QDialog):
         super().accept()
 
     def value(self):
-        minutes = presentador.parse_pause_call_minutes(self.pause_call_minutes.text())
+        minutes = self._pause_minutes_value()
         legacy_minute = self._legacy_pause_minute if self._legacy_pause_minute in minutes else minutes[0]
         sections = {}
         for kind, fields in self._pages.items():
@@ -459,6 +488,7 @@ class _SlotProfileDialog(QDialog):
         return presentador.normalize_slot_profile({"sections": sections, "compat_fallback": fallback,
             **self._legacy_music, "music_folders": list(self._reference_music.folders),
             "compat_legacy": self._compat_legacy, "pause_call_minute": legacy_minute, "pause_call_minutes": minutes,
+            "pause_source": self.pause_source.currentData(),
             "controls": {kind: {field: w.isChecked() if isinstance(w, QCheckBox) else w.value()
                                 for field, w in controls.items()} for kind, controls in self._controls.items()}})
 

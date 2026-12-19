@@ -9971,6 +9971,8 @@ class RadioAutomationMainWindow(QMainWindow):
         runtime = getattr(self, "_publicidad_runtime", None)
         if (runtime is not None and play_token is not None and runtime.current is not None
                 and runtime.current[0] == play_token and deck is getattr(self, "_publicidad_playing_deck", None)):
+            if runtime.state.get("presenter_turn") is not None and not runtime.sequence and not runtime.actions:
+                return  # Do not release the closing item at its fade marker.
             runtime.finished(play_token, native_clock.now())
             if runtime.state is not None or self._finish_publicidad_manual_relay_break():
                 return
@@ -10103,7 +10105,8 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if getattr(self, "_programme_deck", 1) != 1:
             return
-        if getattr(self, "_pause_return_due", None) and not getattr(self, "_priority_queue", []):
+        return_due = getattr(self, "_pause_return_due", None)
+        if return_due and (len(return_due) > 2 or not getattr(self, "_priority_queue", [])):
             return  # La vuelta y la canción no se encadenan por solape.
         fades_now = getattr(self, "_current_track_fades", e.fade_settings)
         if self._hidden_event_active() or self._event_lock or deck_num != e.player_principal.deck_num or not e.player_principal.is_playing or self.relay_live or self._pending_scheduled_events or not fades_now["enabled"] or (self.list_tracks.count() < 2 and not getattr(self, "_priority_queue", [])):
@@ -10287,14 +10290,19 @@ class RadioAutomationMainWindow(QMainWindow):
             now = native_clock.now()
             owner = self._presenter_shift_owner(rules, now)
             if owner is not None:
-                minute_plan = presentador.pause_call_schedule(owner[0], owner[1])
+                linked = presentador.pause_uses_advertising(owner[1])
+                minute_plan = () if linked else presentador.pause_call_schedule(owner[0], owner[1])
                 plan = (owner[2], minute_plan)
                 if getattr(self, "_presenter_pause_plan", None) != plan:
                     self._presenter_pause_plan = plan
                     pauses = ", ".join(f":{minute:02d}" for minute, _ in minute_plan)
                     warnings = ", ".join(f":{warning:02d}" for _, warning in minute_plan)
-                    log.warning("Presentador %s: franja activa a las %s; pausas configuradas %s; avisos previstos cada hora %s",
-                                owner[0].get("name", ""), now.strftime("%H:%M:%S"), pauses, warnings)
+                    if linked:
+                        log.warning("Presentador %s: franja activa a las %s; aviso y vuelta por bloque de Publicidad",
+                                    owner[0].get("name", ""), now.strftime("%H:%M:%S"))
+                    else:
+                        log.warning("Presentador %s: franja activa a las %s; pausas configuradas %s; avisos previstos cada hora %s",
+                                    owner[0].get("name", ""), now.strftime("%H:%M:%S"), pauses, warnings)
             else:
                 self._presenter_pause_plan = None
             for rule, kind in presentador.clock_events(rules, now, self._presenter_state, single_voice=True, owner=owner):
@@ -10381,7 +10389,8 @@ class RadioAutomationMainWindow(QMainWindow):
         e = self.audio_engine
         now = native_clock.now()
         turn = self._presenter_shift_owner(e.presenter_settings.get("rules", []), now)
-        if turn is None or turn[2] != due[0] or now < due[1] or (now - due[1]).total_seconds() >= 1800:
+        if (turn is None or turn[2] != due[0] or now < due[1] or (now - due[1]).total_seconds() >= 1800
+                or (len(due) > 2 and not presentador.pause_uses_advertising(turn[1]))):
             self._pause_return_due = None
             self._pause_return_waiting = False
             return False
@@ -10389,7 +10398,9 @@ class RadioAutomationMainWindow(QMainWindow):
                 or self._hidden_event_active() or self._automatic_time_is_playing()
                 or getattr(self, "_remote_event_active", lambda: False)()
                 or any(d.is_playing for d in self._overlay_decks)
-                or e.player_intro.is_playing):
+                or e.player_intro.is_playing or (len(due) > 2 and (
+                    self._protected_hourly_in_progress() or e.player_hora.is_playing or e.player_toks.is_playing
+                    or self._dtmf_active or getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None))):
             self._pause_return_waiting = True
             return True
         self._pause_return_due = None
@@ -10526,6 +10537,9 @@ class RadioAutomationMainWindow(QMainWindow):
         clock_label = pending.get("pause_clock_label")
         start_mark = {} if clock_label is None else {
             "on_first_pcm": lambda token, at: log.warning("Presentador: %s empezó a sonar (primer audio)", clock_label)}
+        prepared = pending.get("prepared_notice")
+        if prepared is not None:
+            start_mark["prepared_audio"] = lambda candidate: prepared[1] if candidate == prepared[0] else None
         bus.pisador_gain = pending["level"] / 100
         bus.pisador_ramp_ms = (pending.get("down_ms"), pending.get("up_ms"))
         bus.pisador_source = e.player_intro
@@ -10533,6 +10547,8 @@ class RadioAutomationMainWindow(QMainWindow):
                                   on_error=lambda error: log.error("Presentador (%s): %s", clock_label or "locución", error), **start_mark)
         self._presenter_voice_for_advertising = (e.player_intro._play_token,
                                                  presentador.exclude_advertising(turn[0], turn[1]))
+        if prepared is not None:
+            self._presenter_ad_notice_token = e.player_intro._play_token
         if "interactive_for" in pending:
             self._presenter_state["songs_since"][pending["interactive_for"]] = 0
 
@@ -10666,6 +10682,9 @@ class RadioAutomationMainWindow(QMainWindow):
             return "podcast en preparación"
         if self._protected_hourly_in_progress():
             return "locución horaria prioritaria sonando o pendiente de toks"
+        ad_state = getattr(getattr(self, "_publicidad_runtime", None), "state", None)
+        if first.get("_informativo_due") and ad_state and ad_state.get("presenter_turn") is not None:
+            return "cierre de Publicidad pendiente"
         # Superponer no desplaza el audio en curso; al salir de la cola
         # conserva exactamente su ruta de reproducción y su volumen.
         if first.get("kind") == "Superpuesto":
@@ -11332,6 +11351,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if count == 0 and not getattr(self, "_priority_queue", []):
             return
         queue = getattr(self, "_priority_queue", [])
+        return_due = getattr(self, "_pause_return_due", None)
+        if auto_advance and queue and return_due and len(return_due) > 2 and self._pause_return_before_playlist():
+            return
         while queue and queue[0][0] not in (1, 2):
             queue.pop(0)
         if queue:
@@ -12332,9 +12354,11 @@ class RadioAutomationMainWindow(QMainWindow):
         self._update_record_button()
         if not self.audio_engine.scheduler_paused and not self._protected_hourly_in_progress():
             for pending_queue in (self._pending_scheduled_events, self._dtmf_events):
-                advertising_active = getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None
+                ad_state = getattr(getattr(self, "_publicidad_runtime", None), "state", None)
+                advertising_active = ad_state is not None
                 urgent = next((ev for ev in pending_queue
                                if ev.get("immediate") and not ev.get("_after_hourly_voice") and not ev.get("disabled", False)
+                               and not (ev.get("_informativo_due") and ad_state and ad_state.get("presenter_turn") is not None)
                                and (not self._event_lock or ev.get("kind") == "Superpuesto")
                                and (not ev.get("_promo_quantity") or not advertising_active)
                                and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or not getattr(self, "_immediate_fade_active", False))), None)
@@ -12351,6 +12375,9 @@ class RadioAutomationMainWindow(QMainWindow):
             promos_clock()
         if not clock_dispatched and not dispatched:
             self._dispatch_pending_clock_event()
+        notice = getattr(self, '_presenter_notice_before_publicidad', None)
+        if notice is not None and (self._pending_scheduled_events or getattr(self, "_presenter_ad_notice_job", None)):
+            notice(native_clock.now())
         sync_handoff = getattr(self, '_sync_delayed_music_handoff', None)
         if sync_handoff is not None:
             sync_handoff()
@@ -12481,9 +12508,14 @@ class RadioAutomationMainWindow(QMainWindow):
             self._refresh_playlist_schedule()
 
         time_ann_started = False
+        ad_state = getattr(getattr(self, "_publicidad_runtime", None), "state", None)
+        linked_ad = bool(ad_state and ad_state.get("presenter_turn") is not None)
         if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not native_scheduler.rules_match(self.audio_engine.automatic_time_exclusions, now.hour, now.minute, now.weekday(), range(60)) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             tok = getattr(self, "_hourly_tok_playback", None)
-            if tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
+            if linked_ad:
+                ad_state["hour_after_closing"] = now
+                time_ann_started = True
+            elif tok and tok[0].is_playing and tok[0]._play_token == tok[1]:
                 self._deferred_hourly_announcement = tok
                 self._deferred_hourly_time = now
                 duration = getattr(tok[0], "duration_seconds", 0) or 0
@@ -12553,6 +12585,15 @@ class RadioAutomationMainWindow(QMainWindow):
                             ev.get("name"), ev.get("action"))
                         accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} descartado por bloqueo", interrupt=False)
                 matching_events = admitted
+            if linked_ad:
+                # News due inside the actual block is held until its closing items end,
+                # including immediate news. Manual/DTMF and other events keep their paths.
+                news_after = [ev for ev in matching_events if ev.get("_informativo_due")]
+                if news_after:
+                    self._queue_pending_events(dict(ev, _after_hourly_voice=True) for ev in news_after)
+                    matching_events = [ev for ev in matching_events if not ev.get("_informativo_due")]
+                    if not matching_events:
+                        return True
             priority_active = self._high_priority_pending() or any(
                 not ev.get("immediate") and native_scheduler.queued_event_priority(ev) for ev in matching_events)
             if self._protected_hourly_in_progress():
@@ -16380,7 +16421,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             from publicidad_runtime import AdvertisingRuntime
             runtime = AdvertisingRuntime(self._publicidad_play, self._publicidad_interrupt, time.monotonic,
                                          play_window=self._publicidad_play,
-                                         hourly_active=self._protected_hourly_in_progress)
+                                         hourly_active=self._protected_hourly_in_progress,
+                                         completed=self._presenter_publicidad_complete)
             self._publicidad_runtime = runtime
         return runtime
 
@@ -16394,6 +16436,13 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _publicidad_tick(self):
         runtime = getattr(self, "_publicidad_runtime", None)
+        if runtime is not None and runtime.state and runtime.current is not None:
+            deck = getattr(self, "_publicidad_playing_deck", None)
+            if (runtime.state.get("presenter_turn") is not None and deck is not None
+                    and deck._play_token != runtime.current[0]):
+                # An external switch/stop replaced the managed playback. A later
+                # timed closure must not introduce a stale return on that programme.
+                runtime.state.pop("presenter_turn", None)
         if runtime is None or not runtime.timer(native_clock.now()):
             if getattr(self, "_publicidad_manual_relay_break", False):
                 self._finish_publicidad_manual_relay_break()
@@ -16408,6 +16457,10 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         runtime.started(token, at)
         if not first or block_state.get("actual_start") is None:
             return
+        settings = self.audio_engine.presenter_settings.get("rules", ())
+        owner = self._presenter_shift_owner(settings, native_clock.now()) if settings else None
+        if owner is not None and presentador.pause_uses_advertising(owner[1]) and not self.relay_live:
+            block_state["presenter_turn"] = owner[2]
         from publicidad import closing_seconds
         seconds = closing_seconds(block_state.get("close_at"))
         if seconds is None:
@@ -16425,13 +16478,36 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                 self._publicidad_tick()
         at_deadline()
 
+    def _presenter_publicidad_complete(self, state, block, now):
+        hour = state.get("hour_after_closing")
+        if hour is not None and not self.relay_live:
+            self._start_automatic_hourly_announcement(hour)
+        turn = state.get("presenter_turn")
+        if turn is None or not state.get("spot_aired"):
+            return
+        rules = self.audio_engine.presenter_settings.get("rules", ())
+        owner = self._presenter_shift_owner(rules, now)
+        log = logging.getLogger("programme")
+        if owner is None or owner[2] != turn or not presentador.pause_uses_advertising(owner[1]) or self.relay_live:
+            log.warning("Presentador: vuelta de Publicidad omitida, el turno o la salida ya no son los mismos")
+            return
+        self._pause_return_due = (turn, now, "advertising")
+        self._pause_return_waiting = True
+        log.warning("Presentador: terminó el bloque %s a las %s; vuelta pendiente antes de la música",
+                    block.get("name", ""), now.strftime("%H:%M:%S"))
+
     def _publicidad_play(self, path, duration_cap=None):
         e = self.audio_engine
         voice = getattr(self, "_presenter_voice_for_advertising", None)
-        if voice is not None and voice[1] and e.player_intro.is_playing and e.player_intro._play_token == voice[0]:
+        at_ad_limit = e.player_intro._play_token == getattr(self, "_presenter_ad_notice_token", None)
+        if (at_ad_limit and e.player_intro.is_playing) or (voice is not None and voice[1]
+                and e.player_intro.is_playing and e.player_intro._play_token == voice[0]):
             # Only this very presenter voice; the Intro deck also carries AutoIntro.
             self._presenter_voice_for_advertising = None
+            self._presenter_ad_notice_token = None
             e.player_intro.stop()
+            if at_ad_limit:
+                e.master_bus.clear_source(e.player_intro.source_id)
         deck = e.player_principal
         self._publicidad_playing_deck = deck
         generated_tone = (os.path.normcase(os.path.dirname(path)) == os.path.normcase(os.path.join(DATA_DIR, 'tonos_dtmf'))
@@ -16729,6 +16805,114 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             logging.getLogger("programme").warning("Publicidad: horario %s en cola, retraso desde el pase %.3fs", ev["name"], late)
         if queued:
             self._queue_pending_events(row[3] for row in queued)
+
+    def _presenter_notice_before_publicidad(self, now):
+        """Try over a song that is already waiting for this actual ads pass.
+
+        No path in this observer changes the event queue, song or ad deadlines.
+        An unready notice is simply never put on the Intro deck.
+        """
+        rules = self.audio_engine.presenter_settings.get("rules", ())
+        if not rules:
+            return
+        queue_head = self._pending_scheduled_events[0] if self._pending_scheduled_events else None
+        prepared = getattr(self, "_presenter_ad_notice_job", None)
+        if queue_head is None or not queue_head.get("_publicidad") or queue_head.get("immediate"):
+            self._presenter_ad_notice_job = None
+            return
+        if queue_head.get("_presenter_notice_done"):
+            return
+        e = self.audio_engine
+        deck = e.player_principal
+        token = deck._play_token
+        owner = self._presenter_shift_owner(rules, now)
+        if owner is None or not presentador.pause_uses_advertising(owner[1]) or not e.system_settings.get("publicidad_enabled", True):
+            self._presenter_ad_notice_job = None
+            return
+        config = self._publicidad_config()
+        if not config:
+            return
+        if (self.relay_live or self._event_lock or self._dtmf_active or e.scheduler_paused
+                or self._protected_hourly_in_progress() or self._automatic_remote_busy()
+                or self._hidden_event_active() or e.player_hora.is_playing or e.player_toks.is_playing
+                or getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None
+                or getattr(self, "_immediate_fade_active", False)
+                or any(ev.get("immediate") for ev in self._pending_scheduled_events)
+                or e.player_sintonias.is_playing or any(other.is_playing for other in e.principal_decks if other is not deck)
+                or any(other.is_playing for other in self._overlay_decks) or not deck.is_playing):
+            return
+        from programme_exclusions import exclusion_reason
+        exclusions = config.get("block", {}).get("exclusions", {})
+        scheduled = queue_head.get("_publicidad_scheduled_at")
+        blocked = exclusion_reason(now, exclusions) or (exclusion_reason(scheduled, exclusions) if scheduled else None)
+        log = logging.getLogger("programme")
+        if blocked or self._event_wait_expired(queue_head):
+            queue_head["_presenter_notice_done"] = True
+            log.warning("Presentador: aviso de Publicidad omitido, %s", blocked or "pase vencido")
+            return
+        current = getattr(deck, "current_track", None)
+        if (not self._ordinary_overlap_track(current) or e.track_type(current) != "Música"
+                or not presentador.matches_song_music_folders(current, owner[1])
+                or list(queue_head.get("_wait_for_tracks", ())) != [(deck.deck_num, token)]):
+            return
+        first_pcm = getattr(deck, "first_submit_at", None)
+        if first_pcm is None:
+            return
+        remaining = min(deck.duration_seconds - deck.position_seconds,
+                        first_pcm + deck.duration_seconds - time.monotonic())
+        if not 0 < remaining <= 30:
+            return
+        if prepared is None or not (prepared[0] is queue_head and prepared[1] is config
+                                    and prepared[2] == owner[2] and prepared[3] == token):
+            # Do not queue another worker behind slow/network folders on each pulse.
+            worker = getattr(self, "_presenter_ad_notice_thread", None)
+            if worker is not None and worker.is_alive():
+                return
+            results = queue.SimpleQueue()
+            self._presenter_ad_notice_job = (queue_head, config, owner[2], token, results)
+            rule, slot, state = copy.deepcopy((owner[0], owner[1], self._presenter_state))
+            from advertising_notice import prepare
+            def work():
+                try:
+                    results.put(prepare(rule, slot, config, now, scheduled, state))
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+                    log.warning("Presentador: no se pudo preparar el aviso de publicidad", exc_info=True)
+                    results.put((None, "falló la preparación"))
+            self._presenter_ad_notice_thread = threading.Thread(target=work, daemon=True, name="aviso-publicidad")
+            self._presenter_ad_notice_thread.start()
+            return
+        try:
+            result, reason = prepared[4].get_nowait()
+        except queue.Empty:
+            return
+        if result is None:
+            queue_head["_presenter_notice_done"] = True
+            log.warning("Presentador: aviso de Publicidad omitido, %s", reason)
+            return
+        clip, seconds, choices = result
+        # Account for queued outgoing PCM, one planner pulse and an impending crossfade.
+        # The voice must finish in the existing music window, not hold an ad.
+        margin = .30 + max(0., deck.fade_parameters[2])
+        if remaining < seconds + margin:
+            queue_head["_presenter_notice_done"] = True
+            log.warning("Presentador: aviso de Publicidad omitido; no cabe %.2f s de voz en %.2f s de música", seconds, remaining)
+            return
+        if (remaining > seconds + margin + 2.0 or e.player_intro.is_playing or self._presenter_pending is not None
+                or self._event_due_soon(seconds + margin) or self._hourly_due_soon(seconds + margin)):
+            prepared[4].put((result, None))
+            return
+        if (self._pending_scheduled_events[0] is not queue_head or not deck.is_playing
+                or deck._play_token != token or self._event_wait_expired(queue_head)):
+            return
+        queue_head["_presenter_notice_done"] = True
+        clip.update(owner=(deck, token), turn=owner[2])
+        self._presenter_pending = clip
+        self._start_presenter_voice()
+        if e.player_intro.is_playing:
+            for key, changes in choices.items():
+                self._presenter_state[key].update(changes)
+            log.warning("Presentador: %s a las %s; no se modificó el pase %s",
+                        clip["pause_clock_label"], now.strftime("%H:%M:%S"), queue_head.get("name", ""))
 
     def _publicidad_clock(self):
         try:

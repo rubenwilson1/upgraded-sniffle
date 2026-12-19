@@ -9,12 +9,13 @@ from publicidad import closing_seconds, closing_timer, detector_ad_request, fill
 
 
 class AdvertisingRuntime:
-    def __init__(self, play, interrupt, clock, *, play_window=None, hourly_active=None):
+    def __init__(self, play, interrupt, clock, *, play_window=None, hourly_active=None, completed=None):
         self.play = play
         self.interrupt = interrupt
         self.clock = clock
         self.play_window = play_window
         self.hourly_active = hourly_active or (lambda: False)
+        self.completed = completed
         self.pending = deque()
         self.requested = False
         self.state = None
@@ -73,8 +74,11 @@ class AdvertisingRuntime:
         self.block = None
 
     def started(self, token, at=None):
-        if self.current and self.current[0] == token and self.state and self.state['actual_start'] is None:
-            self.state['actual_start'] = self.clock() if at is None else at
+        if self.current and self.current[0] == token and self.state:
+            if self.state['actual_start'] is None:
+                self.state['actual_start'] = self.clock() if at is None else at
+            if self.current[1] == 'cuña':
+                self.state['spot_aired'] = True
 
     def finished(self, token, now):
         if not self.current or self.current[0] != token or not self.state:
@@ -123,6 +127,12 @@ class AdvertisingRuntime:
         self.actions = deque(self.block.get('closing', ()))
         self._next(now)
 
+    def _completed(self, now):
+        state, block = self.state, self.block
+        self.state, self.block = None, None
+        if self.completed is not None and state and state.get("actual_start") is not None:
+            self.completed(state, block, now)
+
     def _next(self, now):
         if self.state.get('closed'):
             if self.hourly_active():
@@ -130,8 +140,7 @@ class AdvertisingRuntime:
             if self.actions:
                 self._play('cierre', self.actions.popleft())
             else:
-                self.state = None
-                self.block = None
+                self._completed(now)
             return
         left = closing_timer(self.state['close_at'], actual_start=self.state['actual_start'], monotonic_now=self.clock())
         if left == 0:
@@ -151,6 +160,5 @@ class AdvertisingRuntime:
         elif decision == 'close':
             self._close(now)
         elif decision == 'none':
-            self.state = None
-            self.block = None
+            self._completed(now)
         # 'wait' y 'continue': el temporizador reintenta hasta el cierre

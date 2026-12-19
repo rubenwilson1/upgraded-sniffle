@@ -54,7 +54,8 @@ class GreetingOrder(unittest.TestCase):
         self.timers = []
         ns = dict(logging=logging, math=math, os=os, time=NS(monotonic=lambda: self.mono), _REMOTE_RECEPTION_ACTIONS=(),
                   native_clock=NS(now=lambda: self.now), presentador=NS(clock_events=self.due_once,
-                    exclude_advertising=presentador.exclude_advertising, pause_call_schedule=presentador.pause_call_schedule), QTimer=NS(singleShot=lambda *x: self.timers.append(x)),
+                    exclude_advertising=presentador.exclude_advertising, pause_call_schedule=presentador.pause_call_schedule,
+                    pause_uses_advertising=presentador.pause_uses_advertising), QTimer=NS(singleShot=lambda *x: self.timers.append(x)),
                   DATA_DIR="fixture",
                   audio_config=NS(emision_use_dsp=False, principal_volume=100))
         for node in ast.walk(TREE):

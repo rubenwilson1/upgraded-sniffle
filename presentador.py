@@ -165,6 +165,8 @@ def normalize_slot_profile(raw):
             profile["pause_call_minutes"] = minutes
     elif type(minute) is int and 0 <= minute <= 59:
         profile["pause_call_minute"] = minute
+    if raw.get("pause_source") == "advertising":
+        profile["pause_source"] = "advertising"
     backup = raw.get("compat_fallback")
     if isinstance(backup, dict):
         sections = normalize_slot_profile({"sections": backup})["sections"]
@@ -657,6 +659,10 @@ def parse_pause_call_minutes(text):
     return sorted({int(part) for part in parts})
 
 
+def pause_uses_advertising(item):
+    return ((item or {}).get("profile") or {}).get("pause_source") == "advertising"
+
+
 def clock_events(rules, now, state, *, single_voice=False, owner=None):
     """Eventos por reloj que tocan ahora: lista de (regla, tipo) con tipo
     'shift_intro', 'pause_call', 'pause_return' o 'farewell'. Cada uno se
@@ -687,6 +693,10 @@ def clock_events(rules, now, state, *, single_voice=False, owner=None):
         if started_now:
             events.append((rule, "shift_intro"))
             state["fired"].add(f"shift:{name}:{day}:{minutes}")
+        if pause_uses_advertising(item):
+            # Intro de turno sigue ligada a la franja. Aviso y vuelta no se
+            # duplican por reloj si el locutor los ha ligado a Publicidad.
+            continue
         if now.minute in (0, 30):
             key = f"ret:{name}:{day}:{minutes}"
             if key not in state["fired"] and not started_now and f"shift:{name}:{day}:{minutes}" not in state["fired"]:
