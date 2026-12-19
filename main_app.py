@@ -10044,7 +10044,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if (self._hidden_event_active() and getattr(self, "_event_m3u_remaining", None)
                 and deck_num == e.player_principal.deck_num and e.player_principal.is_playing
                 and not self.relay_live):
-            self._continue_event_m3u(crossfade=True)
+            take_break = getattr(self,'_promo_due_at_planner_m3u_boundary',None)
+            if take_break is None or not take_break(e.player_principal,play_token):
+                self._continue_event_m3u(crossfade=True)
             return
         return_from_event = getattr(self, '_return_from_ordinary_event', None)
         if return_from_event is not None and return_from_event(deck_num, play_token):
@@ -10854,6 +10856,9 @@ class RadioAutomationMainWindow(QMainWindow):
                         if (deck_num, play_token) in ev["_wait_for_tracks"]:
                             logging.getLogger("programme").warning("Evento %s: final natural deck=%s token=%s", ev.get("name"), deck_num, play_token)
                         ev["_wait_for_tracks"] = [pair for pair in ev["_wait_for_tracks"] if pair != (deck_num, play_token)]
+        resume_tanda = getattr(self,'_on_planner_promo_track_finished',None)
+        if resume_tanda is not None and resume_tanda(deck_num,play_token):
+            return
         # Cualquier fin de pista da oportunidad a los eventos en cola (las mismas
         # condiciones del reintento del reloj): antes solo lo hacía el fin del deck
         # principal actual, y si una salida silenciosa lo saltaba, el reintento exige
@@ -11047,7 +11052,8 @@ class RadioAutomationMainWindow(QMainWindow):
             if self._programme_deck != 1:
                 logging.getLogger("programme").warning("Cambio Sintonías -> Principal: %s", "cola" if queued_path is not None else "orden manual")
             self._programme_deck = 1
-            if not auto_advance and not self._crossfading and (self._hidden_event_active() or self._remote_event_active()):
+            if not auto_advance and not self._crossfading and (self._hidden_event_active() or self._remote_event_active()
+                    or getattr(self,'_planner_m3u_suspended',None) is not None):
                 self._cancel_manual_event_playback()
             self._finish_event_recording("principal")
             self._hidden_event_playback = None
@@ -11384,6 +11390,9 @@ class RadioAutomationMainWindow(QMainWindow):
         self._remote_resume_programme = False
 
     def _cancel_manual_event_playback(self):
+        self._planner_m3u_owner = None
+        self._planner_m3u_promo = None
+        self._planner_m3u_suspended = None
         self._presenter_music_resume = None
         self._cancel_remote_event_playback()
         self._hidden_event_playback = None
@@ -12917,6 +12926,9 @@ class RadioAutomationMainWindow(QMainWindow):
         return bool(state and state[0].is_playing and state[0]._play_token == state[1])
 
     def _interrupt_for_hourly_voice(self):
+        self._planner_m3u_owner = None
+        self._planner_m3u_promo = None
+        self._planner_m3u_suspended = None
         e = self.audio_engine
         self._intro_timer.stop()
         self._silence_timer.stop()
@@ -13375,8 +13387,11 @@ class RadioAutomationMainWindow(QMainWindow):
             accessibility.speak_player(f"Evento bloqueado: {ev.get('name', 'sin nombre')}", interrupt=False)
             return
         if ev.get('_promo_quantity'):
+            was_parked = ev.get('_planner_m3u_checked')
             ev = self._prepare_promos_event(ev)
             if ev is None:
+                if was_parked:
+                    self._restore_planner_after_promo(self.audio_engine.player_principal)
                 return
             if self.relay_live:
                 # Usa el corte de retransmisión de un evento normal, sin tirar el enlace.
@@ -13462,6 +13477,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     start = time.monotonic()
 
                     def finish_handoff():
+                        park = getattr(self,'_park_planner_for_immediate_promo',None)
+                        if not self._protected_hourly_in_progress() and park is not None and park(ev,finish_handoff):
+                            return
                         if ev.get("_publicidad_explicit_block") is not None and self._event_wait_expired(ev):
                             for deck, token, volume in decks:
                                 if deck._play_token == token:
@@ -13522,6 +13540,9 @@ class RadioAutomationMainWindow(QMainWindow):
                         finish_handoff()
                     fade_step()
                     return
+            park = getattr(self,'_park_planner_for_immediate_promo',None)
+            if park is not None and park(ev,lambda: self._execute_immediate_event(ev)):
+                return
             self._deferred_hourly_announcement = None
             self._automatic_time_playback = None
             self._event_lock = None
@@ -13706,6 +13727,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if ev.get("disabled", False):
             return
         if ev.get('_promo_quantity') and not self._promos_still_eligible(ev):
+            if ev.get('_planner_m3u_checked'):
+                self._restore_planner_after_promo(self.audio_engine.player_principal)
             return
         if ev.get('_enlatado_show') and not self._enlatado_still_eligible(ev):
             self._resume_programme_if_idle()
@@ -13777,6 +13800,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if ev.get('_promo_quantity'):
             ev = self._prepare_promos_event(ev)
             if ev is None:
+                deck = self.audio_engine.player_principal
+                if (getattr(self,'_planner_m3u_owner',None) == (deck,deck._play_token)
+                        and not deck.is_playing and self._continue_event_m3u()):
+                    return
                 self._resume_programme_if_idle()
                 return
         action = ev.get("action", "")
@@ -13934,7 +13961,150 @@ class RadioAutomationMainWindow(QMainWindow):
                 self.list_tracks.setCurrentRow(row)
                 break
 
+    def _promo_due_at_planner_m3u_boundary(self,deck,token):
+        if (getattr(self,'_planner_m3u_owner',None) != (deck,token)
+                or self._event_lock or self.audio_engine.scheduler_paused
+                or self._protected_hourly_in_progress() or self._automatic_remote_busy()
+                or not self._pending_scheduled_events or getattr(self,'_stop_after_track',None)==(deck.deck_num,token)
+                or getattr(getattr(self,'_publicidad_runtime',None),'state',None) is not None):
+            return False
+        head = self._pending_scheduled_events[0]
+        waiting = list(head.get('_wait_for_tracks') or ())
+        return (head.get('_promo_quantity') and not head.get('immediate')
+                and waiting in ([],[(deck.deck_num,token)]) and self._promos_still_eligible(head))
+
+    def _save_planner_m3u_for_promo(self,deck,token,current_path=None,start_seconds=None,options=None):
+        if (getattr(self,'_planner_m3u_owner',None) != (deck,token) or token != deck._play_token
+                or getattr(self,'_stop_after_track',None)==(deck.deck_num,token)):
+            return None
+        entries = tuple(self._event_m3u_remaining)
+        if not entries and current_path is None:
+            return None
+        state = dict(remaining=entries,source=getattr(self,'_event_m3u_principal_source',None),
+                     row=self._playing_row, path=current_path, offset=start_seconds, options=options)
+        self._planner_m3u_suspended = state
+        return state
+
+    @staticmethod
+    def _planner_m3u_item_signature(path):
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return None
+        return stat.st_size,stat.st_mtime_ns
+
+    def _planner_m3u_item_unchanged(self,path,signature):
+        if signature is not None and self._planner_m3u_item_signature(path) == signature:
+            return True
+        if signature is None and virtual_spec(path) is not None:
+            return True
+        logging.getLogger('programme').warning('M3U del Planificador: no se retoma una pista que cambió durante la tanda')
+        return False
+
+    def _park_planner_for_immediate_promo(self,event,after):
+        """Consume precisely the PCM already offered before switching sources."""
+        if not event.get('_promo_tracks') or event.get('_planner_m3u_checked'):
+            return False
+        deck = self.audio_engine.player_principal
+        token = deck._play_token
+        if getattr(self,'_planner_m3u_owner',None) != (deck,token):
+            return False
+        if not deck.is_playing:
+            self._save_planner_m3u_for_promo(deck,token)
+            return False
+        path = deck.current_track
+        options = self._event_track_fades(path)
+        state = self._save_planner_m3u_for_promo(deck,token,path,0.,options)
+        if state is None:
+            return False
+        saved = deck.park_for_promo(token)
+        if saved is None:
+            state['path'] = None  # Finished naturally while we captured the boundary.
+            return False
+        position,at_end = saved
+        state.update(offset=position,path=None if at_end else path,stat=self._planner_m3u_item_signature(path))
+        bus = self.audio_engine.master_bus
+        self._immediate_fade_active = True
+        since = time.monotonic()
+        def drain():
+            if self._planner_m3u_suspended is not state or deck._play_token != token+1:
+                self._immediate_fade_active = False
+                return  # Manual changes must not be undone by a pending promo.
+            if self.relay_live or self._automatic_remote_busy() or self._protected_hourly_in_progress():
+                self._planner_m3u_suspended = None
+                self._immediate_fade_active = False
+                return
+            waiting = bus.source_buffer_frames(deck.source_id)
+            if waiting and time.monotonic()-since < .55:
+                QTimer.singleShot(8,drain)
+                return
+            if waiting:
+                state['offset'] = max(0.,position-waiting/bus.sample_rate)
+                state['path'] = path
+            self._immediate_fade_active = False
+            event['_planner_m3u_checked'] = True
+            after()
+        QTimer.singleShot(0,drain)
+        return True
+
+    def _on_planner_promo_track_finished(self,deck_num,token):
+        promo = getattr(self,'_planner_m3u_promo',None)
+        if not promo or promo[0].deck_num != deck_num or promo[1] != token:
+            return False
+        if (promo[0] is not self.audio_engine.player_principal or promo[0]._play_token != token
+                or promo[0].is_playing or self.relay_live or self._automatic_remote_busy()
+                or self._protected_hourly_in_progress() or getattr(self,'_stop_after_track',None)==(deck_num,token)):
+            return False
+        head = self._pending_scheduled_events[0] if self._pending_scheduled_events else None
+        if (head and (head.get('_informativo_due') or head.get('_publicidad') or native_scheduler.queued_event_priority(head))
+                and not self._event_wait_expired(head) and self._pending_event_dispatch_blocker() is None):
+            self._planner_m3u_suspended = None
+            self._planner_m3u_promo = None
+            return False  # Preserve the existing news/ads/high-priority takeover.
+        if self._event_m3u_remaining and self._continue_event_m3u():
+            return True
+        return self._restore_planner_after_promo(promo[0])
+
+    def _restore_planner_after_promo(self,deck):
+        state = getattr(self,'_planner_m3u_suspended',None)
+        self._planner_m3u_suspended = None
+        self._planner_m3u_promo = None
+        if not state:
+            return False
+        if state['source'] and self._playlist_file != state['source']:
+            return False  # The operator replaced Principal while the promo played.
+        self._event_m3u_remaining = deque(state['remaining'])
+        self._event_m3u_principal_source = state['source']
+        if state['source'] and 0 <= state['row'] < self.list_tracks.count():
+            self._playing_row = state['row']
+            self.list_tracks.setCurrentRow(state['row'])
+        self._planner_m3u_owner = (deck,deck._play_token)
+        path = state['path']
+        if path and self._planner_m3u_item_unchanged(path,state.get('stat')):
+            e = self.audio_engine
+            self._event_track_fades(path)
+            deck.play_track(path,-2,audio_config.principal_volume,engine=e,use_dsp=audio_config.emision_use_dsp,
+                            send_to_broadcast=True,config=audio_config,resume_at=state['offset'],**state['options'])
+            self._mark_hidden_event()
+            self._planner_m3u_owner = self._hidden_event_playback
+            logging.getLogger('programme').warning('M3U del Planificador: retoma la pista en %.3fs',state['offset'])
+            return True
+        if self._continue_event_m3u():
+            logging.getLogger('programme').warning('M3U del Planificador: continúa después de la tanda de promos')
+            return True
+        self._planner_m3u_owner = None
+        return False
+
     def _continue_event_m3u(self, crossfade=False):
+        old = self.audio_engine.player_principal
+        token = old._play_token
+        planner = getattr(self,'_planner_m3u_owner',None) == (old,token)
+        promo = getattr(self,'_planner_m3u_promo',None) == (old,token)
+        if crossfade and (planner or promo) and any(
+                deck is not old and deck.is_playing for deck in self.audio_engine.principal_decks):
+            # Two adjacent overlap windows can be longer than a short clip.
+            # The normally retiring deck still owns the end of the earlier file.
+            return False
         while self._event_m3u_remaining:
             raw = self._event_m3u_remaining.popleft()
             path, _, error = self._resolve_playable_path(raw)
@@ -13955,6 +14125,10 @@ class RadioAutomationMainWindow(QMainWindow):
                             on_started=lambda deck=deck, path=path: self.intro_music_started.emit(deck, path, deck._play_token),
                             **self._event_track_fades(path))
             self._mark_hidden_event()
+            if planner:
+                self._planner_m3u_owner = self._hidden_event_playback
+            if promo:
+                self._planner_m3u_promo = self._hidden_event_playback
             if "principal" in getattr(self, "_event_recording_owners", {}):
                 self._event_recording_owners["principal"] = self._hidden_event_playback
             if self._event_lock and self._event_lock[0] is previous:
@@ -14097,9 +14271,18 @@ class RadioAutomationMainWindow(QMainWindow):
             return
 
         if ("Reproducir Archivo" in action or action == "Reproducir rotación (.rot)") and param:
+            promo_tracks = ev.get('_promo_tracks')
+            if promo_tracks:
+                deck = self.audio_engine.player_principal
+                preserve = getattr(self,'_save_planner_m3u_for_promo',None)
+                if preserve is not None and not deck.is_playing and not getattr(self,'_planner_m3u_suspended',None):
+                    preserve(deck,deck._play_token)
+            else:
+                self._planner_m3u_suspended = None
+            self._planner_m3u_owner = None
+            self._planner_m3u_promo = None
             self._event_m3u_remaining = deque()
             self._event_m3u_principal_source = None
-            promo_tracks = ev.get('_promo_tracks')
             if param.lower().endswith(".m3u") or promo_tracks:
                 load_principal = (ev.get("m3u_principal") is True and
                                   _supports_event_m3u_principal(action, param, ev.get("kind")))
@@ -14217,6 +14400,11 @@ class RadioAutomationMainWindow(QMainWindow):
                     **track_fades,
                 )
                 self._mark_hidden_event()
+                if promo_tracks and getattr(self,'_planner_m3u_suspended',None) is not None:
+                    self._planner_m3u_promo = self._hidden_event_playback
+                elif param.lower().endswith('.m3u') and not any(ev.get(k) for k in (
+                        '_informativo_due','_promo_quantity','_enlatado_show','_publicidad')):
+                    self._planner_m3u_owner = self._hidden_event_playback
                 # No filename guess: only files the user classified as music or
                 # a jingle. Unclassified events may be spoken bulletins.
                 folder_rule = getattr(self.audio_engine, 'folder_rule', lambda path: None)(resolved_path)
@@ -14232,6 +14420,9 @@ class RadioAutomationMainWindow(QMainWindow):
                     prepare_return()
                 return
             accessibility.speak_player("Error en evento: " + (err_msg or "Archivo inaccesible"), interrupt=True)
+            if promo_tracks and getattr(self,'_planner_m3u_suspended',None) is not None:
+                if self._restore_planner_after_promo(self.audio_engine.player_principal):
+                    return
             if self._pending_scheduled_events:
                 next_ev = self._pending_scheduled_events.popleft()
                 self._execute_scheduled_event(next_ev)

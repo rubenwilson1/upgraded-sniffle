@@ -810,6 +810,16 @@ class AudioPlayerDeck:
         with self._stream_lock:
             self._stop_locked()
 
+    def park_for_promo(self, token):
+        """Stop submitting PCM but let already queued samples play to their end."""
+        with self._stream_lock:
+            if token != self._play_token or not self.is_playing:
+                return None
+            cursor = getattr(self,'_submitted_media',0.)
+            at_end = self.duration_seconds > 0 and cursor >= self.duration_seconds
+            self._stop_locked()
+            return cursor,at_end
+
     def play_track(
         self,
         file_path: str,
@@ -820,7 +830,7 @@ class AudioPlayerDeck:
         send_to_broadcast: bool = True,
         config=None,
         fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None, duration_cap=None, on_first_pcm=None, cut_fade=True, stream_tail_fade=False, prepared_stream=None,
-        transition_on_tail=False,
+        transition_on_tail=False, resume_at=None,
     ):
         if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
             raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
@@ -841,6 +851,7 @@ class AudioPlayerDeck:
             self.position_seconds = 0.0
             self.duration_seconds = 0.0
             self.first_submit_at = None
+            self._submitted_media = 0.
             my_token = self._play_token
 
         def _run():
@@ -1083,7 +1094,10 @@ class AudioPlayerDeck:
                 if entry_at is not None and stop_requested.wait(max(0., entry_at - time.monotonic())):
                     return
                 reserve = 0.14 if local_stream is None and send_to_broadcast and engine and engine.master_bus else 0.0
-                timeline = DeckTimeline(samplerate, total_frames, local_stream is None, reserve, stop_requested)
+                base = min(total_frames,max(0,round((resume_at or 0.)*samplerate)))
+                if base and file_stream is not None and track_reader is None and stream_resampler is None:
+                    file_stream.seek(first_frame+base)
+                timeline = DeckTimeline(samplerate,total_frames-base,local_stream is None,reserve,stop_requested)
                 with self._stream_lock:
                     if my_token != self._play_token or stop_requested.is_set():
                         return
@@ -1094,8 +1108,7 @@ class AudioPlayerDeck:
                         on_opened()
                     except Exception:
                         logging.getLogger(__name__).error("Error interno: on_opened", exc_info=True)
-                pos = 0
-                base = 0
+                pos = base
                 block_size = 1024
                 duck_factor = 1.0
 
@@ -1206,8 +1219,9 @@ class AudioPlayerDeck:
                         if my_token != self._play_token or stop_requested.is_set():
                             break
                         if send_to_broadcast and engine and engine.master_bus:
-                            if pos == 0 and base == 0 and self.first_submit_at is None:
-                                first_pcm_at = self.first_submit_at = time.monotonic()
+                            if self.first_submit_at is None and ((pos == 0 and base == 0) or resume_at is not None):
+                                first_pcm_at = time.monotonic()
+                                self.first_submit_at = first_pcm_at - pos / samplerate
                             if (handoff is not None and self._handoff_fade is handoff
                                     and sent == 0 and self._handoff_pcm_anchor is not None):
                                 bus = engine.master_bus
@@ -1232,6 +1246,7 @@ class AudioPlayerDeck:
                                 callback, at, offset = tail_anchor
                                 callback(at, offset)
                             engine.master_bus.submit_audio(self.source_id, chunk, samplerate, dry=flat)
+                            self._submitted_media = (pos + len(chunk)) / samplerate
                         if handoff is not None and self._handoff_fade is handoff and sent >= 0:
                             self._handoff_fade = (seconds, -1 if sent + len(chunk) >= frames else sent + len(chunk))
 
