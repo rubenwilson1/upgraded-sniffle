@@ -10191,13 +10191,17 @@ class RadioAutomationMainWindow(QMainWindow):
         if owner is None:
             log.warning("Presentador: sin locutor de turno inequívoco")
             return False
+        advertising = getattr(self, "_publicidad_runtime", None)
+        if getattr(advertising, "state", None) is not None and presentador.exclude_advertising(owner[0], owner[1]):
+            log.info("Presentador: no actúa durante el bloque de publicidad")
+            return False
         active = [owner[0]]
         due = [r for r in active if presentador.song_interactive_due(r, state, slot=owner[1])]
         picked = None
         music_match = presentador.matches_song_music_folders(track, owner[1])
         if music_match:
             picked = presentador.pick_song_presenter(active, track, weekday, minutes,
-                music_event_playing=self._hidden_event_active(), state=state, single_voice=True, slot=owner[1])
+                state=state, single_voice=True, slot=owner[1])
         if picked is not None:
             rule, path = picked
             settings = presentador.effective_section(rule, "songs", owner[1])
@@ -10221,8 +10225,6 @@ class RadioAutomationMainWindow(QMainWindow):
                     return ", ".join(f"[{''.join(dias[d] for d in sorted(i.get('days', [])) if 0 <= d <= 6)} {i.get('start')}-{i.get('end')}]" for i in fr)
                 detalle = "; ".join(f"{r.get('name', '')!r}: {_franjas(r)}" for r in rules)
                 log.warning("Presentador: ninguna regla activa en este horario (%d reglas) para %s a las %02d:%02d del día %d (%s)", len(rules), os.path.basename(track), now.hour, now.minute, weekday, detalle)
-            elif self._hidden_event_active() and all(r.get("songs", {}).get("exclude_music_events", True) for r in activas):
-                log.warning("Presentador: hay un evento de música en el aire y las reglas lo excluyen, %s", os.path.basename(track))
             elif not music_match:
                 log.info("Presentador: canción fuera de sus carpetas de referencia")
             else:
@@ -10230,8 +10232,6 @@ class RadioAutomationMainWindow(QMainWindow):
                             "; ".join(f"{r.get('name', '')}: {r.get('songs', {}).get('own_folder', '')!r}, {r.get('songs', {}).get('folder', '')!r}" for r in activas))
         except Exception:
             log.exception("Presentador: error al registrar el motivo")
-        if self._hidden_event_active():
-            due = [r for r in due if not presentador.effective_section(r,"songs",owner[1]).get("exclude_music_events", True)]
         for rule in due:
             clip = self._presenter_clip(rule, "interactive", now=now, turn=owner)
             if clip:
@@ -10297,6 +10297,11 @@ class RadioAutomationMainWindow(QMainWindow):
                     # haya llegado antes. No preparar ni pisar otra locución aquí.
                     if owner is not None:
                         self._presenter_shift_intro_due = owner[2]
+                    continue
+                advertising = getattr(self, "_publicidad_runtime", None)
+                if (getattr(advertising, "state", None) is not None and owner is not None
+                        and presentador.exclude_advertising(rule, owner[1])):
+                    log.info("Presentador %s: %s omitida durante publicidad", rule["name"], label)
                     continue
                 if self.relay_live or self.audio_engine.player_intro.is_playing:
                     log.warning("Presentador %s: %s descartada, hay retransmisión en directo o ya habla otra locución", rule["name"], label)
@@ -10401,6 +10406,11 @@ class RadioAutomationMainWindow(QMainWindow):
         if turn is None or turn[2] != pending.get("turn"):
             self._presenter_pending = None
             return
+        advertising = getattr(self, "_publicidad_runtime", None)
+        if getattr(advertising, "state", None) is not None and presentador.exclude_advertising(turn[0], turn[1]):
+            self._presenter_pending = None
+            log.info("Presentador: locución pendiente omitida durante publicidad")
+            return
         if self.relay_live or (owner is not None and not (owner == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing)):
             log.warning("Presentador: descartada, la canción ya no es la actual o hay retransmisión en directo")
             return
@@ -10422,6 +10432,8 @@ class RadioAutomationMainWindow(QMainWindow):
         bus.pisador_source = e.player_intro
         e.player_intro.play_track(pending["path"], -2, 100, engine=e, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                                   on_error=lambda error: logging.getLogger("programme").error("Presentador: %s", error))
+        self._presenter_voice_for_advertising = (e.player_intro._play_token,
+                                                 presentador.exclude_advertising(turn[0], turn[1]))
 
     def _intro_on_music_started(self, deck, track, token):
         logging.getLogger("programme").warning("Canción empezada: %s (deck %s, token %s)", track, getattr(deck, "deck_num", "?"), token)
@@ -16247,6 +16259,11 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
 
     def _publicidad_play(self, path, duration_cap=None):
         e = self.audio_engine
+        voice = getattr(self, "_presenter_voice_for_advertising", None)
+        if voice is not None and voice[1] and e.player_intro.is_playing and e.player_intro._play_token == voice[0]:
+            # Only this very presenter voice; the Intro deck also carries AutoIntro.
+            self._presenter_voice_for_advertising = None
+            e.player_intro.stop()
         deck = e.player_principal
         self._publicidad_playing_deck = deck
         generated_tone = (os.path.normcase(os.path.dirname(path)) == os.path.normcase(os.path.join(DATA_DIR, 'tonos_dtmf'))

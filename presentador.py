@@ -23,7 +23,7 @@ DEFAULT_RULE = {
         "folder": "",       # locuciones en seco del locutor
         "own_folder": "",   # locuciones propias del usuario, con prioridad
         "level": 30,        # % que conserva la música mientras habla el locutor
-        "exclude_music_events": True,
+        "exclude_music_events": True,  # clave histórica para mantener la casilla al volver a una versión anterior
         "every": 1,         # presenta una de cada N canciones (1 = todas)
         "down_ms": 1000,    # duración de la bajada de la música al hablar
         "up_ms": 2000,      # duración de la subida al terminar
@@ -347,7 +347,12 @@ def matches_song_music_folders(track_path, slot):
     return False
 
 
-def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing=False, state=None, *, single_voice=False, slot=None):
+def exclude_advertising(rule, slot=None):
+    """The existing checkbox now applies to advertising, not ordinary music events."""
+    return bool(effective_section(rule, "songs", slot).get("exclude_music_events", True))
+
+
+def pick_song_presenter(rules, track_path, weekday, minutes, advertising_active=False, state=None, *, single_voice=False, slot=None):
     """Devuelve (regla, ruta de locución) del primer locutor activo que tenga
     locución para la canción, o None. Con state, cada locutor presenta solo una
     de cada N canciones con locución (songs.every; 1 = todas)."""
@@ -355,13 +360,12 @@ def pick_song_presenter(rules, track_path, weekday, minutes, music_event_playing
     if single_voice and len(eligible) != 1:
         return None
     for rule in eligible:
-        settings = effective_section(rule, "songs", slot)
-        if music_event_playing and settings.get("exclude_music_events", True):
+        if advertising_active and exclude_advertising(rule, slot):
             continue
         path = find_song_locution(rule, track_path, weekday, minutes, single_voice=single_voice, slot=slot)
         if path:
             if state is not None:
-                every = max(1, int(settings.get("every", 1) or 1))
+                every = max(1, int(effective_section(rule, "songs", slot).get("every", 1) or 1))
                 counts = state.setdefault("song_count", {})
                 n = counts.get(rule.get("name", ""), 0) + 1
                 if n < every:

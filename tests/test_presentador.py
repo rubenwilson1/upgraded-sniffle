@@ -39,15 +39,15 @@ class PresentadorTests(unittest.TestCase):
             self.assertEqual(p.find_song_locution(r, "/m/Cancion A.flac"), os.path.join(own, "cancion a.wav"))
             self.assertIsNone(p.find_song_locution(r, "/m/otra.mp3"))
 
-    def test_pick_exclusion_with_music_event(self):
+    def test_pick_exclusion_during_advertising(self):
         with tempfile.TemporaryDirectory() as d:
             open(os.path.join(d, "t.mp3"), "wb").close()
             r = self.rule()
             r["songs"]["folder"] = d
             self.assertIsNotNone(p.pick_song_presenter([r], "/x/t.mp3", 0, 600))
-            self.assertIsNone(p.pick_song_presenter([r], "/x/t.mp3", 0, 600, music_event_playing=True))
+            self.assertIsNone(p.pick_song_presenter([r], "/x/t.mp3", 0, 600, advertising_active=True))
             r["songs"]["exclude_music_events"] = False
-            self.assertIsNotNone(p.pick_song_presenter([r], "/x/t.mp3", 0, 600, music_event_playing=True))
+            self.assertIsNotNone(p.pick_song_presenter([r], "/x/t.mp3", 0, 600, advertising_active=True))
             self.assertIsNone(p.pick_song_presenter([r], "/x/t.mp3", 5, 600))
             r["enabled"] = False
             self.assertIsNone(p.pick_song_presenter([r], "/x/t.mp3", 0, 600))

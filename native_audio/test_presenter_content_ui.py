@@ -22,6 +22,21 @@ def franja(start='08:00', end='12:00', **kw):
 
 
 class PresenterContentTests(unittest.TestCase):
+    def test_advertising_checkbox_has_accessible_label_and_keeps_saved_value(self):
+        app = QApplication.instance() or QApplication([])
+        rule = p.new_rule('Leda')
+        slot = franja(profile={'controls': {'songs': {'exclude_music_events': False}}})
+        dialog = _SlotProfileDialog(None, rule, slot)
+        field = dialog._controls['songs']['exclude_music_events']
+        label = 'No actuar durante los bloques de publicidad'
+        self.assertEqual(field.text(), label)
+        self.assertEqual(QAccessible.queryAccessibleInterface(field).text(QAccessible.Text.Name), label)
+        self.assertFalse(field.isChecked())
+        field.setChecked(True)
+        slot['profile'] = dialog.value()
+        self.assertTrue(p.exclude_advertising(rule, slot))
+        dialog.close()
+
     def test_migration_exact_partial_and_defaults(self):
         r = p.new_rule('Leda')
         r['schedules'] = [franja(), franja('12:00', '16:00')]

@@ -152,7 +152,7 @@ class EventM3UAutoIntroTests(unittest.TestCase):
         self.assertTrue(intro.played[0][3], "la intro debe ir a la emisión")
 
     def test_presenter_sigue_teniendo_prioridad_en_eventos(self):
-        """Si el Presentador habla (regla que no excluye eventos de música),
+        """Si el Presentador habla durante un evento con música,
         la AutoIntro no se superpone: la prioridad existente se conserva."""
         app, principal, intro = bind(make_app(EVENT_MUSIC, INTROS, [rule(music=EVENT_MUSIC)]))
         app._hidden_event_active = lambda: True

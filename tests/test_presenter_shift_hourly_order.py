@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest.mock import patch
 import unittest
 
 import presentador
@@ -13,7 +14,7 @@ import presentador
 TREE = ast.parse((Path(__file__).resolve().parents[1] / 'main_app.py').read_text(encoding='utf-8'))
 METHODS = {'_presenter_tick', '_dispatch_presenter_shift_intro', '_on_clock_tick',
            '_protected_hourly_in_progress', '_automatic_time_is_playing', '_hidden_event_active',
-           '_start_presenter_voice'}
+           '_start_presenter_voice', '_presenter_intro', '_publicidad_play'}
 
 
 class GreetingOrder(unittest.TestCase):
@@ -27,7 +28,7 @@ class GreetingOrder(unittest.TestCase):
         self.stages = []
         self.clock_action = lambda: False
         self.pending_action = lambda: None
-        self.intro = NS(is_playing=False, play_track=self.play_clip)
+        self.intro = NS(is_playing=False, play_track=self.play_clip, _play_token=1)
         self.hour = NS(is_playing=False, _play_token=1)
         self.event = NS(is_playing=False, _play_token=2)
         self.toks = NS(is_playing=False)
@@ -48,8 +49,10 @@ class GreetingOrder(unittest.TestCase):
         self.app._clock_due_events = lambda: self.clock_action()
         self.app._dispatch_pending_clock_event = lambda: self.pending_action()
         ns = dict(logging=logging, os=os, time=NS(monotonic=lambda: 0), _REMOTE_RECEPTION_ACTIONS=(),
-                  native_clock=NS(now=lambda: self.now), presentador=NS(clock_events=self.due_once),
-                  audio_config=NS(emision_use_dsp=False))
+                  native_clock=NS(now=lambda: self.now), presentador=NS(clock_events=self.due_once,
+                    exclude_advertising=presentador.exclude_advertising), QTimer=NS(singleShot=lambda *x: None),
+                  DATA_DIR="fixture",
+                  audio_config=NS(emision_use_dsp=False, principal_volume=100))
         for node in ast.walk(TREE):
             if isinstance(node, ast.FunctionDef) and node.name in METHODS:
                 exec(compile(ast.Module(body=[node], type_ignores=[]), '<main_app.py>', 'exec'), ns)
@@ -102,6 +105,50 @@ class GreetingOrder(unittest.TestCase):
         self.app._on_clock_tick()
         self.assertEqual(self.stages, ['hora', 'informativo'])
         self.assertEqual(self.presented, ['shift_intro.wav'])
+
+    def test_music_event_allowed_and_advertising_suppresses_song_and_interactive(self):
+        self.app._hidden_event_active = lambda: True
+        self.app._presenter_state = presentador.new_state()
+        self.app._presenter_mix_bed = lambda *args, **kwargs: ('song.wav', None)
+        self.app._presenter_intro.func.__globals__['presentador'] = presentador
+        with patch.object(presentador, 'matches_song_music_folders', return_value=True), \
+             patch.object(presentador, 'pick_song_presenter', return_value=(self.rule, 'song.wav')) as pick:
+            self.app._publicidad_runtime = NS(state=None, pending=[object()])
+            self.assertTrue(self.app._presenter_intro('track.wav', self.intro, 1))
+            self.assertEqual(self.app._presenter_pending['path'], 'song.wav')
+            self.app._presenter_pending = None
+            self.app._publicidad_runtime.state = {'actual_start': None}
+            self.assertFalse(self.app._presenter_intro('track.wav', self.intro, 1))
+            self.assertEqual(self.app._presenter_state['songs_since'], {'Voz de prueba': 1})
+            pick.assert_called_once()
+            self.owner[1]['profile'] = {'controls': {'songs': {'exclude_music_events': False}}}
+            self.assertTrue(self.app._presenter_intro('track.wav', self.intro, 1))
+
+    def test_advertising_omits_clock_and_delayed_voice_only_if_selected(self):
+        self.app._publicidad_runtime = NS(state={'closed': True})
+        self.presenter_events = [(self.rule, 'pause_call')]
+        self.app._presenter_tick()
+        self.assertEqual(self.clips, [])
+        self.app._presenter_pending = {'path': 'delayed.wav', 'turn': self.owner[2], 'level': 30}
+        self.app._start_presenter_voice()
+        self.assertIsNone(self.app._presenter_pending)
+        self.assertEqual(self.presented, [])
+        self.owner[1]['profile'] = {'controls': {'songs': {'exclude_music_events': False}}}
+        self.presenter_events = [(self.rule, 'pause_call')]
+        self.app._presenter_tick()
+        self.assertEqual(self.presented, ['pause_call.wav'])
+
+    def test_advertising_stops_only_the_presenter_that_is_already_speaking(self):
+        self.intro.is_playing = True
+        self.intro.stop = lambda: self.presented.append('stop')
+        self.engine.player_principal = NS(_play_token=123, play_track=lambda *a, **kw: self.presented.append('ad'))
+        self.engine.playback_fade_options = lambda path: {}
+        self.app._mark_hidden_event = lambda: None
+        for tracked, expected in (((1, True), ['stop', 'ad']), ((1, False), ['ad']), ((99, True), ['ad'])):
+            self.app._presenter_voice_for_advertising = tracked
+            self.presented.clear()
+            self.assertEqual(self.app._publicidad_play('cuña.wav'), 123)
+            self.assertEqual(self.presented, expected)
 
     def test_hour_first_and_deferred_hour_are_both_blockers(self):
         self.app._deferred_hourly_announcement = (self.toks, 0)
