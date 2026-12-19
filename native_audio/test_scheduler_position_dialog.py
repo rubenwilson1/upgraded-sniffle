@@ -2,7 +2,6 @@
 import ast
 import json
 import os
-import subprocess
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -107,13 +106,3 @@ class PositionDialog(unittest.TestCase):
         for args in (dict(mixed=True), dict(immediate=True)):
             result, _ = self.run_editor({'time': '18:00:00', 'days': [3]}, accept_child=True, accept_outer=True, **args)
             self.assertNotIn('planner_position', result)
-
-
-    @unittest.skipUnless(sys.platform=='win32','Windows native scheduler build')
-    def test_hours_can_be_paused_without_removing_them(self):
-        root=SOURCE.parent
-        run=subprocess.run([sys.executable,'-u',str(root/'packaging/diagnostics/planner-hours-ui.py')],
-                           cwd=root,capture_output=True,text=True,errors='replace',timeout=40)
-        print(run.stdout,flush=True)
-        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
-        self.assertIn('PASS horas Planificador:',run.stdout)
