@@ -16,7 +16,8 @@ $baselines = @(
     @{ Version = '1.70.536-dev'; Sha256 = '2288ac8363ea76f7b6c19825898878b03fed270385197fe54ac9d61552f0e25a' },
     @{ Version = '1.70.541-dev'; Sha256 = '9b080612b79e09269243f820fe61e21c58a69708b1a3cc734993fd19f39e2bab' },
     @{ Version = '1.70.546-dev'; Sha256 = '6efd54ee4b0d9473b6f03a03d11361f5db3bcc80ced3fec01602f4597fd0437b' },
-    @{ Version = '1.70.549-dev'; Sha256 = '8e5c830a59db2936c9cfd337fec755b63845ccb6ca604a6129ca5b95fa38c148' }
+    @{ Version = '1.70.549-dev'; Sha256 = '8e5c830a59db2936c9cfd337fec755b63845ccb6ca604a6129ca5b95fa38c148' },
+    @{ Version = '1.70.551-dev'; Sha256 = '0f5f1083073b959add3d649bbd178e2b52e7d0454ee13da3a4b1228af06eb067' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
@@ -93,9 +94,11 @@ $state = @{
     podcast_fades = @(@{ name = 'Regla sintética'; url = 'https://example.invalid/rss'; enabled = $true; 'in' = 0.1; 'out' = 0.2; curve = 'linear' });
     presenters = @{ rules = @(@{ interactive = @{ every = 7; level = 24; random = $false }; pause_call = @{ minute = 30; level = 39 }; name = 'Voz de prueba'; enabled = $true;
         schedules = @(@{ days = @(0,1,2,3,4,5,6); start = '00:00'; end = '23:59'; profile = @{
-            sections = @{songs = @{ own_folders = @($localVoice); no_background = $true }}
+            sections = @{songs = @{ own_folders = @($localVoice); no_background = $true }};
+            controls = @{ songs = @{ exclude_music_events = $false } }
         } }); content_defaults = @{ sections = @{ songs = @{ own_folders = @($backupPath) } } } }); pisadores = @() };
     playlist = @('[SILENCIO: 7]');
+    remote_audio = @{ receivers = @(@{ name = 'Receptor MP3 de prueba'; bitrate = 2001282 }, @{ name = 'Receptor PCM anterior de prueba'; bitrate = 1536000 }) };
     system = @{ playlist_autoplay = $false; development_updates = $false; seek_seconds = 17; promos = @{ enabled = $false; items = @(); schedules = @(); exclusions = $scopedExclusions } };
     audio = @{
         audio_buffer_ms = 200; local_latency_v2 = $true; performance_profile = "low";
