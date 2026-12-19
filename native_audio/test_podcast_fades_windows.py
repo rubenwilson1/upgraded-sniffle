@@ -23,5 +23,5 @@ class PodcastFadesWindows(unittest.TestCase):
                              cwd=ROOT, capture_output=True, text=True, errors='replace', timeout=25)
         print(run.stdout.strip(),flush=True)
         self.assertEqual(run.returncode,0,run.stdout + run.stderr)
-        for scenario in ('clean','short','truncated','stall'):
+        for scenario in ('clean','short','truncated','stall','explicit-timeout'):
             self.assertRegex(run.stdout,rf'PASS diagn.stico RSS {scenario}:')

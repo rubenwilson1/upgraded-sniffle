@@ -139,7 +139,7 @@ class StreamingTrackReader:
         elif 'connection' in categories:
             reason = 'fallo de conexión'
         elif code not in (0,None) or 'demux' in categories:
-            reason = 'error de FFmpeg'
+            reason = 'error de FFmpeg sin causa concreta'
         elif self._eof and short:
             reason = 'fin prematuro sin causa informada'
         elif self._eof and expected is None:

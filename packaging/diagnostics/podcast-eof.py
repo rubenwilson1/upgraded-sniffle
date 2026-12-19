@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 import wave
 
@@ -26,6 +27,8 @@ def riff(seconds):
 
 
 full, short = riff(4), riff(.5)
+stall_reply_started=threading.Event()
+stall_reply_released=threading.Event()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -38,7 +41,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if mode in ('/truncated','/stall'):
                 self.wfile.write(data[:24044]);self.wfile.flush()
-                if mode=='/stall': time.sleep(1.2)
+                if mode=='/stall':
+                    stall_reply_started.set()
+                    time.sleep(2.0)
+                    stall_reply_released.set()
             else:
                 self.wfile.write(data)
         except OSError:
@@ -79,9 +85,28 @@ with server() as base, patch.object(player.subprocess,'Popen',short_timeout):
             while len(chunk:=reader.read(1024)):
                 frames+=len(chunk)
             result=reader.report_end(expected=4,deck=5,token=12)
-            assert result==reason,(mode,result,records[-1])
+            if mode=='stall':
+                assert stall_reply_started.is_set() and not stall_reply_released.is_set(),'el proceso no salió antes del cierre HTTP deliberado'
+                assert result in (reason,'error de FFmpeg sin causa concreta'),(mode,result,records[-1])
+                if result!=reason:
+                    assert 'señales=demux' in records[-1],records[-1]
+            else:
+                assert result==reason,(mode,result,records[-1])
             assert abs(frames/8000-span)<.03,(mode,frames)
             assert 'synthetic-fixture-secret' not in records[-1] and '127.0.0.1' not in records[-1],records[-1]
             print(f'PASS diagnóstico RSS {mode}: {frames/8000:.3f}s',flush=True)
         finally:
             reader.stop()
+
+# Some Windows FFmpeg builds expose a decoder error but omit the I/O timeout
+# text; independently guarantee the exact category when the text is present.
+reader=player.StreamingTrackReader.__new__(player.StreamingTrackReader)
+reader._proc=SimpleNamespace(poll=lambda:0,stderr=io.BytesIO(
+    b'http://test.invalid/signed?token=fixture-secret: Operation timed out\n'))
+reader._frames_read=12000;reader._sr=8000;reader._eof=True
+reader._last_pcm_at=0.;reader._eof_at=.4;reader._ffmpeg_errors=set()
+reader._stderr_worker=SimpleNamespace(join=lambda **_:None)
+reader._classify_stderr()
+assert reader.report_end(expected=4)=='timeout de lectura'
+assert 'fixture-secret' not in records[-1] and 'test.invalid' not in records[-1],records[-1]
+print('PASS diagnóstico RSS explicit-timeout: causa confirmada y sin URL',flush=True)

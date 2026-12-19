@@ -55,6 +55,6 @@ class SchedulerHandoffSettings(unittest.TestCase):
     def test_real_dialog_places_planificador_inside_sistema_and_wires_storage(self):
         src = Path('main_app.py').read_text(encoding='utf-8')
         self.assertIn('system_tabs.addTab(scheduler_tab, "Planificador")', src)
-        self.assertIn('self.tabs.addTab(system_tabs, "Sistema")', src)
+        self.assertIn("self.tabs.addTab(system_tabs, ui_text('Sistema'))", src)
         self.assertIn('sched.get("immediate_music_handoff_seconds")', src)
         self.assertIn('None if self.handoff_inherit.isChecked() else self.handoff_seconds.value()', src)
