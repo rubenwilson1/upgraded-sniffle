@@ -88,10 +88,72 @@ class StreamingTrackReader:
             [exe, "-nostdin", "-v", "error", "-rw_timeout", "15000000",
              "-i", resolve_remote_credentials(url), "-vn", "-ac", "2",
              "-ar", str(self._sr), "-c:a", "pcm_f32le", "-f", "f32le", "-"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self._buf = bytearray()
         self._eof = False
+        self._frames_read = 0
+        self._ffmpeg_errors = set()
+        self._last_pcm_at = time.monotonic()
+        self._eof_at = None
+        self._stderr_worker = threading.Thread(target=self._classify_stderr,daemon=True)
+        self._stderr_worker.start()
+
+    def _classify_stderr(self):
+        # Drain concurrently so FFmpeg cannot block writing diagnostics while
+        # the deck waits for PCM. Keep fixed categories only: error lines can
+        # contain complete signed URLs, login names or query strings.
+        try:
+            with self._proc.stderr as messages:
+                while line := messages.readline(4096):
+                    line = line.lower()
+                    if b'timed out' in line or b'operation timeout' in line:
+                        self._ffmpeg_errors.add('timeout')
+                    if b'ends prematurely' in line or b'partial file' in line or b'unexpected offset' in line:
+                        self._ffmpeg_errors.add('truncated')
+                    if b'connection reset' in line or b'connection refused' in line:
+                        self._ffmpeg_errors.add('connection')
+                    if b'error during demuxing' in line or b'invalid data found' in line:
+                        self._ffmpeg_errors.add('demux')
+        except (OSError, ValueError):
+            pass
+
+    def report_end(self, *, expected=None, cancelled=False, deck=None, token=None):
+        code = self._proc.poll()
+        if self._eof and code is None:
+            try:
+                code = self._proc.wait(timeout=.12)
+            except subprocess.TimeoutExpired:
+                pass
+        if self._eof and code is not None:
+            self._stderr_worker.join(timeout=.05)
+        observed = self._frames_read / self._sr
+        short = expected is not None and expected - observed > max(1., min(5., .015*expected))
+        categories = set(self._ffmpeg_errors)
+        if cancelled:
+            reason = 'detenido'
+        elif 'timeout' in categories:
+            reason = 'timeout de lectura'
+        elif 'truncated' in categories:
+            reason = 'respuesta truncada o rango rechazado'
+        elif 'connection' in categories:
+            reason = 'fallo de conexión'
+        elif code not in (0,None) or 'demux' in categories:
+            reason = 'error de FFmpeg'
+        elif self._eof and short:
+            reason = 'fin prematuro sin causa informada'
+        elif self._eof and expected is None:
+            reason = 'fin sin duración prevista'
+        elif self._eof:
+            reason = 'fin compatible con la duración prevista'
+        else:
+            reason = 'límite de reproducción o lectura interrumpida'
+        gap = None if self._eof_at is None else self._eof_at - self._last_pcm_at
+        logging.getLogger('programme').warning(
+            'Podcast RSS: fin del lector deck=%s token=%s motivo=%s PCM=%.3fs previsto=%s sin_PCM=%s FFmpeg=%s señales=%s',
+            deck,token,reason,observed,'?' if expected is None else f'{expected:.3f}s',
+            '?' if gap is None else f'{gap:.3f}s',code,','.join(sorted(categories)) or '-')
+        return reason
 
     def _fill(self, want, cancelled=None):
         while len(self._buf) < want and not self._eof:
@@ -100,7 +162,9 @@ class StreamingTrackReader:
             chunk = self._proc.stdout.read1(min(65536, want - len(self._buf)))
             if not chunk:
                 self._eof = True
+                self._eof_at = time.monotonic()
                 break
+            self._last_pcm_at = time.monotonic()
             self._buf.extend(chunk)
         return True
 
@@ -118,13 +182,17 @@ class StreamingTrackReader:
             return np.zeros((0, 2), dtype=np.float32)
         raw = bytes(self._buf[:n * 8])
         del self._buf[:n * 8]
+        self._frames_read += n
         return np.frombuffer(raw, dtype=np.float32).reshape(-1, 2).copy()
 
     def remaining_if_eof(self):
         return len(self._buf) // 8 if self._eof else None
 
     def stop(self):
-        stop_ffmpeg(self._proc)
+        try:
+            stop_ffmpeg(self._proc)
+        finally:
+            self._proc.stdout.close()
 
 
 class PrimedPodcast:
@@ -135,6 +203,7 @@ class PrimedPodcast:
         try:
             self.reader.prime(1024 + round(min(30, seconds) * rate))
         except Exception:
+            self.reader.report_end()
             self.reader.stop()
             self.reader = None
             raise
@@ -1285,6 +1354,8 @@ class AudioPlayerDeck:
                 if file_stream is not None:
                     file_stream.close()
                 if stream_reader is not None:
+                    stream_reader.report_end(expected=duration_hint, deck=self.deck_num, token=my_token,
+                                             cancelled=my_token != self._play_token or stop_requested.is_set())
                     stream_reader.stop()
                 if remote_temp is not None:
                     remote_temp.cleanup()
