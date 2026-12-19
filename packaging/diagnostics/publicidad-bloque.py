@@ -41,7 +41,8 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     m.sd.query_devices = lambda *_, **__: []
     m.accessibility.speak_player = lambda *_, **__: None
     app = QApplication([]); w = m.RadioAutomationMainWindow(); e = w.audio_engine
-    for timer in ('clock_timer', '_presenter_timer', '_tone_timer'):
+    for timer in ('clock_timer', '_presenter_timer', '_tone_timer', '_ddns_timer',
+                  'relay_title_timer', '_update_timer', '_duration_refresh_timer'):
         getattr(w, timer).stop()
     encoder_manager.stop_auto_connect()
     blocks = []
@@ -96,6 +97,15 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                                    overlap=0, **{'in':.12,'out':.15}),
                               dict(folder=str(folder),recursive=False,enabled=True,type='Publicidad',curve='linear',
                                    overlap=0, **{'in':.08,'out':.22})]
+        # Do not start a timing assertion while the new Qt window and mixer are
+        # still handling initial queued setup. This does not alter the ad timer.
+        warm = time.monotonic() + 1.5
+        while time.monotonic() < warm:
+            app.processEvents(); time.sleep(.005)
+        w._duration_refresh_timer.stop()
+        with lock:
+            assert sum(map(len, blocks)) >= fs//2, 'la mezcla no se estabilizó antes de la prueba'
+            blocks.clear()
         playlist_before = w.list_tracks.count()
         w._publicidad_clock()
         w._publicidad_clock()  # El horario solo se encola una vez por pase.
@@ -147,8 +157,13 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             assert runtime is not None and runtime.state is not None, 'el bloque no arrancó'
             until = time.monotonic() + 6.0
             final_pcm_deadline = None
+            slowest_pump = 0.
+            previous_pump = time.monotonic()
             while time.monotonic() < until:
                 app.processEvents(); time.sleep(.005)
+                pulse = time.monotonic()
+                slowest_pump = max(slowest_pump, pulse - previous_pump)
+                previous_pump = pulse
                 if runtime.state is None:
                     final_pcm_deadline = final_pcm_deadline or time.monotonic() + .25
                     if time.monotonic() >= final_pcm_deadline:
@@ -205,7 +220,7 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 gap = .02 * (dtmf_on[0] - spot_tail[0])
                 # Independent proofs: the close command follows the first PCM
                 # deadline; the mix contains a faded spot followed by the tone.
-                assert len(closes)==1 and .995 <= closes[0] < 1.12, closes
+                assert len(closes)==1 and .995 <= closes[0] < 1.12, dict(close=closes, largest_qt_gap=round(slowest_pump,3))
                 assert .87 < gap < 1.30, (gap, closes)
                 assert np.max(spot_a) > .09 and np.max(spot_a[spot_tail[-1]-2:spot_tail[-1]+1]) < .095
                 print('PASS Publicidad: primera cuña fundida antes del cierre', flush=True)
