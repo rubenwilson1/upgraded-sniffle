@@ -16,6 +16,7 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
         print(run.stdout,flush=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
         self.assertIn(marker,run.stdout)
+        return run.stdout
 
     def test_visible_order_with_keyboard_and_missing_file_keeps_position(self):
         self.run_fixture('enlatados-ui.py','PASS orden visible y persistente de lunes a viernes por teclado')
@@ -23,5 +24,6 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
     def test_real_audio_each_pass_only_one_segment_with_ads_between(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM enlatados: lunes 1, publicidad, informativo, lunes 2; nunca jueves 1')
 
-    def test_local_pcm_from_scheduled_rss_after_prefetch(self):
-        self.run_fixture('enlatados-rss-pcm.py','PASS PCM RSS Enlatados: precarga íntegra y reproducción local')
+    def test_local_pcm_from_scheduled_rss_after_prefetch_and_nested_random_folder(self):
+        output = self.run_fixture('enlatados-rss-pcm.py','PASS PCM RSS Enlatados: precarga íntegra y reproducción local')
+        self.assertIn('PASS PCM carpeta aleatoria Enlatados: un solo archivo dos niveles por debajo',output)

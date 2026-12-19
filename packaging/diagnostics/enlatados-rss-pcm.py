@@ -114,6 +114,25 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
                 assert duration-.06<=audible<=duration+.04,audible
                 assert calls.count('/programa.wav')==1,calls
                 print('PASS PCM RSS Enlatados: precarga íntegra y reproducción local sin segundo acceso al audio',audible,flush=True)
+                library = root/'biblioteca'
+                nested = library/'nivel uno'/'nivel dos'/'único.wav'
+                nested.parent.mkdir(parents=True)
+                nested_tone = .25*np.sin(2*np.pi*1250*np.arange(round(fs*.64))/fs)
+                sf.write(nested,np.column_stack((nested_tone,nested_tone)),fs)
+                e.system_settings['enlatados']=dict(programmes=[dict(name='Carpeta de ensayo',id='nested',source='folder',
+                    folder=str(library),folder_mode='random',immediate=True,
+                    schedule_groups=[dict(weekdays=[1],hours='12',minutes='1',seconds='0')])],exclusions={})
+                with lock: audio.clear()
+                fake_now[0]=dt.datetime(2026,12,14,12,1)
+                w._on_clock_tick()
+                pump(1.4)
+                with lock: pcm=np.concatenate(audio)
+                signal=pcm[:len(pcm)//width*width].reshape(-1,width)
+                angle=2*np.pi*1250*np.arange(width)/fs
+                amplitude=np.hypot(signal@np.sin(angle),signal@np.cos(angle))*2/width
+                audible=np.count_nonzero(amplitude>.08)*width/fs
+                assert .58<=audible<=.68,audible
+                print('PASS PCM carpeta aleatoria Enlatados: un solo archivo dos niveles por debajo',audible,flush=True)
             finally:
                 server.shutdown()
                 worker.join(timeout=2)
