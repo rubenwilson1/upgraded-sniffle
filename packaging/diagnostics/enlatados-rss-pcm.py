@@ -42,7 +42,16 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
         def send_audio(self,pcm,*a,**kw):
             with lock: audio.append(pcm[:,0].copy())
         def disconnect(self,*a,**kw): pass
-    sink=Sink();encoder_manager.encoders=[sink];encoder_manager.send_audio=lambda wet,**kw:sink.send_audio(wet)
+    from server import integrated_server
+    sink=Sink(); sink.server_type='Servidor Integrado'; sink.send_metadata=True
+    without_metadata=Sink(); without_metadata.id='metadata-disabled'
+    without_metadata.server_type='Servidor Integrado'
+    without_metadata.send_audio=lambda *_args,**_kwargs: None
+    encoder_manager.encoders=[sink,without_metadata]
+    encoder_manager.send_audio=lambda wet,**kw:sink.send_audio(wet)
+    metadata=[]
+    encoder_manager.last_music_title=''
+    integrated_server.update_metadata=lambda enc,title: metadata.append((fake_now[0],enc.id,title))
     fs=e.master_bus.sample_rate
     fake_now=[dt.datetime(2026,12,14,11,59,59)]
     m.native_clock.now=lambda:fake_now[0]
@@ -96,6 +105,7 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
                 pump(.2)
                 assert [p.read_bytes() for p in cache()]==[payload],calls
                 assert calls==['/programa.xml','/programa.wav'],calls
+                assert metadata==[],metadata
                 with lock:
                     assert audio and np.max(np.abs(np.concatenate(audio)))<.01,'la precarga no debe reproducir'
                     audio.clear()
@@ -113,6 +123,7 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
                 audible=np.count_nonzero(amplitude>.08)*width/fs
                 assert duration-.06<=audible<=duration+.04,audible
                 assert calls.count('/programa.wav')==1,calls
+                assert metadata==[(fake_now[0],sink.id,'RSS de ensayo')],metadata
                 print('PASS PCM RSS Enlatados: precarga íntegra y reproducción local sin segundo acceso al audio',audible,flush=True)
                 library = root/'biblioteca'
                 nested = library/'nivel uno'/'nivel dos'/'único.wav'
@@ -133,6 +144,14 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
                 audible=np.count_nonzero(amplitude>.08)*width/fs
                 assert .58<=audible<=.68,audible
                 print('PASS PCM carpeta aleatoria Enlatados: un solo archivo dos niveles por debajo',audible,flush=True)
+                assert metadata[-1]==(fake_now[0],sink.id,'Carpeta de ensayo'),metadata
+                assert [(identifier,name) for _,identifier,name in metadata]==[(sink.id,'RSS de ensayo'),(sink.id,'Carpeta de ensayo')],metadata
+                nested.unlink()
+                e.system_settings['enlatados']['programmes'][0]['schedule_groups'][0]['minutes']='2'
+                fake_now[0]=dt.datetime(2026,12,14,12,2)
+                w._on_clock_tick();pump(.5)
+                assert [(identifier,name) for _,identifier,name in metadata]==[(sink.id,'RSS de ensayo'),(sink.id,'Carpeta de ensayo')],metadata
+                print('PASS metadatos Enlatados: nombres del programa al sonar, sin precarga, pase fallido ni encoder desactivado',flush=True)
             finally:
                 server.shutdown()
                 worker.join(timeout=2)

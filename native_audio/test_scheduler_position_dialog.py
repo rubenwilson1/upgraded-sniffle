@@ -2,6 +2,7 @@
 import ast
 import json
 import os
+import subprocess
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -36,7 +37,9 @@ class PositionDialog(unittest.TestCase):
         enabled.setChecked(True)
         urgent.setChecked(immediate)
         kind.addItem('Normal')
+        from planner_schedule_hours import INACTIVE_DRAFT, active as hour_active
         ns = {name: getattr(widgets, name) for name in dir(widgets) if name.startswith('Q')}
+        ns.update(INACTIVE_DRAFT=INACTIVE_DRAFT,hour_active=hour_active)
         spoken = []
         ns.update(dict(Qt=Qt, QEvent=QEvent, Signal=Signal, QKeySequence=QKeySequence, json=json,
                        parse_two_digit_list=parse_two_digit_list, cartesian_pairs=cartesian_pairs,
@@ -104,3 +107,13 @@ class PositionDialog(unittest.TestCase):
         for args in (dict(mixed=True), dict(immediate=True)):
             result, _ = self.run_editor({'time': '18:00:00', 'days': [3]}, accept_child=True, accept_outer=True, **args)
             self.assertNotIn('planner_position', result)
+
+
+    @unittest.skipUnless(sys.platform=='win32','Windows native scheduler build')
+    def test_hours_can_be_paused_without_removing_them(self):
+        root=SOURCE.parent
+        run=subprocess.run([sys.executable,'-u',str(root/'packaging/diagnostics/planner-hours-ui.py')],
+                           cwd=root,capture_output=True,text=True,errors='replace',timeout=40)
+        print(run.stdout,flush=True)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        self.assertIn('PASS horas Planificador:',run.stdout)

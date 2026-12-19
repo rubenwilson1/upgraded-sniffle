@@ -4921,7 +4921,11 @@ class RadioScheduler(QDialog):
         selected_times = sorted(set(old.get("times", [old["time"]] if old.get("time") else [])))
         selected_times = sorted({t.toString("HH:mm:ss") for v in selected_times for t in [QTime.fromString(v, "HH:mm" if len(v) == 5 else "HH:mm:ss")] if t.isValid()})
         selected_days = list(old.get("days", range(7) if index is not None else []))
-        selected_schedules = json.loads(json.dumps(old.get("schedules", [{"time": t, "days": selected_days} for t in selected_times])))
+        from planner_schedule_hours import INACTIVE_DRAFT, active as hour_active, edit_hours, saved_hours
+        selected_schedules = edit_hours(old,[{"time": t, "days": selected_days} for t in selected_times])
+        selected_times = sorted({rule['time'] for rule in selected_schedules})
+        if selected_schedules and not selected_days:
+            selected_days = sorted({day for rule in selected_schedules for day in rule.get('days',())})
         selected_dates = sorted(set(old.get("emission_dates", [])))
         txt_name = QLineEdit(old.get("name", ""))
         category = QComboBox()
@@ -4978,7 +4982,10 @@ class RadioScheduler(QDialog):
             day_button.setText("Seleccionar días... (" + day_summary + dates_summary + ")")
             day_button.setAccessibleName(day_button.text())
             date_button.setText("Fechas de emisión... (" + (str(len(selected_dates)) + " fechas; días de semana ignorados" if selected_dates else "Sin fechas específicas") + ")")
-            time_button.setText("Gestionar horarios... (" + str(len(selected_schedules)) + ")")
+            active_count = sum(hour_active(rule) for rule in selected_schedules)
+            inactive_count = len(selected_schedules) - active_count
+            time_button.setText(f"Gestionar horarios... ({active_count} activos, {inactive_count} desactivados)" if inactive_count
+                                else f"Gestionar horarios... ({active_count})")
             time_button.setAccessibleName(time_button.text())
         def edit_days():
             child = QDialog(diag)
@@ -5071,26 +5078,50 @@ class RadioScheduler(QDialog):
             from planner_positions import reservation_context
             others = [ev for ev in self.audio_engine.scheduled_events
                       if ev is not old and ev.get("id") != event_id]
-            return reservation_context(others, [r for i, r in enumerate(rules) if i != at],
+            return reservation_context(others, [r for i, r in enumerate(rules) if i != at and hour_active(r)],
                                        second, days, dates)
         def edit_times():
             child = QDialog(settings_dialog)
             child.setWindowTitle("Gestionar horarios del evento")
+            area = child.screen().availableGeometry()
+            child.resize(min(680,area.width()-40),min(480,area.height()-60))
             layout = QVBoxLayout(child)
             listing = MarkableList()
             listing.setSelectionMode(QListWidget.ExtendedSelection)
             listing.setAccessibleName("Horarios del evento")
             layout.addWidget(listing)
             working = json.loads(json.dumps(selected_schedules))
+            note = QLabel('Marca varias filas con Espacio. Activar o desactivar no borra el horario ni cambia su posición.',child)
+            note.setWordWrap(True)
+            layout.addWidget(note)
+            def row_text(rule):
+                slot = rule.get("planner_position")
+                position_text = f" - Posición {slot}" if slot else ""
+                state = 'Activo' if hour_active(rule) else 'Desactivado'
+                return state + ' - ' + rule['time'] + ' - ' + ', '.join(day_names[d] for d in rule['days']) + position_text
             def refresh():
                 row = listing.currentRow()
                 listing.clear()
                 for rule in working:
-                    slot = rule.get("planner_position")
-                    position_text = f" - Posición {slot}" if slot else ""
-                    listing.add_marked_item(rule["time"] + " - " + ", ".join(day_names[d] for d in rule["days"]) + position_text)
+                    listing.add_marked_item(row_text(rule))
                 if working:
                     listing.setCurrentRow(max(0, min(row, len(working)-1)))
+            def set_hours_active(on):
+                changed = []
+                for row in listing.rows_to_act_on():
+                    rule=working[row]
+                    if hour_active(rule)==on:
+                        continue
+                    if on:
+                        rule.pop(INACTIVE_DRAFT,None)
+                    else:
+                        rule[INACTIVE_DRAFT]=True
+                    listing.item(row).setText(row_text(rule))
+                    changed.append(rule['time'])
+                if changed:
+                    state = 'activado' if on else 'desactivado'
+                    accessibility.speak_player(f'Horario {changed[0]} {state}' if len(changed)==1
+                                               else f'{len(changed)} horarios {state}s',interrupt=True)
             def edit(index):
                 old_rule = working[index] if index >= 0 else {"time": "00:00:00", "days": []}
                 sub = QDialog(child)
@@ -5233,6 +5264,9 @@ class RadioScheduler(QDialog):
                                  for hour_value, minute in cartesian_pairs(parse_hour(), parse_minutes())]
                     if chosen_position is not None and len(new_rules) == 1:
                         new_rules[0]["planner_position"] = chosen_position
+                    if not hour_active(old_rule):
+                        for row in new_rules:
+                            row[INACTIVE_DRAFT]=True
                     previous_position = old_rule.get("planner_position")
                     if index >= 0:
                         working[index:index + 1] = new_rules
@@ -5255,7 +5289,11 @@ class RadioScheduler(QDialog):
                     refresh()
                     accessibility.speak_player("Horario eliminado" if len(rows) == 1 else f"{len(rows)} horarios eliminados", interrupt=True)
             listing.delete_pressed.connect(remove)
-            for label, callback in (("Añadir horario", lambda: edit(-1)), ("Editar horario", lambda: edit(listing.currentRow()) if listing.currentRow() >= 0 else None), ("Eliminar horario", remove)):
+            for label, callback in (("Añadir horario", lambda: edit(-1)),
+                                    ("Editar horario", lambda: edit(listing.currentRow()) if listing.currentRow() >= 0 else None),
+                                    ("Activar horario", lambda: set_hours_active(True)),
+                                    ("Desactivar horario", lambda: set_hours_active(False)),
+                                    ("Eliminar horario", remove)):
                 button = QPushButton(label)
                 button.clicked.connect(callback)
                 layout.addWidget(button)
@@ -5714,7 +5752,7 @@ class RadioScheduler(QDialog):
                     and set(selected_dates) != set(old.get("emission_dates", []))):
                 for i, rule in enumerate(selected_schedules):
                     slot = rule.get("planner_position")
-                    if not slot:
+                    if not slot or not hour_active(rule):
                         continue
                     context = position_context(selected_schedules, i, rule["time"], rule["days"], selected_dates)
                     if context is None or any(other == slot for _, other in context):
@@ -5739,7 +5777,6 @@ class RadioScheduler(QDialog):
         outer.addWidget(btn_box)
 
         if diag.exec() == QDialog.Accepted:
-            t = selected_times[0]
             n = txt_name.text().strip()
             act = combo_action.currentText()
             p = txt_file.text().strip()
@@ -5747,7 +5784,7 @@ class RadioScheduler(QDialog):
                 p = p[1:-1].strip()
             if act in ("Activar recepción remota", "Desactivar recepción remota"):
                 p = remote_slot.currentData()
-            event = {"id": event_id, "time": t, "name": n, "action": act, "param": p}
+            event = {"id": event_id, "name": n, "action": act, "param": p, **saved_hours(selected_schedules)}
             if m3u_principal.isChecked() and _supports_event_m3u_principal(act, p, kind.currentText()):
                 event["m3u_principal"] = True
             if act in ("Activar recepción remota", "Desactivar recepción remota", "Activar todas las recepciones remotas", "Desactivar todas las recepciones remotas"):
@@ -5757,7 +5794,7 @@ class RadioScheduler(QDialog):
             event["category"] = category.currentText().strip()
             if event["category"] not in self.audio_engine.event_categories:
                 self.audio_engine.event_categories.append(event["category"])
-            event.update(schedules=selected_schedules, emission_dates=list(selected_dates), days=list(selected_days), times=list(selected_times), disabled=not enabled.isChecked(),
+            event.update(emission_dates=list(selected_dates), disabled=not enabled.isChecked(),
                          kind=kind.currentText(), priority=priority.currentText(), immediate=immediate.isChecked(), record_event=record_event.isChecked(), event_metadata=event_metadata.isChecked(), overlay_volume=overlay_volume.value(),
                          block=block.isChecked() and kind.currentText() == "Normal",
                          block_duration_seconds=block_duration_seconds(), block_minutes=(block_duration_seconds() + 59) // 60, wait_minutes=wait_minutes.value(), wait_seconds=wait_seconds.value(), expiry_action="Descartar evento", expiry_bypass_lock=False)
@@ -14408,6 +14445,12 @@ class RadioAutomationMainWindow(QMainWindow):
                     marks["started"] = started_mark_with_gap
                 if param.lower().endswith(".m3u"):
                     self._event_m3u_started_marks(marks, self.audio_engine.player_principal, resolved_path)
+                enlatado = bool(ev.get('_enlatado_show'))
+                if enlatado:
+                    def mark_enlatado_started(mark=marks['started'], event=ev):
+                        mark()
+                        self._send_event_metadata(event)
+                    marks['started'] = mark_enlatado_started
                 ready_immediate = ev.pop('_decoded_immediate', None)
                 if ready_immediate is not None and ready_immediate[0] == resolved_path:
                     prepared_audio = {'prepared_audio': lambda candidate: ready_immediate[1] if candidate == resolved_path else None}
@@ -14447,7 +14490,8 @@ class RadioAutomationMainWindow(QMainWindow):
                         and not any(ev.get(key) for key in ('immediate', 'block', 'record_event', '_manual_dispatch', '_enlatado_show'))
                         and param == resolved_path and self._ordinary_overlap_track(resolved_path)):
                     self._ordinary_event_return = self._hidden_event_playback
-                self._send_event_metadata(ev)
+                if not enlatado:
+                    self._send_event_metadata(ev)
                 self._protect_event(ev, self.audio_engine.player_principal)
                 prepare_return = getattr(self, '_prepare_programme_return', None)
                 if prepare_return is not None and ev.get('_queued_at') is not None:
@@ -17445,7 +17489,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             immediate = show.get('immediate') is True
             event = dict(name=show['name'], action=action, param=path, kind='Normal',
                 immediate=immediate, wait_minutes=0 if immediate else wait, wait_seconds=0,
-                _enlatado_show=show, _enlatado_stamp=at)
+                event_metadata=True, _enlatado_show=show, _enlatado_stamp=at)
             if action == enlatados.RSS and show.get('podcast_download') is True:
                 event['podcast_download'] = True
             result.append(event)
