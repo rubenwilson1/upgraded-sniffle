@@ -12329,7 +12329,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp,
                 send_to_broadcast=True, config=audio_config,
                 **self._time_fade_args(),
-                **({'transition_on_tail': True} if exclusive else {}),
+                **({'transition_on_tail': True, 'drain_on_natural_end': True} if exclusive else {}),
             )
             deck = self.audio_engine.player_principal
             self._time_fade_token = (deck, deck._play_token)
