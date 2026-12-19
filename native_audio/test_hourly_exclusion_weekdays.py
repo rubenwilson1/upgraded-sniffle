@@ -13,6 +13,7 @@ if sys.platform != 'win32':
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6 import QtCore, QtGui, QtTest, QtWidgets
 from native_scheduler import rules_match
+from programme_exclusions import DateExclusionFields, describe_exclusion_dates
 from timelist import parse_two_digit_list, cartesian_pairs
 
 
@@ -27,7 +28,8 @@ class HourlyExclusionWeekdayTests(unittest.TestCase):
         scope = {name: getattr(module, name) for module in (QtWidgets, QtCore, QtGui)
                  for name in dir(module) if name.startswith('Q') or name in ('Qt', 'Signal')}
         scope.update(json=json, parse_two_digit_list=parse_two_digit_list,
-                     cartesian_pairs=cartesian_pairs,
+                     cartesian_pairs=cartesian_pairs, DateExclusionFields=DateExclusionFields,
+                     describe_exclusion_dates=describe_exclusion_dates,
                      accessibility=type('Speech', (), {'speak_player': staticmethod(lambda *a, **k: None)}))
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(src), 'exec'), scope)
         self.dialog = scope['AudioSettingsDialog']()

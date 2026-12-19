@@ -86,10 +86,10 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-local-',ignore_cleanup_erro
         return orig_execute(ev)
     w._execute_immediate_event=execute
     orig_fade=player.AudioPlayerDeck.begin_handoff_fade
-    def begin(deck,token,seconds):
+    def begin(deck,token,seconds,on_first_faded_pcm=None):
         assert seconds == settings.handoff
         mark('inicio_fundido_independiente')
-        return orig_fade(deck,token,seconds)
+        return orig_fade(deck,token,seconds,on_first_faded_pcm)
     player.AudioPlayerDeck.begin_handoff_fade=begin
     orig_play=player.AudioPlayerDeck.play_track
     def play(deck,*args,**kwargs):

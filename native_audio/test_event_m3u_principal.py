@@ -128,6 +128,10 @@ class EventM3UDispatchTests(unittest.TestCase):
                 setattr(self.obj, "_playlist_file", source), self.calls.append(("replace", source, dest, announce))),
             intro_music_started=SimpleNamespace(emit=dummy))
         self.deck = deck
+        def mark_hidden():
+            active = self.obj.audio_engine.player_principal
+            self.obj._hidden_event_playback = (active,active._play_token)
+        self.obj._mark_hidden_event = mark_hidden
         env = extract("_supports_event_m3u_principal", "_event_m3u_waits_for_end", env=dict(
             logging=logging, time=time, os=os, deque=deque, _REMOTE_RECEPTION_ACTIONS=(),
             virtual_spec=lambda path: None, play_instead_of_insert=lambda ev: ev,
