@@ -22,7 +22,7 @@ if sys.platform!='win32':
 m.sd.query_devices=lambda *_,**__:[]
 m.accessibility.speak_player=lambda *a,**k:None
 app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
-for key in ('clock_timer','_presenter_timer','_tone_timer'):
+for key in ('clock_timer','_presenter_timer','_tone_timer','_ddns_timer','relay_title_timer','_update_timer','_duration_refresh_timer'):
  getattr(w,key).stop()
 encoder_manager.stop_auto_connect()
 now=[dt.datetime(2026,12,14,23,59,58) if midnight else dt.datetime(2026,12,14,11,59,58)]; m.native_clock.now=lambda: now[0]
@@ -34,25 +34,46 @@ class Sink:
  def disconnect(self,*a,**kw): pass
 sink=Sink();encoder_manager.encoders=[sink];encoder_manager.send_audio=lambda wet,**kw: sink.send_audio(wet)
 fs=e.master_bus.sample_rate
+# No scheduled fade, physical audio device or ambient app work in this fixture.
+e.fade_settings['enabled']=False; e.time_fades['enabled']=False; e.toks_settings['enabled']=False
+submitted={}; events=[]
+bus_submit=e.master_bus.submit_audio
+def trace_submit(source_id, pcm, sample_rate, **kwargs):
+ deck=next((d for d in (*e.principal_decks,e.player_intro) if d.source_id==source_id),None)
+ if deck is not None:
+  key=pathlib.Path(deck.current_track).name
+  submitted[key]=submitted.get(key,0)+len(pcm)*fs/sample_rate
+ return bus_submit(source_id,pcm,sample_rate,**kwargs)
+e.master_bus.submit_audio=trace_submit
+for deck in (*e.principal_decks,e.player_intro):
+ if deck.signal_bridge is not None:
+  deck.signal_bridge.track_finished.connect(lambda number,token: events.append((number,token,time.monotonic())))
 with tempfile.TemporaryDirectory() as root:
  d=pathlib.Path(root); ret=d/'return'; ret.mkdir(); music=d/'music'; music.mkdir(); freqs=(317,683,1031,1681); lens=(1.6,1.15,.65,1.0)
  paths=[d/'news.wav',d/'second.wav',ret/'return.wav',music/'song.wav']
  for f,x,n in zip(paths,freqs,lens):
   y=.26*np.sin(2*np.pi*x*np.arange(round(fs*n))/fs); sf.write(f,np.column_stack((y,y)),fs)
  e.presenter_settings['rules']=[p.normalize_rule({'name':'synthetic', 'schedules':[{'days':[0],'start':'22:00' if midnight else '08:00','end':'02:00' if midnight else '20:00','profile':{'music_folders':[str(music)],'sections':{'pause_return':{'folders':[str(ret)],'no_background':True}}}}]})]
- w.list_tracks.clear();w.list_tracks.add_track_path(str(paths[-1]));w._playing_row=-1
+ w.list_tracks.clear();w._playing_row=-1
  event=lambda n,f: dict(name=n,action='Reproducir Archivo de Audio...',param=str(f),kind='Normal',_queue_dispatch=True)
- # Let both the native mixer and the worker queues reach their steady cadence.
- # A cold Windows runner can take longer than the programme to start callbacks.
- warm_deadline=time.monotonic()+8
- while time.monotonic()<warm_deadline:
-  app.processEvents(); time.sleep(.008)
-  with lock:
-   if sum(map(len,chunks))>=fs//2:
-    chunks.clear()
-    break
- else:
-  raise AssertionError('La mezcla de pruebas no se inició')
+ # Warm both the native mixer and the actual file-deck/pump route. A run of
+ # silent output proves the callback is alive, not that a new deck is ready.
+ warm=d/'warm.wav'; warm_hz=2390
+ y=.22*np.sin(2*np.pi*warm_hz*np.arange(round(fs*1.2))/fs)
+ sf.write(warm,np.column_stack((y,y)),fs)
+ min_ready=time.monotonic()+1.5
+ while time.monotonic()<min_ready:
+  app.processEvents(); time.sleep(.005)
+ w._execute_scheduled_event(event('Warmup',warm))
+ end=time.monotonic()+2.5
+ while time.monotonic()<end:
+  app.processEvents(); time.sleep(.005)
+ with lock:
+  recorded=np.concatenate(chunks)
+  assert np.count_nonzero(np.abs(recorded)>.08)>fs//2, 'el deck/mixer no se estabilizó antes del informativo'
+  chunks.clear()
+ submitted.clear();events.clear()
+ w.list_tracks.add_track_path(str(paths[-1]));w._playing_row=-1
  w._presenter_tick(); w._execute_scheduled_event(event('Informativo',paths[0]))
  if m3u:
   playlist=d/'programme.m3u';playlist.write_text(f"#EXTM3U\n{paths[1]}\n{paths[-1]}\n",encoding='utf-8')
@@ -76,11 +97,9 @@ with tempfile.TemporaryDirectory() as root:
  positions=[]
  for i,n in enumerate(lens):
   k=np.flatnonzero(bands[:,i]>.07);assert len(k)>0, (i,bands.max(axis=0))
-  # Keep the first rendition, including isolated jitter in the hosted CI
-  # capture. Count only windows with measured PCM, never a gap in the span.
-  segments=np.split(k, np.flatnonzero(np.diff(k)>6)+1)
+  segments=np.split(k, np.flatnonzero(np.diff(k)>2)+1)
   k=segments[0]
-  positions.append((k[0],k[-1])); assert len(k)*step>n-.10,(i,n,positions,[(len(x), x[0], x[-1]) for x in segments],len(bands),bands.max(axis=0))
+  positions.append((k[0],k[-1])); assert len(k)*step>n-.10,(i,n,positions,[(len(x), x[0], x[-1]) for x in segments],len(bands),bands.max(axis=0), {name:frames/fs for name,frames in submitted.items()}, events)
  pairs=list(zip(positions,positions[1:]))
  # A sample window at a hard boundary can contain the last samples of A
  # followed immediately by the start of B, with no simultaneous samples.
@@ -90,6 +109,7 @@ with tempfile.TemporaryDirectory() as root:
  for i,(a,b) in enumerate(pairs):
   shared=np.flatnonzero((bands[a[0]:b[1]+1,i]>.09)&(bands[a[0]:b[1]+1,i+1]>.09))+a[0]
   assert len(shared)==0 or (i<2 and len(shared)==1 and shared[0]==a[1]==b[0]), (i, shared, positions)
+ assert all(submitted.get(path.name,0)/fs >= length-.03 for path,length in zip(paths,lens)), submitted
  if m3u: assert w.list_tracks.get_item_path(w.list_tracks.item(1)) == str(paths[-1])
  print('PASS M3U pause return without overlap:' if m3u else 'PASS mixed PCM complete and no overlap:',[(round(a*step,3),round((b+1)*step,3)) for a,b in positions],flush=True)
 encoder_manager.encoders=[];encoder_manager.stop_auto_connect();e.shutdown();faulthandler.cancel_dump_traceback_later();isolation.cleanup()
