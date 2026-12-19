@@ -1,8 +1,9 @@
 """Isolated operator preview. This window cannot write settings or start playout."""
 from copy import deepcopy
+from datetime import datetime
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QLabel, QListWidget, QPushButton, QHBoxLayout, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QLabel, QLineEdit, QListWidget, QPushButton, QHBoxLayout, QVBoxLayout
 
 from publicidad_positions import compare_preview
 
@@ -18,9 +19,22 @@ class PositionsLab(QDialog):
         heading = QLabel('Orden del bloque · vista de ensayo')
         heading.setStyleSheet('font-size: 18px; font-weight: 600; padding-bottom: 4px;')
         layout_ui.addWidget(heading)
-        intro = QLabel(f'Pase de prueba: {when:%d/%m/%Y %H:%M}. No modifica el bloque guardado ni emite audio.')
+        intro = QLabel('No modifica el bloque guardado ni emite audio. La fecha de referencia fija el orden antiguo.')
         intro.setWordWrap(True)
         layout_ui.addWidget(intro)
+        dates = QHBoxLayout()
+        label = QLabel('&Pase de prueba:')
+        self.pass_at = QLineEdit(when.isoformat(timespec='seconds'))
+        self.pass_at.setAccessibleName('Fecha y hora del pase de prueba')
+        label.setBuddy(self.pass_at)
+        self.apply_date = QPushButton('O&tra fecha')
+        self.apply_date.setAutoDefault(False)
+        self.apply_date.setAccessibleName('Actualizar el pase de prueba')
+        self.apply_date.clicked.connect(self._set_pass)
+        self.pass_at.returnPressed.connect(self._set_pass)
+        for control in (label,self.pass_at,self.apply_date):
+            dates.addWidget(control)
+        layout_ui.addLayout(dates)
         self.entries = QListWidget(self)
         self.entries.setAccessibleName('Posiciones del bloque de Publicidad')
         self.entries.setAccessibleDescription('Cada fila indica posición, tipo y si sale en el pase de prueba.')
@@ -40,6 +54,17 @@ class PositionsLab(QDialog):
         close.clicked.connect(self.reject)
         self.entries.currentRowChanged.connect(self._enable_moves)
         self.update_rows(0)
+        self.entries.setFocus()
+
+    def _set_pass(self):
+        try:
+            self.when = datetime.fromisoformat(self.pass_at.text())
+        except ValueError:
+            self.status.setText('Fecha inválida. Usa AAAA-MM-DD HH:MM:SS.')
+            self.pass_at.setFocus()
+            self.pass_at.selectAll()
+            return
+        self.update_rows(self.entries.currentRow())
         self.entries.setFocus()
 
     def _enable_moves(self, index):

@@ -16,6 +16,7 @@ from unittest.mock import patch
 import numpy as np
 import soundfile as sf
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QAccessible
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -118,11 +119,21 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             old_count = lab.entries.count()
             b = next(i for i in range(old_count) if lab.entries.item(i).text().endswith('Cuña: Spot'))
             lab.entries.setCurrentRow(b); lab.entries.setFocus(); app.processEvents()
+            accessible = QAccessible.queryAccessibleInterface(lab.entries)
+            assert accessible.role()==QAccessible.Role.List
+            assert accessible.text(QAccessible.Text.Name)=='Posiciones del bloque de Publicidad'
+            assert accessible.child(b).role()==QAccessible.Role.ListItem
+            assert 'Cuña: Spot' in accessible.child(b).text(QAccessible.Text.Name)
+            assert any('No sale en este pase' in accessible.child(i).text(QAccessible.Text.Name)
+                       for i in range(accessible.childCount()))
             QTest.keyClick(lab.entries,Qt.Key.Key_Tab)
             assert lab.up.hasFocus(), lab.focusWidget()
             QTest.keyClick(lab.up,Qt.Key.Key_Space)
             app.processEvents()
             assert lab.entries.hasFocus() and lab.entries.currentRow()==b-1
+            assert accessible.child(b-1).state().selected
+            assert 'Cuña: Spot' in accessible.child(b-1).text(QAccessible.Text.Name)
+            print('PASS Qt accesible: lista, nombre, rol, fila ausente, teclado y foco tras mover',flush=True)
             assert lab.entries.item(b).text().endswith('jingle-entre-cunas')
             assert 'No sale' in next(lab.entries.item(i).text() for i in range(old_count)
                                      if 'Cuña: Spot cero' in lab.entries.item(i).text())
