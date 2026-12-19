@@ -147,6 +147,7 @@ with tempfile.TemporaryDirectory(prefix='srb-planificador-aleatoria-',ignore_cle
             with lock: record.clear()
             w._on_clock_tick();stamp[0]=monday;w._on_clock_tick();pump(.9)
             assert len(picks)==1,picks
+            assert w._planner_m3u_owner is None and w._event_m3u_principal_source is None
             e.scheduled_events[0]=dict(event,immediate=True,schedules=[dict(time='12:01:00',days=[0])])
             stamp[0]=monday+dt.timedelta(minutes=1);w._on_clock_tick();pump(.9)
             assert sorted(picks)==['primera.wav','segunda.wav'],picks

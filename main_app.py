@@ -14560,7 +14560,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._mark_hidden_event()
                 if promo_tracks and getattr(self,'_planner_m3u_suspended',None) is not None:
                     self._planner_m3u_promo = self._hidden_event_playback
-                elif param.lower().endswith('.m3u') and not any(ev.get(k) for k in (
+                elif is_m3u and not any(ev.get(k) for k in (
                         '_informativo_due','_promo_quantity','_enlatado_show','_publicidad')):
                     self._planner_m3u_owner = self._hidden_event_playback
                 # No filename guess: only files the user classified as music or
