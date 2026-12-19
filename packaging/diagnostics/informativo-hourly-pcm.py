@@ -3,6 +3,7 @@ import builtins
 import datetime as dt
 import io
 from pcm_handoff_fit import handoff_fit, verified_disjoint_handoff
+from pcm_reference_boundary import add_fixture_marker, capture_input_pcm, verified_decoded_cut
 import os
 from unittest.mock import patch
 from pathlib import Path
@@ -11,7 +12,7 @@ import tempfile
 import threading
 import time
 
-from_profile = tempfile.TemporaryDirectory(prefix='srb-informativo-pcm-')
+from_profile = tempfile.TemporaryDirectory(prefix='srb-informativo-pcm-',ignore_cleanup_errors=True)
 os.environ.update(LOCALAPPDATA=from_profile.name, APPDATA=from_profile.name, SRB_MAIN_DATA_DIR=from_profile.name)
 arguments = sys.argv[:]
 sys.argv[:] = [sys.argv[0], '--profile', 'InformativoLab']
@@ -60,11 +61,15 @@ def trace(ev):
     dispatched.append(ev.get('_informativo_transfer'));return original_execute(ev)
 w._execute_event_action=trace
 fs=e.master_bus.sample_rate
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     root=Path(tmp); hour=root/('h02m00.wav' if hour_format==12 else 'h14m00.wav'); bulletin=root/('bulletin.mp3' if renewed_news else 'bulletin.wav'); m3u=root/'bulletin.m3u'
     for p,f,length in ((hour,317,1.0),(bulletin,1031 if renewed_news else news_freq,70. if long_renewed_news else .7)):
         if p==hour and missing:continue
-        t=np.arange(round(fs*length))/fs;y=.26*np.sin(2*np.pi*f*t); sf.write(p,np.column_stack((y,y)),fs)
+        t=np.arange(round(fs*length))/fs;y=.26*np.sin(2*np.pi*f*t)
+        if renewed_news and p==hour:
+            y=add_fixture_marker(y,fs,outgoing=True)
+        sf.write(p,np.column_stack((y,y)),fs)
+    traces=capture_input_pcm(e,(hour,bulletin),fs) if renewed_news else None
     m3u.write_text(bulletin.name+'\n',encoding='utf-8')
     original=dict(name='Informativo aislado',action='Reproducir Archivo de Audio...',param=str(m3u),kind='Normal',
                  schedules=[dict(time='14:00:00',days=[0])],immediate=immediate)
@@ -137,7 +142,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert isinstance(prep._ready[2]._media._raw,io.BytesIO), 'la precarga no debe retener el MP3 en disco'
             replacement=root/'replacement.mp3'
             t=np.arange(round(fs*.7))/fs
-            y=.26*np.sin(2*np.pi*news_freq*t)
+            y=add_fixture_marker(.26*np.sin(2*np.pi*news_freq*t),fs,outgoing=False)
             sf.write(replacement,np.column_stack((y,y)),fs)
             os.replace(replacement,bulletin)  # same published filename, different actual contents
             assert playback_cache_key(str(bulletin)) != old_key
@@ -185,13 +190,18 @@ with tempfile.TemporaryDirectory() as tmp:
             print('Boletín frío: PCM entre fin de voz y primer boletín',gap_ms,'ms',flush=True)
             assert gap_ms <= 80, gap_ms
         assert len(voice)>=92 and news[0]-voice[-1]<=15,(voice,news)
-        assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice, news, n), (voice,news)
-        shared = np.flatnonzero((bands[:,0]>.06)&(bands[:,1]>.06))
-        if len(shared):
-            # A lower-threshold coincident bin still needs the same sample proof.
-            assert len(shared)==1
-            voice_low,news_low=[np.flatnonzero(bands[:,i]>.06) for i in (0,1)]
-            assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice_low, news_low, n)
+        if renewed_news:
+            actual_voice,actual_news=[np.concatenate(traces[str(path)]) for path in (hour,bulletin)]
+            assert len(actual_voice)>=round(fs*.95) and len(actual_news)>=round(fs*.64)
+            result=verified_decoded_cut(pcm,fs,actual_voice,actual_news,int(voice[-1]+1)*n,int(news[0])*n)
+            print('PASS boletín renovado tras voz: frontera sobre PCM entregado',result,flush=True)
+        else:
+            assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice, news, n), (voice,news)
+            shared = np.flatnonzero((bands[:,0]>.06)&(bands[:,1]>.06))
+            if len(shared):
+                assert len(shared)==1
+                voice_low,news_low=[np.flatnonzero(bands[:,i]>.06) for i in (0,1)]
+                assert verified_disjoint_handoff(pcm, fs, (317,news_freq), voice_low, news_low, n)
         assert np.max(bands[:max(0,voice[-1]-1),1])<.025,(voice,news,bands[:voice[-1]+1,1].max())
     print('PASS transferred hidden M3U:',hour_format, 'Inmediato' if immediate else 'Retardado',
           'hour absent' if missing or exclude_hour else 'hour ends before bulletin',
