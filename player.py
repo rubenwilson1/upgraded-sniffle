@@ -1353,7 +1353,6 @@ class AudioPlayerDeck:
                                 break
                             stop_requested.wait(min(.002,left))
 
-
             except Exception as e:
                 logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
                 print(f"Error en reproducción: {e}")
