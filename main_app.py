@@ -14516,6 +14516,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     send_to_broadcast=True, config=audio_config,
                     on_opened=marks["opened"], on_started=marks["started"],
                     earliest_pcm_at=ev.get('_earliest_event_pcm_at'),
+                    **({'drain_on_natural_end': True} if enlatado else {}),
                     **prepared_audio,
                     # Los eventos suenan con los fundidos globales (+ la regla de su
                     # carpeta), igual que la lista de reproducción (Rubén, dic 2026).

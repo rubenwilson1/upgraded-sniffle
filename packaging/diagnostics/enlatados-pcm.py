@@ -13,6 +13,7 @@ import numpy as np
 import soundfile as sf
 from PySide6.QtWidgets import QApplication
 from pcm_handoff_fit import verified_disjoint_handoff
+from pcm_reference_boundary import add_fixture_marker, capture_input_pcm, verified_decoded_cut
 
 choose_next = "--next" in sys.argv
 pause_show = "--pause" in sys.argv
@@ -62,9 +63,12 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
         paths=[show_dir/'lunes 1.wav',root/'spot.wav',root/'news.wav',show_dir/'lunes 2.wav',show_dir/'jueves 1.wav']
         freqs=(300,600,900,1500,2200)
         lengths=(.51,.44,.56,.52,.48)
-        for path,f,duration in zip(paths,freqs,lengths):
+        for index,(path,f,duration) in enumerate(zip(paths,freqs,lengths)):
             wave=.25*np.sin(2*np.pi*f*np.arange(round(fs*duration))/fs)
+            if live_pending or live_once:
+                wave=add_fixture_marker(wave,fs,outgoing=index==0)
             sf.write(path,np.column_stack((wave,wave)),fs)
+        traces=capture_input_pcm(e,paths,fs) if live_pending or live_once else None
         e.fade_settings['enabled']=False;e.time_fades['enabled']=False;e.time_announcement_enabled=False;e.toks_settings['enabled']=False
         w.list_tracks.clear()
         e.scheduled_events=[]
@@ -193,7 +197,14 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             assert all(abs(len(hits[i])-lengths[i]*100)<=5 for i in expected),[len(x) for x in hits]
             bounds=[(int(hits[i][0]),int(hits[i][-1])) for i in expected]
             for i,j in zip(expected,expected[1:]):
-                assert verified_disjoint_handoff(pcm,fs,(freqs[i],freqs[j]),hits[i],hits[j],width),bounds
+                if traces is not None:
+                    outgoing,incoming=[np.concatenate(traces[str(paths[k])]) for k in (i,j)]
+                    result=verified_decoded_cut(pcm,fs,outgoing,incoming,(int(hits[i][-1])+1)*width,int(hits[j][0])*width)
+                    assert len(outgoing)==round(lengths[i]*fs) and len(incoming)==round(lengths[j]*fs),result
+                    assert 0<=result['gap_samples']<=round(.10*fs) and 'shared' not in result,result
+                    print('PASS PCM Enlatados final íntegro:',result,flush=True)
+                else:
+                    assert verified_disjoint_handoff(pcm,fs,(freqs[i],freqs[j]),hits[i],hits[j],width),bounds
             assert row['folder_order']==order
             name=('live-delete' if live_delete else 'live-pending' if live_pending else 'live-once' if live_once else 'live-date')
             print(f'PASS PCM Enlatados {name}: {expected} {bounds}',flush=True)

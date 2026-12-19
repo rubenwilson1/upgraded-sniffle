@@ -899,7 +899,7 @@ class AudioPlayerDeck:
         send_to_broadcast: bool = True,
         config=None,
         fade_in=0.0, fade_out=0.0, overlap=0.0, trim_silence=False, silence_db=-50.0, on_started=None, on_error=None, fade_curve="linear", on_opened=None, earliest_pcm_at=None, preview_processor=None, prepared_audio=None, duration_cap=None, on_first_pcm=None, cut_fade=True, stream_tail_fade=False, prepared_stream=None,
-        transition_on_tail=False, resume_at=None,
+        transition_on_tail=False, resume_at=None, drain_on_natural_end=False,
     ):
         if preview_processor is not None and (engine is not None or send_to_broadcast or device_id is None or device_id < 0):
             raise ValueError("El Procesor de prueba solo admite una salida de preescucha independiente")
@@ -1340,6 +1340,19 @@ class AudioPlayerDeck:
 
                 if my_token == self._play_token and not stop_requested.is_set():
                     completed_normally = timeline.finish()
+                    if completed_normally and drain_on_natural_end and send_to_broadcast and engine is not None:
+                        # A natural-end callback may otherwise start the next
+                        # event and clear a partly consumed final mix block.
+                        bus = engine.master_bus
+                        until = time.monotonic() + .35
+                        while (my_token == self._play_token and not stop_requested.is_set()
+                               and bus.source_buffer_frames(self.source_id)):
+                            left = until-time.monotonic()
+                            if left <= 0:
+                                logging.getLogger(__name__).warning('Fin natural con PCM pendiente tras 350 ms')
+                                break
+                            stop_requested.wait(min(.002,left))
+
 
             except Exception as e:
                 logging.getLogger(__name__).error("Error interno: %s", sys.exc_info()[0].__name__, exc_info=True)
