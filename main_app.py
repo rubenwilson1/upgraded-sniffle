@@ -10539,7 +10539,7 @@ class RadioAutomationMainWindow(QMainWindow):
             self._start_presenter_voice()
             return engine.player_intro.is_playing
 
-    def _pause_return_before_playlist(self):
+    def _pause_return_before_playlist(self, *, drain_previous=False):
         """Aplaza la vuelta de la pausa, sin usar ni reordenar la cola de eventos."""
         due = getattr(self, "_pause_return_due", None)
         if not due:
@@ -10561,6 +10561,8 @@ class RadioAutomationMainWindow(QMainWindow):
                     or self._dtmf_active or getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None))):
             self._pause_return_waiting = True
             return True
+        if drain_previous and self._hold_pause_return_for_previous_pcm(due):
+            return True
         self._pause_return_due = None
         self._pause_return_waiting = False
         clip = self._presenter_clip(turn[0], "pause_return", now=now, turn=turn)
@@ -10573,6 +10575,32 @@ class RadioAutomationMainWindow(QMainWindow):
             self._pause_return_waiting = True
             return True
         return False
+
+    def _hold_pause_return_for_previous_pcm(self, due):
+        """For ordinary playlist resumption, wait for the previous PCM to leave the mix."""
+        engine = self.audio_engine
+        decks = (*engine.principal_decks, engine.player_sintonias)
+        tokens = tuple((deck.source_id, deck._play_token) for deck in decks)
+        pending = getattr(self, '_pause_return_previous_pcm', None)
+        if pending is not None and pending[0] is due and pending[1] == tokens:
+            return time.monotonic() < pending[2]
+        bus = engine.master_bus
+        rate = max(1, bus.sample_rate)
+        frames = max((bus.source_buffer_frames(d.source_id) for d in decks), default=0)
+        # Producer-finished and FIFO-empty can both precede PCM already in the current mix block.
+        wait = min(.5, frames / rate) + 2 * bus.block_size / rate
+        pending = self._pause_return_previous_pcm = (due, tokens, time.monotonic() + wait)
+        self._pause_return_waiting = True
+        def drained():
+            if getattr(self, '_pause_return_due', None) is not due or self._pause_return_previous_pcm is not pending:
+                return
+            remaining = pending[2] - time.monotonic()
+            if remaining > 0:
+                QTimer.singleShot(max(1, math.ceil(remaining * 1000)), drained)
+            else:
+                self._resume_programme_if_idle()
+        QTimer.singleShot(max(1, math.ceil(wait * 1000)), drained)
+        return True
 
     def _presenter_m3u_pause_due(self, path):
         due = getattr(self, "_pause_return_due", None)
@@ -11580,7 +11608,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         queue = getattr(self, "_priority_queue", [])
         return_due = getattr(self, "_pause_return_due", None)
-        if auto_advance and queue and return_due and len(return_due) > 2 and self._pause_return_before_playlist():
+        if auto_advance and queue and return_due and len(return_due) > 2 and self._pause_return_before_playlist(drain_previous=True):
             return
         while queue and queue[0][0] not in (1, 2):
             queue.pop(0)
@@ -11600,7 +11628,7 @@ class RadioAutomationMainWindow(QMainWindow):
             return
         if not count:
             return
-        if auto_advance and getattr(self, "_pause_return_due", None) and self._pause_return_before_playlist():
+        if auto_advance and getattr(self, "_pause_return_due", None) and self._pause_return_before_playlist(drain_previous=True):
             return
         self._pause_return_waiting = False
         next_row = (curr_row + 1) % count if curr_row >= 0 else 0

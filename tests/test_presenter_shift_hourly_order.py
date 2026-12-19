@@ -16,7 +16,7 @@ TREE = ast.parse((Path(__file__).resolve().parents[1] / 'main_app.py').read_text
 METHODS = {'_presenter_tick', '_dispatch_presenter_shift_intro', '_on_clock_tick',
            '_protected_hourly_in_progress', '_automatic_time_is_playing', '_hidden_event_active',
            '_start_presenter_voice', '_presenter_intro', '_publicidad_play', '_hold_m3u_for_pause_return',
-           '_resume_music_after_pause_return', '_presenter_m3u_music'}
+           '_resume_music_after_pause_return', '_presenter_m3u_music', '_hold_pause_return_for_previous_pcm'}
 
 
 class GreetingOrder(unittest.TestCase):
@@ -183,6 +183,33 @@ class GreetingOrder(unittest.TestCase):
             self.app._dispatch_presenter_shift_intro()
             self.assertEqual(self.presented, ['shift_intro.wav'])
             self.assertEqual(self.app._event_lock, (self.event, 2, None))
+
+    def test_previous_pcm_is_allowed_to_finish_before_plain_pause_return(self):
+        previous = NS(source_id='principal',_play_token=3)
+        self.engine.principal_decks = [previous]
+        self.engine.player_sintonias = NS(source_id='sintonias',_play_token=1)
+        self.engine.master_bus.source_buffer_frames = lambda source: 1920 if source=='principal' else 0
+        due = self.app._pause_return_due = ('ordinary',self.now)
+        self.app._resume_programme_if_idle = lambda: self.presented.append('resume')
+        self.assertTrue(self.app._hold_pause_return_for_previous_pcm(due))
+        self.assertTrue(self.app._hold_pause_return_for_previous_pcm(due))
+        delay, retry = self.timers.pop()
+        self.assertEqual(delay,60)
+        self.mono = .04
+        retry()
+        self.assertEqual(self.presented,[])
+        _, retry = self.timers.pop()
+        self.mono = .061
+        retry()
+        self.assertEqual(self.presented,['resume'])
+        self.assertFalse(self.app._hold_pause_return_for_previous_pcm(due))
+        previous._play_token += 1
+        self.assertTrue(self.app._hold_pause_return_for_previous_pcm(due))
+        _, stale = self.timers.pop()
+        self.app._pause_return_due = None
+        self.mono = .13
+        stale()
+        self.assertEqual(self.presented,['resume'])
 
     def test_resume_held_m3u_once_after_voice_and_protected_hour(self):
         self.engine.player_principal = self.event
