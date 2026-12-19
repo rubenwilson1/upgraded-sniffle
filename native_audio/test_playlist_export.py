@@ -49,7 +49,15 @@ class PlaylistExport(unittest.TestCase):
         action_node=next(item for item in bar.body if isinstance(item,ast.Expr) and "QKeySequence('Ctrl+Shift+E')" in ast.unparse(item))
         sub=shell.menuBar().addMenu('Lista').addMenu('Gestionar listas')
         exec(compile(ast.Module(body=[action_node],type_ignores=[]),'export menu','exec'),dict(namespace,self=shell,files_menu=sub))
-        shell.show();shell.activateWindow();app.processEvents()
+        # The user is exercising a WindowShortcut. On a hosted Windows runner
+        # the OS can reject foreground activation from a background process.
+        # Set this shell as Qt's active window and verify its deck has real
+        # keyboard focus before testing; do not invoke the action directly.
+        shell.show()
+        shell.activateWindow()
+        QApplication.setActiveWindow(shell)
+        app.processEvents()
+        self.assertIs(app.activeWindow(),shell)
         self.assertEqual(QAccessible.queryAccessibleInterface(button).text(QAccessible.Text.Name),'Exportar lista')
         with TemporaryDirectory() as folder:
             work=Path(folder)
@@ -58,7 +66,9 @@ class PlaylistExport(unittest.TestCase):
             for ext,deck,title in cases:
                 wanted=dict(FORMATS)[ext]
                 with patch.object(QFileDialog,'getSaveFileName',return_value=(str(work/ext),wanted)) as pick:
-                    deck.setFocus(Qt.TabFocusReason);app.processEvents()
+                    deck.setFocus(Qt.TabFocusReason)
+                    app.processEvents()
+                    self.assertIs(app.focusWidget(),deck)
                     if ext=='txt':
                         QTest.keyClick(deck,Qt.Key_E,Qt.ControlModifier|Qt.ShiftModifier)
                     else:
