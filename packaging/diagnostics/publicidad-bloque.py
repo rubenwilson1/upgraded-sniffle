@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad'))
+p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'fundidos-cruce'))
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
     root = Path(tmp)
@@ -88,6 +88,13 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 config['block']['actions'] = []
             else:
                 config['block']['actions'][0].pop('time')
+        if a.scenario == 'fundidos-cruce':
+            next_spot=root/'cuna-2.wav'
+            sf.write(next_spot,tone(683,.8),fs)
+            sf.write(spot,tone(317,.8),fs)
+            config['spots'].append(dict(config['spots'][0],id='s2',name='Cuña 2',path=str(next_spot),priority=2))
+            config['block']['actions']=[]
+            config['fillers']=[]
         if a.scenario == 'jingles-tonos-prioridad':
             assets = {}
             for name, hz in (('apertura', 211), ('segundo-inicio', 421), ('jingle-primera-posicion', 517),
@@ -112,6 +119,23 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                                    overlap=0, **{'in':.12,'out':.15}),
                               dict(folder=str(folder),recursive=False,enabled=True,type='Publicidad',curve='linear',
                                    overlap=0, **{'in':.08,'out':.22})]
+        chosen=[]
+        if a.scenario == 'fundidos-cruce':
+            e.folder_fades=[dict(name='Publicidad prueba',folder=str(root),recursive=False,enabled=True,type='Publicidad',curve='linear',
+                                 overlap=.25,**{'in':.12,'out':.15})]
+            e.fade_settings.update(enabled=True,overlap=.45,**{'in':.18,'out':.21})
+            proof=root/'perfil-fundidos-separado.json'
+            assert m.ConfigManager.save(e,playlist_items=[],path=str(proof))
+            e.folder_fades=[]
+            e.fade_settings.update(enabled=False,overlap=0.,**{'in':0.,'out':0.})
+            m.ConfigManager.load(e,path=str(proof))
+            assert (e.fade_settings['in'],e.fade_settings['out'],e.fade_settings['overlap'])==(.18,.21,.45)
+            assert (e.folder_fades[0]['in'],e.folder_fades[0]['out'],e.folder_fades[0]['overlap'])==(.12,.15,.25)
+            for deck in e.principal_decks:
+                def trace(*args, original=deck.play_track, **kwargs):
+                    chosen.append((Path(args[0]).name,kwargs.get('fade_in',0),kwargs.get('fade_out',0),kwargs.get('overlap',0)))
+                    return original(*args,**kwargs)
+                deck.play_track=trace
         # Do not start a timing assertion while the new Qt window and mixer are
         # still handling initial queued setup. This does not alter the ad timer.
         warm = time.monotonic() + 1.5
@@ -199,7 +223,21 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             spot_a, filler_a = amplitudes[:2]
             dtmf_a = np.max(amplitudes[2:], axis=0)
             spot_on = np.flatnonzero(spot_a > .07); dtmf_on = np.flatnonzero(dtmf_a > .07)
-            if a.scenario == 'jingles-tonos-prioridad':
+            if a.scenario == 'fundidos-cruce':
+                assert chosen==[('cuna.wav',.12,.15,0),('cuna-2.wav',.12,.15,0)],chosen
+                sa,fa=spot_a,filler_a
+                counts=[int(np.count_nonzero(values>.08)) for values in (sa,fa)]
+                both=int(np.count_nonzero((sa>.035)&(fa>.035)))
+                assert all(count>=25 for count in counts) and both<=1,(counts,both)
+                peaks=[]
+                for values in (sa,fa):
+                    hits=np.flatnonzero(values>.025)
+                    maximum=float(np.max(values[hits]))
+                    ratio=(round(float(np.mean(values[hits[:2]])/maximum),3),round(float(np.mean(values[hits[-2:]])/maximum),3))
+                    assert max(ratio)<.70,ratio
+                    peaks.append(ratio)
+                print('PASS 572: guardado/reapertura global (0.18,0.21,0.45), carpeta (0.12,0.15,0.25); reproductor',chosen,'rampas PCM',peaks,'bloques compartidos de 20 ms',both,flush=True)
+            elif a.scenario == 'jingles-tonos-prioridad':
                 # Distinct frequencies identify the audio actually captured by the broadcast bus.
                 sequence_freqs = (211, 421, 697, 517, 591, 683, 317, 852, 931)
                 basis = np.array([fn(2 * np.pi * hz * t) for hz in sequence_freqs
