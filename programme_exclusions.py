@@ -164,9 +164,10 @@ def _description(rule):
 
 class DateExclusionFields:
     """The same date inputs and validation for each exclusion manager."""
-    def __init__(self, parent, form, row, *, absolute=False, context=''):
+    def __init__(self, parent, form, row, *, absolute=False, context='', allow_empty=True):
         self.form = form
         self.absolute = absolute
+        self.allow_empty = allow_empty
         def date_field(label, length, hint, maximum):
             field = QLineEdit(parent)
             field.setMaxLength(length)
@@ -194,7 +195,7 @@ class DateExclusionFields:
             self.form.setRowVisible(field,visible)
 
     def value(self):
-        if self.absolute and not any(field.text() for field in self.fields):
+        if self.absolute and self.allow_empty and not any(field.text() for field in self.fields):
             return 'dates',[]
         if not self.month.hasAcceptableInput() or not self.day.hasAcceptableInput():
             raise ValueError('Escribe el día y el mes.')

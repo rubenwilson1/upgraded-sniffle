@@ -108,8 +108,15 @@ class PromosPanel(QWidget):
                 raise ValueError()
             if any(row is not old and os.path.normcase(os.path.normpath(row['path'])) == os.path.normcase(path) for row in items):
                 raise ValueError()
-            starts = start_fields.value()[1]
-            expires = end_fields.value()[1]
+            def active_date(toggle,fields):
+                if not toggle.isChecked():
+                    return []
+                try:
+                    return fields.value()[1]
+                except ValueError as error:
+                    raise ValueError(f'{toggle.text()}: {error}') from None
+            starts = active_date(start_toggle,start_fields)
+            expires = active_date(end_toggle,end_fields)
             if starts and expires and starts[0] > expires[0]:
                 raise ValueError('La caducidad no puede ser anterior al inicio.')
             result = dict(old, name=values['name'], path=path, enabled=values['enabled'])
@@ -131,6 +138,11 @@ class PromosPanel(QWidget):
                         ('path','Ruta de la promo',''), ('enabled','Promo disponible para emisión',True)), old, parse)
         form = dialog.layout()
         def date_block(title,context,key):
+            toggle = QCheckBox('Activar '+title.lower(),dialog)
+            toggle.setAccessibleName(toggle.text())
+            toggle.setAccessibleDescription('Marca esta casilla para usar los campos de día, mes y año.')
+            toggle.setChecked(bool(old.get(key)))
+            form.insertRow(form.rowCount()-1,toggle)
             group = QGroupBox(title,dialog)
             fields = QFormLayout(group)
             try:
@@ -138,15 +150,17 @@ class PromosPanel(QWidget):
             except (KeyError,TypeError,ValueError):
                 old_date = None
             date_fields = DateExclusionFields(group,fields,{'dates':[old_date] if old_date else []},
-                                               absolute=True,context=context)
+                                               absolute=True,context=context,allow_empty=False)
             form.insertRow(form.rowCount()-1,group)
-            return date_fields
-        start_fields = date_block('Fecha de inicio','inicio','starts')
-        end_fields = date_block('Fecha de caducidad','caducidad','expires')
-        note = QLabel('Ambos días cuentan. Deja una fecha vacía si no quieres ese límite. Las versiones anteriores no aplican estas fechas.',dialog)
+            toggle.toggled.connect(group.setEnabled)
+            group.setEnabled(toggle.isChecked())
+            return toggle,date_fields
+        start_toggle,start_fields = date_block('Fecha de inicio','inicio','starts')
+        end_toggle,end_fields = date_block('Fecha de caducidad','caducidad','expires')
+        note = QLabel('Ambos días cuentan. Si una casilla está desmarcada, ese límite no se aplica. Las versiones anteriores no aplican estas fechas.',dialog)
         note.setWordWrap(True)
         form.insertRow(form.rowCount()-1,note)
-        controls = [dialog.fields['enabled'],*start_fields.fields,*end_fields.fields,
+        controls = [dialog.fields['enabled'],start_toggle,*start_fields.fields,end_toggle,*end_fields.fields,
                     dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok)]
         for before,after in zip(controls,controls[1:]):
             dialog.setTabOrder(before,after)

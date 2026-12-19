@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
     import native_mixer
     import numpy as np
     import soundfile as sf
-    from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QLineEdit, QMessageBox, QPushButton
+    from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QFileDialog, QLineEdit, QMessageBox, QPushButton
+    from PySide6.QtCore import Qt
     from PySide6.QtGui import QAccessible
     from PySide6.QtTest import QTest
     from publicidad_ui import Table
@@ -94,13 +95,27 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
                 dialog.fields['name'].setText('Promo de ensayo')
                 dialog.fields['path'].setText(paths['a.wav'])
                 dialog.show(); app.processEvents()
+                capture = os.environ.get('SRB_PROMOS_SCREENSHOTS')
+                for suffix in ('inicio','caducidad'):
+                    toggle=next(b for b in dialog.findChildren(QCheckBox) if b.accessibleName()==f'Activar fecha de {suffix}')
+                    assert not toggle.isChecked()
+                    assert all(not f.isEnabled() for f in dialog.findChildren(QLineEdit) if f.accessibleName().endswith(' de '+suffix))
+                if capture:
+                    assert dialog.grab().save(str(Path(capture)/'promo-vigencia-desactivada.png'))
                 for suffix,values in (('inicio',('01','12','2026')),('caducidad',('31','12','2026'))):
+                    toggle=next(b for b in dialog.findChildren(QCheckBox) if b.accessibleName()==f'Activar fecha de {suffix}')
+                    toggle.setFocus(); QTest.keyClick(toggle,Qt.Key_Space)
+                    assert toggle.isChecked()
+                    with patch.object(QMessageBox,'warning',return_value=0) as warned:
+                        dialog._validate()
+                    assert warned.call_count==1 and dialog.result()!=QDialog.Accepted
+                    QTest.keyClick(toggle,Qt.Key_Tab)
+                    assert QApplication.focusWidget().accessibleName()==f'Día de {suffix}'
                     for piece,value in zip(('Día','Mes','Año'),values):
                         name=f'{piece} de {suffix}'
                         field=next(f for f in dialog.findChildren(QLineEdit) if f.accessibleName()==name)
-                        assert QAccessible.queryAccessibleInterface(field).text(QAccessible.Text.Name)==name
+                        assert field.isEnabled() and QAccessible.queryAccessibleInterface(field).text(QAccessible.Text.Name)==name
                         field.setFocus(); QTest.keyClicks(field,value)
-                capture = os.environ.get('SRB_PROMOS_SCREENSHOTS')
                 if capture:
                     assert dialog.grab().save(str(Path(capture)/'promo-inicio-y-caducidad.png'))
                 dialog._validate()
@@ -166,6 +181,18 @@ with tempfile.TemporaryDirectory(prefix='srb-promos-lab-', ignore_cleanup_errors
             assert [row['time'] for row in cfg['schedules']]==['14:02:00','15:02:00']
             assert [row['wait_seconds'] for row in cfg['schedules']]==[25,25]
             assert [row['quantity'] for row in cfg['schedules']]==[2,2]
+            def remove_just_expiry(dialog):
+                start=next(f for f in dialog.findChildren(QCheckBox) if f.accessibleName()=='Activar fecha de inicio')
+                expiry=next(f for f in dialog.findChildren(QCheckBox) if f.accessibleName()=='Activar fecha de caducidad')
+                assert start.isChecked() and expiry.isChecked()
+                expiry.setChecked(False)
+                assert all(not f.isEnabled() for f in dialog.findChildren(QLineEdit) if f.accessibleName().endswith(' de caducidad'))
+                dialog._validate()
+                return dialog.result()
+            panel.items.setCurrentRow(0)
+            with patch.object(Table,'exec',remove_just_expiry):
+                get_button(panel,'Editar… promos disponibles').click()
+            assert panel.draft['items'][0]['starts']=='2026-12-01' and 'expires' not in panel.draft['items'][0]
             settings.close()
         else:
             now = [dt.datetime(2026,12,14,13,59,59)]
