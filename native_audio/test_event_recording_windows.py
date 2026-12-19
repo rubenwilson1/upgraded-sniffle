@@ -10,6 +10,13 @@ import unittest
                      and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
                      'Disposable Windows CI only')
 class EventRecording(unittest.TestCase):
+    def test_recording_window_rules(self):
+        root = Path(__file__).resolve().parents[1]
+        proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_recording_schedule.py', '-v'],
+                               cwd=root, capture_output=True, text=True, timeout=20)
+        self.assertEqual(proof.returncode, 0, proof.stdout + '\n' + proof.stderr)
+        self.assertIn('Ran 5 tests', proof.stderr)
+
     def test_automatic_recording_and_legacy_flags(self):
         root = Path(__file__).resolve().parents[1]
         scripts = root / 'packaging' / 'diagnostics'

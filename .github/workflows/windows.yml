@@ -52,8 +52,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Acceso por teclado al horario' }
           python -m unittest discover -s tests -p "test_presenter_shift_hourly_order.py" -v
           if ($LASTEXITCODE -ne 0) { throw 'Bienvenida después de la locución y los eventos' }
-          python -m unittest discover -s tests -p "test_recording_schedule.py" -v
-          if ($LASTEXITCODE -ne 0) { throw 'Franjas de grabación automática' }
           python -m unittest discover -s tests -p "test_publicidad_manual_dispatch.py" -v
           if ($LASTEXITCODE -ne 0) { throw 'Despacho de publicidad pendiente' }
           python -m unittest native_audio.test_publicidad_tone_dialog -v
