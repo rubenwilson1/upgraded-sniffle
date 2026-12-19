@@ -196,15 +196,19 @@ class NativeAudioQueue:
         fn = getattr(self.lib, "srb_queue_write_cursor", None)
         if fn is None:
             return None
-        fn.argtypes, fn.restype = [ctypes.c_void_p], ctypes.c_size_t
+        if not getattr(fn, '_srb_signature_ready', False):
+            fn.argtypes, fn.restype = [ctypes.c_void_p], ctypes.c_size_t
+            fn._srb_signature_ready = True
         return fn(self.handle)
 
     def gate_after(self, reference, sample, max_wait):
         fn = getattr(self.lib, "srb_queue_gate", None)
         if fn is None:
             return False
-        p, z = ctypes.c_void_p, ctypes.c_size_t
-        fn.argtypes, fn.restype = [p, p, z, z], ctypes.c_int
+        if not getattr(fn, '_srb_signature_ready', False):
+            p, z = ctypes.c_void_p, ctypes.c_size_t
+            fn.argtypes, fn.restype = [p, p, z, z], ctypes.c_int
+            fn._srb_signature_ready = True
         return bool(fn(self.handle, reference.handle, sample, max_wait))
 
     def append(self, chunk):

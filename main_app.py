@@ -1663,6 +1663,7 @@ class BroadcastMasterBus:
         self.block_size = block_size
         self._lock = threading.Lock()
         self._sources = {}
+        self._reserved_local_decks = set()
         self.remote_audio = RemoteAudioRouter()
         self.remote_send_queue = NativeBusQueue.open(block_size, 8) or queue.Queue(maxsize=8)
         self._remote_primed = set()
@@ -1781,7 +1782,9 @@ class BroadcastMasterBus:
                 logging.getLogger(__name__).exception("Bus nativo: error al recibir audio; vuelvo a Python")
                 self._nbus = None
         with self._lock:
-            getattr(self,'_reserved_local_decks',set()).discard(source_id)
+            reserved = getattr(self, '_reserved_local_decks', None)
+            if reserved is not None:
+                reserved.discard(source_id)
             for store, chunk in entries:
                 buf = store.get(source_id)
                 if buf is None:
@@ -1839,7 +1842,8 @@ class BroadcastMasterBus:
         pump for that block. Reserve the queue early without inserting audio.
         """
         with self._lock:
-            fresh = source_id not in self._sources and source_id not in self._dry
+            fresh = all(store.get(source_id) is None or store[source_id].frames == 0
+                        for store in (self._sources, self._dry))
             for store in (self._sources, self._dry):
                 if source_id in store:
                     continue
@@ -1848,7 +1852,7 @@ class BroadcastMasterBus:
                 except (RuntimeError, AttributeError, MemoryError):
                     store[source_id] = AudioChunkBuffer()
             if fresh:
-                self.__dict__.setdefault('_reserved_local_decks',set()).add(source_id)
+                self._reserved_local_decks.add(source_id)
 
     def arm_local_ingress(self, outgoing, incoming, offset_seconds):
         """Align the new source to an exact sample of the next outgoing block."""
@@ -1883,7 +1887,9 @@ class BroadcastMasterBus:
         if getattr(self, "_nbus", None) is not None:
             self._nbus.clear_source(source_id)
         with self._lock:
-            getattr(self,'_reserved_local_decks',set()).discard(source_id)
+            reserved = getattr(self, '_reserved_local_decks', None)
+            if reserved is not None:
+                reserved.discard(source_id)
             self._remote_primed.discard(source_id)
             self._remote_last_sample.pop(source_id, None)
             for store in (self._sources, self._dry):
