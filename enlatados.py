@@ -1,5 +1,5 @@
 """Datos y orden explícito del Gestor de programas enlatados."""
-from datetime import time
+from datetime import datetime, time, timedelta
 import ntpath
 import os
 import re
@@ -113,6 +113,33 @@ def due(config, stamps, now):
             if slot is not None and not excluded(at,config['exclusions']):
                 occurrences.append((at,show,slot))
     return sorted(occurrences, key=lambda row:row[0])
+
+
+def upcoming_downloads(config, now, end):
+    """Feeds opted in for download with an eligible show coming up."""
+    from programme_exclusions import excluded
+    names = set()
+    for show in config['programmes']:
+        if (show.get('podcast_download') is not True or programme_source(show) != 'podcasts'
+                or not isinstance(show.get('id'),str) or not show.get('id') or not show.get('name')):
+            continue
+        item,_ = media(show,0)
+        if item is None or item[0] != RSS or item[1] in names:
+            continue
+        authored = positions(show)
+        day = now.date()
+        while day <= end.date():
+            for weekday, at in authored:
+                if day.weekday() != weekday:
+                    continue
+                stamp = datetime.combine(day,at,tzinfo=now.tzinfo)
+                if now < stamp <= end and not excluded(stamp,config['exclusions']):
+                    names.add(item[1])
+                    yield dict(name=show['name'],action=RSS,param=item[1],podcast_download=True)
+                    break
+            if item[1] in names or day == end.date():
+                break
+            day += timedelta(days=1)
 
 
 def media(show, slot, *, choose=None):

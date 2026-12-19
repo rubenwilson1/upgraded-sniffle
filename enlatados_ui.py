@@ -3,7 +3,7 @@ from copy import deepcopy
 from uuid import uuid4
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
@@ -216,6 +216,14 @@ class ProgramaEnlatadoDialog(QDialog):
         form = QFormLayout()
         self.podcast = QLineEdit(self.record.get('podcast',''))
         _label(form,'Dirección RSS del podcast:',self.podcast)
+        label = 'Descargar el episodio en vez de escucharlo en streaming'
+        self.podcast_download = QCheckBox(label,self)
+        self.podcast_download.setAccessibleName(label)
+        self.podcast_download.setChecked(self.record.get('podcast_download') is True)
+        form.addRow(self.podcast_download)
+        note = QLabel('Al marcarlo, el programa prepara la descarga antes del pase. Desmarcado, reproduce el RSS en streaming.',self)
+        note.setWordWrap(True)
+        form.addRow(note)
         layout.addLayout(form)
         layout.addStretch(1)
 
@@ -265,6 +273,10 @@ class ProgramaEnlatadoDialog(QDialog):
             files=[self.files.item(i).text() for i in range(self.files.count())], folder=self.folder.text(),
             folder_mode=self.order.currentData(), folder_order=[self.folder_list.item(i).data(Qt.UserRole)
                 for i in range(self.folder_list.count())], podcast=self.podcast.text().strip())
+        if self.podcast_download.isChecked():
+            edited['podcast_download'] = True
+        else:
+            edited.pop('podcast_download',None)
         if len(source_choices(edited))>1 and programme_source(edited) is None:
             QMessageBox.warning(self,self.windowTitle(),'Hay más de una fuente configurada. Elige cuál se emite en Configuración.')
             return

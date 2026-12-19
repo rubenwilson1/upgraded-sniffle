@@ -54,3 +54,24 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
     assert reopen.folder_list.item(1).text()=='lunes 2.mp3 (no disponible)'
     assert reopen.folder_list.item(2).text()=='martes 1.mp3'
     print('PASS orden visible y persistente de lunes a viernes por teclado',flush=True)
+
+    rss = ProgramaEnlatadoDialog(original={'id':'r','name':'RSS de prueba','podcast':'https://example.test/show.rss'})
+    rss.show()
+    rss.tabs.setCurrentIndex(3)
+    app.processEvents()
+    control = rss.podcast_download
+    assert not control.isChecked() and control.isEnabled()
+    assert QAccessible.queryAccessibleInterface(control).text(QAccessible.Text.Name)==        'Descargar el episodio en vez de escucharlo en streaming'
+    control.setFocus(Qt.TabFocusReason)
+    QTest.keyClick(control,Qt.Key_Space)
+    assert control.isChecked()
+    if os.environ.get('SRB_ENLATADOS_RSS_SCREENSHOT'):
+        assert rss.grab().save(os.environ['SRB_ENLATADOS_RSS_SCREENSHOT'])
+    rss.accept()
+    assert rss.result_record['podcast_download'] is True
+    reopen_rss = ProgramaEnlatadoDialog(original=rss.result_record)
+    assert reopen_rss.podcast_download.isChecked()
+    reopen_rss.podcast_download.setChecked(False)
+    reopen_rss.accept()
+    assert 'podcast_download' not in reopen_rss.result_record
+    print('PASS descarga RSS de Enlatados: casilla accesible y persistente por programa',flush=True)

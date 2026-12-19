@@ -22,3 +22,6 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
 
     def test_real_audio_each_pass_only_one_segment_with_ads_between(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM enlatados: lunes 1, publicidad, informativo, lunes 2; nunca jueves 1')
+
+    def test_local_pcm_from_scheduled_rss_after_prefetch(self):
+        self.run_fixture('enlatados-rss-pcm.py','PASS PCM RSS Enlatados: precarga íntegra y reproducción local')

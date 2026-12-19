@@ -11609,6 +11609,9 @@ class RadioAutomationMainWindow(QMainWindow):
         try:
             due = native_scheduler.due_events(self.audio_engine.scheduled_events, horizon, now)
             due += informativo.upcoming(self.audio_engine, now, horizon)
+            import enlatados
+            config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
+            due.extend(enlatados.upcoming_downloads(config,now,horizon))
         except Exception:
             logging.getLogger("programme").warning("Podcast: no se pudo calcular la precarga", exc_info=True)
             return
@@ -13576,13 +13579,14 @@ class RadioAutomationMainWindow(QMainWindow):
         en vez de empezar otra descarga paralela."""
         log = logging.getLogger("programme")
         feed_param = ev.get("param", "")
+        job_key = (feed_param,bool(ev.get("podcast_download")))
         inflight = self.__dict__.setdefault("_podcast_inflight", {})
-        if feed_param in inflight:
+        if job_key in inflight:
             if not prefetch:
-                inflight[feed_param].append(dict(ev))
+                inflight[job_key].append(dict(ev))
                 log.warning("Podcast: descarga ya en curso, el evento se suma: nombre=%s url=%s", ev.get("name"), feed_param)
             return
-        inflight[feed_param] = []
+        inflight[job_key] = []
         if prefetch:
             log.warning("Podcast: precargando episodio antes del evento: url=%s", feed_param)
         else:
@@ -13620,7 +13624,7 @@ class RadioAutomationMainWindow(QMainWindow):
                         seconds = _probe_remote_mp3_duration(url)
                     if seconds:
                         register_stream_duration(url, seconds)
-                    subscribers = inflight.pop(feed_param, [])
+                    subscribers = inflight.pop(job_key, [])
                     log.warning("Podcast en streaming: nombre=%s duracion=%ss", ev.get("name"), seconds or "?")
                     for sub in ([] if prefetch else [ev]) + subscribers:
                         try:
@@ -13647,6 +13651,8 @@ class RadioAutomationMainWindow(QMainWindow):
                         temp_path = out.name
                         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Servicios Radio Broadcaster"}), timeout=30) as response:
                             size = 0
+                            announced = str(getattr(response,'headers',{}).get('Content-Length','')).strip()
+                            expected = int(announced) if announced.isascii() and announced.isdigit() else None
                             while True:
                                 chunk = response.read(65536)
                                 if not chunk:
@@ -13657,6 +13663,8 @@ class RadioAutomationMainWindow(QMainWindow):
                                 out.write(chunk)
                         if not size:
                             raise ValueError("Episodio vacío")
+                        if expected is not None and size != expected:
+                            raise ValueError(f"Descarga incompleta del episodio: {size} de {expected} bytes")
                     with open(temp_path, "rb") as check:
                         magic = check.read(16)
                     if not (magic.startswith(b"ID3") or magic.startswith(b"OggS") or magic.startswith(b"fLaC")
@@ -13664,14 +13672,14 @@ class RadioAutomationMainWindow(QMainWindow):
                         raise ValueError("El episodio descargado no es audio (la URL no sirvió un mp3)")
                     os.replace(temp_path, path)
                     temp_path = None
-                subscribers = inflight.pop(feed_param, [])
+                subscribers = inflight.pop(job_key, [])
                 log.warning("Podcast descargado: nombre=%s archivo=%s", ev.get("name"), path)
                 if not prefetch:
                     self.podcast_ready.emit((ev, path, ""))
                 for sub in subscribers:
                     self.podcast_ready.emit((sub, path, ""))
             except Exception as exc:
-                subscribers = inflight.pop(feed_param, [])
+                subscribers = inflight.pop(job_key, [])
                 log.error("Podcast: error al descargar: nombre=%s url=%s error=%s", ev.get("name"), ev.get("param"), exc, exc_info=True)
                 if not prefetch:
                     self.podcast_ready.emit((ev, "", str(exc)))
@@ -17420,9 +17428,12 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             except (ValueError, TypeError):
                 continue
             immediate = show.get('immediate') is True
-            result.append(dict(name=show['name'], action=action, param=path, kind='Normal',
+            event = dict(name=show['name'], action=action, param=path, kind='Normal',
                 immediate=immediate, wait_minutes=0 if immediate else wait, wait_seconds=0,
-                _enlatado_show=show, _enlatado_stamp=at))
+                _enlatado_show=show, _enlatado_stamp=at)
+            if action == enlatados.RSS and show.get('podcast_download') is True:
+                event['podcast_download'] = True
+            result.append(event)
         return result
 
     def _enlatado_still_eligible(self, event):

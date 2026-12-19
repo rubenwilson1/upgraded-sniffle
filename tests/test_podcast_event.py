@@ -136,6 +136,32 @@ class PodcastEventTests(unittest.TestCase):
         self.assertIn("Podcast: descargando feed: nombre=Hit Clubbin", joined)
         self.assertIn("Podcast descargado: nombre=Hit Clubbin", joined)
 
+    def test_incomplete_download_is_not_emitted_or_cached(self):
+        def only_partial(req,timeout=0):
+            url = req.full_url
+            if url.endswith('.xml'):
+                return _Resp(FEED,url)
+            return _Resp(MP3,url,headers={'Content-Length':str(len(MP3)*2)})
+        urllib.request.urlopen = only_partial
+        self._run(download=True)
+        _,path,error = self.emitted[0]
+        self.assertEqual(path,'')
+        self.assertIn('Descarga incompleta',error)
+        self.assertFalse(list((Path(self.tmp.name)/'podcasts').iterdir()))
+
+    def test_same_feed_does_not_join_stream_to_inflight_download(self):
+        feed = 'https://ejemplo.test/feed.xml'
+        new_key = (feed,True)
+        self.obj._podcast_inflight = {new_key:[]}
+        self._url_map = {feed:FEED,'https://ejemplo.test/ep1.mp3':MP3}
+        self._run(download=False,feed_url=feed)
+        self.assertEqual(len(self.emitted),1)
+        self.assertTrue(self.emitted[0][1].startswith('stream+'))
+        self.assertEqual(self.obj._podcast_inflight,{new_key:[]})
+        self._run(download=True,feed_url=feed)
+        self.assertEqual(len(self.emitted),1)
+        self.assertEqual(len(self.obj._podcast_inflight[new_key]),1)
+
     def test_feed_que_no_es_rss_registra_error_con_nombre(self):
         self._url_map = {"https://ejemplo.test/feed.xml": HTML}
         self._run()

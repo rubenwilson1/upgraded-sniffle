@@ -65,3 +65,17 @@ class ProgramasEnlatados(unittest.TestCase):
         self.assertEqual(media({'podcast':'https://example.test/show.rss'},7),
                          ((RSS,'https://example.test/show.rss'),None))
         self.assertIsNone(media({'podcast':'file:///feed.rss'},7)[0])
+
+    def test_only_upcoming_opted_in_active_rss_is_prefetched(self):
+        from datetime import datetime
+        from enlatados import settings, upcoming_downloads
+        first = dict(id='r',name='RSS',podcast='https://example.test/show.rss',podcast_download=True,
+                     schedule_groups=[dict(weekdays=[2],hours='0',minutes='02',seconds='0')])
+        no_flag = dict(first,id='stream',podcast='https://example.test/stream.rss',podcast_download=False)
+        inactive = dict(first,id='file',podcast='https://example.test/not-active.rss',files=['x.wav'],source='files')
+        duplicate = dict(first,id='duplicate')
+        start,end = datetime(2026,12,14,23,55),datetime(2026,12,15,0,5)
+        cfg = settings(dict(programmes=[first,no_flag,inactive,duplicate]))
+        self.assertEqual([row['param'] for row in upcoming_downloads(cfg,start,end)], [first['podcast']])
+        cfg['exclusions'] = {'days':[1]}
+        self.assertEqual(list(upcoming_downloads(cfg,start,end)),[])
