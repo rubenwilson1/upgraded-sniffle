@@ -1,13 +1,15 @@
 """Exercise the actual encoder dialog using an isolated profile and no network."""
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+if sys.platform != 'win32':
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 
 class EncoderProcessingDialogTests(unittest.TestCase):
