@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from enlatados import folder_files, inventory, make_times
+from enlatados import folder_files, inventory, make_times, programme_source, source_choices
 from publicidad_ui import Table
 from programme_exclusions import ExclusionsDialog, programme_status, weekly_slots
 
@@ -154,6 +154,9 @@ class ProgramaEnlatadoDialog(QDialog):
         self.folder_status = QLabel()
         self.folder_status.setWordWrap(True)
         layout.addWidget(self.folder_status)
+        note = QLabel('Cada pase reproduce un archivo. En orden, las posiciones siguen los horarios de lunes a domingo.')
+        note.setWordWrap(True)
+        layout.addWidget(note)
         buttons = QHBoxLayout()
         self.move_up = _button('Subir',buttons,lambda: self._move(-1),name='Subir archivo en orden de emisión')
         self.move_down = _button('Bajar',buttons,lambda: self._move(1),name='Bajar archivo en orden de emisión')
@@ -221,6 +224,13 @@ class ProgramaEnlatadoDialog(QDialog):
         dialog.setWindowTitle('Configuración del programa enlatado')
         root = QVBoxLayout(dialog)
         form = QFormLayout()
+        source = QComboBox()
+        source.addItem('Automática si solo hay una fuente configurada','')
+        source.addItem('Archivos','files')
+        source.addItem('Carpetas','folder')
+        source.addItem('Podcasts','podcasts')
+        source.setCurrentIndex(max(0,source.findData(self.record.get('source',''))))
+        _label(form,'Fuente activa del programa:',source)
         timing = QComboBox()
         timing.addItem('Inmediato',True)
         timing.addItem('En espera',False)
@@ -238,7 +248,7 @@ class ProgramaEnlatadoDialog(QDialog):
         root.addWidget(note)
         _actions(dialog,root)
         if dialog.exec()==QDialog.Accepted:
-            self.record.update(immediate=bool(timing.currentData()),wait_minutes=wait.value())
+            self.record.update(source=source.currentData(), immediate=bool(timing.currentData()),wait_minutes=wait.value())
 
     @staticmethod
     def _remove(listing):
@@ -250,11 +260,15 @@ class ProgramaEnlatadoDialog(QDialog):
             QMessageBox.warning(self,self.windowTitle(),'Escribe un nombre para este programa.')
             self.name.setFocus()
             return
-        self.result_record = dict(self.record, name=self.name.text().strip(),
+        edited = dict(self.record, name=self.name.text().strip(),
             schedule_groups=[self.schedules.item(i).data(Qt.UserRole) for i in range(self.schedules.count())],
             files=[self.files.item(i).text() for i in range(self.files.count())], folder=self.folder.text(),
             folder_mode=self.order.currentData(), folder_order=[self.folder_list.item(i).data(Qt.UserRole)
                 for i in range(self.folder_list.count())], podcast=self.podcast.text().strip())
+        if len(source_choices(edited))>1 and programme_source(edited) is None:
+            QMessageBox.warning(self,self.windowTitle(),'Hay más de una fuente configurada. Elige cuál se emite en Configuración.')
+            return
+        self.result_record = edited
         super().accept()
 
 

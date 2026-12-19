@@ -6969,6 +6969,10 @@ class AudioSettingsDialog(QDialog):
         from promos_ui import PromosPanel
         self.promos_panel = PromosPanel(self, parent.audio_engine.system_settings.get('promos'))
         locuciones_tabs.addTab(self.promos_panel, "Promos")
+        from enlatados import settings as enlatados_settings
+        from enlatados_ui import ProgramasEnlatadosPanel
+        self.enlatados_panel = ProgramasEnlatadosPanel(self, enlatados_settings(parent.audio_engine.system_settings.get('enlatados')))
+        locuciones_tabs.addTab(self.enlatados_panel, "Programas enlatados")
         self.locuciones_tabs = locuciones_tabs
         self.tabs.addTab(locuciones_tabs, "Locuciones")
         access_tab = QWidget()
@@ -8596,6 +8600,11 @@ class AudioSettingsDialog(QDialog):
         system = audio_engine.system_settings
         old_ddns = system.get('ddns_providers')
         old_promos = system.get('promos')
+        old_enlatados = system.get('enlatados')
+        import enlatados
+        edited_enlatados = self.enlatados_panel.value()
+        if edited_enlatados != enlatados.settings(old_enlatados):
+            system['enlatados'] = edited_enlatados
         import promos
         if self.promos_panel.draft != promos.config_from(old_promos):
             system['promos'] = self.promos_panel.draft
@@ -8614,6 +8623,10 @@ class AudioSettingsDialog(QDialog):
                 system.pop('promos', None)
             else:
                 system['promos'] = old_promos
+            if old_enlatados is None:
+                system.pop('enlatados', None)
+            else:
+                system['enlatados'] = old_enlatados
             if old_ddns is None:
                 system.pop('ddns_providers', None)
             else:
@@ -10004,6 +10017,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 and self._pending_scheduled_events and not e.scheduler_paused
                 and not self._pending_scheduled_events[0].get("_podcast_wait")
                 and self._pending_scheduled_events[0].get("action") != "Reproducir podcast (RSS)"
+                and not self._pending_scheduled_events[0].get('_enlatado_show')
                 and self._pending_scheduled_events[0].get("kind") != "Superpuesto"
                 and e.time_fades.get("overlap", 0) > 0):
             # Tras la locución horaria con un evento en cola: el evento arranca en el
@@ -10029,11 +10043,12 @@ class RadioAutomationMainWindow(QMainWindow):
                                      getattr(outgoing, 'current_track', None))
                                  and pending[0].get('action') == 'Reproducir Archivo de Audio...'
                                  and pending[0].get('kind', 'Normal') == 'Normal'
+                                 and not pending[0].get('_enlatado_show')
                                  and self._ordinary_overlap_track(pending[0].get('param')))
         overlap = (outgoing.fade_parameters[2] if ordinary_event_bridge else
                    float(e.fade_settings.get('overlap', 0)) if pending and e.fade_settings.get('enabled') else 0.)
         effective_overlap = min(overlap, outgoing.duration_seconds / 2) if ordinary_event_bridge else overlap
-        if (play_token is not None and pending
+        if (play_token is not None and pending and not pending[0].get('_enlatado_show')
                 and (pending[0].get("_wait_for_tracks") or []) == [(deck_num, play_token)]
                 and self._pending_event_dispatch_blocker(ignore_wait=True) is None
                 and not self._hourly_due_soon(effective_overlap + 2.0)
@@ -10685,6 +10700,8 @@ class RadioAutomationMainWindow(QMainWindow):
         ad_state = getattr(getattr(self, "_publicidad_runtime", None), "state", None)
         if first.get("_informativo_due") and ad_state and ad_state.get("presenter_turn") is not None:
             return "cierre de Publicidad pendiente"
+        if first.get('_enlatado_show') and ad_state is not None:
+            return "cierre de Publicidad pendiente para el programa enlatado"
         # Superponer no desplaza el audio en curso; al salir de la cola
         # conserva exactamente su ruta de reproducción y su volumen.
         if first.get("kind") == "Superpuesto":
@@ -12359,6 +12376,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 urgent = next((ev for ev in pending_queue
                                if ev.get("immediate") and not ev.get("_after_hourly_voice") and not ev.get("disabled", False)
                                and not (ev.get("_informativo_due") and ad_state and ad_state.get("presenter_turn") is not None)
+                               and not (ev.get('_enlatado_show') and advertising_active)
                                and (not self._event_lock or ev.get("kind") == "Superpuesto")
                                and (not ev.get("_promo_quantity") or not advertising_active)
                                and (ev.get("action") in _REMOTE_RECEPTION_ACTIONS or not getattr(self, "_immediate_fade_active", False))), None)
@@ -12532,8 +12550,11 @@ class RadioAutomationMainWindow(QMainWindow):
             due_news = informativo.eligible_at(self.audio_engine.informativo_events, second_key,
                                                due_seconds, self.audio_engine.informativo_exclusions)
             news_ids = {id(ev) for ev in due_news}
-            matching_events = due_news + matching_events
+            shows_due = getattr(self, '_enlatados_due', None)
+            matching_events = due_news + matching_events + (shows_due(due_seconds, now) if shows_due is not None else [])
             def event_key(ev):
+                if ev.get('_enlatado_stamp') is not None:
+                    return ('enlatado', ev['_enlatado_show']['id'], ev['_enlatado_stamp'].isoformat())
                 return json.dumps({k: v for k, v in ev.items() if not k.startswith("_")}, sort_keys=True, default=str)
             waiting = {ev.get("_podcast_event_key") or event_key(ev)
                        for pending in (self._pending_scheduled_events, self._blocked_events, self._dtmf_events) for ev in pending}
@@ -12552,7 +12573,12 @@ class RadioAutomationMainWindow(QMainWindow):
                     is_news = id(ev) in news_ids
                     if is_news:
                         queued_ev["_informativo_due"] = True
-                    if len(due_seconds) > 1:
+                    if ev.get('_enlatado_stamp') is not None:
+                        due_stamp = ev['_enlatado_stamp']
+                        lateness = max(0.0, (second_key - due_stamp).total_seconds())
+                        queued_ev['_queued_at'] -= lateness
+                        queued_ev['_queued_wall'] -= lateness
+                    elif len(due_seconds) > 1:
                         # Recuperado tras un cuelgue: cuenta desde su segundo programado real.
                         for stamp in due_seconds:
                             if (informativo.eligible_at([ev], second_key, [stamp], self.audio_engine.informativo_exclusions)
@@ -12563,7 +12589,7 @@ class RadioAutomationMainWindow(QMainWindow):
                                 queued_ev["_queued_wall"] -= lateness
                                 break
                     unique_events.append(queued_ev)
-                    if ranked_clock and not is_news:
+                    if ranked_clock and not is_news and not ev.get('_enlatado_show'):
                         due_rank_rows.append((queued_ev, due_stamp))
             if ranked_clock:
                 from planner_positions import rank_due
@@ -12592,6 +12618,13 @@ class RadioAutomationMainWindow(QMainWindow):
                 if news_after:
                     self._queue_pending_events(dict(ev, _after_hourly_voice=True) for ev in news_after)
                     matching_events = [ev for ev in matching_events if not ev.get("_informativo_due")]
+                    if not matching_events:
+                        return True
+            if ad_state is not None:
+                shows_after = [ev for ev in matching_events if ev.get('_enlatado_show')]
+                if shows_after:
+                    self._queue_pending_events(dict(ev, _after_hourly_voice=True) for ev in shows_after)
+                    matching_events = [ev for ev in matching_events if not ev.get('_enlatado_show')]
                     if not matching_events:
                         return True
             priority_active = self._high_priority_pending() or any(
@@ -12867,7 +12900,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     deck.fade_parameters = original
             self._delayed_music_handoff = None
         if (configured is None or ev is None or ev.get('immediate') or ev.get('disabled')
-                or ev.get('kind', 'Normal') != 'Normal' or ev.get('_publicidad')
+                or ev.get('kind', 'Normal') != 'Normal' or ev.get('_publicidad') or ev.get('_enlatado_show')
                 or ev.get('action') != 'Reproducir Archivo de Audio...'
                 or not current.is_playing or (ev.get('_wait_for_tracks') or []) != [(current.deck_num, current._play_token)]
                 or self._pending_event_dispatch_blocker(ignore_wait=True) is not None
@@ -12897,6 +12930,13 @@ class RadioAutomationMainWindow(QMainWindow):
         # El informativo en espera tras la hora va delante; no altera las posiciones
         # relativas de los eventos ordinarios del Planificador.
         ordered = sorted(ordered, key=lambda ev: bool(ev.get('_informativo_due') and ev.get('_after_hourly_voice')), reverse=True)
+        # Keep the existing queue order, except for waiting shows that would
+        # otherwise come before a still-pending bulletin. Do not reorder ads.
+        last_news = max((i for i, ev in enumerate(ordered) if ev.get('_informativo_due')), default=-1)
+        if last_news >= 0:
+            head, tail = ordered[:last_news+1], ordered[last_news+1:]
+            waiting_show = lambda ev: ev.get('_enlatado_show') and not ev.get('immediate')
+            ordered = [ev for ev in head if not waiting_show(ev)] + [ev for ev in head if waiting_show(ev)] + tail
         if any(a is not b for a, b in zip(ordered, pending)):
             pending.clear()
             pending.extend(ordered)
@@ -13101,6 +13141,12 @@ class RadioAutomationMainWindow(QMainWindow):
 
     def _execute_immediate_event(self, ev):
         ev = play_instead_of_insert(ev)
+        if ev.get('_enlatado_show'):
+            if not self._enlatado_still_eligible(ev):
+                return
+            if getattr(getattr(self, '_publicidad_runtime', None), 'state', None) is not None:
+                self._queue_pending_events([dict(ev, _after_hourly_voice=True)])
+                return
         if not ev.get("_manual_dispatch") and self._protected_hourly_in_progress():
             self._queue_pending_events([dict(ev, _after_hourly_voice=True)])
             return
@@ -13442,6 +13488,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if ev.get("disabled", False):
             return
         if ev.get('_promo_quantity') and not self._promos_still_eligible(ev):
+            return
+        if ev.get('_enlatado_show') and not self._enlatado_still_eligible(ev):
+            self._resume_programme_if_idle()
             return
         delayed = not ev.get("immediate") and not ev.get("_manual_dispatch")
         if delayed and ev.get("_podcast_wait"):
@@ -13955,7 +14004,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 folder_rule = getattr(self.audio_engine, 'folder_rule', lambda path: None)(resolved_path)
                 if (folder_rule and folder_rule.get('type') in ('Música', 'Indicativo')
                         and ev.get('kind', 'Normal') == 'Normal' and ev.get('_queued_at') is not None
-                        and not any(ev.get(key) for key in ('immediate', 'block', 'record_event', '_manual_dispatch'))
+                        and not any(ev.get(key) for key in ('immediate', 'block', 'record_event', '_manual_dispatch', '_enlatado_show'))
                         and param == resolved_path and self._ordinary_overlap_track(resolved_path)):
                     self._ordinary_event_return = self._hidden_event_playback
                 self._send_event_metadata(ev)
@@ -16934,6 +16983,44 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                                 expired=self._event_wait_expired)
         except Exception:
             logging.getLogger(__name__).exception("Publicidad: error en el reloj de bloques")
+
+    def _enlatados_due(self, stamps, now):
+        import enlatados
+        config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
+        result = []
+        for at, show, position in enlatados.due(config, stamps, now):
+            media, reason = enlatados.media(show, position)
+            if media is None:
+                logging.getLogger("programme").warning("Programa enlatado %s: pase %s omitido, %s",
+                    show['name'], at.strftime('%H:%M:%S'), reason)
+                continue
+            action, path = media
+            try:
+                wait = max(0, min(60, int(show.get('wait_minutes', 0))))
+            except (ValueError, TypeError):
+                continue
+            immediate = show.get('immediate') is True
+            result.append(dict(name=show['name'], action=action, param=path, kind='Normal',
+                immediate=immediate, wait_minutes=0 if immediate else wait, wait_seconds=0,
+                _enlatado_show=show, _enlatado_stamp=at))
+        return result
+
+    def _enlatado_still_eligible(self, event):
+        import enlatados
+        from programme_exclusions import excluded
+        config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
+        show = event['_enlatado_show']
+        now = native_clock.now()
+        still_saved = any(row == show for row in config['programmes'])
+        if not still_saved or excluded(now, config['exclusions']) or excluded(event['_enlatado_stamp'], config['exclusions']):
+            logging.getLogger("programme").warning("Programa enlatado %s: pase descartado por cambio o exclusión", show['name'])
+            return False
+        path = event.get('param', '')
+        if (event.get('action') == enlatados.AUDIO and not event.get('_podcast_fade_feed')
+                and not os.path.isfile(path)):
+            logging.getLogger("programme").warning("Programa enlatado %s: el archivo del pase ya no está disponible", show['name'])
+            return False
+        return True
 
     def _promos_clock(self):
         import promos

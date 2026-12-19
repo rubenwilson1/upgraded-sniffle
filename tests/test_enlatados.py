@@ -22,3 +22,46 @@ class ProgramasEnlatados(unittest.TestCase):
         for args in (([], '12','5','0'), ([0],'24','5','0'), ([0],'12','5','60')):
             with self.assertRaises(ValueError):
                 make_times(*args)
+
+    def test_two_monday_passes_send_one_file_each_and_missing_does_not_shift(self):
+        from datetime import datetime
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from enlatados import due, media, settings
+        with TemporaryDirectory() as d:
+            names=['lunes 1.mp3','lunes 2.mp3','martes 1.mp3','martes 2.mp3']
+            for name in names:
+                (Path(d)/name).touch()
+            show=dict(id='h',name='H Show',folder=d,folder_mode='ordered',folder_order=names,
+                      schedule_groups=[dict(weekdays=[1,2],hours='12',minutes='00,30',seconds='0')])
+            spans=[datetime(2026,12,14,12,0), datetime(2026,12,14,12,30), datetime(2026,12,15,12,0)]
+            config=settings(dict(programmes=[show]))
+            offers=due(config,spans,spans[-1]);self.assertEqual(len(offers),3)
+            self.assertEqual([Path(media(row,pos)[0][1]).name for _,row,pos in offers],names[:3])
+            (Path(d)/names[1]).unlink()
+            self.assertIsNone(media(show,1)[0])
+            self.assertEqual(Path(media(show,2)[0][1]).name,names[2])
+            config['exclusions']={'days':[0]}
+            self.assertEqual([(at,pos) for at,_,pos in due(config,spans,spans[-1])],[(spans[-1],2)])
+
+    def test_ambiguous_source_is_not_played_or_inferred(self):
+        from enlatados import programme_source
+        show=dict(files=['anything.wav'],folder='some folder')
+        self.assertIsNone(programme_source(show))
+        show['source']='folder'
+        self.assertEqual(programme_source(show),'folder')
+
+    def test_single_file_rss_and_random_each_produce_only_one_descriptor(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from enlatados import AUDIO, RSS, media
+        with TemporaryDirectory() as d:
+            files=[Path(d)/name for name in ('a.wav','b.wav')]
+            for path in files:
+                path.touch()
+            self.assertEqual(media({'files':[str(files[0])]},7),((AUDIO,str(files[0])),None))
+            self.assertEqual(media({'folder':d,'folder_mode':'random'},1,choose=lambda a:a[-1]),
+                             ((AUDIO,str(files[1])),None))
+        self.assertEqual(media({'podcast':'https://example.test/show.rss'},7),
+                         ((RSS,'https://example.test/show.rss'),None))
+        self.assertIsNone(media({'podcast':'file:///feed.rss'},7)[0])

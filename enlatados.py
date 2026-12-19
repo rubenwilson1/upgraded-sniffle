@@ -60,3 +60,98 @@ def inventory(master_order, available):
         ordered.append((resolved or saved, 'ordered' if resolved is not None else 'missing'))
     ordered.extend((name,'new') for name in sorted(current.values(), key=str.casefold))
     return ordered
+
+
+AUDIO = 'Reproducir Archivo de Audio...'
+RSS = 'Reproducir podcast (RSS)'
+SOURCES = ('files','folder','podcasts')
+
+
+def settings(value):
+    if not isinstance(value, dict):
+        value = {}
+    shows = value.get('programmes', [])
+    return dict(programmes=[row for row in shows if isinstance(row,dict)] if isinstance(shows,list) else [],
+                exclusions=value.get('exclusions') if isinstance(value.get('exclusions'),dict) else {})
+
+
+def source_choices(show):
+    return [source for source, field in zip(SOURCES, ('files','folder','podcast')) if show.get(field)]
+
+
+def programme_source(show):
+    valid = source_choices(show)
+    saved = show.get('source')
+    if saved in valid:
+        return saved
+    return valid[0] if len(valid)==1 else None
+
+
+def positions(show):
+    """Wall-clock order of the show's weekly passes, independent of actual plays."""
+    found = set()
+    for group in show.get('schedule_groups', []):
+        try:
+            rows = make_times([d-1 for d in group['weekdays']], group['hours'], group['minutes'], group['seconds'])
+        except (TypeError, ValueError, KeyError, AttributeError):
+            continue
+        found.update((day,time.fromisoformat(row['time'])) for row in rows for day in row['days'])
+    return tuple(sorted(found))
+
+
+def due(config, stamps, now):
+    from programme_exclusions import excluded
+    if not config.get('programmes') or excluded(now,config['exclusions']):
+        return []
+    occurrences = []
+    for show in config['programmes']:
+        if not (isinstance(show.get('id'),str) and show.get('id') and show.get('name') and programme_source(show)):
+            continue
+        slots = {key:i for i,key in enumerate(positions(show))}
+        for at in stamps:
+            slot = slots.get((at.weekday(),at.time().replace(microsecond=0)))
+            if slot is not None and not excluded(at,config['exclusions']):
+                occurrences.append((at,show,slot))
+    return sorted(occurrences, key=lambda row:row[0])
+
+
+def media(show, slot, *, choose=None):
+    """Select exactly one source item. Never shift a later ordered file forward."""
+    from urllib.parse import urlsplit
+    from random import choice
+    source = programme_source(show)
+    if source == 'folder':
+        if show.get('folder_mode') == 'ordered':
+            order = unique_files(show.get('folder_order',[]))
+            if not 0 <= slot < len(order):
+                return None, 'no hay archivo colocado para este horario'
+            path = os.path.join(show['folder'],order[slot])
+        else:
+            try:
+                choices = folder_files(show['folder'])
+            except ValueError as exc:
+                return None, str(exc)
+            if not choices:
+                return None, 'carpeta sin archivos de audio'
+            path = os.path.join(show['folder'],(choose or choice)(choices))
+    elif source == 'files':
+        files = show['files']
+        if not files or (len(files)>1 and not 0 <= slot < len(files)):
+            return None,'no hay archivo colocado para este horario'
+        path = files[slot if len(files)>1 else 0]
+    elif source == 'podcasts':
+        feed = show['podcast']
+        try:
+            url = urlsplit(feed)
+        except (ValueError, TypeError):
+            return None,'dirección RSS no válida'
+        if url.scheme not in ('https','http') or not url.hostname:
+            return None,'dirección RSS no válida'
+        return (RSS,feed), None
+    else:
+        return None,'elige la fuente activa del programa'
+    if not isinstance(path,str) or not os.path.isabs(path) or not os.path.isfile(path):
+        return None,'archivo de este pase no disponible'
+    if not audio_name(os.path.basename(path)):
+        return None,'el archivo de este pase no es de audio'
+    return (AUDIO,path), None

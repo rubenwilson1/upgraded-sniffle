@@ -1,0 +1,24 @@
+"""Windows test job: real editor and correctly separated show/ads/news audio."""
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+
+@unittest.skipUnless(sys.platform=='win32','Windows native audio build')
+class ProgramasEnlatadosWindows(unittest.TestCase):
+    root=Path(__file__).resolve().parents[1]
+
+    def run_fixture(self,name,marker):
+        fixture=self.root/'packaging'/'diagnostics'/name
+        run=subprocess.run([sys.executable,'-u',str(fixture)],cwd=self.root,capture_output=True,
+                           text=True,errors='replace',timeout=50)
+        print(run.stdout,flush=True)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        self.assertIn(marker,run.stdout)
+
+    def test_visible_order_with_keyboard_and_missing_file_keeps_position(self):
+        self.run_fixture('enlatados-ui.py','PASS orden visible y persistente de lunes a viernes por teclado')
+
+    def test_real_audio_each_pass_only_one_segment_with_ads_between(self):
+        self.run_fixture('enlatados-pcm.py','PASS PCM enlatados: lunes 1, publicidad, informativo, lunes 2; nunca jueves 1')
