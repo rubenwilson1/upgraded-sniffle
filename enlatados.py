@@ -175,6 +175,32 @@ def upcoming_downloads(config, now, end):
             day += timedelta(days=1)
 
 
+def next_folder_selection(show, consumed=None):
+    """Pending single-use file, never a change to the weekly order."""
+    selection = show.get('next_folder_file')
+    if (programme_source(show) != 'folder' or show.get('folder_mode') != 'ordered'
+            or not isinstance(selection, dict) or selection.get('folder') != show.get('folder')
+            or not isinstance(selection.get('token'), str) or not selection['token']
+            or selection['token'] == consumed or not audio_name(selection.get('file'))):
+        return None
+    return selection
+
+
+def selected_folder_audio(show, name):
+    folder = show.get('folder')
+    if not isinstance(folder, str) or not os.path.isabs(folder) or not audio_name(name):
+        return None
+    path = os.path.join(folder, name)
+    return (AUDIO, path) if os.path.isfile(path) else None
+
+
+def same_programme_for_pending(first, second):
+    """Choosing a one-time next file must not cancel a pending/sounding pass."""
+    def authored(row):
+        return {key: value for key, value in row.items() if key != 'next_folder_file'}
+    return authored(first) == authored(second)
+
+
 def media(show, slot, *, choose=None):
     """Select exactly one source item. Never shift a later ordered file forward."""
     from urllib.parse import urlsplit

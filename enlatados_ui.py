@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from enlatados import folder_files, inventory, make_times, programme_source, source_choices
+from enlatados import folder_files, inventory, make_times, next_folder_selection, programme_source, source_choices
 from publicidad_ui import Table
 from programme_exclusions import ExclusionsDialog, programme_status, weekly_slots
 
@@ -38,7 +38,7 @@ def _actions(dialog, layout):
 
 
 class ProgramaEnlatadoDialog(QDialog):
-    def __init__(self, parent=None, original=None):
+    def __init__(self, parent=None, original=None, consumed=None):
         super().__init__(parent)
         self.record = deepcopy(original or {'id':uuid4().hex})
         self.setWindowTitle('Editar programa enlatado' if original else 'Añadir programa enlatado')
@@ -46,6 +46,8 @@ class ProgramaEnlatadoDialog(QDialog):
         self._available = []
         self._working_order = self.record.get('folder_order',[])[:]
         self._unavailable_folder = False
+        self._consumed = consumed or {}
+        self._one_shot_edited = False
         root = QVBoxLayout(self)
         identity = QFormLayout()
         self.name = QLineEdit(self.record.get('name',''))
@@ -58,6 +60,8 @@ class ProgramaEnlatadoDialog(QDialog):
         self._files()
         self._folders()
         self._podcasts()
+        self.tabs.currentChanged.connect(self._order_buttons)
+        self._order_buttons()
         root.addWidget(_button('Configuración…', None, self._configuration, name='Configuración del programa enlatado'))
         _actions(self, root)
 
@@ -160,6 +164,11 @@ class ProgramaEnlatadoDialog(QDialog):
         buttons = QHBoxLayout()
         self.move_up = _button('Subir',buttons,lambda: self._move(-1),name='Subir archivo en orden de emisión')
         self.move_down = _button('Bajar',buttons,lambda: self._move(1),name='Bajar archivo en orden de emisión')
+        self.pick_next = _button('Usar en el próximo pase',buttons,self._pick_next)
+        self.clear_next = _button('Quitar elección para el próximo pase',buttons,self._clear_next)
+        self.next_status = QLabel(self)
+        self.next_status.setWordWrap(True)
+        layout.addWidget(self.next_status)
         layout.addLayout(buttons)
         self.folder_list.currentRowChanged.connect(self._order_buttons)
         self.order.currentIndexChanged.connect(self._order_buttons)
@@ -171,6 +180,7 @@ class ProgramaEnlatadoDialog(QDialog):
             return
         self.folder_list.clear()
         self._working_order = []
+        self.record.pop('next_folder_file',None)
         self.folder.setText(selected)
         self._refresh_inventory()
 
@@ -200,6 +210,32 @@ class ProgramaEnlatadoDialog(QDialog):
         selected = self.folder_list.currentRow()
         self.move_up.setEnabled(ordered and selected>0)
         self.move_down.setEnabled(ordered and 0<=selected<self.folder_list.count()-1)
+        draft = self._folder_draft() if hasattr(self,'podcast') else dict(self.record,folder=self.folder.text(),folder_mode=self.order.currentData())
+        consumed = self._consumed.get(self.record.get('id'))
+        pending = next_folder_selection(draft, consumed)
+        selected_name = self.folder_list.item(selected).data(Qt.UserRole) if selected >= 0 else None
+        self.pick_next.setEnabled(ordered and programme_source(draft)=='folder' and selected_name in self._available)
+        self.clear_next.setEnabled(pending is not None)
+        copy = 'Próximo pase: ' + pending['file'] + '. Solo una vez, sin cambiar el orden.' if pending else 'Próximo pase: según el orden de la lista.'
+        self.next_status.setText(copy)
+        self.pick_next.setAccessibleDescription(copy + ' Se aplica al guardar la configuración general. No corta lo que suena.')
+
+    def _folder_draft(self):
+        return dict(self.record,folder=self.folder.text(),folder_mode=self.order.currentData(),
+                    files=[self.files.item(i).text() for i in range(self.files.count())],podcast=self.podcast.text().strip())
+
+    def _pick_next(self):
+        current = self.folder_list.currentItem()
+        if current is None or not self.pick_next.isEnabled():
+            return
+        self.record['next_folder_file'] = dict(folder=self.folder.text(),file=current.data(Qt.UserRole),token=uuid4().hex)
+        self._one_shot_edited = True
+        self._order_buttons()
+
+    def _clear_next(self):
+        self.record.pop('next_folder_file',None)
+        self._one_shot_edited = True
+        self._order_buttons()
 
     def _move(self, direction):
         start = self.folder_list.currentRow()
@@ -257,6 +293,7 @@ class ProgramaEnlatadoDialog(QDialog):
         _actions(dialog,root)
         if dialog.exec()==QDialog.Accepted:
             self.record.update(source=source.currentData(), immediate=bool(timing.currentData()),wait_minutes=wait.value())
+            self._order_buttons()
 
     @staticmethod
     def _remove(listing):
@@ -273,6 +310,10 @@ class ProgramaEnlatadoDialog(QDialog):
             files=[self.files.item(i).text() for i in range(self.files.count())], folder=self.folder.text(),
             folder_mode=self.order.currentData(), folder_order=[self.folder_list.item(i).data(Qt.UserRole)
                 for i in range(self.folder_list.count())], podcast=self.podcast.text().strip())
+        if self._one_shot_edited and self._working_order and self._working_order == self.record.get('folder_order'):
+            edited['folder_order'] = self._working_order[:]
+        if next_folder_selection(edited,self._consumed.get(edited['id'])) is None:
+            edited.pop('next_folder_file',None)
         if self.podcast_download.isChecked():
             edited['podcast_download'] = True
         else:
@@ -285,9 +326,10 @@ class ProgramaEnlatadoDialog(QDialog):
 
 
 class ProgramasEnlatadosPanel(QWidget):
-    def __init__(self,parent=None,config=None):
+    def __init__(self,parent=None,config=None,consumed=None):
         super().__init__(parent)
         config = config or {}
+        self._consumed = consumed or (lambda: {})
         self.programmes = deepcopy(config.get('programmes', []))
         self.exclusions = deepcopy(config.get('exclusions', {}))
         self.setAccessibleName('Gestor de programas enlatados')
@@ -329,7 +371,7 @@ class ProgramasEnlatadosPanel(QWidget):
         row = self.listing.currentRow()
         if edit and row < 0:
             return
-        dlg = ProgramaEnlatadoDialog(self,self.programmes[row] if edit else None)
+        dlg = ProgramaEnlatadoDialog(self,self.programmes[row] if edit else None,self._consumed())
         if dlg.exec()==QDialog.Accepted:
             item = dlg.result_record
             if edit:

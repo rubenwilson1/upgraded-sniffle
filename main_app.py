@@ -7106,7 +7106,8 @@ class AudioSettingsDialog(QDialog):
         locuciones_tabs.addTab(self.promos_panel, "Promos")
         from enlatados import settings as enlatados_settings
         from enlatados_ui import ProgramasEnlatadosPanel
-        self.enlatados_panel = ProgramasEnlatadosPanel(self, enlatados_settings(parent.audio_engine.system_settings.get('enlatados')))
+        self.enlatados_panel = ProgramasEnlatadosPanel(self, enlatados_settings(parent.audio_engine.system_settings.get('enlatados')),
+                                                       consumed=getattr(parent, '_enlatados_next_consumed', None))
         locuciones_tabs.addTab(self.enlatados_panel, "Programas enlatados")
         self.locuciones_tabs = locuciones_tabs
         self.tabs.addTab(locuciones_tabs, "Locuciones")
@@ -12827,6 +12828,10 @@ class RadioAutomationMainWindow(QMainWindow):
                             ev.get("name"), ev.get("action"))
                         accessibility.speak_player(f"Evento {ev.get('name', 'sin nombre')} descartado por bloqueo", interrupt=False)
                 matching_events = admitted
+            choose_enlatado = getattr(self, '_choose_enlatado_pass', None)
+            if choose_enlatado is not None:
+                matching_events = [chosen for event in matching_events
+                                   if (chosen := choose_enlatado(event)) is not None]
             if linked_ad:
                 # News due inside the actual block is held until its closing items end,
                 # including immediate news. Manual/DTMF and other events keep their paths.
@@ -17442,17 +17447,73 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         except Exception:
             logging.getLogger(__name__).exception("Publicidad: error en el reloj de bloques")
 
+    def _enlatados_next_consumed(self):
+        consumed = getattr(self, '_enlatados_consumed', None)
+        if consumed is None:
+            consumed = self._enlatados_consumed = {}
+            try:
+                with open(os.path.join(DATA_DIR, 'enlatados-proximo-usado.json'), encoding='utf-8') as src:
+                    value = json.load(src)
+                if not isinstance(value, dict) or any(not isinstance(token,str) for token in value.values()):
+                    raise ValueError('Estado de próximos pases inválido')
+                consumed.update(value)
+            except FileNotFoundError:
+                pass
+            except (ValueError, OSError):
+                logging.getLogger('programme').exception('Enlatados: no se pudo leer el estado del próximo pase')
+                self._enlatados_next_state_unreadable = True
+        return consumed
+
+    def _choose_enlatado_pass(self, event):
+        show = event.get('_enlatado_show')
+        if show is None:
+            return event
+        if not show.get('next_folder_file'):
+            return None if event.get('_enlatado_no_default') else event
+        import enlatados
+        consumed = self._enlatados_next_consumed()
+        selection = enlatados.next_folder_selection(show, consumed.get(show['id']))
+        if selection is None:
+            return None if event.get('_enlatado_no_default') else event
+        log = logging.getLogger('programme')
+        if getattr(self, '_enlatados_next_state_unreadable', False):
+            log.warning('Enlatados: no se puede verificar si ya se usó la selección de %s; pase omitido', show['name'])
+            return None
+        path = os.path.join(DATA_DIR, 'enlatados-proximo-usado.json')
+        token = selection['token']
+        offered = enlatados.selected_folder_audio(show, selection['file'])
+        updated = dict(consumed)
+        updated[show['id']] = token
+        try:
+            with open(path + '.tmp', 'w', encoding='utf-8') as dst:
+                json.dump(updated, dst, ensure_ascii=False)
+            os.replace(path + '.tmp', path)
+        except OSError:
+            log.exception('Enlatados: no se pudo reservar una sola vez el próximo pase de %s', show['name'])
+            return None
+        consumed[show['id']] = token
+        if offered is None:
+            log.warning('Enlatados: archivo elegido para el próximo pase no disponible; pase omitido: %s', show['name'])
+            return None
+        action, audio = offered
+        # The explicit one-time choice cannot interrupt the current audio.
+        return dict(event, action=action, param=audio, immediate=False, _enlatado_no_default=False)
+
     def _enlatados_due(self, stamps, now):
         import enlatados
         config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
         result = []
+        consumed = None
         for at, show, position in enlatados.due(config, stamps, now):
             media, reason = enlatados.media(show, position)
-            if media is None:
+            if show.get('next_folder_file') and consumed is None:
+                consumed = self._enlatados_next_consumed()
+            selection = enlatados.next_folder_selection(show, (consumed or {}).get(show['id']))
+            if media is None and selection is None:
                 logging.getLogger("programme").warning("Programa enlatado %s: pase %s omitido, %s",
                     show['name'], at.strftime('%H:%M:%S'), reason)
                 continue
-            action, path = media
+            action, path = media or (enlatados.AUDIO, '')
             try:
                 wait = max(0, min(60, int(show.get('wait_minutes', 0))))
             except (ValueError, TypeError):
@@ -17460,7 +17521,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             immediate = show.get('immediate') is True
             event = dict(name=show['name'], action=action, param=path, kind='Normal',
                 immediate=immediate, wait_minutes=0 if immediate else wait, wait_seconds=0,
-                event_metadata=True, _enlatado_show=show, _enlatado_stamp=at)
+                event_metadata=True, _enlatado_show=show, _enlatado_stamp=at, _enlatado_no_default=media is None)
             if action == enlatados.RSS and show.get('podcast_download') is True:
                 event['podcast_download'] = True
             result.append(event)
@@ -17472,7 +17533,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         config = enlatados.settings(self.audio_engine.system_settings.get('enlatados'))
         show = event['_enlatado_show']
         now = native_clock.now()
-        still_saved = any(row == show for row in config['programmes'])
+        still_saved = any(enlatados.same_programme_for_pending(row, show) for row in config['programmes'])
         if not still_saved or excluded(now, config['exclusions']) or excluded(event['_enlatado_stamp'], config['exclusions']):
             logging.getLogger("programme").warning("Programa enlatado %s: pase descartado por cambio o exclusión", show['name'])
             return False

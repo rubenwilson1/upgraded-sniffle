@@ -14,6 +14,8 @@ import soundfile as sf
 from PySide6.QtWidgets import QApplication
 from pcm_handoff_fit import verified_disjoint_handoff
 
+choose_next = "--next" in sys.argv
+
 with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_errors=True) as tmp:
     root=Path(tmp)
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp)
@@ -62,6 +64,15 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
         e.system_settings['enlatados']=dict(programmes=[dict(name='H Show',id='hshow',source='folder',folder=str(show_dir),
             folder_mode='ordered',folder_order=[p.name for p in (paths[0],paths[3],paths[4])],immediate=False,wait_minutes=3,
             schedule_groups=[dict(weekdays=[1,4],hours='12',minutes='00,30',seconds='00')])],exclusions={})
+        if choose_next:
+            replacement = show_dir/'selección.wav'
+            paths.append(replacement)
+            freqs += (2520,)
+            lengths += (.55,)
+            extra = .25*np.sin(2*np.pi*freqs[-1]*np.arange(round(fs*lengths[-1]))/fs)
+            sf.write(replacement,np.column_stack((extra,extra)),fs)
+            e.informativo_events = []
+            e.system_settings['enlatados']['programmes'][0]['schedule_groups']=[dict(weekdays=[1],hours='12',minutes='00,01,02',seconds='00')]
         cfg={'spots':[dict(path=str(paths[1]),kind='file',scheduled_slots=dict(days=[0],hours=[12],minutes=[15]))],
              'times':[dict(name='Publicidad entre bloques',days='1',time='12:15:00')],'block':{'actions':[]}}
         data=Path(m.DATA_DIR);data.mkdir(parents=True,exist_ok=True)
@@ -78,6 +89,44 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-pcm-',ignore_cleanup_erro
             assert sum(map(len,audio))>=fs//2
             audio.clear()
         w._on_clock_tick()
+        if choose_next:
+            fake_now[0]=dt.datetime(2026,12,14,12,0)
+            pump(.16,clock=True)
+            deck = e.player_principal
+            assert deck.is_playing and deck._play_token == w._hidden_event_playback[1]
+            current = deck._play_token
+            show = e.system_settings['enlatados']['programmes'][0]
+            order = show['folder_order'][:]
+            # Save the correction while the first block is in progress. Mark the
+            # program immediate for later occurrences to stress non-interruption.
+            e.system_settings['enlatados']['programmes'][0] = dict(show, immediate=True,
+                next_folder_file=dict(folder=str(show_dir),file=replacement.name,token='fixture-once'))
+            fake_now[0]=dt.datetime(2026,12,14,12,1)
+            w._on_clock_tick()
+            assert deck.is_playing and deck._play_token==current
+            queued = [ev for ev in w._pending_scheduled_events if ev.get('_enlatado_show')]
+            assert len(queued)==1 and queued[0]['param']==str(replacement) and not queued[0]['immediate'], queued
+            pump(1.15,clock=True)
+            del w._enlatados_consumed
+            assert w._enlatados_next_consumed()=={'hshow':'fixture-once'}
+            fake_now[0]=dt.datetime(2026,12,14,12,2)
+            pump(1.0,clock=True)
+            with lock:
+                pcm=np.concatenate(audio)
+            width=round(fs*.01); axis=np.arange(width)/fs
+            basis=np.array([fn(2*np.pi*f*axis) for f in freqs for fn in (np.sin,np.cos)]).T
+            fit=pcm[:len(pcm)//width*width].reshape(-1,width)@np.linalg.pinv(basis).T
+            bands=np.linalg.norm(fit.reshape(-1,len(freqs),2),axis=2)
+            hit=[np.flatnonzero(bands[:,i]>.07) for i in range(len(freqs))]
+            assert all(not len(hit[i]) for i in (1,2,3))
+            bounds=[]
+            for i in (0,5,4):
+                assert (lengths[i]-.05)*100<=len(hit[i])<=(lengths[i]+.04)*100,(i,len(hit[i]))
+                bounds.append((int(hit[i][0]),int(hit[i][-1])))
+            assert bounds[0][1]<bounds[1][0] and bounds[1][1]<bounds[2][0],bounds
+            assert e.system_settings['enlatados']['programmes'][0]['folder_order']==order
+            print('PASS PCM Enlatados próximo pase: conserva bloque actual, una sola sustitución y vuelve al orden',bounds,flush=True)
+            raise SystemExit(0)
         for minute in (0,15,30):
             fake_now[0]=dt.datetime(2026,12,14,12,minute)
             with lock:

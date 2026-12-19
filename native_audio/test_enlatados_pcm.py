@@ -9,9 +9,9 @@ import unittest
 class ProgramasEnlatadosWindows(unittest.TestCase):
     root=Path(__file__).resolve().parents[1]
 
-    def run_fixture(self,name,marker):
+    def run_fixture(self,name,marker,*args):
         fixture=self.root/'packaging'/'diagnostics'/name
-        run=subprocess.run([sys.executable,'-u',str(fixture)],cwd=self.root,capture_output=True,
+        run=subprocess.run([sys.executable,'-u',str(fixture),*args],cwd=self.root,capture_output=True,
                            text=True,errors='replace',timeout=50)
         print(run.stdout,flush=True)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
@@ -19,10 +19,14 @@ class ProgramasEnlatadosWindows(unittest.TestCase):
         return run.stdout
 
     def test_visible_order_with_keyboard_and_missing_file_keeps_position(self):
-        self.run_fixture('enlatados-ui.py','PASS orden visible y persistente de lunes a viernes por teclado')
+        output = self.run_fixture('enlatados-ui.py','PASS orden visible y persistente de lunes a viernes por teclado')
+        self.assertIn('PASS Enlatados próximo pase: botón accesible',output)
 
     def test_real_audio_each_pass_only_one_segment_with_ads_between(self):
         self.run_fixture('enlatados-pcm.py','PASS PCM enlatados: lunes 1, publicidad, informativo, lunes 2; nunca jueves 1')
+
+    def test_next_choice_preserves_playing_block_and_resets_after_use(self):
+        self.run_fixture('enlatados-pcm.py','PASS PCM Enlatados próximo pase: conserva bloque actual', '--next')
 
     def test_local_pcm_from_scheduled_rss_after_prefetch_and_nested_random_folder(self):
         output = self.run_fixture('enlatados-rss-pcm.py','PASS PCM RSS Enlatados: precarga íntegra y reproducción local')

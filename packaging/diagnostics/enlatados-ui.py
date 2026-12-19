@@ -49,6 +49,30 @@ with tempfile.TemporaryDirectory(prefix='srb-enlatados-editor-') as d:
         assert dlg.grab().save(os.environ['SRB_UI_PROOF'])
         dlg.folder.setText(d)
     dlg.accept()
+    order_saved = dlg.result_record['folder_order'][:]
+    picker = ProgramaEnlatadoDialog(original=dlg.result_record)
+    picker.show(); picker.tabs.setCurrentIndex(2); app.processEvents()
+    picker.folder_list.setFocus(Qt.TabFocusReason)
+    QTest.keyClick(picker.folder_list,Qt.Key_Down)
+    assert picker.folder_list.currentRow()==1
+    picker.pick_next.setFocus(Qt.TabFocusReason)
+    QTest.keyClick(picker.pick_next,Qt.Key_Space)
+    assert 'lunes 2.mp3' in picker.next_status.text()
+    assert 'No corta' in QAccessible.queryAccessibleInterface(picker.pick_next).text(QAccessible.Text.Description)
+    if os.environ.get('SRB_ENLATADOS_NEXT_SCREENSHOT'):
+        assert picker.grab().save(os.environ['SRB_ENLATADOS_NEXT_SCREENSHOT'])
+    picker.accept()
+    assert 'next_folder_file' not in dlg.result_record
+    selection = picker.result_record['next_folder_file']
+    assert selection['file'] == 'lunes 2.mp3' and picker.result_record['folder_order'] == order_saved
+    consumed = ProgramaEnlatadoDialog(original=picker.result_record, consumed={'h':selection['token']})
+    assert 'según el orden' in consumed.next_status.text()
+    cancelled = ProgramaEnlatadoDialog(original=picker.result_record)
+    cancelled.clear_next.click()
+    cancelled.reject()
+    assert picker.result_record['next_folder_file'] == selection
+    print('PASS Enlatados próximo pase: botón accesible, cancelar y orden intacto',flush=True)
+
     (Path(d)/'lunes 2.mp3').unlink()
     reopen = ProgramaEnlatadoDialog(original=dlg.result_record)
     assert reopen.folder_list.item(1).text()=='lunes 2.mp3 (no disponible)'
