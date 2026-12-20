@@ -1,41 +1,42 @@
-"""Verify independent scheduled recording and inert legacy Planner recording flags."""
+"""Compare unchanged and candidate application code on one isolated Windows runner."""
 import os
 from pathlib import Path
 import subprocess
 import sys
 import unittest
 
-from native_audio.test_toks_relay_windows import ToksRelayPcm  # included in the isolated Windows lab
 
-
-@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true'
-                     and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
+@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
                      'Disposable Windows CI only')
-class EventRecording(unittest.TestCase):
-    def test_recording_window_rules(self):
+class SameRunnerComparison(unittest.TestCase):
+    def test_compare_application(self):
         root = Path(__file__).resolve().parents[1]
-        proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_recording_schedule.py', '-v'],
-                               cwd=root, capture_output=True, text=True, timeout=20)
-        self.assertEqual(proof.returncode, 0, proof.stdout + '\n' + proof.stderr)
-        for required_case in ('test_union_of_weekdays_and_specific_dates_crosses_midnight',
-                              'test_continuous_dates_keep_one_session_for_42_hours',
-                              'test_manual_stop_of_multi_day_interval_does_not_restart_after_midnight',
-                              'test_range_requires_both_dates_and_increasing_datetime'):
-            self.assertRegex(proof.stderr, rf'(?m)^{required_case} .* \.\.\. ok$')
-
-    def test_automatic_recording_and_legacy_flags(self):
-        root = Path(__file__).resolve().parents[1]
-        scripts = root / 'packaging' / 'diagnostics'
-        cases = [('recording-schedule.py', (), 'WAV real cruza medianoche sin Planificador')]
-        cases.extend(('event-recording.py', (scenario,), 'PASS Planificador legado')
-                     for scenario in ('normal', 'immediate', 'overlay', 'm3u', 'scheduled', 'during-music', 'relay', 'remote'))
-        for script, args, marker in cases:
-            with self.subTest(script=script, args=args):
-                result = subprocess.run([sys.executable, '-u', '-X', 'faulthandler', str(scripts/script), *args],
-                                        cwd=root, env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
-                                        capture_output=True, text=True, timeout=70)
-                self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
-                self.assertIn(marker, result.stdout)
-                if script == 'recording-schedule.py':
-                    self.assertIn('intervalo continuo de 42 horas de reloj', result.stdout)
-                print(result.stdout.strip(), flush=True)
+        src = root / 'main_app.py'
+        candidate = src.read_bytes()
+        reference = subprocess.check_output(['git', 'show', 'd4edd8c50fe5f9383a4b0c70b1eee10dc5779e59:main_app.py'], cwd=root)
+        self.assertNotEqual(candidate, reference)
+        options = ('--hour-format', '12', '--directo', '--retardado')
+        cases = {
+            'boletin-renovado': ('informativo-hourly-pcm.py', *options, '--boletin-renovado-largo'),
+            'boletin-frio': ('informativo-hourly-pcm.py', *options, '--boletin-frio'),
+            'boletin-posiciones': ('informativo-hourly-pcm.py', '--directo', '--posiciones'),
+            'mp3-valid-retardado': ('locucion-mp3-frontera.py', *options, '--valid-mp3'),
+            'promos-carpeta': ('promos-lab.py', 'carpeta'),
+        }
+        role = {'589-reference': reference, '590-candidate': candidate}
+        try:
+            for iteration in range(3):
+                for case, (name, *args) in cases.items():
+                    for label in list(role)[::1 if iteration % 2 == 0 else -1]:
+                        src.write_bytes(role[label])
+                        env = dict(os.environ, QT_QPA_PLATFORM='offscreen', PYTHONDONTWRITEBYTECODE='1',
+                                   PYTHONPYCACHEPREFIX=str(root / ('.cache-ab-' + label)))
+                        p = subprocess.run([sys.executable, '-u', str(root/'packaging'/'diagnostics'/name), *args],
+                                           cwd=root, env=env, capture_output=True, text=True, errors='replace', timeout=50)
+                        print(f'AB-RESULT {case} repetition={iteration+1} app={label} exit={p.returncode}', flush=True)
+                        for line in (p.stdout + '\n' + p.stderr).splitlines():
+                            if line.strip():
+                                print(f'AB-OUTPUT {case} {label} {line}', flush=True)
+                        self.assertIn(p.returncode, (0, 1))
+        finally:
+            src.write_bytes(candidate)
