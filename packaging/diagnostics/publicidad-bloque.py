@@ -137,6 +137,8 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
             assert lab.entries.item(b).text().endswith('jingle-entre-cunas')
             assert 'No sale' in next(lab.entries.item(i).text() for i in range(old_count)
                                      if 'Cuña: Spot cero' in lab.entries.item(i).text())
+            if shot := os.environ.get('SRB_POSITIONS_PREVIEW_SCREENSHOT'):
+                assert lab.grab().save(shot)
             QTest.keyClick(lab.entries,Qt.Key.Key_Escape)
             assert not lab.isVisible()
             w._publicidad_positions_lab = lab.layout_data
