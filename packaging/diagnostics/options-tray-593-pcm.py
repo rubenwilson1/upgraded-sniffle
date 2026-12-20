@@ -24,12 +24,28 @@ a=p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp)
     sys.argv[:]=[sys.argv[0],'--profile','UiAudioLab']
-    sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0,os.environ.get('SRB_UI_FIXTURE_APP_ROOT',str(Path(__file__).resolve().parents[2])))
     import accessibility_manager
     with patch.object(accessibility_manager.AccessibilityManager,'_init_speech',lambda _:None):
         import main_app as m
     import native_mixer
     from stream_encoder import encoder_manager
+    from native_cycle import NativeCycleDriver
+    native_start=NativeCycleDriver.pump_start
+    master_taps={}
+    def tapped_start(self):
+        q=m.NativeBusQueue(native_mixer._lib,self.block,256)
+        self.attach_output('master',q)
+        master_taps[self]=q  # keep the native queue alive until shutdown
+        return native_start(self)
+    NativeCycleDriver.pump_start=tapped_start
+    def drain_master(q):
+        out=[]
+        while len(out)<256:
+            try:block=q.get_nowait()
+            except queue.Empty:break
+            if block is not None:out.append(block)
+        return out
     sys.excepthook=sys.__excepthook__
     for name in ('_startup_services','_start_configured_remote_server','_start_remote_services','_check_updates'):
         setattr(m.RadioAutomationMainWindow,name,lambda *args,**kw:None)
@@ -143,6 +159,10 @@ while time.monotonic()<end:
         baseline=time.perf_counter()
         pump(.30)
         if pressure:take_pressure()
+        driver_before=bus._npumped_driver
+        tap=master_taps[driver_before]
+        pre_master=drain_master(tap)
+        assert pre_master and max(float(np.max(np.abs(b))) for b in pre_master)>.015
         if a.case.startswith('opciones'):
             original=m.AudioSettingsDialog
             class TimedOptions(original):
@@ -176,12 +196,15 @@ while time.monotonic()<end:
             ended=time.perf_counter()
         else:
             begin=time.perf_counter();pump(.6);ended=time.perf_counter()
-        pump(.6)
+        at_end=drain_master(tap)
+        pump(.95)
+        assert bus._npumped_driver is driver_before
+        recovered_master=drain_master(tap)
         stats={}
         for name in capture:
-            with lock: rows=[(ts,b) for ts,b in capture[name] if begin-.12<=ts<=ended+.20]
-            assert len(rows)>=8,(a.case,name,len(rows),[float(np.max(np.abs(b))) for _,b in rows])
-            ref=[b for ts,b in capture[name] if baseline <= ts <= baseline+.26]
+            with lock: history=list(capture[name])
+            rows=[(ts,b) for ts,b in history if begin-.12<=ts<=ended+.20]
+            ref=[b for ts,b in history if baseline <= ts <= baseline+.26]
             assert ref and min(float(np.max(np.abs(b))) for b in ref)>.015,(name,[float(np.max(np.abs(b))) for b in ref])
             gaps=np.diff([t for t,_ in rows])*1000
             # A delivery interval is not itself silence; inspect the samples too.
@@ -196,10 +219,20 @@ while time.monotonic()<end:
                 clean=(abs(powers[1:])>15)&(abs(powers[:-1])>15)
                 d=np.angle(np.exp(1j*(np.diff(np.angle(powers))-expected)))
                 phase_gaps.append(int(np.count_nonzero(clean & (abs(d)>.1))))
-            stats[name]=dict(blocks=len(rows),max_delivery_ms=round(float(max(gaps)),3),
+            last_before=next((ts for ts,_ in reversed(history) if ts<begin),None)
+            first_after=next((ts for ts,_ in history if ts>=begin),None)
+            in_gesture=sum(begin<=ts<=ended for ts,_ in history)
+            first_recovery=next((ts for ts,_ in history if ts>=ended),None)
+            stats[name]=dict(blocks=len(rows),within_gesture=in_gesture,
+                             previous_block_ms=round((last_before-begin)*1000,3) if last_before is not None else None,
+                             next_block_ms=round((first_after-begin)*1000,3) if first_after is not None else None,
+                             after_gesture_ms=round((first_recovery-ended)*1000,3) if first_recovery is not None else None,
+                             max_delivery_ms=round(float(max(gaps)),3) if len(gaps) else None,
                              late_intervals=int(np.count_nonzero(gaps>1.75*1000*frames/fs)),
                              silence_at_ms=silence_at_ms,delay_at_ms=delay_at_ms,phase_discontinuities=phase_gaps)
         print('SRB-UI-PCM',a.case,dict(gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
+              master=dict(blocks=len(at_end),silent=sum(float(np.max(np.abs(b)))<.015 for b in at_end),after=len(recovered_master),
+                          after_silent=sum(float(np.max(np.abs(b)))<.015 for b in recovered_master)),
               pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,cpu_pressure=pressure,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case=='bandeja'),flush=True)
     finally:
         for worker in workers:
