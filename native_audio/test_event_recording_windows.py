@@ -5,8 +5,6 @@ import subprocess
 import sys
 import unittest
 
-from native_audio.test_toks_relay_windows import ToksRelayPcm  # included in the isolated Windows lab
-
 
 @unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true'
                      and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
