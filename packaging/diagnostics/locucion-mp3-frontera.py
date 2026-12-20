@@ -1,4 +1,5 @@
 """Disposable audio proof: the migrated bulletin starts after the whole hour voice."""
+from voice_handoff_trace import VoiceHandoffTrace
 import datetime as dt
 from pcm_handoff_fit import handoff_fit, verified_disjoint_handoff
 from pcm_reference_boundary import add_fixture_marker, capture_input_pcm, decoded_boundary, verified_decoded_cut
@@ -36,6 +37,8 @@ expected_absent = missing or invalid_hour
 exclude_hour = '--excluir-hora-anual' in arguments
 exclude_news = '--excluir-informativo-anual' in arguments
 with_promos = '--promos' in arguments
+trace_clock = VoiceHandoffTrace(arguments[1:])
+trace_clock.install(m)
 app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
 w._presenter_timer.stop(); w.clock_timer.stop(); w._tone_timer.stop()
 m.accessibility.speak_player=lambda *a,**kw:None
@@ -47,7 +50,9 @@ chunks=[]; dispatched=[]; lk=threading.Lock()
 class Sink:
     _op_lock=threading.RLock(); id='fixture'; is_connected=True; processed=True; volume=100; auto_connect=False; send_metadata=False
     def send_audio(self,block,*a,**kw):
-        with lk: chunks.append(block[:,0].copy())
+        with lk:
+            trace_clock.block(len(block))
+            chunks.append(block[:,0].copy())
     def disconnect(self,*a,**kw): pass
 encoder_manager.encoders=[Sink()]
 encoder_manager.send_audio=lambda wet,**k:encoder_manager.encoders[0].send_audio(wet)
@@ -106,10 +111,16 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         assert w._pending_scheduled_events[0]['_informativo_due'] and '_planner_position_rank' not in w._pending_scheduled_events[0]
         assert [ev['_planner_position_rank'][1] for ev in list(w._pending_scheduled_events)[1:] if not ev.get('_promo_quantity')] == ([0, 1] if '--posiciones' in arguments else [])
     end=time.monotonic()+(6 if invalid_hour else 3.0 if with_promos else 2.25)
-    while time.monotonic()<end:app.processEvents();time.sleep(.005)
+    while time.monotonic()<end:trace_clock.poll_ui(app);time.sleep(.005)
     with lk: pcm=np.concatenate(chunks)
     n=round(fs*.01);t=np.arange(n)/fs
     windows=pcm[:len(pcm)//n*n].reshape(-1,n)
+    diag_basis=np.array([fn(2*np.pi*f*t) for f in (317,1031) for fn in (np.sin,np.cos)]).T
+    diag_level=np.linalg.norm((windows@np.linalg.pinv(diag_basis).T).reshape(-1,2,2),axis=2)
+    diag_voice=np.flatnonzero(diag_level[:,0]>.044)
+    diag_next=np.flatnonzero(diag_level[:,1]>.044)
+    trace_clock.dump(fs,int(diag_voice[-1]+1)*n if len(diag_voice) else None,
+                     int(diag_next[0])*n if len(diag_next) else None)
     # Fit the frequencies jointly to remove spectral leakage from finite windows.
     basis=np.array([fn(2*np.pi*f*t) for f in (317,1031,761) for fn in (np.sin,np.cos)]).T
     coefficients=windows@np.linalg.pinv(basis).T

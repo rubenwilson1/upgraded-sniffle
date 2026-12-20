@@ -1,4 +1,5 @@
 """A/B with real Planificador and programme PCM; no production profile/device."""
+from voice_handoff_trace import VoiceHandoffTrace
 import datetime as dt
 import json
 import hashlib
@@ -41,6 +42,8 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
     if sys.platform!='win32':
         m.NativeBusQueue.open=classmethod(lambda cls,frames,cap:cls(native_mixer._lib,frames,cap))
     m.accessibility.speak_player=lambda *_,**__:None
+    trace_clock = VoiceHandoffTrace([mode, "long-m3u" if long_m3u else "standard"])
+    if hourly: trace_clock.install(m)
     app=QApplication([])
     w=m.RadioAutomationMainWindow()
     e=w.audio_engine
@@ -189,7 +192,9 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
         _op_lock=threading.RLock(); id='fixture'; is_connected=True; processed=True
         volume=100; auto_connect=False; send_metadata=False
         def send_audio(self,pcm,*_,**__):
-            with lock: capture.append(pcm[:,0].copy())
+            with lock:
+                trace_clock.block(len(pcm))
+                capture.append(pcm[:,0].copy())
         def disconnect(self,*_,**__):
             pass
     sink=Sink()
@@ -200,7 +205,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
     end=start+(30 if hour_capture else 28 if mode=='global-capture' else 8.7 if hourly else 6.2)+4*slow
     try:
         while time.monotonic()<end:
-            app.processEvents();time.sleep(.003)
+            trace_clock.poll_ui(app);time.sleep(.003)
             tail_capture = 5.5 if mode == 'global-capture' and os.environ.get('SRB_FIXTURE_MUSIC_EVENT') == '1' else .85
             first_verified = 1 if long_m3u else 1+with_event
             if len(plays)>first_verified and time.monotonic()-start>plays[first_verified][1]/1000+tail_capture:
@@ -228,6 +233,8 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
             assert w._get_playlist_items()==entries
         spans=[runs[i] for i in indexes]
         assert all(a[0]<b[0] for a,b in zip(spans,spans[1:]))
+        if hourly:
+            trace_clock.dump(fs, spans[0][1]*steps, spans[1][0]*steps)
         gaps=[(b[0]-a[1])*10 for a,b in zip(spans,spans[1:])]
         nominal=[(b[0]-a[0])*10-round(d*1000) for a,b,d in zip(spans,spans[1:],durations)]
         if os.environ.get('SRB_FIXTURE_CHECK') == '1':
