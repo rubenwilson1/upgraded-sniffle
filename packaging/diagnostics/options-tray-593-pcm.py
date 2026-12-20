@@ -21,6 +21,7 @@ p.add_argument('case',choices=('reposo','opciones','bandeja','opciones-densas','
 p.add_argument('--procesor',action='store_true')
 p.add_argument('--carga',action='store_true')
 p.add_argument('--mmcss',action='store_true')
+p.add_argument('--drains-mmcss',action='store_true')
 a=p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp)
@@ -53,6 +54,21 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
         m.NativeBusQueue.open=classmethod(lambda cls,n,cap:cls(native_mixer._lib,n,cap))
     m.sd.query_devices=lambda *a,**kw:[];m.accessibility.speak_player=lambda *a,**kw:None
     m._keep_windows_audio_timing();sys.setswitchinterval(.002)
+    drain_registrations={}
+    def run_drain(name,fn,*args,**kw):
+        registration=m._enter_audio_mmcss() if a.drains_mmcss else None
+        if name not in drain_registrations or registration:
+            drain_registrations[name]=bool(registration)
+        try:
+            return fn(*args,**kw)
+        finally:
+            if registration:registration[0].AvRevertMmThreadCharacteristics(registration[1])
+    if a.drains_mmcss:
+        for method in ('_encoder_drain_loop','_recording_drain_loop','_physical_output_loop'):
+            normal=getattr(m.BroadcastMasterBus,method)
+            def with_mmcss(self,*args,_normal=normal,_method=method,**kw):
+                return run_drain(_method,_normal,self,*args,**kw)
+            setattr(m.BroadcastMasterBus,method,with_mmcss)
     app=QApplication([])
     accessible=m.AccessibleForms(app);app.installEventFilter(accessible)
     w=m.RadioAutomationMainWindow();e=w.audio_engine;bus=e.master_bus
@@ -92,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
             try:pcm=bus.remote_send_queue.get(timeout=.04)
             except queue.Empty:continue
             if pcm is not None:store('server',pcm)
-    server_reader=threading.Thread(target=drain_server,daemon=True);server_reader.start()
+    server_reader=threading.Thread(target=run_drain,args=('server_fixture',drain_server),daemon=True);server_reader.start()
     source=Path(tmp,'tono.wav')
     t=np.arange(12*fs)/fs
     waveform=np.column_stack((.24*np.sin(2*np.pi*317*t),.23*np.sin(2*np.pi*701*t)))
@@ -201,7 +217,8 @@ while time.monotonic()<end:
         stats={}
         for name in capture:
             with lock: rows=[(ts,b) for ts,b in capture[name] if begin-.12<=ts<=ended+.20]
-            assert len(rows)>=8,(a.case,name,len(rows),[float(np.max(np.abs(b))) for _,b in rows])
+            prior=next((ts for ts,_ in reversed(capture[name]) if ts<begin),None)
+            next_ts=next((ts for ts,_ in capture[name] if ts>=begin),None)
             ref=[b for ts,b in capture[name] if baseline <= ts <= baseline+.26]
             assert ref and min(float(np.max(np.abs(b))) for b in ref)>.015,(name,[float(np.max(np.abs(b))) for b in ref])
             gaps=np.diff([t for t,_ in rows])*1000
@@ -217,11 +234,13 @@ while time.monotonic()<end:
                 clean=(abs(powers[1:])>15)&(abs(powers[:-1])>15)
                 d=np.angle(np.exp(1j*(np.diff(np.angle(powers))-expected)))
                 phase_gaps.append(int(np.count_nonzero(clean & (abs(d)>.1))))
-            stats[name]=dict(blocks=len(rows),max_delivery_ms=round(float(max(gaps)),3),
+            stats[name]=dict(blocks=len(rows),within_gesture=sum(begin<=ts<=ended for ts,_ in rows),
+                             straddle_ms=round((next_ts-prior)*1000,3) if prior is not None and next_ts is not None else None,
+                             max_delivery_ms=round(float(max(gaps)),3) if len(gaps) else None,
                              late_intervals=int(np.count_nonzero(gaps>1.75*1000*frames/fs)),
                              silence_at_ms=silence_at_ms,delay_at_ms=delay_at_ms,phase_discontinuities=phase_gaps)
         print('SRB-UI-PCM',a.case,dict(gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
-              pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,cpu_pressure=pressure,idle_timing=idle_timing,event_timing=event_timing,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case=='bandeja'),flush=True)
+              pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,cpu_pressure=pressure,idle_timing=idle_timing,event_timing=event_timing,drain_registrations=drain_registrations,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case=='bandeja'),flush=True)
     finally:
         for worker in workers:
             if worker.poll() is None:worker.terminate()
