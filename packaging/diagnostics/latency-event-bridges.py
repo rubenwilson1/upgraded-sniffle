@@ -233,8 +233,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
             assert w._get_playlist_items()==entries
         spans=[runs[i] for i in indexes]
         assert all(a[0]<b[0] for a,b in zip(spans,spans[1:]))
-        if hourly:
-            trace_clock.dump(fs, spans[0][1]*steps, spans[1][0]*steps)
+        handoff_trace = trace_clock.dump(fs, spans[0][1]*steps, spans[1][0]*steps) if hourly else None
         gaps=[(b[0]-a[1])*10 for a,b in zip(spans,spans[1:])]
         nominal=[(b[0]-a[0])*10-round(d*1000) for a,b,d in zip(spans,spans[1:],durations)]
         if os.environ.get('SRB_FIXTURE_CHECK') == '1':
@@ -264,7 +263,7 @@ with tempfile.TemporaryDirectory(prefix='srb-latency-bridge-',ignore_cleanup_err
             band = band[earlier:later,[0,entrant]]
             precise = {str(level): round(step_ms * np.count_nonzero(np.all(band>level,axis=1)),2)
                        for level in (.003,.01,.08)}
-        print(json.dumps(dict(mode=mode, fine_overlap_ms=precise, list_music_seconds=1800 if long_m3u and m3u else None,
+        print(json.dumps(dict(mode=mode, handoff_trace=handoff_trace, fine_overlap_ms=precise, list_music_seconds=1800 if long_m3u and m3u else None,
             first_event_sha256=hashlib.sha256(Path(event).read_bytes()).hexdigest() if long_m3u else None,simulated_slow_open_ms=round(slow*1000),
             pcm_gate_arms=gate_arms, audible_gaps_ms=gaps, nominal_gaps_ms=nominal,
             voice_tail_rms_ratio=round(levels[spans[0][0]+round(durations[0]*100)-20,0]/levels[spans[0][0]+80,0],3),
