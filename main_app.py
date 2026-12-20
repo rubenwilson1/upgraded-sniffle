@@ -1658,8 +1658,8 @@ class RotFileManager:
 # -------------------------------------------------------------
 class BroadcastMasterBus:
     @staticmethod
-    def _toks_fade_gain(deadline, now, duration=5.0):
-        if not deadline or duration <= 0:
+    def _toks_fade_gain(deadline, now, duration=5.0, *, expire_after=None):
+        if not deadline or duration <= 0 or (expire_after is not None and now >= deadline + expire_after):
             return 1.0
         return max(0.0, min(1.0, (deadline - now) / duration))
 
@@ -3124,7 +3124,7 @@ class BroadcastMasterBus:
             # Fundido previo a los toks y transición remota previa: se calculan
             # ANTES de la bomba nativa (que hace continue); si no, con la bomba
             # activa nunca se actualizaban y los toks entraban sin fundido.
-            toks_gain = self._toks_fade_gain(self.toks_fade_deadline, time.monotonic(), self.toks_fade_duration)
+            toks_gain = self._toks_fade_gain(self.toks_fade_deadline, time.monotonic(), self.toks_fade_duration, expire_after=1.0)
             prev_transition = getattr(self, "remote_previous_transition", None)
             previous_gain = self._toks_fade_gain(prev_transition[0], time.monotonic(), prev_transition[1]) if prev_transition else 1.0
             if toks_gain < 0.999:
@@ -3191,7 +3191,7 @@ class BroadcastMasterBus:
                             callback(index, "silencio detectado" if silent else "sonido recuperado")
                 routed_by_receiver = {}
                 transition_now = time.monotonic()
-                remote_toks_gain = self._toks_fade_gain(self.toks_fade_deadline, transition_now, self.toks_fade_duration)
+                remote_toks_gain = self._toks_fade_gain(self.toks_fade_deadline, transition_now, self.toks_fade_duration, expire_after=1.0)
                 transitions = getattr(self, "remote_event_envelopes", {})
                 event_deck = getattr(self, "scheduled_event_deck", None)
                 event_active = event_deck and event_deck[0].is_playing and event_deck[0]._play_token == event_deck[1]
@@ -3290,7 +3290,7 @@ class BroadcastMasterBus:
                         logging.getLogger(__name__).exception("Error en mezcla de audio remoto")
 
             toks_deadline = self.toks_fade_deadline
-            toks_gain = self._toks_fade_gain(toks_deadline, time.monotonic(), self.toks_fade_duration)
+            toks_gain = self._toks_fade_gain(toks_deadline, time.monotonic(), self.toks_fade_duration, expire_after=1.0)
             previous = getattr(self, "remote_previous_transition", None)
             previous_gain = self._toks_fade_gain(previous[0], time.monotonic(), previous[1]) if previous else 1.0
             remote_program = bool(remote_outputs)
@@ -12811,18 +12811,14 @@ class RadioAutomationMainWindow(QMainWindow):
             recent[stamp] = stamp_time
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
-        toks_stamp = (next((stamp for stamp in due_seconds if stamp.second == 55 and
-                            ((stamp.minute == 29 and toks.get("half", True)) or
-                             (stamp.minute == 59 and toks.get("hour", True)))), None)
-                      if toks.get("enabled", False) else None)
-        if toks_stamp is not None:
-            # A catch-up tick can be in a different minute or date. Use the
-            # original occurrence so an overlay cannot become an exclusive tok
-            # and mute a relay, and a disabled occurrence stays disabled.
-            matching_rules = native_scheduler.rules_match_at(toks.get("exclusions", []), toks_stamp, (29, 59))
+        if toks_due and second_key.second == 55:
+            # The current second is the whole time window for a clock signal.
+            # Unlike Planner occurrences, missed signals never use catch-up.
+            matching_rules = native_scheduler.rules_match_at(toks.get("exclusions", []), second_key, (29, 59))
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
-            if not disabled and (overlay or not self._event_lock) and True:
+            if (not disabled and (overlay or not self._event_lock)
+                    and native_clock.now().replace(microsecond=0) == second_key):
                 if overlay:
                     deck = self.audio_engine.player_toks
                 else:

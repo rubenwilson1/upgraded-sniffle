@@ -23,13 +23,19 @@ class ToksRelayPcm(unittest.TestCase):
     def test_pointual(self):
         self.assert_audio('en-punto')
 
-    def test_minuto_recuperado(self):
-        self.assert_audio('recuperado')
+    def test_omite_segundo_perdido(self):
+        self.assert_audio('omitido')
 
-    def test_media_hora_receptor_remoto(self):
-        self.assert_audio('recuperado', '--remote', '--half')
+    def test_omite_minuto_perdido(self):
+        self.assert_audio('minuto')
 
-    def test_medianoche(self):
+    def test_media_hora_receptor_remoto_puntual(self):
+        self.assert_audio('en-punto', '--remote', '--half')
+
+    def test_media_hora_receptor_remoto_omitida(self):
+        self.assert_audio('omitido', '--remote', '--half')
+
+    def test_omite_fecha_anterior_al_cruzar_medianoche(self):
         self.assert_audio('medianoche')
 
     def test_excluido(self):
@@ -40,3 +46,18 @@ class ToksRelayPcm(unittest.TestCase):
 
     def test_normal_con_fundido(self):
         self.assert_audio('normal')
+
+    def test_normal_no_deja_fundido_pegado_si_se_omite(self):
+        self.assert_audio('normal-omitido')
+
+    def test_omite_si_el_tick_cruza_su_limite(self):
+        self.assert_audio('vence-en-tick')
+
+    def test_el_planificador_conserva_recuperacion(self):
+        self.assert_audio('planificador')
+
+    def test_puntual_antes_de_medianoche(self):
+        self.assert_audio('en-punto', '--midnight')
+
+    def test_un_retroceso_no_recupera_la_senal(self):
+        self.assert_audio('retroceso')

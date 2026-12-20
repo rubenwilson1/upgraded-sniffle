@@ -13,10 +13,11 @@ import numpy as np
 from PySide6.QtWidgets import QApplication
 
 p=argparse.ArgumentParser()
-p.add_argument('case',choices=('en-punto','recuperado','medianoche','excluido','conflicto','normal'))
+p.add_argument('case',choices=('en-punto','omitido','minuto','medianoche','excluido','conflicto','normal','normal-omitido','vence-en-tick','planificador','retroceso'))
 p.add_argument('--observe',action='store_true')
 p.add_argument('--remote',action='store_true',help='feed the native remote receiver instead of the URL relay')
 p.add_argument('--half',action='store_true',help='schedule the signal at :29:55')
+p.add_argument('--midnight',action='store_true',help='use the hour boundary at midnight')
 a=p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-toks-relay-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp)
@@ -41,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix='srb-toks-relay-',ignore_cleanup_errors=
     e.time_announcement_enabled=False;e.system_settings['publicidad_enabled']=False
     e.informativo_events=[];e.scheduled_events=[]
     w.relay_live=not a.remote
-    second=dt.datetime(2026,12,19,23,59,55) if a.case=='medianoche' else dt.datetime(2026,12,20,15,59,55)
+    second=dt.datetime(2026,12,19,23,59,55) if a.case=='medianoche' or a.midnight else dt.datetime(2026,12,20,15,59,55)
     if a.half:
         second=second.replace(minute=29)
     clock=[second-dt.timedelta(seconds=2)]
@@ -50,7 +51,13 @@ with tempfile.TemporaryDirectory(prefix='srb-toks-relay-',ignore_cleanup_errors=
     rule=dict(dates=[second.date().isoformat()],schedules=[[second.hour,second.minute]],mode='Reproducir en superposición')
     cancel=dict(rule,mode='Desactivar toks horarios')
     e.toks_settings.update(enabled=True,half=a.half,hour=not a.half,fade_stop=True,previous_fade_duration=4.,volume=20,
-                           exclusions=[] if a.case=='normal' else [cancel] if a.case=='excluido' else [rule,cancel] if a.case=='conflicto' else [rule])
+                           exclusions=[] if a.case in {'normal','normal-omitido'} else [cancel] if a.case=='excluido' else [rule,cancel] if a.case=='conflicto' else [rule])
+    planner_dispatched=[]
+    if a.case=='planificador':
+        w._execute_scheduled_event=lambda event: planner_dispatched.append(event.get('name'))
+        e.scheduled_events=[dict(name='evento de prueba',action='Reproducir Archivo de Audio...',
+                                 param='no-hace-falta-archivo.wav', kind='Normal',immediate=False,
+                                 schedules=[dict(time=second.strftime('%H:%M:%S'),days=[second.weekday()])])]
     bus=e.master_bus; fs=bus.sample_rate; frames=bus.block_size
     if a.remote:
         bus.remote_audio.receivers[0].enabled=True
@@ -80,13 +87,40 @@ with tempfile.TemporaryDirectory(prefix='srb-toks-relay-',ignore_cleanup_errors=
         pump(.7)
         with source_lock: clips.clear()
         w._on_clock_tick(); deadline_before=bus.toks_fade_deadline
-        pump(.32)
-        clock[0]=second+dt.timedelta(seconds=5 if a.case in {'recuperado','medianoche','excluido','conflicto'} else 0)
-        w._on_clock_tick(); deck=w._hourly_tok_playback[0] if getattr(w,'_hourly_tok_playback',None) else None
-        deck_num=deck.deck_num if deck else None
+        # The normal-mode expiry control leaves the GUI clock untouched while
+        # actual PCM traverses the end of the missed signal's time window.
+        resume_samples=None
+        if a.case=='normal-omitido':
+            pump(3.70)
+            with source_lock: resume_samples=sum(map(len,clips))
+        else:
+            pump(.32)
+        skip=5 if a.case in {'minuto','medianoche'} else 1 if a.case in {'omitido','planificador','retroceso'} else 2 if a.case=='normal-omitido' else 0
+        clock[0]=second+dt.timedelta(seconds=skip,microseconds=400000 if a.case=='en-punto' else 0)
+        if a.case=='vence-en-tick':
+            old_match=m.native_scheduler.rules_match_at
+            def slow_match(*args,**kw):
+                result=old_match(*args,**kw)
+                clock[0]=second+dt.timedelta(seconds=1)
+                return result
+            with patch.object(m.native_scheduler,'rules_match_at',slow_match):
+                w._on_clock_tick()
+        else:
+            w._on_clock_tick()
+        active=getattr(w,'_hourly_tok_playback',None)
+        deck_num=active[0].deck_num if active else None
+        w._on_clock_tick()  # a repeated GUI poll cannot emit another signal
+        assert getattr(w,'_hourly_tok_playback',None)==active
+        if a.case=='retroceso':
+            clock[0]=second
+            m.native_clock.offset_us=lambda:-1000000
+            w._on_clock_tick()
+            assert getattr(w,'_hourly_tok_playback',None) is None
+        if a.case=='planificador':
+            assert planner_dispatched==['evento de prueba'], planner_dispatched
         assert (bus.remote_audio.receivers[0].automatic_active if a.remote
                 else w.relay_live and not w.relay.local_break.is_set())
-        pump(6.9)
+        pump(6.9 if a.case in {'en-punto','normal'} or a.observe else .50)
         with source_lock: pcm=np.concatenate(clips)
         n=round(fs*.01); t=np.arange(n)/fs
         basis=np.array([f(2*np.pi*hz*t) for hz in (317,1000) for f in (np.sin,np.cos)]).T
@@ -103,7 +137,10 @@ with tempfile.TemporaryDirectory(prefix='srb-toks-relay-',ignore_cleanup_errors=
               pulses=len(token_runs),low_ms=dips),flush=True)
         if a.observe:
             pass
-        elif a.case in {'excluido','conflicto'}:
+        elif a.case=='normal-omitido':
+            assert deck_num is None and len(heard)==0 and deadline_before and bus.toks_fade_deadline==0.
+            assert abs(after-.26)<.008 and max(relay[max(0,resume_samples//n-35):resume_samples//n])>.245, (after,resume_samples)
+        elif a.case in {'omitido','minuto','medianoche','excluido','conflicto','vence-en-tick','planificador','retroceso'}:
             assert deck_num is None and not len(heard) and abs(before-.26)<.008 and abs(after-.26)<.008
             assert not deadline_before
         elif a.case=='normal':
