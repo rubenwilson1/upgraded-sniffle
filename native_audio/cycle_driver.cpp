@@ -74,6 +74,7 @@ extern "C" std::size_t srb_queue_read(void*, float*, std::size_t);
 extern "C" std::size_t srb_queue_cycle_lead(void*, std::size_t);
 extern "C" std::size_t srb_queue_read_cycle(void*, float*, std::size_t);
 extern "C" int srb_bus_queue_push(void*, const float*);
+extern "C" int64_t srb_clock_utc_us();
 // Duck (mixer.cpp): estado opaco redeclarado con el mismo layout que DuckState.
 extern "C" float srb_voice_rms(const float* src, std::size_t frames);
 struct SrbDuckMirror { double manual_gain, auto_gain, voice_until; };
@@ -117,6 +118,7 @@ struct CycSource {
 // An interrupted pump offers no time guarantee and no automatic replay decision.
 struct LabTimedOverlay {
     int source = -1, state = 0;
+    bool use_programme_utc = false;
     double target = 0.0, first_render = 0.0;
     std::size_t frames_sent = 0;
     std::vector<float> pcm;
@@ -306,12 +308,11 @@ extern "C" SRB_EXPORT int srb_cyc_attach_queue(void* h, int src, int layer, void
         s.aq_buf[layer].assign(d->frames * 2, 0.0f);
     return 1;
 }
-extern "C" SRB_EXPORT int srb_cyc_lab_overlay_at(void* h, int src, const float* pcm,
-                                                  std::size_t count, double delay) {
+static int arm_lab_overlay(void* h, int src, const float* pcm, std::size_t count,
+                            double target, bool use_programme_utc) {
     auto* d = drv(h);
-    if (!d || !pcm || src < 0 || !std::isfinite(delay) || delay <= 0.0 || delay > 30.0
-            || count < 1 || count > static_cast<std::size_t>(d->rate * 6.0)) return 0;
-    const double target = lab_steady_now() + delay;
+    if (!d || !pcm || src < 0 || !std::isfinite(target) || count < 1
+            || count > static_cast<std::size_t>(d->rate * 6.0)) return 0;
     std::vector<float> copy;
     try { copy.assign(pcm, pcm + count * 2); } catch (...) { return 0; }
     std::lock_guard<std::mutex> lock(d->m);
@@ -319,8 +320,20 @@ extern "C" SRB_EXPORT int srb_cyc_lab_overlay_at(void* h, int src, const float* 
     for (int layer = 0; layer < kLayers; ++layer)
         if (d->sources[src].aq[layer] || !d->sources[src].q[layer].empty()) return 0;
     auto& t = d->lab_overlay;
-    t.pcm = std::move(copy); t.source = src; t.target = target; t.state = 1;
+    t.pcm = std::move(copy); t.source = src; t.target = target;
+    t.use_programme_utc = use_programme_utc; t.state = 1;
     return 1;
+}
+extern "C" SRB_EXPORT int srb_cyc_lab_overlay_at(void* h, int src, const float* pcm,
+                                                  std::size_t count, double delay) {
+    if (!std::isfinite(delay) || delay <= 0.0 || delay > 30.0) return 0;
+    return arm_lab_overlay(h, src, pcm, count, lab_steady_now()+delay, false);
+}
+extern "C" SRB_EXPORT int srb_cyc_lab_overlay_utc(void* h, int src, const float* pcm,
+                                                   std::size_t count, int64_t target_us) {
+    const auto ahead = target_us - srb_clock_utc_us();
+    if (ahead <= 0 || ahead > 30000000) return 0;
+    return arm_lab_overlay(h, src, pcm, count, target_us / 1000000.0, true);
 }
 extern "C" SRB_EXPORT int srb_cyc_lab_overlay_probe(void* h, double* target, double* first_render,
                                                      std::size_t* sent) {
@@ -766,9 +779,15 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
         std::lock_guard<std::mutex> lock(d->m);
         auto& t = d->lab_overlay;
         const auto available = t.pcm.size() / 2 - t.frames_sent;
-        const double until = (t.target - lab_block_at) * d->rate;
-        if (t.state == 1 && available && until < static_cast<double>(frames)) {
-            const double observed = lab_steady_now();
+        double real_steady = 0.0, observed = 0.0, target_steady = t.target;
+        if (t.state == 1 && t.use_programme_utc) {
+            real_steady = lab_steady_now();
+            observed = srb_clock_utc_us() / 1000000.0;
+            target_steady = real_steady + (t.target - observed);
+        }
+        const double until = (target_steady - lab_block_at) * d->rate;
+        if (t.state == 1 && available && (t.frames_sent || until < static_cast<double>(frames))) {
+            if (!t.use_programme_utc) observed = lab_steady_now();
             if (t.frames_sent == 0 && (until < -static_cast<double>(frames) || observed > t.target + .055)) {
                 t.state = -1;  // Measurement impossible: no punctual cycle observed. No retry in this lab.
             } else {
