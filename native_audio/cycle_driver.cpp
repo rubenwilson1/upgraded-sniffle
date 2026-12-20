@@ -19,6 +19,7 @@
 #include <vector>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <thread>
 
@@ -111,6 +112,19 @@ struct CycSource {
     void* aq[kLayers] = {};
     std::vector<float> aq_buf[kLayers];
 };
+
+// Laboratory only: one prepared overlay buffers into the native cycle, not Qt.
+// An interrupted pump offers no time guarantee and no automatic replay decision.
+struct LabTimedOverlay {
+    int source = -1, state = 0;
+    double target = 0.0, first_render = 0.0;
+    std::size_t frames_sent = 0;
+    std::vector<float> pcm;
+};
+
+static double lab_steady_now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 struct CycDest {
     std::string name;
@@ -216,6 +230,7 @@ struct CycleDriver {
     std::atomic<int> pump_running{0};
     CycParamsStore pump_cfg;
     bool pump_cfg_set = false;
+    LabTimedOverlay lab_overlay;
 
     CycleDriver(std::size_t f, double r) : frames(f), rate(r) {
         duck_env_buf.assign(f, 1.0f);
@@ -290,6 +305,31 @@ extern "C" SRB_EXPORT int srb_cyc_attach_queue(void* h, int src, int layer, void
     if (queue && s.aq_buf[layer].size() != d->frames * 2)
         s.aq_buf[layer].assign(d->frames * 2, 0.0f);
     return 1;
+}
+extern "C" SRB_EXPORT int srb_cyc_lab_overlay_at(void* h, int src, const float* pcm,
+                                                  std::size_t count, double delay) {
+    auto* d = drv(h);
+    if (!d || !pcm || src < 0 || !std::isfinite(delay) || delay <= 0.0 || delay > 30.0
+            || count < 1 || count > static_cast<std::size_t>(d->rate * 6.0)) return 0;
+    const double target = lab_steady_now() + delay;
+    std::vector<float> copy;
+    try { copy.assign(pcm, pcm + count * 2); } catch (...) { return 0; }
+    std::lock_guard<std::mutex> lock(d->m);
+    if (src >= static_cast<int>(d->sources.size()) || d->lab_overlay.state != 0) return 0;
+    for (int layer = 0; layer < kLayers; ++layer)
+        if (d->sources[src].aq[layer] || !d->sources[src].q[layer].empty()) return 0;
+    auto& t = d->lab_overlay;
+    t.pcm = std::move(copy); t.source = src; t.target = target; t.state = 1;
+    return 1;
+}
+extern "C" SRB_EXPORT int srb_cyc_lab_overlay_probe(void* h, double* target, double* first_render,
+                                                     std::size_t* sent) {
+    auto* d = drv(h);
+    if (!d || !target || !first_render || !sent) return 0;
+    std::lock_guard<std::mutex> lock(d->m);
+    const auto& t = d->lab_overlay;
+    *target = t.target; *first_render = t.first_render; *sent = t.frames_sent;
+    return t.state;
 }
 extern "C" SRB_EXPORT void srb_cyc_clear_source(void* h, int src) {
     auto* d = drv(h);
@@ -507,7 +547,8 @@ extern "C" SRB_EXPORT void srb_cyc_server_config(void* h, int enabled,
 // omitir la copia).
 // El cuerpo del ciclo, compartido por srb_cyc_run (modo directo) y la bomba.
 static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
-                           float* const* out_ptrs, int nout, float* server_out) {
+                           float* const* out_ptrs, int nout, float* server_out,
+                           double lab_block_at = -1.0) {
     const int tok_active = prm.tok_active, event_active = prm.event_active;
     const char* event_source = prm.event_source;
     const int mic_open = prm.mic_open;
@@ -719,9 +760,36 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
                 if (auto* queue = d->sources[s].aq[layer])
                     ingress_leads[s * kLayers + layer] = srb_queue_cycle_lead(queue, d->frames);
     }
+    std::vector<float> lab_overlay_block;
+    int lab_overlay_source = -1;
+    if (lab_block_at >= 0.0) {
+        std::lock_guard<std::mutex> lock(d->m);
+        auto& t = d->lab_overlay;
+        const auto available = t.pcm.size() / 2 - t.frames_sent;
+        const double until = (t.target - lab_block_at) * d->rate;
+        if (t.state == 1 && available && until < static_cast<double>(frames)) {
+            const double observed = lab_steady_now();
+            if (t.frames_sent == 0 && (until < -static_cast<double>(frames) || observed > t.target + .055)) {
+                t.state = -1;  // Measurement impossible: no punctual cycle observed. No retry in this lab.
+            } else {
+                const auto offset = t.frames_sent ? 0 : static_cast<std::size_t>(std::ceil(std::max(0.0, until)));
+                const auto count = offset < frames ? std::min(frames - offset, available) : 0;
+                if (count) {
+                    if (!t.frames_sent) t.first_render = observed + offset / d->rate;
+                    lab_overlay_block.assign(frames * 2, 0.0f);
+                    std::copy_n(t.pcm.data() + 2*t.frames_sent, 2*count, lab_overlay_block.data() + 2*offset);
+                    t.frames_sent += count;
+                    lab_overlay_source = t.source;
+                    if (t.frames_sent == t.pcm.size()/2) t.state = 2;
+                }
+            }
+        }
+    }
     for (int layer = 0; layer < kLayers; ++layer) {
         for (std::size_t s = 0; s < d->sources.size(); ++s) {
             std::vector<float> block;
+            if (static_cast<int>(s) == lab_overlay_source) block = lab_overlay_block;
+            else
             {
                 std::lock_guard<std::mutex> lock(d->m);
                 auto& src = d->sources[s];
@@ -938,6 +1006,7 @@ static void pump_main(CycleDriver* d) {
     auto next = std::chrono::steady_clock::now() + tick;
     while (!d->pump_stop.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_until(next);
+        const double block_at = std::chrono::duration<double>(next.time_since_epoch()).count();
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(tick);
         CycParamsStore c;
         {
@@ -962,7 +1031,7 @@ static void pump_main(CycleDriver* d) {
         }
         prm.slot_order = c.nslots > 0 ? c.slot_order : nullptr;
         prm.nslots = c.nslots;
-        cycle_exec(d, prm, nullptr, 0, nullptr);
+        cycle_exec(d, prm, nullptr, 0, nullptr, block_at);
     }
     d->pump_running.store(0, std::memory_order_relaxed);
 }
