@@ -414,6 +414,9 @@ def filler_sync(times, profiles, general=()):
     from datetime import datetime
     reference_monday = date(2026, 1, 5)
     rows = []
+    # This is a weekly preview: date-only rules keep their note, but their
+    # dates do not filter out rows from the representative week.
+    undated = [(p, dict(p, dates=())) for p in profiles]
     for row in times:
         try:
             at = time.fromisoformat(row['time'])
@@ -425,10 +428,10 @@ def filler_sync(times, profiles, general=()):
             if not 1 <= number <= 7:
                 continue
             when = datetime.combine(reference_monday.replace(day=reference_monday.day + number - 1), at)
-            undated = [dict(p, dates=()) for p in profiles]
+            active = [p for p, weekly in undated if filler_applies(weekly, when, row.get('name'))]
             names = [p.get('name', '') + (' [solo fechas: ' + ', '.join(p['dates']) + ']' if p.get('dates') else '')
-                     for p in profiles if filler_applies(dict(p, dates=()), when, row.get('name'))]
-            folders = filler_folders(undated, when, row.get('name'))
+                     for p in active]
+            folders = dict.fromkeys(folder for p in active for folder in p.get('folders', ()) if folder)
             if names:
                 tail = 'relleno ' + ', '.join(names) + ' (' + ' | '.join(folders) + ')'
             elif general:

@@ -393,7 +393,11 @@ class PublicidadPanel(QWidget):
             page=QWidget(tabs);layout=QVBoxLayout(page)
             self.sync=QListWidget(page);self.sync.setAccessibleName('Sincronización de rellenos con los horarios de publicidad');layout.addWidget(self.sync)
             note=QLabel('Cada horario de publicidad con el relleno que estaría activo a su hora. Los horarios se editan en Publicidad.',page);note.setWordWrap(True);layout.addWidget(note)
+            self._sync_page=page
+            self._sync_tabs=tabs
+            self._sync_dirty=True
             tabs.addTab(page,'Sincronización con horarios')
+            tabs.currentChanged.connect(self._refresh_sync_if_selected)
             page=QWidget(tabs);form=QFormLayout(page)
             self.general_field=QLineEdit((self.draft.get('general') or [''])[0],page)
             self.general_field.setAccessibleName('Carpeta del relleno general')
@@ -534,6 +538,14 @@ class PublicidadPanel(QWidget):
     def items(self,key):
         return self.draft['block']['actions'] if key=='actions' else self.draft[key]
 
+    def _refresh_sync_if_selected(self, _index=None):
+        if not self._sync_dirty or self._sync_tabs.currentWidget() is not self._sync_page:
+            return
+        rows = publicidad.filler_sync(self.draft['times'], self.draft['fillers'], self.draft.get('general', []))
+        self.sync.clear()
+        self.sync.addItems(rows or ['No hay horarios de publicidad definidos todavía.'])
+        self._sync_dirty=False
+
     def refresh(self):
         self._refresh_duration()
         if self.mode == 'publicidad':
@@ -542,9 +554,8 @@ class PublicidadPanel(QWidget):
             self.exclusions_status.setAccessibleName(text)
             self.exclusions_status.setVisible(bool(text))
         if self.mode != 'publicidad':
-            self.sync.clear()
-            for line in publicidad.filler_sync(self.draft['times'],self.draft['fillers'],self.draft.get('general',[])):self.sync.addItem(line)
-            if not self.sync.count():self.sync.addItem('No hay horarios de publicidad definidos todavía.')
+            self._sync_dirty=True
+            self._refresh_sync_if_selected()
         for key,listing in self.pages.items():
             row=listing.currentRow();listing.clear()
             if key == 'times':
