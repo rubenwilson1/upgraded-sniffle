@@ -12811,8 +12811,15 @@ class RadioAutomationMainWindow(QMainWindow):
             recent[stamp] = stamp_time
         toks = self.audio_engine.toks_settings
         bus = self.audio_engine.master_bus
-        if toks.get("enabled", False) and any(stamp.second == 55 and ((stamp.minute == 29 and toks.get("half", True)) or (stamp.minute == 59 and toks.get("hour", True))) for stamp in due_seconds):
-            matching_rules = native_scheduler.rules_match_at(toks.get("exclusions", []), now, (29, 59))
+        toks_stamp = (next((stamp for stamp in due_seconds if stamp.second == 55 and
+                            ((stamp.minute == 29 and toks.get("half", True)) or
+                             (stamp.minute == 59 and toks.get("hour", True)))), None)
+                      if toks.get("enabled", False) else None)
+        if toks_stamp is not None:
+            # A catch-up tick can be in a different minute or date. Use the
+            # original occurrence so an overlay cannot become an exclusive tok
+            # and mute a relay, and a disabled occurrence stays disabled.
+            matching_rules = native_scheduler.rules_match_at(toks.get("exclusions", []), toks_stamp, (29, 59))
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
             if not disabled and (overlay or not self._event_lock) and True:
