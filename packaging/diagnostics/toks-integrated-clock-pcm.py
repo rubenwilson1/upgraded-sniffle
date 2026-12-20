@@ -1,6 +1,7 @@
 """Disposable integrated Broadcaster proof: one hourly overlay over actual PCM."""
 import datetime as dt
 import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 
 case=sys.argv[1]
 legacy="--legacy" in sys.argv[2:]
-assert case in ('overlay','effect','excluded','volume-edit','normal','rebuild','hourly-voice','source-dsp','normal-to-overlay','agc','procesor','programme-slider')
+assert case in ('overlay','effect','excluded','volume-edit','normal','rebuild','hourly-voice','source-dsp','normal-to-overlay','agc','procesor','programme-slider','programme-outputs')
 with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp,SRB_LAB_NATIVE_HOURLY_OVERLAY='1')
     sys.argv[:]=[sys.argv[0],'--profile','NativeToksAppLab']
@@ -66,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
     e.toks_settings=dict(enabled=True,half=True,hour=True,fade_stop=case=='normal-to-overlay',volume=20,
                          exclusions=[] if case in {'normal','normal-to-overlay'} else [rule])
     original=e.player_toks.legacy.play_track
-    if case == 'programme-slider':
+    if case in {'programme-slider','programme-outputs'}:
         assert e.toks_settings['volume']==20
         e.toks_settings['overlay_music_percent']=33
     gui_calls=[]; gui_when=[]
@@ -88,7 +89,26 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
     if case=='procesor':
         bus._processor_master_override=True
         sink.procesor=True;sink.processed=False
-    encoder_manager.encoders=[sink];encoder_manager.send_audio=lambda wet,**kw:sink.send_audio(wet)
+    encoded=[]
+    recording=None
+    if case=='programme-outputs':
+        from native_audio.test_encoder_stream import FakeServer
+        from stream_encoder import Encoder
+        for codec,fmt in (('MP3','mp3'),('AAC+','aac')):
+            server=FakeServer()
+            enc=Encoder(name='Disposable fixture',server_type='Icecast Externo',host='127.0.0.1',port=server.port,
+                        mount='/fixture',user='fixture',password='fixture',codec=codec,bitrate=128,
+                        sample_rate=fs,send_metadata=False)
+            enc._start_peak_monitor=lambda:None
+            ok,message=enc.connect()
+            assert ok,message
+            encoded.append((enc,server,fmt))
+        e.recorder.output_dir=tmp
+        ok,recording,message=e.recorder.start_recording('WAV')
+        assert ok,message
+    encoder_manager.encoders=[sink,*(enc for enc,_,_ in encoded)]
+    if not encoded:
+        encoder_manager.send_audio=lambda wet,**kw:sink.send_audio(wet)
     def feed():
         launch=time.monotonic();pos=0
         while not halt.is_set():
@@ -108,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
     try:
         pump(target-890_000)
         assert bus._npumped_driver is not None and bus._npumped_driver.pump_running(), (bus._npump, bus._npump_broken)
-        if not legacy and case in {'overlay','effect','excluded','volume-edit','rebuild','hourly-voice','agc','procesor','programme-slider'}:
+        if not legacy and case in {'overlay','effect','excluded','volume-edit','rebuild','hourly-voice','agc','procesor','programme-slider','programme-outputs'}:
             assert owner.state(target)[0]==1,(case,owner.state(target))
         if case=='excluded':
             e.toks_settings=dict(e.toks_settings,exclusions=[rule,disabled])
@@ -162,8 +182,8 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
                 assert token_finished==0 and len(gui_calls)==1 and delta>500, (gui_calls,delta)
             else:
                 assert not gui_calls and token_finished==3
-                if case not in {'agc','procesor','programme-slider'}: assert abs(levels[0]-levels[1])<.012
-                if case=='programme-slider':
+                if case not in {'agc','procesor','programme-slider','programme-outputs'}: assert abs(levels[0]-levels[1])<.012
+                if case in {'programme-slider','programme-outputs'}:
                     assert abs(levels[0]-.26)<.012 and abs(levels[1]-.26*.33)<.012,levels
                     assert abs(float(np.max(pips[heard]))-.20)<.015
                     last=runs[-1,1]
@@ -176,5 +196,36 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
                 if case=='volume-edit':assert np.max(pips[heard])>.36
                 if case=='hourly-voice':
                     first_voice=int(np.flatnonzero(voice>.06)[0]); assert first_voice>=runs[-1,1]-1,(first_voice,runs)
+        if case=='programme-outputs':
+            # These are the real recorder and codec bytes sent by Broadcaster to a
+            # disposable localhost listener. No publishing endpoint or saved profile.
+            from stream_encoder import _resolve_ffmpeg_path
+            assert e.recorder.stop_recording()==recording
+            samples,actual=sf.read(recording,dtype='float32',always_2d=True)
+            assert actual==fs and len(samples)>fs*8
+            routes=[('wav',samples[:,0])]
+            for enc,server,fmt in encoded:
+                wire=bytes(server.stream)
+                assert len(wire)>80_000 and server.error is None,(fmt,len(wire),enc.last_error,server.error)
+                decode=subprocess.run([_resolve_ffmpeg_path(),'-hide_banner','-loglevel','error','-f',fmt,
+                    '-i','pipe:0','-f','f32le','-acodec','pcm_f32le','-ac','2','-ar',str(fs),'pipe:1'],
+                    input=wire,capture_output=True,timeout=12)
+                assert decode.returncode==0,decode.stderr.decode(errors='replace')
+                routes.append((fmt,np.frombuffer(decode.stdout,dtype='<f4').reshape(-1,2)[:,0]))
+            for name,track in routes:
+                fit=track[:len(track)//n*n].reshape(-1,n)@np.linalg.pinv(basis).T
+                r,p,_=np.linalg.norm(fit.reshape(-1,3,2),axis=2).T
+                groups=np.flatnonzero(np.diff(np.r_[False,p>.06,False])).reshape(-1,2)
+                assert len(groups)==6,(name,groups.tolist())
+                np.testing.assert_allclose(np.diff(groups[:,0]),100,atol=1,rtol=0)
+                active=np.concatenate([np.arange(a+2,b-2) for a,b in groups])
+                before=float(np.median(r[groups[0,0]-24:groups[0,0]-5]));during=float(np.median(r[active]))
+                after=float(np.median(r[groups[-1,1]+8:groups[-1,1]+28]));tone=float(np.median(p[active]))
+                assert abs(before-.26)<.022 and abs(after-.26)<.022 and abs(during-.0858)<.015 and abs(tone-.2)<.035, (name,before,during,after,tone)
+                print('PIPS-REC-LOCALHOST',name,dict(groups=groups.tolist(),before=before,during=during,after=after,tone=tone),flush=True)
     finally:
-        halt.set();feeder.join(2);encoder_manager.encoders=[];e.shutdown()
+        halt.set();feeder.join(2)
+        for enc,server,_ in encoded:
+            enc.disconnect();server.stop()
+        if e.recorder.is_recording:e.recorder.stop_recording()
+        encoder_manager.encoders=[];e.shutdown()
