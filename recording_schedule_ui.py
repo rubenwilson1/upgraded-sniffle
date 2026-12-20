@@ -22,7 +22,26 @@ class RecordingWindowEditor(QDialog):
         self.active = QCheckBox('Horario activo', self)
         self.active.setChecked(row.get('active', True))
         form.addRow(self.active)
-        week = QVBoxLayout()
+        self.continuous = QCheckBox('Grabar sin interrupción entre dos fechas', self)
+        self.continuous.setChecked('start_date' in row)
+        self.continuous.setAccessibleDescription('Usa la hora de inicio del primer día y la hora de fin del último día. No se repite cada día.')
+        form.addRow(self.continuous)
+        self.range_start = QDateEdit(QDate.currentDate(), self)
+        self.range_end = QDateEdit(QDate.currentDate(), self)
+        for field, name, key in ((self.range_start, 'Fecha inicial de grabación', 'start_date'),
+                                 (self.range_end, 'Fecha final de grabación', 'end_date')):
+            field.setCalendarPopup(True)
+            field.setDisplayFormat('dd/MM/yyyy')
+            field.setAccessibleName(name)
+            if key in row:
+                field.setDate(QDate.fromString(row[key], 'yyyy-MM-dd'))
+            form.addRow(name + ':', field)
+        date_range_note = QLabel('Usa las horas de inicio y fin que figuran arriba. El intervalo no se repite cada día.', self)
+        date_range_note.setWordWrap(True)
+        form.addRow(date_range_note)
+        week_page = QWidget(self)
+        week = QVBoxLayout(week_page)
+        week.setContentsMargins(0, 0, 0, 0)
         bulk = QHBoxLayout()
         self.mark_days = QPushButton('Marcar todos', self)
         self.clear_days = QPushButton('Desmarcar todos', self)
@@ -43,8 +62,10 @@ class RecordingWindowEditor(QDialog):
                 day.setChecked(checked)
         self.mark_days.clicked.connect(lambda: mark_days(True))
         self.clear_days.clicked.connect(lambda: mark_days(False))
-        form.addRow('Repetir cada semana:', week)
-        box = QHBoxLayout()
+        form.addRow('Repetir cada semana:', week_page)
+        single_date = QWidget(self)
+        box = QHBoxLayout(single_date)
+        box.setContentsMargins(0, 0, 0, 0)
         self.pick_date = QDateEdit(QDate.currentDate(), self)
         self.pick_date.setCalendarPopup(True)
         self.pick_date.setDisplayFormat('dd/MM/yyyy')
@@ -54,7 +75,7 @@ class RecordingWindowEditor(QDialog):
         box.addWidget(self.pick_date)
         box.addWidget(add)
         box.addWidget(remove)
-        form.addRow('Fecha concreta:', box)
+        form.addRow('Fecha concreta:', single_date)
         self.dates = QListWidget(self)
         self.dates.setAccessibleName('Fechas concretas de grabación')
         self.dates.addItems(row.get('dates', ()))
@@ -80,6 +101,16 @@ class RecordingWindowEditor(QDialog):
         note = QLabel('Se graba en los días marcados y también en las fechas concretas. Si la hora de fin es menor que la de inicio, termina al día siguiente.', self)
         note.setWordWrap(True)
         form.addRow(note)
+        def update_mode(continuous):
+            for field in (self.range_start, self.range_end, date_range_note):
+                form.setRowVisible(field, continuous)
+            for field in (week_page, single_date, self.dates, note):
+                form.setRowVisible(field, not continuous)
+        def change_mode(continuous):
+            update_mode(continuous)
+            self.adjustSize()
+        self.continuous.toggled.connect(change_mode)
+        update_mode(self.continuous.isChecked())
         done = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
         done.accepted.connect(self._save)
         done.rejected.connect(self.reject)
@@ -87,11 +118,16 @@ class RecordingWindowEditor(QDialog):
         self.name.setFocus()
 
     def _save(self):
+        row = dict(name=self.name.text(), start=self.start.text().strip(),
+                   end=self.end.text().strip(), active=self.active.isChecked())
+        if self.continuous.isChecked():
+            row.update(start_date=self.range_start.date().toString('yyyy-MM-dd'),
+                       end_date=self.range_end.date().toString('yyyy-MM-dd'))
+        else:
+            row.update(days=[i for i, field in enumerate(self.days) if field.isChecked()],
+                       dates=[self.dates.item(i).text() for i in range(self.dates.count())])
         try:
-            self.result_row = validated_row(dict(name=self.name.text(), start=self.start.text().strip(),
-                end=self.end.text().strip(), active=self.active.isChecked(),
-                days=[i for i, field in enumerate(self.days) if field.isChecked()],
-                dates=[self.dates.item(i).text() for i in range(self.dates.count())]))
+            self.result_row = validated_row(row)
         except ValueError as error:
             QMessageBox.warning(self, self.windowTitle(), str(error))
             return
@@ -128,9 +164,14 @@ class RecordingSchedulePanel(QWidget):
     def refresh(self, selected):
         self.listing.clear()
         for row in self.rows:
-            sources = ', '.join([*(WEEKDAYS[d] for d in row['days']), *row['dates']])
             state = 'Activo' if row['active'] else 'Desactivado'
-            self.listing.addItem(f"{row['name']}. {state}. {row['start']} a {row['end']}. {sources}")
+            if 'start_date' in row:
+                first, last = (QDate.fromString(row[key], 'yyyy-MM-dd').toString('dd/MM/yyyy')
+                               for key in ('start_date', 'end_date'))
+                self.listing.addItem(f"{row['name']}. {state}. Del {first} a las {row['start']} al {last} a las {row['end']}.")
+            else:
+                sources = ', '.join([*(WEEKDAYS[d] for d in row['days']), *row['dates']])
+                self.listing.addItem(f"{row['name']}. {state}. {row['start']} a {row['end']}. {sources}")
         if self.rows:
             self.listing.setCurrentRow(min(selected, len(self.rows)-1))
 

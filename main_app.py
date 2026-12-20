@@ -6904,11 +6904,18 @@ class AudioSettingsDialog(QDialog):
         l_rec.addRow(rec_note)
         l_rec.addRow(self.chk_split)
         l_rec.addRow(QLabel("Intervalo de archivo:"), self.spin_split_mins)
-        audio_tabs.addTab(tab_rec, "Grabador local")
+        rec_long_note = QLabel("En WAV, divide las grabaciones largas para no superar el límite de un archivo. La grabación continúa entre archivos.")
+        rec_long_note.setWordWrap(True)
+        l_rec.addRow(rec_long_note)
         from recording_schedule_ui import RecordingSchedulePanel
+        automatic_recording = QGroupBox("Grabación automática", tab_rec)
+        automatic_layout = QVBoxLayout(automatic_recording)
+        automatic_layout.setContentsMargins(0, 0, 0, 0)
         self.recording_schedule_panel = RecordingSchedulePanel(
-            audio_tabs, self.engine.system_settings.get(RECORDING_SCHEDULE_KEY))
-        audio_tabs.addTab(self.recording_schedule_panel, "Grabación automática")
+            automatic_recording, self.engine.system_settings.get(RECORDING_SCHEDULE_KEY))
+        automatic_layout.addWidget(self.recording_schedule_panel)
+        l_rec.addRow(automatic_recording)
+        audio_tabs.addTab(tab_rec, "Grabador local")
 
         # 8. Locuciones Horarias: misma organización que Publicidad.
         from hourly_managers_ui import HourlyManager
@@ -7288,7 +7295,10 @@ class AudioSettingsDialog(QDialog):
         output_tabs.insertTab(0, device_tabs, "Dispositivos")
         output_tabs.setCurrentIndex(0)
         self._section_tab(tab_rec, l_rec, [(0, "Archivo y formato"), (3, "Procesamiento"),
-                                         (7, "División de archivos")], container=audio_tabs)
+                                         (7, "División y horarios")], container=audio_tabs)
+        QWidget.setTabOrder(self.chk_split, self.spin_split_mins)
+        QWidget.setTabOrder(self.spin_split_mins, self.recording_schedule_panel.enabled)
+        QWidget.setTabOrder(self.recording_schedule_panel.enabled, self.recording_schedule_panel.listing)
         system_tab = QWidget()
         system_form = QFormLayout(system_tab)
         self.system_autostart = QCheckBox(ui_text('Iniciar automáticamente con Windows'))

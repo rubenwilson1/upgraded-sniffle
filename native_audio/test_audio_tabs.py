@@ -34,15 +34,14 @@ class AudioTabsTests(unittest.TestCase):
         top = QTabWidget()
         scope = {name: QTabWidget() for name in ('output_tabs', 'entradas_tabs', 'system_tabs', 'processor_tabs')}
         scope.update({name: QWidget() for name in ('tab_outputs', 'routing', 'preview_tab', 'tab_mics', 'tab_lines', 'processor_page', 'tab_att', 'tab_rec')})
-        scope.update(QTabWidget=QTabWidget, self=SimpleNamespace(tabs=top, recording_schedule_panel=QWidget()),ui_text=lambda text:text)
+        scope.update(QTabWidget=QTabWidget, self=SimpleNamespace(tabs=top),ui_text=lambda text:text)
         exec(compile(ast.Module(body=relevant, type_ignores=[]), 'settings_tabs', 'exec'), scope)
         audio, inputs, outputs = (scope[n] for n in ('audio_tabs', 'entradas_tabs', 'output_tabs'))
         def labels(tabs):
             return [tabs.tabText(i) for i in range(tabs.count())]
         self.assertEqual(labels(top), ['Sistema', 'Audio'])
-        self.assertEqual(labels(audio), ['Entradas', 'Salidas', 'Ducking', 'Servicios de Radio Procesor', 'Grabador local', 'Grabación automática'])
+        self.assertEqual(labels(audio), ['Entradas', 'Salidas', 'Ducking', 'Servicios de Radio Procesor', 'Grabador local'])
         self.assertIs(audio.widget(4),scope['tab_rec'])
-        self.assertIs(audio.widget(5),scope['self'].recording_schedule_panel)
         self.assertEqual(labels(inputs), ['Micrófonos', 'Líneas de Entrada'])
         self.assertEqual(labels(outputs), ['Dispositivos', 'Enrrutado', 'Preescucha'])
         self.assertEqual(audio.accessibleName(), 'Apartados de Audio')
