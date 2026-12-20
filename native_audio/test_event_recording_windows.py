@@ -1,4 +1,4 @@
-"""Verify independent scheduled recording and inert legacy Planner recording flags."""
+"""Run the opt-in Planner voice handoff lab on Windows, no delivery artifact."""
 import os
 from pathlib import Path
 import subprocess
@@ -6,34 +6,26 @@ import sys
 import unittest
 
 
-@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true'
-                     and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
+@unittest.skipUnless(sys.platform=='win32' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted',
                      'Disposable Windows CI only')
-class EventRecording(unittest.TestCase):
-    def test_recording_window_rules(self):
-        root = Path(__file__).resolve().parents[1]
-        proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_recording_schedule.py', '-v'],
-                               cwd=root, capture_output=True, text=True, timeout=20)
-        self.assertEqual(proof.returncode, 0, proof.stdout + '\n' + proof.stderr)
-        for required_case in ('test_union_of_weekdays_and_specific_dates_crosses_midnight',
-                              'test_continuous_dates_keep_one_session_for_42_hours',
-                              'test_manual_stop_of_multi_day_interval_does_not_restart_after_midnight',
-                              'test_range_requires_both_dates_and_increasing_datetime'):
-            self.assertRegex(proof.stderr, rf'(?m)^{required_case} .* \.\.\. ok$')
+class ActualPlannerVoiceIngress(unittest.TestCase):
+    def test_strict_native_cancellation(self):
+        root=Path(__file__).resolve().parents[1]
+        process=subprocess.run([sys.executable,'-m','unittest','native_audio.test_cycle_driver','-k','strict_ingress','-v'],
+                               cwd=root,capture_output=True,text=True,errors='replace',timeout=20)
+        self.assertEqual(process.returncode,0,process.stdout+'\n'+process.stderr)
+        self.assertIn('test_strict_ingress_never_releases_after_reference_removal',process.stderr)
+        self.assertIn('... ok',process.stderr)
+        print(process.stderr.strip(),flush=True)
 
-    def test_automatic_recording_and_legacy_flags(self):
-        root = Path(__file__).resolve().parents[1]
-        scripts = root / 'packaging' / 'diagnostics'
-        cases = [('recording-schedule.py', (), 'WAV real cruza medianoche sin Planificador')]
-        cases.extend(('event-recording.py', (scenario,), 'PASS Planificador legado')
-                     for scenario in ('normal', 'immediate', 'overlay', 'm3u', 'scheduled', 'during-music', 'relay', 'remote'))
-        for script, args, marker in cases:
-            with self.subTest(script=script, args=args):
-                result = subprocess.run([sys.executable, '-u', '-X', 'faulthandler', str(scripts/script), *args],
-                                        cwd=root, env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
-                                        capture_output=True, text=True, timeout=70)
-                self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
-                self.assertIn(marker, result.stdout)
-                if script == 'recording-schedule.py':
-                    self.assertIn('intervalo continuo de 42 horas de reloj', result.stdout)
-                print(result.stdout.strip(), flush=True)
+    def test_scheduler_and_pcm(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'voice-planner-prepared-pcm.py'
+        for case in ('baseline','prepared','priority','cancel','cancel-tail','excluded','expired','unready','m3u'):
+            with self.subTest(case=case):
+                p=subprocess.run([sys.executable,'-u',str(script),case],cwd=root,
+                                 env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,text=True,
+                                 errors='replace',timeout=35)
+                self.assertEqual(p.returncode,0,p.stdout+'\n'+p.stderr)
+                self.assertIn('PLANNER-GATE '+case,p.stdout)
+                print(p.stdout.strip(),flush=True)

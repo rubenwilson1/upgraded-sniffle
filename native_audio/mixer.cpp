@@ -985,6 +985,7 @@ struct AudioQueue {
     std::atomic<bool> gate_active{false};
     std::shared_ptr<std::atomic<std::size_t>> gate_reference;
     std::size_t gate_at = 0, gate_budget = 0;
+    bool gate_strict = false, gate_cancelled = false;
     // Las llamadas ctypes sueltan el GIL: append (hilo de red/reproductor) y
     // read (hilo de mezcla o driver C++) pueden correr de verdad a la vez.
     std::mutex m;
@@ -1010,7 +1011,7 @@ SRB_EXPORT void srb_queue_destroy(void* p) { delete static_cast<AudioQueue*>(p);
 SRB_EXPORT int srb_queue_append(void* p, const float* src, std::size_t frames) {
     auto& q = *static_cast<AudioQueue*>(p);
     std::lock_guard<std::mutex> lock(q.m);
-    if (!frames) return 1;
+    if (!frames || q.gate_cancelled) return 1;
     const auto max_size = static_cast<std::size_t>(-1);
     if (!src || frames > max_size / (2*sizeof(float)) ||
         frames > max_size - q.frames) return 0;
@@ -1037,16 +1038,33 @@ SRB_EXPORT std::size_t srb_queue_write_cursor(void* p) {
     std::lock_guard<std::mutex> lock(q.m);
     return q.frames + q.retired->load(std::memory_order_relaxed);
 }
-SRB_EXPORT int srb_queue_gate(void* p, void* reference, std::size_t at, std::size_t budget) {
-    if (!p || !reference || p == reference || !budget) return 0;
+static int srb_queue_gate_impl(void* p, void* reference, std::size_t at, std::size_t budget, bool strict) {
+    if (!p || !reference || p == reference || (!strict && !budget)) return 0;
     auto& q = *static_cast<AudioQueue*>(p);
     std::lock_guard<std::mutex> lock(q.m);
-    if (q.frames) return 0;  // A fresh ingress only; never hold live audio.
+    if (q.frames || q.gate_cancelled) return 0;
     q.gate_reference = static_cast<AudioQueue*>(reference)->retired;
     q.gate_at = at;
     q.gate_budget = budget;
+    q.gate_strict = strict;
     q.gate_active.store(true, std::memory_order_release);
     return 1;
+}
+SRB_EXPORT int srb_queue_gate(void* p, void* reference, std::size_t at, std::size_t budget) {
+    return srb_queue_gate_impl(p, reference, at, budget, false);
+}
+SRB_EXPORT int srb_queue_gate_strict(void* p, void* reference, std::size_t at) {
+    return srb_queue_gate_impl(p, reference, at, 0, true);
+}
+SRB_EXPORT void srb_queue_cancel_ingress(void* p) {
+    if (!p) return;
+    auto& q = *static_cast<AudioQueue*>(p);
+    std::lock_guard<std::mutex> lock(q.m);
+    q.gate_cancelled = true;
+    q.gate_reference.reset();
+    q.gate_active.store(false, std::memory_order_release);
+    q.chunks.clear();
+    q.frames = q.offset = 0;
 }
 SRB_EXPORT std::size_t srb_queue_cycle_lead(void* p, std::size_t frames) {
     auto& q = *static_cast<AudioQueue*>(p);
@@ -1056,12 +1074,12 @@ SRB_EXPORT std::size_t srb_queue_cycle_lead(void* p, std::size_t frames) {
     const auto gone = q.gate_reference->load(std::memory_order_relaxed);
     const auto lead = q.gate_at > gone ? q.gate_at-gone : 0;
     // If the reference was stopped or replaced, fail open after a fixed bound.
-    if (lead < frames || q.gate_budget <= frames) {
+    if (lead < frames || (!q.gate_strict && q.gate_budget <= frames)) {
         q.gate_reference.reset();
         q.gate_active.store(false, std::memory_order_release);
         return lead < frames ? lead : 0;
     }
-    q.gate_budget -= frames;
+    if (!q.gate_strict) q.gate_budget -= frames;
     return frames;
 }
 SRB_EXPORT std::size_t srb_queue_chunks(void* p) {
@@ -1093,7 +1111,7 @@ static std::size_t srb_queue_read_impl(void* p, float* dst, std::size_t frames, 
     auto& q = *static_cast<AudioQueue*>(p);
     std::lock_guard<std::mutex> lock(q.m);
     // An ingress may be armed after the driver's beginning-of-block snapshot.
-    if (cycle && q.gate_active.load(std::memory_order_acquire)) return 0;
+    if (q.gate_cancelled || ((cycle || q.gate_strict) && q.gate_active.load(std::memory_order_acquire))) return 0;
     std::size_t done = 0;
     while (done < frames && !q.chunks.empty()) {
         auto& head = q.chunks.front();

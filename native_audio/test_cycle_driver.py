@@ -266,6 +266,29 @@ class CycleDriverTest(unittest.TestCase):
         finally:
             drv.close()
 
+    def test_strict_ingress_never_releases_after_reference_removal(self):
+        from native_mixer import NativeAudioQueue
+        old,new = NativeAudioQueue(),NativeAudioQueue()
+        drv = NativeCycleDriver.open(FRAMES,RATE)
+        sid = 'deck_1_Principal'
+        drv.add_source(sid,_flags(sid,set()))
+        drv.add_dest('master',KIND_MASTER)
+        drv.attach_queue(sid,new)
+        signal=np.full((FRAMES,2),.4,dtype=np.float32)
+        self.assertTrue(new.gate_strictly_after(old,600))
+        new.append(signal)
+        del old
+        try:
+            for _ in range(6):
+                np.testing.assert_allclose(drv.run()['master'],0.,atol=1e-6)
+            self.assertEqual(new.frames,FRAMES)
+            new.cancel_ingress()
+            new.append(signal)  # A producer still finishing must not revive a cancelled route.
+            np.testing.assert_allclose(drv.run()['master'],0.,atol=1e-6)
+            self.assertEqual(new.frames,0)
+        finally:
+            drv.close()
+
     def test_cola_acoplada_capas(self):
         """H11a: cada capa puede tener su cola; master usa la 0, dry_mix la 1."""
         from native_mixer import NativeAudioQueue

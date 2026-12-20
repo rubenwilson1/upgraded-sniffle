@@ -211,6 +211,19 @@ class NativeAudioQueue:
             fn._srb_signature_ready = True
         return bool(fn(self.handle, reference.handle, sample, max_wait))
 
+    def gate_strictly_after(self, reference, sample):
+        fn = getattr(self.lib, "srb_queue_gate_strict", None)
+        if fn is None:
+            return False
+        fn.argtypes, fn.restype = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t], ctypes.c_int
+        return bool(fn(self.handle, reference.handle, sample))
+
+    def cancel_ingress(self):
+        fn = getattr(self.lib, "srb_queue_cancel_ingress", None)
+        if fn is not None:
+            fn.argtypes, fn.restype = [ctypes.c_void_p], None
+            fn(self.handle)
+
     def append(self, chunk):
         chunk = np.require(chunk, dtype=np.float32, requirements=["C", "A"])
         if chunk.ndim != 2 or chunk.shape[1] != 2:

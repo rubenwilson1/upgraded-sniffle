@@ -165,10 +165,10 @@ class ScheduledAudioPrep:
         threading.Thread(target=work,name='preparar-audio-local',daemon=True).start()
         return True
 
-    def take(self,path):
+    def take(self,path,*,pcm_only=False):
         """Do not wait on preparation or any lock held by file I/O."""
         with self._lock:
-            if self._ready is None or self._ready[0]!=path:
+            if self._ready is None or self._ready[0]!=path or (pcm_only and not isinstance(self._ready[2],tuple)):
                 return None
             _,key,payload=self._ready
             self._ready=None

@@ -1860,7 +1860,7 @@ class BroadcastMasterBus:
             if fresh:
                 self._reserved_local_decks.add(source_id)
 
-    def arm_local_ingress(self, outgoing, incoming, offset_seconds):
+    def arm_local_ingress(self, outgoing, incoming, offset_seconds, *, strict=False):
         """Align the new source to an exact sample of the next outgoing block."""
         if getattr(self, '_ndriver', None) is None:
             return False
@@ -1875,8 +1875,20 @@ class BroadcastMasterBus:
                 return False
             offset = round(offset_seconds * self.sample_rate)
             budget = max(0,offset) + self.sample_rate // 2
+            if strict:
+                return all(entrant.gate_strictly_after(reference,max(0,cursor+offset))
+                           for (reference,entrant),cursor in zip(pairs,cursors))
             return all(entrant.gate_after(reference,max(0,cursor+offset),budget)
                        for (reference,entrant),cursor in zip(pairs,cursors))
+
+    def cancel_local_ingress(self, source_id):
+        # The running driver may still hold the old queue until the next tick.
+        with self._lock:
+            for store in (self._sources, self._dry):
+                queue = store.get(source_id)
+                if isinstance(queue,NativeAudioQueue):
+                    queue.cancel_ingress()
+        self.clear_source(source_id)
 
     def reset_timed_deck_source(self, source_id):
         with self._lock:
@@ -10883,6 +10895,8 @@ class RadioAutomationMainWindow(QMainWindow):
         if getattr(self, "_presenter_music_resume", None) is not None:
             return "vuelta del Presentador antes de retomar la música"
         first = self._pending_scheduled_events[0]
+        if getattr(self,'_hourly_local_ingress_trial',None) is not None:
+            return "relevo local de locución reservado"
         if first.get("_podcast_wait"):
             return "podcast en preparación"
         if self._protected_hourly_in_progress():
@@ -10938,6 +10952,9 @@ class RadioAutomationMainWindow(QMainWindow):
         return None
 
     def _on_deck_track_finished(self, deck_num, play_token=None):
+        trial = getattr(self,'_hourly_local_ingress_trial',None)
+        if trial is not None and trial.finished(deck_num,play_token,lambda fn: QTimer.singleShot(0,fn)):
+            return
         if deck_num == 6:
             if play_token is not None and play_token == getattr(self, "_pause_return_token", None):
                 self._pause_return_token = None
@@ -12710,6 +12727,9 @@ class RadioAutomationMainWindow(QMainWindow):
         if promos_clock is not None:
             # La hora y los tocks registran primero su protección en este latido.
             promos_clock()
+        hourly_trial_check = getattr(self,'_check_hourly_local_ingress_trial',None)
+        if hourly_trial_check is not None:
+            hourly_trial_check()
         if not clock_dispatched and not dispatched:
             self._dispatch_pending_clock_event()
         notice = getattr(self, '_presenter_notice_before_publicidad', None)
@@ -13211,6 +13231,11 @@ class RadioAutomationMainWindow(QMainWindow):
         sync_handoff = getattr(self, '_sync_delayed_music_handoff', None)
         if sync_handoff is not None:
             sync_handoff()
+
+    def _check_hourly_local_ingress_trial(self):
+        if os.environ.get('SRB_LAB_HOURLY_PREPARED_INGRESS') == '1':
+            from hourly_prepared_trial import sync
+            sync(self,audio_config)
 
     def _sync_delayed_music_handoff(self):
         """Use the Planner's outgoing fade for a pending normal local file.
