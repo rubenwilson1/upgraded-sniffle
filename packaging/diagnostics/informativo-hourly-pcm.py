@@ -1,4 +1,5 @@
 """Disposable audio proof: the migrated bulletin starts after the whole hour voice."""
+from voice_handoff_trace import VoiceHandoffTrace
 import builtins
 import datetime as dt
 import io
@@ -41,6 +42,8 @@ renewed_news = '--boletin-renovado' in arguments
 long_renewed_news = '--boletin-renovado-largo' in arguments
 renewed_news = renewed_news or long_renewed_news
 news_freq = 1379 if renewed_news else 2123 if with_toks else 1031
+trace_clock = VoiceHandoffTrace(arguments[1:])
+trace_clock.install(m)
 app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
 w._presenter_timer.stop(); w.clock_timer.stop(); w._tone_timer.stop()
 m.accessibility.speak_player=lambda *a,**kw:None
@@ -52,7 +55,9 @@ chunks=[]; dispatched=[]; lk=threading.Lock()
 class Sink:
     _op_lock=threading.RLock(); id='fixture'; is_connected=True; processed=True; volume=100; auto_connect=False; send_metadata=False
     def send_audio(self,block,*a,**kw):
-        with lk: chunks.append(block[:,0].copy())
+        with lk:
+            trace_clock.block(len(block))
+            chunks.append(block[:,0].copy())
     def disconnect(self,*a,**kw): pass
 encoder_manager.encoders=[Sink()]
 encoder_manager.send_audio=lambda wet,**k:encoder_manager.encoders[0].send_audio(wet)
@@ -146,7 +151,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             sf.write(replacement,np.column_stack((y,y)),fs)
             os.replace(replacement,bulletin)  # same published filename, different actual contents
             assert playback_cache_key(str(bulletin)) != old_key
-        with lk: chunks.clear()
+        with lk:
+            chunks.clear()
+            trace_clock.reset_blocks()
     w._on_clock_tick();stamp[0]=dt.datetime(2026,12,14,14);w._on_clock_tick()
     if not (missing or exclude_hour or exclude_news):
         assert w._protected_hourly_in_progress()
@@ -155,10 +162,16 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         assert w._pending_scheduled_events[0]['_informativo_due'] and '_planner_position_rank' not in w._pending_scheduled_events[0]
         assert [ev['_planner_position_rank'][1] for ev in list(w._pending_scheduled_events)[1:] if not ev.get('_promo_quantity')] == ([0, 1] if '--posiciones' in arguments else [])
     end=time.monotonic()+(9.0 if with_toks else 3.0 if with_promos else 2.25)
-    while time.monotonic()<end:app.processEvents();time.sleep(.005)
+    while time.monotonic()<end:trace_clock.poll_ui(app);time.sleep(.005)
     with lk: pcm=np.concatenate(chunks)
     n=round(fs*.01);t=np.arange(n)/fs
     windows=pcm[:len(pcm)//n*n].reshape(-1,n)
+    diag_basis=np.array([fn(2*np.pi*f*t) for f in (317,news_freq) for fn in (np.sin,np.cos)]).T
+    diag_level=np.linalg.norm((windows@np.linalg.pinv(diag_basis).T).reshape(-1,2,2),axis=2)
+    diag_voice=np.flatnonzero(diag_level[:,0]>.044)
+    diag_next=np.flatnonzero(diag_level[:,1]>.044)
+    trace_clock.dump(fs,int(diag_voice[-1]+1)*n if len(diag_voice) else None,
+                     int(diag_next[0])*n if len(diag_next) else None)
     # Fit the frequencies jointly to remove spectral leakage from finite windows.
     frequencies = (317,news_freq,761) + ((1031,) if renewed_news else ()) + ((1000,) if with_toks else ())
     basis=np.array([fn(2*np.pi*f*t) for f in frequencies for fn in (np.sin,np.cos)]).T
