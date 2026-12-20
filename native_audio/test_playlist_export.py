@@ -1,6 +1,7 @@
 """Exercise the actual export controls in Qt and inspect the saved formats."""
 import ast
 import os
+import subprocess
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -20,8 +21,20 @@ from playlist_export import FILTER as PLAYLIST_EXPORT_FILTER, FORMATS, W, resolv
 
 class PlaylistExport(unittest.TestCase):
     def test_three_formats_from_controls_keep_selected_deck_and_original_state(self):
-        app=QApplication.instance() or QApplication([])
         root=Path(__file__).resolve().parents[1]
+        if os.environ.get('SRB_EXPORT_QT_ISOLATED') != '1':
+            # The keyboard shortcut needs an active Qt window. Unrelated dialogs
+            # from the discovery process can steal it on a Windows runner.
+            proof=subprocess.run([sys.executable,'-m','unittest',
+                'native_audio.test_playlist_export.PlaylistExport.'
+                'test_three_formats_from_controls_keep_selected_deck_and_original_state','-v'],
+                cwd=root, env=dict(os.environ,SRB_EXPORT_QT_ISOLATED='1',PYTHONIOENCODING='utf-8'),
+                capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=25)
+            self.assertEqual(proof.returncode,0,proof.stdout+'\n'+proof.stderr)
+            self.assertIn('PASS exportar lista TXT/PDF/Word:',proof.stdout)
+            print(proof.stdout.strip(),flush=True)
+            return
+        app=QApplication.instance() or QApplication([])
         tree=ast.parse((root/'main_app.py').read_text(encoding='utf-8'))
         klass=next(item for item in tree.body if isinstance(item,ast.ClassDef) and item.name=='RadioAutomationMainWindow')
         names={'_remember_playlist_export_target','_playlist_export','_playlist_entries'}
