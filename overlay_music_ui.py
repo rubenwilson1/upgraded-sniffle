@@ -3,8 +3,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider
 
 SETTING='overlay_music_percent'
-LABEL='Nivel de música durante las señales superpuestas'
-HELP='100 % mantiene el nivel de la música; 0 % la silencia. No cambia el volumen de los pitidos ni el modo normal.'
+LABEL='Nivel de música y retransmisión durante las señales superpuestas'
+HELP='100 % mantiene el nivel de la música y la retransmisión; 0 % las silencia durante la señal. No cambia el volumen de los pitidos ni el modo normal.'
 
 
 def normalize(value):
