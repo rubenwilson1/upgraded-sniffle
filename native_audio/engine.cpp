@@ -65,6 +65,9 @@ struct Dest {
     void* hook_user = nullptr;
     SrbEngHook post_hook = nullptr;  // efectos de programa despues del remoto automatico
     void* post_hook_user = nullptr;
+    int lab_post_procesor_source = -1;
+    const float* lab_post_procesor_signal = nullptr;
+    std::size_t lab_out_of_range = 0;
     std::vector<float> acc;       // frames*2
     int has_block = 0;
 };
@@ -147,6 +150,8 @@ void compute_base(Engine& e, Dest& d) {
     const std::size_t samples = e.frames * 2;
     d.acc.assign(samples, 0.0f);
     d.has_block = 1;
+    d.lab_post_procesor_signal = nullptr;
+    d.lab_out_of_range = 0;
     // remote_here: el maestro usa siempre el global (destination=None en el bucle);
     // los demas destinos solo cuentan su propio remoto.
     const int remote_here = d.kind == kDestMaster ? e.remote_program : (d.remote ? 1 : 0);
@@ -181,12 +186,26 @@ void compute_base(Engine& e, Dest& d) {
         if (e.tok_active && (s.flags & kSrcRelay)) continue;
         if (!d.preview_out && (s.flags & kSrcPreview)) continue;
         if (remote_here && (s.flags & kSrcReplaced) && (int)si != e.event_src) continue;
+        if (si == d.lab_post_procesor_source) {
+            // The trial only passes a fully formed overlay pulse and does not
+            // change routes, volume/mute, or any programme fader or processor.
+            d.lab_post_procesor_signal = block;
+            continue;
+        }
         source_gain(e, s);
         if (!s.gain_env.empty()) {
             mix_add_env(d.acc.data(), block, s.gain_env.data(), e.frames);
         } else if (s.gain_scalar != 0.0f) {
             mix_add_scalar(d.acc.data(), block, samples, s.gain_scalar);
         }
+    }
+}
+
+static void add_lab_signal(Dest& d, std::size_t samples, float gain) {
+    if (!d.lab_post_procesor_signal) return;
+    mix_add_scalar(d.acc.data(), d.lab_post_procesor_signal, samples, 1.0f);
+    for (std::size_t i = 0; i < samples; ++i) {
+        if (std::fabs(d.acc[i] * gain) > 1.0f) ++d.lab_out_of_range;
     }
 }
 
@@ -216,6 +235,7 @@ void finalize(Engine& e, Dest& d, int encoder_mode) {
         if (d.hook) d.hook(d.hook_user, d.acc.data(), e.frames);
         if (d.remote && !e.event_active) mix_add_scalar(d.acc.data(), d.remote, samples, 1.0f);
         if (d.post_hook) d.post_hook(d.post_hook_user, d.acc.data(), e.frames);
+        add_lab_signal(d, samples, gain);
         gain_clip(d.acc.data(), samples, gain);
         if (d.monitor && !monitor_muted) mix_add_scalar(d.acc.data(), d.monitor, samples, 1.0f);
         if (d.monitor && !monitor_muted) gain_clip(d.acc.data(), samples, 1.0f);  // solo recorte
@@ -224,6 +244,7 @@ void finalize(Engine& e, Dest& d, int encoder_mode) {
             if (d.remote && !e.event_active) mix_add_scalar(d.acc.data(), d.remote, samples, 1.0f);
         }
         if (d.hook) d.hook(d.hook_user, d.acc.data(), e.frames);
+        add_lab_signal(d, samples, gain);
         gain_clip(d.acc.data(), samples, gain);
         // El monitor manual se suma despues del volumen general: lo gobierna
         // el volumen propio del receptor, no el de la salida.
@@ -365,6 +386,23 @@ extern "C" SRB_EXPORT void srb_eng_set_post_hook(void* h, int dest, SrbEngHook f
     if (!e || dest < 0 || dest >= (int)e->dests.size()) return;
     e->dests[dest].post_hook = fn;
     e->dests[dest].post_hook_user = user;
+}
+
+// Laboratory only: no app configuration or clock calls this API.
+extern "C" SRB_EXPORT int srb_eng_lab_stage_signal_after_procesor(void* h, int dest, int signal_source) {
+    Engine* e = eng(h);
+    if (!e || dest < 0 || dest >= (int)e->dests.size() || signal_source < 0 ||
+        signal_source >= (int)e->sources.size()) return 0;
+    Dest& d = e->dests[dest];
+    if (d.kind == kDestMaster || d.device_minus2 || e->sources[signal_source].id != "deck_90_Toks") return 0;
+    d.lab_post_procesor_source = signal_source;
+    return 1;
+}
+
+extern "C" SRB_EXPORT std::size_t srb_eng_lab_pre_clip_count(void* h, int dest) {
+    Engine* e = eng(h);
+    if (!e || dest < 0 || dest >= (int)e->dests.size()) return 0;
+    return e->dests[dest].lab_out_of_range;
 }
 
 extern "C" SRB_EXPORT void srb_eng_finalize(void* h, int dest, int encoder_mode) {
