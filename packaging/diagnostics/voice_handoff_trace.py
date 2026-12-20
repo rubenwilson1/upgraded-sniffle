@@ -2,6 +2,7 @@
 from bisect import bisect_right
 from functools import wraps
 import json
+import os
 from pathlib import Path
 import time
 
@@ -15,6 +16,10 @@ class VoiceHandoffTrace:
         self.frames = 0
         self.ui_polls = []
         self.blocker = object()
+        self.hold_ms = int(os.environ.get("SRB_LAB_UI_HOLD_MS", "0"))
+        self.voice_duration_ms = int(os.environ.get("SRB_LAB_VOICE_MS", "1000"))
+        self.hold_at = None
+        self.hold_done = False
 
     def now(self):
         return round((time.perf_counter() - self.origin)*1000, 2)
@@ -53,6 +58,8 @@ class VoiceHandoffTrace:
         def timed_play(deck,path,*a,**kw):
             name = Path(path).name
             self.mark('deck.play', deck.deck_num,name)
+            if self.hold_ms and name in ('h02m00.wav','h14m00.wav') and not self.hold_done:
+                self.hold_at=self.now()+self.voice_duration_ms-85
             prepared = kw.get('prepared_audio')
             if callable(prepared):
                 def timed_prepared(candidate):
@@ -76,6 +83,11 @@ class VoiceHandoffTrace:
 
     def poll_ui(self, app):
         self.ui_polls.append(self.now())
+        if self.hold_at is not None and not self.hold_done and self.now() >= self.hold_at:
+            self.hold_done = True
+            self.mark('lab.ui.hold.start',self.hold_ms)
+            time.sleep(self.hold_ms/1000)
+            self.mark('lab.ui.hold.end')
         app.processEvents()
 
     def dump(self, fs, voice_end, next_start):
