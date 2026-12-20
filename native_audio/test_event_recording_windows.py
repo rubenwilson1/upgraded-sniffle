@@ -15,7 +15,11 @@ class EventRecording(unittest.TestCase):
         proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_recording_schedule.py', '-v'],
                                cwd=root, capture_output=True, text=True, timeout=20)
         self.assertEqual(proof.returncode, 0, proof.stdout + '\n' + proof.stderr)
-        self.assertIn('Ran 5 tests', proof.stderr)
+        for required_case in ('test_union_of_weekdays_and_specific_dates_crosses_midnight',
+                              'test_continuous_dates_keep_one_session_for_42_hours',
+                              'test_manual_stop_of_multi_day_interval_does_not_restart_after_midnight',
+                              'test_range_requires_both_dates_and_increasing_datetime'):
+            self.assertRegex(proof.stderr, rf'(?m)^{required_case} .* \.\.\. ok$')
 
     def test_automatic_recording_and_legacy_flags(self):
         root = Path(__file__).resolve().parents[1]
@@ -30,4 +34,6 @@ class EventRecording(unittest.TestCase):
                                         capture_output=True, text=True, timeout=70)
                 self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
                 self.assertIn(marker, result.stdout)
+                if script == 'recording-schedule.py':
+                    self.assertIn('intervalo continuo de 42 horas de reloj', result.stdout)
                 print(result.stdout.strip(), flush=True)
