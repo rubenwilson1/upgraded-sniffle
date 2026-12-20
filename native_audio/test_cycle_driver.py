@@ -549,6 +549,36 @@ class CycleDriverTest(unittest.TestCase):
         self.assertGreaterEqual(recibidos, 30)
         self.assertLessEqual(recibidos, 80)
 
+    def test_native_pump_multimedia_setting_keeps_same_thread_and_pcm(self):
+        import sys
+        from native_mixer import NativeAudioQueue, NativeBusQueue, _lib as mixer_lib
+        drv = NativeCycleDriver.open(FRAMES,RATE)
+        source, sink = NativeAudioQueue(), NativeBusQueue(mixer_lib,FRAMES,64)
+        sid = "deck_1_Principal"
+        try:
+            drv.add_source(sid,_flags(sid,set()))
+            drv.add_dest("principal",KIND_PHYSICAL,routes={sid:True})
+            drv.attach_queue(sid,source,0);drv.attach_output("principal",sink)
+            source.append(np.full((FRAMES*240,2),.24,dtype=np.float32))
+            drv.set_params();drv.set_pump_mmcss(False)
+            self.assertTrue(drv.pump_start())
+            self.assertIsNotNone(drv.pump_mmcss_state())
+            handle=drv._h
+            for request in (False, True, False, True, False):
+                drv.set_pump_mmcss(request)
+                desired=({1,2} if sys.platform=='win32' else {2}) if request else {0}
+                until=time.monotonic()+.6
+                while drv.pump_mmcss_state() not in desired and time.monotonic()<until:
+                    np.testing.assert_allclose(sink.get(timeout=.2),.24,atol=1e-6)
+                self.assertIn(drv.pump_mmcss_state(),desired)
+                self.assertEqual(drv._h,handle)
+                self.assertTrue(drv.pump_running())
+                np.testing.assert_allclose(sink.get(timeout=.2),.24,atol=1e-6)
+            drv.pump_stop()
+            self.assertEqual(drv.pump_mmcss_state(),0)
+        finally:
+            drv.close()
+
     def test_servidor_acoplado(self):
         """H12: la mezcla del servidor tambien sale por cola acoplada."""
         from native_mixer import NativeBusQueue, _lib as mixer_lib

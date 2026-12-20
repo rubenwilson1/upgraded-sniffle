@@ -2761,6 +2761,8 @@ class BroadcastMasterBus:
         sincroniza config, alimenta los buffers de reserva y mantiene avisos."""
         self._native_cycle_setup()
         drv = self._ndriver
+        if sys.platform == 'win32':
+            drv.set_pump_mmcss(audio_config.audio_mmcss_enabled)
         # VST del envío al servidor: con la bomba en marcha lo aplica el propio
         # motor C++ como gancho; sin VST activo se retira para no pagar el salto
         # a Python por bloque. Si un gancho falló en caliente, fuera de la bomba.

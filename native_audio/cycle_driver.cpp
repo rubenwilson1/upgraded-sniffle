@@ -23,6 +23,9 @@
 #include <thread>
 
 #if defined(_WIN32)
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #define SRB_EXPORT __declspec(dllexport)
 #else
 #define SRB_EXPORT __attribute__((visibility("default")))
@@ -214,6 +217,8 @@ struct CycleDriver {
     std::thread pump_thread;
     std::atomic<int> pump_stop{0};
     std::atomic<int> pump_running{0};
+    std::atomic<bool> pump_mmcss_requested{false};
+    std::atomic<int> pump_mmcss_state{0};  // 0 disabled, 1 registered, 2 unavailable
     CycParamsStore pump_cfg;
     bool pump_cfg_set = false;
 
@@ -933,12 +938,69 @@ extern "C" SRB_EXPORT void srb_cyc_set_params(
     d->pump_cfg_set = true;
 }
 
+extern "C" SRB_EXPORT void srb_cyc_pump_set_mmcss(void* h, int enabled) {
+    auto* d = drv(h);
+    if (d) d->pump_mmcss_requested.store(enabled != 0, std::memory_order_relaxed);
+}
+
+extern "C" SRB_EXPORT int srb_cyc_pump_mmcss_state(void* h) {
+    auto* d = drv(h);
+    return d ? d->pump_mmcss_state.load(std::memory_order_relaxed) : 0;
+}
+
+// Register only this dedicated audio thread, at the existing Audio task level.
+// The Windows thread that registers must also revert, including on shutdown.
+class PumpAudioPriority {
+public:
+    int apply(bool enabled) {
+#if defined(_WIN32)
+        if (!enabled) {
+            if (handle_) { leave_(handle_); handle_ = nullptr; }
+            return 0;
+        }
+        if (!avrt_) avrt_ = LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!avrt_) return 2;
+        const auto enter = reinterpret_cast<Enter>(GetProcAddress(avrt_, "AvSetMmThreadCharacteristicsW"));
+        leave_ = reinterpret_cast<Leave>(GetProcAddress(avrt_, "AvRevertMmThreadCharacteristics"));
+        DWORD task = 0;
+        if (enter && leave_) handle_ = enter(L"Audio", &task);
+        return handle_ ? 1 : 2;
+#else
+        return enabled ? 2 : 0;
+#endif
+    }
+
+    ~PumpAudioPriority() {
+#if defined(_WIN32)
+        apply(false);
+        if (avrt_) FreeLibrary(avrt_);
+#endif
+    }
+
+private:
+#if defined(_WIN32)
+    using Enter = HANDLE (WINAPI*)(LPCWSTR, LPDWORD);
+    using Leave = BOOL (WINAPI*)(HANDLE);
+    HMODULE avrt_ = nullptr;
+    HANDLE handle_ = nullptr;
+    Leave leave_ = nullptr;
+#endif
+};
+
 static void pump_main(CycleDriver* d) {
+    PumpAudioPriority priority;
+    bool registered_request = d->pump_mmcss_requested.load(std::memory_order_relaxed);
+    d->pump_mmcss_state.store(priority.apply(registered_request), std::memory_order_relaxed);
     const std::chrono::duration<double> tick(double(d->frames) / d->rate);
     auto next = std::chrono::steady_clock::now() + tick;
     while (!d->pump_stop.load(std::memory_order_relaxed)) {
         std::this_thread::sleep_until(next);
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(tick);
+        const bool requested = d->pump_mmcss_requested.load(std::memory_order_relaxed);
+        if (requested != registered_request) {
+            registered_request = requested;
+            d->pump_mmcss_state.store(priority.apply(requested), std::memory_order_relaxed);
+        }
         CycParamsStore c;
         {
             std::lock_guard<std::mutex> lock(d->m);
@@ -964,6 +1026,8 @@ static void pump_main(CycleDriver* d) {
         prm.nslots = c.nslots;
         cycle_exec(d, prm, nullptr, 0, nullptr);
     }
+    priority.apply(false);
+    d->pump_mmcss_state.store(0, std::memory_order_relaxed);
     d->pump_running.store(0, std::memory_order_relaxed);
 }
 
