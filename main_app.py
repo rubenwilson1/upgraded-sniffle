@@ -194,12 +194,6 @@ def _open_tone_input(callback, **options):
                 return _BufferedToneInput(stream, capture, callback)
     return sd.InputStream(callback=callback, **options)
 
-try:
-    from scipy.signal import lfilter as _scipy_lfilter
-    HAS_SCIPY = True
-except ImportError:
-    _scipy_lfilter = None
-    HAS_SCIPY = False
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -636,7 +630,7 @@ from recording_schedule import (RecordingSchedule, SETTINGS_KEY as RECORDING_SCH
                                 settings as recording_schedule_settings)
 from gate import NoiseGateEffect, MicGateConfigDialog
 from delay import StereoDelayEffect, MicDelayConfigDialog
-from rever import StereoReverbEffect, MicReverbConfigDialog
+from rever import StereoReverbEffect, MicReverbConfigDialog, get_lfilter
 from player import (
     virtual_spec, VirtualAudio,
     RANDOM_PREFIX,
@@ -1022,7 +1016,7 @@ def _fast_one_pole_lowpass(data: np.ndarray, alpha: float, state: np.ndarray):
 
     beta = 1.0 - alpha
 
-    if HAS_SCIPY:
+    if (_scipy_lfilter := get_lfilter()) is not None:
         b = np.array([alpha], dtype=np.float64)
         a = np.array([1.0, -beta], dtype=np.float64)
         zi = (beta * state)[np.newaxis, :]

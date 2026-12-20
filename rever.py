@@ -1,16 +1,25 @@
+from functools import lru_cache
 import numpy as np
-from native_mixer import reverb_allpass_into, reverb_comb_into, reverb_comb_accumulate, reverb_predelay, reverb_mix, process_reverb
+from native_mixer import _lib as _native_audio_library, reverb_allpass_into, reverb_comb_into, reverb_comb_accumulate, reverb_predelay, reverb_mix, process_reverb
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QSpinBox,
     QDoubleSpinBox, QCheckBox, QDialogButtonBox
 )
 
-try:
-    from scipy.signal import lfilter as _lfilter
-    _HAS_SCIPY = True
-except ImportError:
-    _HAS_SCIPY = False
+@lru_cache(maxsize=1)
+def get_lfilter():
+    try:
+        from scipy.signal import lfilter
+    except ImportError:
+        return None
+    return lfilter
+
+
+# The standard native path needs no SciPy. If the native implementation is
+# absent, keep preparing the compatibility filter before audio gets started.
+if getattr(_native_audio_library, 'srb_reverb_comb', None) is None:
+    get_lfilter()
 
 
 class AllPassFilter:
@@ -78,14 +87,15 @@ class CombFilter:
         self.filter_state = 0.0
 
     def _lowpass_block(self, buf_out, damp):
+        _lfilter = get_lfilter()
         if self._damp_cache != damp:
             self._damp_cache = damp
-            if _HAS_SCIPY:
+            if _lfilter is not None:
                 self._coeffs = (np.array([1.0 - damp], dtype=np.float64),
                                 np.array([1.0, -damp], dtype=np.float64))
             else:
                 self._powers = damp ** np.arange(64, dtype=np.float64)
-        if _HAS_SCIPY:
+        if _lfilter is not None:
             b, a = self._coeffs
             zi = np.array([damp * self.filter_state], dtype=np.float64)
             filtered, _ = _lfilter(b, a, buf_out.astype(np.float64), zi=zi)

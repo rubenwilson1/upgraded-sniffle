@@ -32,6 +32,7 @@ $baselines = @(
     @{ Version = '1.70.589-dev'; Sha256 = 'f3253054bc3af6a5236389540723cde7aa86957609615753ab55859994499442' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
+& (Join-Path $PSScriptRoot 'diagnostics/startup-packaged-ab.ps1') -Candidate $nextFile -CandidateVersion $CandidateVersion
 $nextHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nextFile).Hash
 Write-Host "Candidate SHA256: $nextHash"
 $root = Join-Path $env:RUNNER_TEMP ('srb_upgrade_' + [Guid]::NewGuid().ToString('N'))
