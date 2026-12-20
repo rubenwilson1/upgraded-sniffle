@@ -1,33 +1,46 @@
-"""Verify independent scheduled recording and inert legacy Planner recording flags."""
+"""Diagnostic branch only: compare cold programme transitions on both revisions."""
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
+ROOT=Path(__file__).resolve().parents[1]
+BASE='69a275dd935495e59b63b6245a301d8c21661510'
 
-@unittest.skipUnless(sys.platform == 'win32' and os.environ.get('GITHUB_ACTIONS') == 'true'
-                     and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted',
-                     'Disposable Windows CI only')
-class EventRecording(unittest.TestCase):
-    def test_recording_window_rules(self):
-        root = Path(__file__).resolve().parents[1]
-        proof = subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_recording_schedule.py', '-v'],
-                               cwd=root, capture_output=True, text=True, timeout=20)
-        self.assertEqual(proof.returncode, 0, proof.stdout + '\n' + proof.stderr)
-        self.assertIn('Ran 5 tests', proof.stderr)
 
-    def test_automatic_recording_and_legacy_flags(self):
-        root = Path(__file__).resolve().parents[1]
-        scripts = root / 'packaging' / 'diagnostics'
-        cases = [('recording-schedule.py', (), 'WAV real cruza medianoche sin Planificador')]
-        cases.extend(('event-recording.py', (scenario,), 'PASS Planificador legado')
-                     for scenario in ('normal', 'immediate', 'overlay', 'm3u', 'scheduled', 'during-music', 'relay', 'remote'))
-        for script, args, marker in cases:
-            with self.subTest(script=script, args=args):
-                result = subprocess.run([sys.executable, '-u', '-X', 'faulthandler', str(scripts/script), *args],
-                                        cwd=root, env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
-                                        capture_output=True, text=True, timeout=70)
-                self.assertEqual(result.returncode, 0, result.stdout + '\n' + result.stderr)
-                self.assertIn(marker, result.stdout)
-                print(result.stdout.strip(), flush=True)
+class ColdTransitionComparison(unittest.TestCase):
+    def test_repeated_measurement_same_host(self):
+        with tempfile.TemporaryDirectory(prefix='srb-cold-comparison-') as tmp:
+            base=Path(tmp)/'baseline'
+            prepare=subprocess.run(['git','worktree','add','--detach',str(base),BASE],cwd=ROOT,
+                                   capture_output=True,text=True,timeout=60)
+            self.assertEqual(prepare.returncode,0,prepare.stderr)
+            try:
+                for name in ('srb_audio.dll','libssl-3-x64.dll','libcrypto-3-x64.dll','ffmpeg.exe'):
+                    shutil.copy2(ROOT/name,base/name)
+                env=dict(os.environ,SRB_FIXTURE_EVENT_IMMEDIATE='1',SRB_FIXTURE_EVENT_M3U='1',
+                         SRB_FIXTURE_M3U_PRINCIPAL='1',SRB_FIXTURE_EVENT_COLD='1',
+                         SRB_FIXTURE_FINE_OVERLAP='1',PYTHONIOENCODING='utf-8')
+                failures=[]
+                for sample in range(3):
+                    for label, work in (('585',base),('588',ROOT)):
+                        result=subprocess.run([sys.executable,'-u','packaging/diagnostics/latency-event-bridges.py',
+                                               'folder','150'],cwd=work,env=env,capture_output=True,
+                                              text=True,encoding='utf-8',errors='replace',timeout=45)
+                        self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
+                        rows=[line for line in result.stdout.splitlines() if line.startswith('{')]
+                        self.assertTrue(rows,result.stdout)
+                        data=json.loads(rows[-1]); overlap=data['fine_overlap_ms']['0.003']
+                        print('COLD A/B',label,sample+1,'ms',overlap,'limit',215,260,'gaps',data['audible_gaps_ms'],
+                              'opens',data['opens'],'plays',data['plays'],'prepped',data['prepared_pcm_used'],flush=True)
+                        if not 215<=overlap<=260 or 'event.wav' not in data['prepared_pcm_used']:
+                            failures.append((label,sample+1,overlap))
+                self.assertFalse(failures,failures)
+            finally:
+                remove=subprocess.run(['git','worktree','remove','--force',str(base)],cwd=ROOT,
+                                      capture_output=True,text=True,timeout=30)
+                self.assertEqual(remove.returncode,0,remove.stderr)
