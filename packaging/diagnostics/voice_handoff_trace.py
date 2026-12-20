@@ -93,6 +93,8 @@ class VoiceHandoffTrace:
         delivery=[(round(b[1]-a[1],2),a[1],b[1]) for a,b in zip(blocks,blocks[1:])
                   if edge[0] is None or (a[1]>=edge[0]-500 and a[1]<=max(x for x in edge if x is not None)+200)]
         audible_gap = round((next_start-voice_end)*1000/fs,2) if voice_end is not None and next_start is not None else None
-        print('HANDOFF-DIAG '+json.dumps(dict(case=self.label, gap_pcm_ms=audible_gap, edge_monotonic_ms=edge,
-               events=self.events[-45:], ui_pause_ms=sorted(distances,reverse=True)[:3],
-               sink_pause_ms=sorted(delivery,reverse=True)[:3]),default=str),flush=True)
+        data = dict(case=self.label, gap_pcm_ms=audible_gap, edge_monotonic_ms=edge,
+                    events=self.events[-45:], ui_pause_ms=sorted(distances,reverse=True)[:3],
+                    sink_pause_ms=sorted(delivery,reverse=True)[:3])
+        print('HANDOFF-DIAG '+json.dumps(data,default=str),flush=True)
+        return data
