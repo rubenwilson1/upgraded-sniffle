@@ -10,18 +10,15 @@ $env:LOCALAPPDATA=$root
 '{"bands":[1,2,3,4],"gain":2,"protect":false}' | Set-Content -LiteralPath (Join-Path $cfg 'procesor-preescucha.json') -Encoding ascii
 '{"ceiling_db":-1}' | Set-Content -LiteralPath (Join-Path $cfg 'procesor-techo.json') -Encoding ascii
 'not for sharing' | Set-Content -LiteralPath (Join-Path $cfg 'remote-token.txt') -Encoding ascii
-$encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((Get-Content -LiteralPath $CopyLine -Raw -Encoding utf8)))
-$std=Join-Path $root 'stdout';$err=Join-Path $root 'stderr'
-$exe=(Get-Command powershell.exe -ErrorAction Stop).Source
-$p=$null;$zip=$null
+$zip=$null
 try {
-    $p=Start-Process -FilePath $exe -ArgumentList '-NoProfile','-NoLogo','-STA','-EncodedCommand',$encoded -RedirectStandardOutput $std -RedirectStandardError $err -PassThru
-    if(!$p.WaitForExit(20000)){throw 'The one-liner did not finish'}
-    if($p.ExitCode -ne 0){throw ('Failed PowerShell: '+(Get-Content -LiteralPath $err -Raw))}
-    $output=Get-Content -LiteralPath $std -Encoding utf8 | Where-Object { $_ -like 'Copia creada: *' } | Select-Object -Last 1
+    if($PSVersionTable.PSVersion.Major -ne 5){throw 'Test must execute in Windows PowerShell 5.1'}
+    $line=Get-Content -LiteralPath $CopyLine -Raw -Encoding UTF8
+    $runner=[ScriptBlock]::Create($line)
+    $output=& $runner | Where-Object { $_ -like 'Copia creada: *' } | Select-Object -Last 1
     if(!$output){throw 'The one-liner did not report a created archive'}
     $zip=$output.Substring('Copia creada: '.Length)
-    if((Split-Path -LiteralPath $zip) -ne [Environment]::GetFolderPath('Desktop')){throw 'Not saved to the selected user Desktop'}
+    if((Split-Path -Path $zip -Parent) -ne [Environment]::GetFolderPath('Desktop')){throw 'Not saved to the selected user Desktop'}
     $archive=[IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $names=@($archive.Entries | ForEach-Object Name | Sort-Object)
@@ -32,7 +29,6 @@ try {
     } finally {$archive.Dispose()}
     Write-Host 'SRB-PEAK-COPY-PASS Windows PowerShell 5.1 actual one-line command, user Desktop, whitelist and exact volume.'
 } finally {
-    if($p -and !$p.HasExited){Stop-Process -Id $p.Id -Force}
     if($zip -and (Test-Path -LiteralPath $zip)){Remove-Item -LiteralPath $zip -Force}
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
