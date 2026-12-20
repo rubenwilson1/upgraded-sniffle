@@ -13,6 +13,19 @@ def validated_row(row):
     start, end = row.get('start'), row.get('end')
     if not name or not all(isinstance(t, str) and re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', t) for t in (start, end)):
         raise ValueError('Indica un nombre y horas válidas en formato HH:MM.')
+    dated = any(key in row for key in ('start_date', 'end_date'))
+    if dated:
+        try:
+            raw_dates = tuple(row.get(key) for key in ('start_date', 'end_date'))
+            if not all(isinstance(date, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', date) for date in raw_dates):
+                raise ValueError
+            first, last = (dt.date.fromisoformat(date) for date in raw_dates)
+        except ValueError:
+            raise ValueError('Indica una fecha inicial y una fecha final válidas.') from None
+        if (last, end) <= (first, start):
+            raise ValueError('La fecha y hora finales tienen que ser posteriores al inicio.')
+        return dict(name=name, start=start, end=end, days=[], dates=[], active=bool(row.get('active', True)),
+                    start_date=first.isoformat(), end_date=last.isoformat())
     if start == end:
         raise ValueError('Las horas de inicio y fin tienen que ser distintas.')
     days = row.get('days', [])
@@ -51,6 +64,12 @@ def occurrences(now, windows):
         end = dt.time.fromisoformat(row['end'])
         when = now.time()
         day = now.date()
+        if 'start_date' in row:
+            first = dt.date.fromisoformat(row['start_date'])
+            last = dt.date.fromisoformat(row['end_date'])
+            if (first, start) <= (day, when) < (last, end):
+                active.add((first, row['start'], row['end'], last))
+            continue
         if start < end:
             if not start <= when < end:
                 continue
@@ -84,7 +103,7 @@ class RecordingSchedule:
         # Avoid unbounded history while retaining a manual stop across clock jumps
         # and across reloads of the settings within this Broadcaster process.
         oldest = now.date() - dt.timedelta(days=1)
-        self.suppressed = {key for key in self.suppressed if key[0] >= oldest}
+        self.suppressed = {key for key in self.suppressed if (key[3] if len(key) == 4 else key[0]) >= oldest}
         due = self.active - self.suppressed
         if self.owned:
             if not recorder.is_recording:

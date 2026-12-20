@@ -52,10 +52,23 @@ with TemporaryDirectory(prefix='srb-rec-hours-') as local:
         audio.setCurrentIndex(idx)
         app.processEvents()
         assert dialog.txt_rec_dir.isVisible()
-        audio.tabBar().setFocus(Qt.TabFocusReason)
-        QTest.keyClick(audio.tabBar(), Qt.Key_Right)
-        assert audio.tabText(audio.currentIndex()) == 'Grabación automática'
-        return dialog.recording_schedule_panel
+        assert 'Grabación automática' not in [audio.tabText(i) for i in range(audio.count())]
+        recorder_page = audio.currentWidget()
+        panel = dialog.recording_schedule_panel
+        assert recorder_page.isAncestorOf(panel) and recorder_page.isAncestorOf(dialog.txt_rec_dir)
+        assert [recorder_page.tabText(i) for i in range(recorder_page.count())] == [
+            'Archivo y formato', 'Procesamiento', 'División y horarios']
+        assert panel.parentWidget().title() == 'Grabación automática'
+        recorder_page.tabBar().setFocus(Qt.TabFocusReason)
+        QTest.keyClick(recorder_page.tabBar(), Qt.Key_Right)
+        QTest.keyClick(recorder_page.tabBar(), Qt.Key_Right)
+        assert recorder_page.tabText(recorder_page.currentIndex()) == 'División y horarios'
+        dialog.spin_split_mins.setFocus(Qt.TabFocusReason)
+        QTest.keyClick(dialog.spin_split_mins, Qt.Key_Tab)
+        assert app.focusWidget() is panel.enabled, app.focusWidget()
+        assert audio.currentWidget() is recorder_page
+        assert QAccessible.queryAccessibleInterface(panel.enabled).text(QAccessible.Text.Name) == 'Activar grabación automática'
+        return panel
     def pump(seconds):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
@@ -81,6 +94,8 @@ with TemporaryDirectory(prefix='srb-rec-hours-') as local:
             QTest.keyClick(editor.end, Qt.Key_Tab)
             assert app.focusWidget() is editor.active
             QTest.keyClick(editor.active, Qt.Key_Tab)
+            assert app.focusWidget() is editor.continuous
+            QTest.keyClick(editor.continuous, Qt.Key_Tab)
             assert app.focusWidget() is editor.mark_days
             assert QAccessible.queryAccessibleInterface(editor.mark_days).text(QAccessible.Text.Name) == 'Marcar todos los días de la semana'
             QTest.keyClick(editor.mark_days, Qt.Key_Space)
@@ -98,11 +113,45 @@ with TemporaryDirectory(prefix='srb-rec-hours-') as local:
             if shot := os.environ.get('SRB_REC_DATES_SHOT'):
                 assert editor.grab().save(shot)
             QTest.keyClick(editor.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok), Qt.Key_Space)
-        QTimer.singleShot(40, fill)
-        add.setFocus()
-        QTest.keyClick(add, Qt.Key_Space)
+        def add_with_keyboard(callback):
+            errors = []
+            def run():
+                try:
+                    callback()
+                except Exception as exc:
+                    errors.append(exc)
+                    app.activeModalWidget().reject()
+            QTimer.singleShot(40, run)
+            add.setFocus()
+            QTest.keyClick(add, Qt.Key_Space)
+            if errors:
+                raise errors[0]
+        add_with_keyboard(fill)
         QTest.keyClick(panel.enabled, Qt.Key_Space)
         assert panel.listing.count() == 1 and 'Lunes, 2026-12-19' in panel.listing.item(0).text()
+        def fill_continuous():
+            editor = app.activeModalWidget()
+            editor.name.setText('Ensayo de 42 horas')
+            editor.start.setText('12:00')
+            editor.end.setText('06:00')
+            editor.continuous.setFocus()
+            QTest.keyClick(editor.continuous, Qt.Key_Space)
+            assert not editor.mark_days.isVisible()
+            QTest.keyClick(editor.continuous, Qt.Key_Tab)
+            assert app.focusWidget() is editor.range_start
+            editor.range_start.setDate(QDate(2026, 12, 24))
+            for _ in range(4):
+                if app.focusWidget() is editor.range_end:
+                    break
+                QTest.keyClick(editor.range_start, Qt.Key_Tab)
+            assert app.focusWidget() is editor.range_end, app.focusWidget()
+            editor.range_end.setDate(QDate(2026, 12, 26))
+            if shot := os.environ.get('SRB_REC_RANGE_SHOT'):
+                assert editor.grab().save(shot)
+            QTest.keyClick(editor.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok), Qt.Key_Space)
+        add_with_keyboard(fill_continuous)
+        assert panel.listing.count() == 2
+        assert 'Del 24/12/2026 a las 12:00 al 26/12/2026 a las 06:00' in panel.listing.item(1).text()
         assert SETTINGS_KEY not in engine.system_settings
         if shot := os.environ.get('SRB_REC_PANEL_SHOT'):
             assert dialog.grab().save(shot)
@@ -111,11 +160,14 @@ with TemporaryDirectory(prefix='srb-rec-hours-') as local:
         assert dialog.save_settings(engine, playlist_items=[])
         cfg = engine.system_settings[SETTINGS_KEY]
         assert cfg['enabled'] and cfg['windows'][0]['dates'] == ['2026-12-19']
+        assert cfg['windows'][1]['start_date'] == '2026-12-24' and cfg['windows'][1]['end_date'] == '2026-12-26'
         disk_cfg = json.loads(Path(m.CONFIG_JSON_PATH).read_text(encoding='utf-8'))['system'][SETTINGS_KEY]
         assert disk_cfg == cfg
         dialog.hide()
         reopened = m.AudioSettingsDialog(window)
-        assert reopened.recording_schedule_panel.value() == cfg
+        reopened.show()
+        assert go(reopened).value() == cfg
+        reopened.hide()
         fs = engine.master_bus.sample_rate
         samples = np.arange(fs * 5) / fs
         wav = root / 'music-test.wav'
@@ -145,6 +197,21 @@ with TemporaryDirectory(prefix='srb-rec-hours-') as local:
         amplitude = abs(np.mean(pcm[:,0] * np.exp(-2j * np.pi * 523 * t))) * 2
         assert amplitude > .13, amplitude
         print('PASS grabación automática: Audio, Marcar y Desmarcar antes de los días; WAV real cruza medianoche sin Planificador', len(pcm), round(float(amplitude), 3))
+        only.unlink()
+        for when, should_record in (('2026-12-24T11:59', False), ('2026-12-24T12:00', True),
+                                    ('2026-12-25T00:00', True), ('2026-12-26T00:00', True),
+                                    ('2026-12-26T05:59', True), ('2026-12-26T06:00', False)):
+            now[0] = dt.datetime.fromisoformat(when)
+            window._tick_automatic_recording()
+            assert engine.recorder.is_recording is should_record, when
+            pump(.24)
+        output, = list((root / 'recorded').glob('*.wav'))
+        pcm, actual_rate = sf.read(output)
+        assert actual_rate == fs and len(pcm) > fs // 2
+        t = np.arange(len(pcm)) / fs
+        amplitude = abs(np.mean(pcm[:,0] * np.exp(-2j * np.pi * 523 * t))) * 2
+        assert amplitude > .13, amplitude
+        print('PASS Grabador local sin pestaña nueva; intervalo continuo de 42 horas de reloj, una sesión WAV y dos medianoches', len(pcm), round(float(amplitude), 3))
     finally:
         encoder_manager.encoders = []
         engine.shutdown()

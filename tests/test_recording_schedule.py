@@ -57,6 +57,36 @@ class RecordingScheduleTests(unittest.TestCase):
         self.tick('2026-12-19T10:21',dict(data,enabled=False))
         self.assertEqual(self.effects, ['start','start','stop'])
 
+    def test_continuous_dates_keep_one_session_for_42_hours(self):
+        row = validated_row(dict(name='Ensayo', start_date='2026-12-24', end_date='2026-12-26',
+                                 start='12:00', end='06:00'))
+        data = dict(enabled=True, windows=[row])
+        begin = dt.datetime(2026, 12, 24, 12)
+        end = dt.datetime(2026, 12, 26, 6)
+        self.assertEqual(end - begin, dt.timedelta(hours=42))
+        self.assertFalse(occurrences(begin - dt.timedelta(seconds=1), [row]))
+        self.assertFalse(occurrences(end, [row]))
+        for hour in range(44):
+            self.tick((begin + dt.timedelta(hours=hour - 1)).isoformat(), data)
+        self.assertEqual(self.effects, ['start', 'stop'])
+
+    def test_manual_stop_of_multi_day_interval_does_not_restart_after_midnight(self):
+        row = dict(name='Ensayo', start_date='2026-12-24', end_date='2026-12-26', start='12:00', end='06:00')
+        data = dict(enabled=True, windows=[row])
+        self.tick('2026-12-24T12:00', data)
+        self.schedule.manual_stop()
+        self.recorder.is_recording = False
+        for when in ('2026-12-24T23:59','2026-12-25T00:00','2026-12-26T00:00','2026-12-26T05:59','2026-12-26T06:00'):
+            self.tick(when, dict(data))
+        self.assertEqual(self.effects, ['start'])
+
+    def test_range_requires_both_dates_and_increasing_datetime(self):
+        row = dict(name='Ensayo', start='12:00', end='12:00', start_date='2026-12-24', end_date='2026-12-25')
+        self.assertEqual(validated_row(row)['end_date'], '2026-12-25')
+        for bad in (dict(row, end_date='2026-12-24'), dict(row, end_date=None), dict(row, start_date='2026-02-29')):
+            with self.assertRaises(ValueError):
+                validated_row(bad)
+
     def test_invalid_date_or_missing_schedule_cannot_start_accidental_recording(self):
         self.assertEqual(settings({'enabled':True, 'windows':[
             dict(name='Fecha imposible', start='10:00', end='10:01', dates=['2026-02-29']),
