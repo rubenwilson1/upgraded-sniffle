@@ -80,6 +80,8 @@ struct Engine {
     int pad_from_valid = 0;  // sin valor anterior conocido no hay rampa de declic
     const float* duck_env = nullptr;  // frames valores, o nulo
     float duck_scalar = 1.0f;
+    int overlay_source = -1;
+    const float* overlay_programme = nullptr;  // borrowed samples, before destination DSP
     int put_counter[kLayers] = {0, 0, 0, 0, 0};
 };
 
@@ -142,6 +144,22 @@ int route_allows(Engine& e, Dest& d, std::size_t si) {
     return (s.flags & kSrcHw) ? 0 : 1;  // defecto: hardware denegado, resto permitido
 }
 
+const float* programme_envelope(Engine& e, Dest& d) {
+    if (!e.overlay_programme || e.overlay_source < 0 || d.preview_out || d.device_minus2)
+        return nullptr;
+    const auto i = static_cast<std::size_t>(e.overlay_source);
+    if (i >= e.sources.size() || !route_allows(e, d, i)) return nullptr;
+    return e.overlay_programme;
+}
+
+void mix_remote_programme(Engine& e, Dest& d, std::size_t samples) {
+    if (!d.remote || e.event_active) return;
+    if (const auto* env = programme_envelope(e, d))
+        mix_add_env(d.acc.data(), d.remote, env, e.frames);
+    else
+        mix_add_scalar(d.acc.data(), d.remote, samples, 1.0f);
+}
+
 // programme_routes + mix_sources sobre la vista de bloques del destino.
 void compute_base(Engine& e, Dest& d) {
     const std::size_t samples = e.frames * 2;
@@ -154,6 +172,7 @@ void compute_base(Engine& e, Dest& d) {
     // Orden de insercion del ciclo; en modo mezcla, la variante sustituye al bloque wet.
     const int base_layer = variant == kVarDry ? 1 : 0;
     const int var_layer = variant == kVarMergeDelay ? 2 : (variant == kVarMergeReverb ? 3 : (variant == kVarMergeNone ? 4 : -1));
+    const auto* overlay_env = programme_envelope(e, d);
     std::vector<int> order;
     for (std::size_t si = 0; si < e.sources.size(); ++si) {
         if (e.sources[si].layer[base_layer]) order.push_back((int)si);
@@ -182,7 +201,14 @@ void compute_base(Engine& e, Dest& d) {
         if (!d.preview_out && (s.flags & kSrcPreview)) continue;
         if (remote_here && (s.flags & kSrcReplaced) && (int)si != e.event_src) continue;
         source_gain(e, s);
-        if (!s.gain_env.empty()) {
+        if (overlay_env && si != e.overlay_source && (s.flags & (kSrcLocalProgramme | kSrcRelay))) {
+            const float* base = s.gain_env.empty() ? nullptr : s.gain_env.data();
+            for (std::size_t f = 0; f < e.frames; ++f) {
+                const float g = (base ? base[f] : s.gain_scalar) * overlay_env[f];
+                d.acc[2 * f] += block[2 * f] * g;
+                d.acc[2 * f + 1] += block[2 * f + 1] * g;
+            }
+        } else if (!s.gain_env.empty()) {
             mix_add_env(d.acc.data(), block, s.gain_env.data(), e.frames);
         } else if (s.gain_scalar != 0.0f) {
             mix_add_scalar(d.acc.data(), block, samples, s.gain_scalar);
@@ -214,15 +240,13 @@ void finalize(Engine& e, Dest& d, int encoder_mode) {
     if (d.kind == kDestEncoder && encoder_mode == 1) {
         // Modo B: cadena maestra antes de sumar el remoto.
         if (d.hook) d.hook(d.hook_user, d.acc.data(), e.frames);
-        if (d.remote && !e.event_active) mix_add_scalar(d.acc.data(), d.remote, samples, 1.0f);
+        mix_remote_programme(e, d, samples);
         if (d.post_hook) d.post_hook(d.post_hook_user, d.acc.data(), e.frames);
         gain_clip(d.acc.data(), samples, gain);
         if (d.monitor && !monitor_muted) mix_add_scalar(d.acc.data(), d.monitor, samples, 1.0f);
         if (d.monitor && !monitor_muted) gain_clip(d.acc.data(), samples, 1.0f);  // solo recorte
     } else {
-        if (d.kind != kDestMaster) {
-            if (d.remote && !e.event_active) mix_add_scalar(d.acc.data(), d.remote, samples, 1.0f);
-        }
+        if (d.kind != kDestMaster) mix_remote_programme(e, d, samples);
         if (d.hook) d.hook(d.hook_user, d.acc.data(), e.frames);
         gain_clip(d.acc.data(), samples, gain);
         // El monitor manual se suma despues del volumen general: lo gobierna
@@ -291,6 +315,14 @@ extern "C" SRB_EXPORT void srb_eng_set_duck(void* h, const float* env, double sc
     e->duck_scalar = (float)scalar;
 }
 
+// The clock supplies this only for its native, explicitly allowed overlay. No signal gain or limiter.
+extern "C" SRB_EXPORT void srb_eng_set_overlay_programme(void* h, int signal, const float* envelope) {
+    Engine* e = eng(h);
+    if (!e || signal < 0 || signal >= static_cast<int>(e->sources.size())) return;
+    e->overlay_source = signal;
+    e->overlay_programme = envelope;
+}
+
 extern "C" SRB_EXPORT void srb_eng_begin(void* h, int tok_active, int event_active, int remote_program,
                                          int mic_open, int event_src, double pisador_duck,
                                          double previous_gain, double toks_gain,
@@ -311,6 +343,8 @@ extern "C" SRB_EXPORT void srb_eng_begin(void* h, int tok_active, int event_acti
     e->toks_gain = (float)toks_gain;
     e->duck_env = duck_env;
     e->duck_scalar = (float)duck_scalar;
+    e->overlay_source = -1;
+    e->overlay_programme = nullptr;
     for (int l = 0; l < kLayers; ++l) e->put_counter[l] = 0;
     for (Source& s : e->sources) {
         for (int l = 0; l < kLayers; ++l) { s.layer[l] = nullptr; s.order[l] = -1; }

@@ -6,6 +6,7 @@ import time
 import numpy as np
 import native_scheduler
 from native_mixer import process_deck_audio, time_pips
+from overlay_programme import SETTING, normalize
 
 P=c.c_void_p; I=c.c_int; U=c.c_int64; Z=c.c_size_t; F=c.POINTER(c.c_float)
 
@@ -54,7 +55,8 @@ class ProgrammeToks:
         self._civil=civil_from_utc;self._epoch=utc_from_civil
         for name,args,out in (
                 ('create',[],P),('destroy',[P],None),('attach',[P,I,P],I),
-                ('update',[P,U,F,Z],I),('state',[P,U,c.POINTER(Z),c.POINTER(Z)],I),
+                ('update',[P,U,F,Z],I),('update_programme',[P,U,F,Z,c.c_uint],I),
+                ('state',[P,U,c.POINTER(Z),c.POINTER(Z)],I),
                 ('active',[P],U),('stop',[P,U],None)):
             fn=getattr(lib,'srb_cyc_toks_plan_'+name);fn.argtypes=args;fn.restype=out
             setattr(self,'_'+name,fn)
@@ -125,7 +127,7 @@ class ProgrammeToks:
         now=self.utc_us()
         slot=0 if source_dsp or not toks.get('enabled') else self.next_occurrence(toks,now)
         fades=toks.get('fades',{})
-        key=(slot,toks.get('volume',100),fades.get('in',0.),fades.get('out',0.))
+        key=(slot,toks.get('volume',100),fades.get('in',0.),fades.get('out',0.),normalize(toks.get(SETTING)))
         if key==self._last_key:
             return
         # Replacing future configuration never cuts already-started pips.
@@ -144,5 +146,5 @@ class ProgrammeToks:
             return
         pcm,_=process_deck_audio(pcm,1.,1.,float(key[1])/100.,0,len(pcm),float(key[2])*rate,float(key[3])*rate,'linear')
         pcm=np.ascontiguousarray(pcm,dtype=np.float32)
-        if self._update(self.handle,slot,pcm.ctypes.data_as(F),len(pcm)):
+        if self._update_programme(self.handle,slot,pcm.ctypes.data_as(F),len(pcm),key[4]):
             self._last_key=key

@@ -7063,6 +7063,11 @@ class AudioSettingsDialog(QDialog):
         self.toks_previous_duration.setAccessibleName("Duración del fundido previo a los toks en segundos")
         l_toks.addRow("Duración del fundido previo (segundos):", self.toks_previous_duration)
         # El volumen del tono horario ya no se muestra: se conserva el nivel guardado.
+        self.toks_overlay_programme = None
+        if getattr(parent.audio_engine.master_bus, '_native_toks_overlay', None) is not None:
+            from overlay_music_ui import SETTING, add_overlay_music_level
+            overlay_form = tab_toks.add_form('Superposición')
+            self.toks_overlay_programme = add_overlay_music_level(overlay_form, toks.get(SETTING))
         self.toks_exclusions = json.loads(json.dumps(toks.get("exclusions", [])))
         toks_exclusions_button = tab_toks.set_exclusions('Gestionar exclusiones de tocks horarios',
             lambda: self._manage_time_exclusions(self.toks_exclusions, True), self.toks_exclusions)
@@ -8706,6 +8711,11 @@ class AudioSettingsDialog(QDialog):
         if self.toks_enabled.isChecked() and not (_half or _hour):
             _half = _hour = True  # al activar, suenan en :29 y :59 como antes
         audio_engine.toks_settings = {"half": _half, "hour": _hour, "enabled": self.toks_enabled.isChecked(), "volume": self.toks_volume.value(), "generated": 1, "exclusions": self.toks_exclusions, "fade_stop": self.toks_fade_stop.isChecked(), "previous_fade_duration": self.toks_previous_duration.value(), "fades": {k: v.value() for k, v in self.toks_fade_fields.items()}}
+        from overlay_music_ui import SETTING
+        if self.toks_overlay_programme is not None:
+            audio_engine.toks_settings[SETTING] = self.toks_overlay_programme.value()
+        elif SETTING in _old_tk:
+            audio_engine.toks_settings[SETTING] = _old_tk[SETTING]
 
         system = audio_engine.system_settings
         old_language = (LANGUAGE_KEY in system,system.get(LANGUAGE_KEY))

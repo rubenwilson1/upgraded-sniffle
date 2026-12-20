@@ -94,6 +94,7 @@ extern "C" void srb_eng_begin(void*, int, int, int, int, int, double, double, do
 extern "C" void srb_eng_set_pad_from(void*, double);
 extern "C" void srb_eng_put(void*, int, int, const float*);
 extern "C" void srb_eng_put_remote(void*, int, const float*);
+extern "C" void srb_eng_set_overlay_programme(void*, int, const float*);
 extern "C" void srb_eng_put_monitor(void*, int, const float*);
 extern "C" void srb_eng_set_hook(void*, int, SrbEngHook, void*);
 extern "C" void srb_eng_set_post_hook(void*, int, SrbEngHook, void*);
@@ -133,7 +134,7 @@ static double lab_steady_now() {
 // Experimental application plan, owned by the bus, not by one driver instance.
 // States: 1 armed, 2 sounding, 3 complete/cancelled, 4 unavailable (policy undecided).
 struct ProgrammeToks {
-    struct Pulse { int64_t utc = 0; std::size_t sent = 0; std::vector<float> pcm; };
+    struct Pulse { int64_t utc = 0; std::size_t sent = 0; std::vector<float> pcm; unsigned programme = 100; };
     std::mutex m;
     Pulse armed, active;
     std::deque<std::pair<int64_t,int>> done;
@@ -388,8 +389,8 @@ extern "C" SRB_EXPORT int srb_cyc_toks_plan_attach(void* h,int src,void* p) {
     d->programme_toks=*static_cast<ToksHandle*>(p); d->programme_toks_source=src;
     return 1;
 }
-extern "C" SRB_EXPORT int srb_cyc_toks_plan_update(void* p,int64_t utc,const float* pcm,std::size_t count) {
-    if (!p || (utc && (!pcm || !count || count>600000))) return 0;
+extern "C" SRB_EXPORT int srb_cyc_toks_plan_update_programme(void* p,int64_t utc,const float* pcm,std::size_t count,unsigned level) {
+    if (!p || level>100 || (utc && (!pcm || !count || count>600000))) return 0;
     auto& a=**static_cast<ToksHandle*>(p);
     std::lock_guard<std::mutex> lock(a.m);
     if (!utc) { a.armed={}; return 1; }
@@ -397,10 +398,13 @@ extern "C" SRB_EXPORT int srb_cyc_toks_plan_update(void* p,int64_t utc,const flo
     if (state>1) return 1;
     if (utc < programme_utc_us()) return 0;  // caller never arms a past slot
     try {
-        ProgrammeToks::Pulse newpulse{utc,0,std::vector<float>(pcm,pcm+2*count)};
+        ProgrammeToks::Pulse newpulse{utc,0,std::vector<float>(pcm,pcm+2*count),level};
         a.armed=std::move(newpulse);
     } catch (...) { return 0; }
     return 1;
+}
+extern "C" SRB_EXPORT int srb_cyc_toks_plan_update(void* p,int64_t utc,const float* pcm,std::size_t count) {
+    return srb_cyc_toks_plan_update_programme(p,utc,pcm,count,100);
 }
 extern "C" SRB_EXPORT int srb_cyc_toks_plan_state(void* p,int64_t utc,std::size_t* sent,std::size_t* total) {
     if (!p) return 0;
@@ -851,8 +855,8 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
                 if (auto* queue = d->sources[s].aq[layer])
                     ingress_leads[s * kLayers + layer] = srb_queue_cycle_lead(queue, d->frames);
     }
-    std::vector<float> lab_overlay_block;
-    int lab_overlay_source = -1;
+    std::vector<float> lab_overlay_block, programme_envelope;
+    int lab_overlay_source = -1, programme_overlay_source = -1;
     if (lab_block_at>=0.0 && d->programme_toks) {
         auto& clock=*d->programme_toks;
         std::lock_guard<std::mutex> lock(clock.m);
@@ -874,6 +878,19 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
             lab_overlay_block.assign(frames*2,0.0f);
             std::copy_n(pulse.pcm.data()+pulse.sent*2,count*2,lab_overlay_block.data()+offset*2);
             lab_overlay_source=d->programme_toks_source;
+            if (pulse.programme < 100 && count && !tok_active) {
+                programme_overlay_source=d->programme_toks_source;
+                const auto length=pulse.pcm.size()/2;
+                const auto ramp=std::max<std::size_t>(1,static_cast<std::size_t>(d->rate*.01));
+                const float depth=1.0f-static_cast<float>(pulse.programme)/100.0f;
+                programme_envelope.assign(frames,1.0f);
+                for (std::size_t i=0; i<count; ++i) {
+                    const auto frame=pulse.sent+i;
+                    const auto edge=std::min(frame,length-1-frame);
+                    const float mix=static_cast<float>(std::min(ramp,edge))/static_cast<float>(ramp);
+                    programme_envelope[offset+i]=1.0f-depth*mix;
+                }
+            }
             pulse.sent+=count;
             if (pulse.sent==pulse.pcm.size()/2) {clock.finish(pulse.utc,3);pulse={};}
         }
@@ -907,6 +924,9 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
             }
         }
     }
+    if (!programme_envelope.empty() && programme_overlay_source==lab_overlay_source &&
+        slots[programme_overlay_source]>=0)
+        srb_eng_set_overlay_programme(eng,slots[programme_overlay_source],programme_envelope.data());
     for (int layer = 0; layer < kLayers; ++layer) {
         for (std::size_t s = 0; s < d->sources.size(); ++s) {
             std::vector<float> block;

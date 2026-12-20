@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication
 
 case=sys.argv[1]
 legacy="--legacy" in sys.argv[2:]
-assert case in ('overlay','effect','excluded','volume-edit','normal','rebuild','hourly-voice','source-dsp','normal-to-overlay','agc','procesor')
+assert case in ('overlay','effect','excluded','volume-edit','normal','rebuild','hourly-voice','source-dsp','normal-to-overlay','agc','procesor','programme-slider')
 with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp,SRB_LAB_NATIVE_HOURLY_OVERLAY='1')
     sys.argv[:]=[sys.argv[0],'--profile','NativeToksAppLab']
@@ -66,6 +66,9 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
     e.toks_settings=dict(enabled=True,half=True,hour=True,fade_stop=case=='normal-to-overlay',volume=20,
                          exclusions=[] if case in {'normal','normal-to-overlay'} else [rule])
     original=e.player_toks.legacy.play_track
+    if case == 'programme-slider':
+        assert e.toks_settings['volume']==20
+        e.toks_settings['overlay_music_percent']=33
     gui_calls=[]; gui_when=[]
     def trace(*args,**kw):
         gui_calls.append(str(args[0]));gui_when.append(m.native_clock.now().isoformat());return original(*args,**kw)
@@ -105,7 +108,7 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
     try:
         pump(target-890_000)
         assert bus._npumped_driver is not None and bus._npumped_driver.pump_running(), (bus._npump, bus._npump_broken)
-        if not legacy and case in {'overlay','effect','excluded','volume-edit','rebuild','hourly-voice','agc','procesor'}:
+        if not legacy and case in {'overlay','effect','excluded','volume-edit','rebuild','hourly-voice','agc','procesor','programme-slider'}:
             assert owner.state(target)[0]==1,(case,owner.state(target))
         if case=='excluded':
             e.toks_settings=dict(e.toks_settings,exclusions=[rule,disabled])
@@ -159,7 +162,12 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
                 assert token_finished==0 and len(gui_calls)==1 and delta>500, (gui_calls,delta)
             else:
                 assert not gui_calls and token_finished==3
-                if case not in {'agc','procesor'}: assert abs(levels[0]-levels[1])<.012
+                if case not in {'agc','procesor','programme-slider'}: assert abs(levels[0]-levels[1])<.012
+                if case=='programme-slider':
+                    assert abs(levels[0]-.26)<.012 and abs(levels[1]-.26*.33)<.012,levels
+                    assert abs(float(np.max(pips[heard]))-.20)<.015
+                    last=runs[-1,1]
+                    assert abs(float(np.median(relay[last+8:last+30]))-.26)<.012
                 if case=='agc':assert 'encoder:fixture' in bus._agc_engines and bus._agc_engines['encoder:fixture']['enabled']
                 if case=='procesor':assert 'encoder:fixture' in bus._procesor_engines
                 assert -10<=delta<=120,(case,delta)  # 10 ms spectral bins and queue delivery, not device clock
