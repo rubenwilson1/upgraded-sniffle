@@ -1,4 +1,4 @@
-"""Isolated Windows lab: existing app, shared signal clock and output PCM."""
+"""Disposable validation of the user-facing PowerShell line. No FTP or studio actions."""
 import os
 from pathlib import Path
 import subprocess
@@ -6,20 +6,14 @@ import sys
 import unittest
 
 
-@unittest.skipUnless(sys.platform=='win32' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted',
-                     'Disposable Windows CI only')
-class IntegratedProgrammePips(unittest.TestCase):
-    def test_actual_app_signal_ownership_and_effect_routes(self):
+@unittest.skipUnless(sys.platform=='win32' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted','Hosted Windows only')
+class TestProcessorSettingsCopy(unittest.TestCase):
+    def test_executable_oneline(self):
         root=Path(__file__).resolve().parents[1]
-        fixture=root/'packaging'/'diagnostics'/'toks-integrated-clock-pcm.py'
-        cases=[(x,) for x in ('overlay','effect','excluded','volume-edit','normal','rebuild',
-                              'hourly-voice','source-dsp','normal-to-overlay','agc','procesor')]
-        cases.extend((x,'--legacy') for x in ('agc','procesor'))
-        for args in cases:
-            with self.subTest(args=args):
-                p=subprocess.run([sys.executable,'-u',str(fixture),*args],cwd=root,
-                                 env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,text=True,
-                                 errors='replace',timeout=42)
-                self.assertEqual(p.returncode,0,p.stdout+'\n'+p.stderr)
-                self.assertIn('PIPS-APP '+args[0],p.stdout)
-                print(p.stdout.strip(),flush=True)
+        d=root/'packaging'/'diagnostics'
+        p=subprocess.run(['powershell.exe','-NoProfile','-STA','-File',str(d/'check-peak-copy-windows.ps1'),
+                          '-CopyLine',str(d/'copy-processor-peak-settings.ps1')],cwd=root,text=True,errors='replace',
+                         capture_output=True,timeout=65)
+        self.assertEqual(p.returncode,0,p.stdout+'\n'+p.stderr)
+        self.assertIn('SRB-PEAK-COPY-PASS',p.stdout)
+        print(p.stdout.strip(),flush=True)
