@@ -2577,7 +2577,10 @@ class BroadcastMasterBus:
             # reconstruir el driver por un cambio de volumen cortaba el audio.
             sig.append(("out", name, out_conf[-1][3],
                         vmode, device == -2, tuple(sorted(routes.items())), hook))
+        toks_engine = getattr(self,'_native_toks_engine',None)
         sig = tuple(sig)
+        if toks_engine is not None:
+            sig += (("toks-clock-trial",True),)
         if sig == self._ndriver_sig:
             for name, volume, mute, *_rest in out_conf:
                 self._ndriver.set_dest_level(name, volume, mute)
@@ -2585,6 +2588,10 @@ class BroadcastMasterBus:
         fresh = NativeCycleDriver.open(self.block_size, self.sample_rate)
         if fresh is None:
             raise RuntimeError("no se pudo abrir el motor de ciclo C++")
+        if toks_engine is not None:
+            owner = getattr(self,'_native_toks_overlay',None)
+            if owner is not None:
+                owner.attach(fresh,toks_engine.player_toks.source_id)
         fresh.add_dest("master", KIND_MASTER, routes=encoder_routes)
         if master_hook is not None:
             fresh.set_hook("master", master_hook)
@@ -2767,6 +2774,15 @@ class BroadcastMasterBus:
         sincroniza config, alimenta los buffers de reserva y mantiene avisos."""
         self._native_cycle_setup()
         drv = self._ndriver
+        toks_engine = getattr(self,'_native_toks_engine',None)
+        if toks_engine is not None:
+            overlay_clock = self._native_toks_overlay
+            overlay_clock.sync(toks_engine.toks_settings, bool(audio_config.emision_use_dsp and
+                               getattr(getattr(toks_engine,'dsp',None),'enabled',False)))
+            if overlay_clock.fade_is_for_owned_overlay(self.toks_fade_deadline):
+                # A pending ordinary fade must not outlive a switch to overlay.
+                self.toks_fade_deadline = 0.0
+                toks_gain = 1.0
         # VST del envío al servidor: con la bomba en marcha lo aplica el propio
         # motor C++ como gancho; sin VST activo se retira para no pagar el salto
         # a Python por bloque. Si un gancho falló en caliente, fuera de la bomba.
@@ -3930,6 +3946,12 @@ class MultiDeckAudioEngine:
         self.player_toks = AudioPlayerDeck("Toks", deck_num=90)
         self.player_preview = AudioPlayerDeck("Preescucha", deck_num=91)
         self.toks_settings = {"half": True, "hour": True, "enabled": False, "volume": 100, "fade_stop": False, "generated": 1}
+        if os.environ.get('SRB_LAB_NATIVE_HOURLY_OVERLAY') == '1' and self.master_bus._ndriver is not None:
+            from native_toks_overlay import ProgrammeToks, DeckProxy
+            overlay = ProgrammeToks(self.master_bus._ndriver._l,self.master_bus.sample_rate)
+            self.master_bus._native_toks_overlay = overlay
+            self.player_toks = DeckProxy(self.player_toks,overlay)
+            self.master_bus._native_toks_engine = self
 
         self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, INPUT_COUNT + 1)}
         self.line_streams = {i: RealtimeHardwarePassThrough(f"Línea de Entrada {i}", "line", i, self) for i in range(1, INPUT_COUNT + 1)}
@@ -12822,7 +12844,13 @@ class RadioAutomationMainWindow(QMainWindow):
             matching_rules = native_scheduler.rules_match_at(toks.get("exclusions", []), toks_stamp, (29, 59))
             disabled = any(rule.get("mode", "Desactivar toks horarios") == "Desactivar toks horarios" for rule in matching_rules)
             overlay = any(rule.get("mode") == "Reproducir en superposición" for rule in matching_rules)
-            if not disabled and (overlay or not self._event_lock) and True:
+            overlay_clock = getattr(bus,'_native_toks_overlay',None)
+            owned = overlay_clock.owns(toks_stamp) if overlay and overlay_clock is not None else None
+            if owned is not None:
+                # A native-owned occurrence cannot also be replayed by Qt.
+                self._hourly_tok_playback = (owned,owned._play_token)
+                bus.toks_fade_deadline = 0.0
+            elif not disabled and (overlay or not self._event_lock) and True:
                 if overlay:
                     deck = self.audio_engine.player_toks
                 else:
@@ -12856,6 +12884,10 @@ class RadioAutomationMainWindow(QMainWindow):
         linked_ad = bool(ad_state and ad_state.get("presenter_turn") is not None)
         if new_minute and self.audio_engine.time_announcement_enabled and now.minute in self.audio_engine.automatic_time_minutes and not native_scheduler.rules_match_at(self.audio_engine.automatic_time_exclusions, now, range(60)) and not self._event_lock and not (self.relay_live and self.relay.detector is not None):
             tok = getattr(self, "_hourly_tok_playback", None)
+            overlay_clock = getattr(bus,'_native_toks_overlay',None)
+            native_tok = overlay_clock.active() if overlay_clock is not None else None
+            if native_tok is not None:
+                tok = (native_tok,native_tok._play_token)
             if linked_ad:
                 ad_state["hour_after_closing"] = now
                 time_ann_started = True

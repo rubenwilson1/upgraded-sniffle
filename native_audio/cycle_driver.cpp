@@ -14,6 +14,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -75,6 +76,7 @@ extern "C" std::size_t srb_queue_cycle_lead(void*, std::size_t);
 extern "C" std::size_t srb_queue_read_cycle(void*, float*, std::size_t);
 extern "C" int srb_bus_queue_push(void*, const float*);
 extern "C" int64_t srb_clock_utc_us();
+extern "C" int srb_chain_clock_utc_now(int64_t*,int64_t*);
 // Duck (mixer.cpp): estado opaco redeclarado con el mismo layout que DuckState.
 extern "C" float srb_voice_rms(const float* src, std::size_t frames);
 struct SrbDuckMirror { double manual_gain, auto_gain, voice_until; };
@@ -126,6 +128,33 @@ struct LabTimedOverlay {
 
 static double lab_steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Experimental application plan, owned by the bus, not by one driver instance.
+// States: 1 armed, 2 sounding, 3 complete/cancelled, 4 unavailable (policy undecided).
+struct ProgrammeToks {
+    struct Pulse { int64_t utc = 0; std::size_t sent = 0; std::vector<float> pcm; };
+    std::mutex m;
+    Pulse armed, active;
+    std::deque<std::pair<int64_t,int>> done;
+
+    int state(int64_t utc) const {
+        if (!utc) return 0;
+        if (armed.utc == utc) return 1;
+        if (active.utc == utc) return 2;
+        for (const auto& row : done) if (row.first == utc) return row.second;
+        return 0;
+    }
+    void finish(int64_t utc, int status) {
+        if (utc) done.emplace_back(utc,status);
+        if (done.size() > 16) done.pop_front();
+    }
+};
+using ToksHandle = std::shared_ptr<ProgrammeToks>;
+
+static int64_t programme_utc_us() {
+    int64_t utc = 0, offset = 0;
+    return srb_chain_clock_utc_now(&utc,&offset) == 3 ? utc : srb_clock_utc_us();
 }
 
 struct CycDest {
@@ -233,6 +262,8 @@ struct CycleDriver {
     CycParamsStore pump_cfg;
     bool pump_cfg_set = false;
     LabTimedOverlay lab_overlay;
+    ToksHandle programme_toks;
+    int programme_toks_source = -1;
 
     CycleDriver(std::size_t f, double r) : frames(f), rate(r) {
         duck_env_buf.assign(f, 1.0f);
@@ -343,6 +374,53 @@ extern "C" SRB_EXPORT int srb_cyc_lab_overlay_probe(void* h, double* target, dou
     const auto& t = d->lab_overlay;
     *target = t.target; *first_render = t.first_render; *sent = t.frames_sent;
     return t.state;
+}
+extern "C" SRB_EXPORT void* srb_cyc_toks_plan_create() {
+    try { return new ToksHandle(std::make_shared<ProgrammeToks>()); } catch (...) { return nullptr; }
+}
+extern "C" SRB_EXPORT void srb_cyc_toks_plan_destroy(void* p) { delete static_cast<ToksHandle*>(p); }
+extern "C" SRB_EXPORT int64_t srb_cyc_toks_programme_utc() { return programme_utc_us(); }
+extern "C" SRB_EXPORT int srb_cyc_toks_plan_attach(void* h,int src,void* p) {
+    auto* d=drv(h);
+    if (!d || !p || src < 0 || d->pump_running.load(std::memory_order_relaxed)) return 0;
+    std::lock_guard<std::mutex> lock(d->m);
+    if (src >= static_cast<int>(d->sources.size())) return 0;
+    d->programme_toks=*static_cast<ToksHandle*>(p); d->programme_toks_source=src;
+    return 1;
+}
+extern "C" SRB_EXPORT int srb_cyc_toks_plan_update(void* p,int64_t utc,const float* pcm,std::size_t count) {
+    if (!p || (utc && (!pcm || !count || count>600000))) return 0;
+    auto& a=**static_cast<ToksHandle*>(p);
+    std::lock_guard<std::mutex> lock(a.m);
+    if (!utc) { a.armed={}; return 1; }
+    const int state=a.state(utc);
+    if (state>1) return 1;
+    if (utc < programme_utc_us()) return 0;  // caller never arms a past slot
+    try {
+        ProgrammeToks::Pulse newpulse{utc,0,std::vector<float>(pcm,pcm+2*count)};
+        a.armed=std::move(newpulse);
+    } catch (...) { return 0; }
+    return 1;
+}
+extern "C" SRB_EXPORT int srb_cyc_toks_plan_state(void* p,int64_t utc,std::size_t* sent,std::size_t* total) {
+    if (!p) return 0;
+    auto& a=**static_cast<ToksHandle*>(p);
+    std::lock_guard<std::mutex> lock(a.m);
+    if (sent) *sent=a.active.utc==utc ? a.active.sent : 0;
+    if (total) *total=a.active.utc==utc ? a.active.pcm.size()/2 : a.armed.utc==utc ? a.armed.pcm.size()/2 : 0;
+    return a.state(utc);
+}
+extern "C" SRB_EXPORT int64_t srb_cyc_toks_plan_active(void* p) {
+    if (!p) return 0;
+    auto& a=**static_cast<ToksHandle*>(p);
+    std::lock_guard<std::mutex> lock(a.m);
+    return a.active.utc;
+}
+extern "C" SRB_EXPORT void srb_cyc_toks_plan_stop(void* p,int64_t utc) {
+    if (!p) return;
+    auto& a=**static_cast<ToksHandle*>(p);
+    std::lock_guard<std::mutex> lock(a.m);
+    if (a.active.utc && (!utc || a.active.utc==utc)) {a.finish(a.active.utc,3);a.active={};}
 }
 extern "C" SRB_EXPORT void srb_cyc_clear_source(void* h, int src) {
     auto* d = drv(h);
@@ -775,6 +853,31 @@ static uint64_t cycle_exec(CycleDriver* d, const CycParams& prm,
     }
     std::vector<float> lab_overlay_block;
     int lab_overlay_source = -1;
+    if (lab_block_at>=0.0 && d->programme_toks) {
+        auto& clock=*d->programme_toks;
+        std::lock_guard<std::mutex> lock(clock.m);
+        std::size_t offset=0;
+        if (!clock.active.utc && clock.armed.utc) {
+            const auto steady=lab_steady_now();
+            const auto wall=programme_utc_us();
+            const double dist=((clock.armed.utc-wall)/1e6 + steady-lab_block_at)*d->rate;
+            if (dist < -static_cast<double>(frames) || wall > clock.armed.utc+55000) {
+                clock.finish(clock.armed.utc,4);clock.armed={};
+            } else if (dist < static_cast<double>(frames)) {
+                offset=static_cast<std::size_t>(std::ceil(std::max(0.0,dist)));
+                if (offset<frames) {clock.active=std::move(clock.armed);clock.armed={};}
+            }
+        }
+        if (clock.active.utc) {
+            auto& pulse=clock.active;
+            const auto count=std::min(frames-offset,pulse.pcm.size()/2-pulse.sent);
+            lab_overlay_block.assign(frames*2,0.0f);
+            std::copy_n(pulse.pcm.data()+pulse.sent*2,count*2,lab_overlay_block.data()+offset*2);
+            lab_overlay_source=d->programme_toks_source;
+            pulse.sent+=count;
+            if (pulse.sent==pulse.pcm.size()/2) {clock.finish(pulse.utc,3);pulse={};}
+        }
+    }
     if (lab_block_at >= 0.0) {
         std::lock_guard<std::mutex> lock(d->m);
         auto& t = d->lab_overlay;
