@@ -120,18 +120,34 @@ class NativeOrchestratorTests(unittest.TestCase):
 
     def test_respuesta_tardia_se_drena_y_recupera(self):
         """Una respuesta que llega tarde se descarta; el puente se recupera."""
-        slow = FAKE_HOST.replace("sys.stdout.buffer.write(HEADER.pack(b\"VST1\", frames, channels) + out)",
-                                 "time.sleep(0.03); sys.stdout.buffer.write(HEADER.pack(b\"VST1\", frames, channels) + out)")
-        slow = "import time\n" + slow
-        bridge = self._bridge(slow, timeout=0.01)
-        block = np.full((64, 2), 0.4, dtype=np.float32)
-        # Primer bloque: el host tarda 30 ms, el timeout es 10 ms -> bypass.
-        np.testing.assert_array_equal(bridge.process_block(block), block)
+        ready = "print('HOST_AUDIO_READY', file=sys.stderr, flush=True)"
+        response = "        sys.stdout.buffer.flush()"
+        slow = FAKE_HOST.replace("while True:\n    head", ready + "\nwhile True:\n    head", 1)
+        slow = "import time\n" + slow.replace(response, response +
+            "\n        print('RESPONSE_WRITTEN', file=sys.stderr, flush=True)", 1).replace(
+                "        sys.stdout.buffer.write(HEADER.pack(b\"VST1\", frames, channels) + out)",
+                "        time.sleep(.05)\n        sys.stdout.buffer.write(HEADER.pack(b\"VST1\", frames, channels) + out)", 1)
+        bridge = self._bridge(slow, timeout=.01)
+        def await_marker(marker):
+            limit = time.monotonic() + 4
+            while marker not in bridge.stderr_tail and bridge.process.poll() is None and time.monotonic() < limit:
+                time.sleep(.01)
+            self.assertIn(marker, bridge.stderr_tail)
+        await_marker('HOST_AUDIO_READY')
+        first = np.full((64, 2), .4, dtype=np.float32)
+        second = np.full_like(first, .6)
+        np.testing.assert_array_equal(bridge.process_block(first), first)
         self.assertEqual(bridge.missed, 1)
-        time.sleep(0.06)  # la respuesta tardía llega al puente
-        bridge.timeout = 0.2
-        # El siguiente bloque drena la tardía, envía uno nuevo y ya llega a tiempo.
-        np.testing.assert_allclose(bridge.process_block(block), block * 0.5, atol=1e-6)
+        await_marker('RESPONSE_WRITTEN')
+        bridge.timeout = .4
+        # The pump may not yet have read the actual pipe response. Bypass is
+        # valid until then, but a stale first block must never be returned.
+        for _attempt in range(25):
+            rendered = bridge.process_block(second)
+            if not np.array_equal(rendered, second):
+                break
+            time.sleep(.015)
+        np.testing.assert_allclose(rendered, second * .5, atol=1e-6)
         self.assertEqual(bridge.missed, 0)
         self.assertFalse(bridge.failed)
 
