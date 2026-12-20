@@ -20,6 +20,7 @@ p=argparse.ArgumentParser()
 p.add_argument('case',choices=('reposo','opciones','bandeja','opciones-densas','carga-cpu','control-qt','control-python'))
 p.add_argument('--procesor',action='store_true')
 p.add_argument('--carga',action='store_true')
+p.add_argument('--mmcss',action='store_true')
 a=p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp)
@@ -29,7 +30,22 @@ with tempfile.TemporaryDirectory(prefix='srb-ui-audio-',ignore_cleanup_errors=Tr
     with patch.object(accessibility_manager.AccessibilityManager,'_init_speech',lambda _:None):
         import main_app as m
     import native_mixer
+    from native_cycle import NativeCycleDriver
     from stream_encoder import encoder_manager
+    native_start=NativeCycleDriver.pump_start
+    def instrumented_start(self):
+        enable=self._l.srb_cyc_lab_timing_enable
+        enable.argtypes=(ctypes.c_void_p,ctypes.c_int);enable.restype=ctypes.c_int
+        assert enable(self._h,2 if a.mmcss else 1)
+        return native_start(self)
+    NativeCycleDriver.pump_start=instrumented_start
+    def timing(driver):
+        take=driver._l.srb_cyc_lab_timing_take
+        take.argtypes=(ctypes.c_void_p,ctypes.POINTER(ctypes.c_uint64),ctypes.c_size_t)
+        take.restype=ctypes.c_int
+        buf=(ctypes.c_uint64*6)()
+        assert take(driver._h,buf,len(buf))
+        return dict(zip(('cycles','late_wake','missed_cycle_deadline','wake_max_us','work_max_us','mmcss_status'),buf))
     sys.excepthook=sys.__excepthook__
     for name in ('_startup_services','_start_configured_remote_server','_start_remote_services','_check_updates'):
         setattr(m.RadioAutomationMainWindow,name,lambda *args,**kw:None)
@@ -140,9 +156,12 @@ while time.monotonic()<end:
         assert set(bus._ndriver_out_attached)>={'encoder:fixture','recording','monitor'},bus._ndriver_out_attached
         if a.procesor:
             assert {'encoder:fixture','recording','output:monitor','server'} <= bus._procesor_engines.keys(),bus._procesor_engines.keys()
+        driver_before=bus._npumped_driver
         baseline=time.perf_counter()
         pump(.30)
+        idle_timing=timing(driver_before)
         if pressure:take_pressure()
+        timing(driver_before)
         if a.case.startswith('opciones'):
             original=m.AudioSettingsDialog
             class TimedOptions(original):
@@ -177,6 +196,8 @@ while time.monotonic()<end:
         else:
             begin=time.perf_counter();pump(.6);ended=time.perf_counter()
         pump(.6)
+        assert bus._npumped_driver is driver_before
+        event_timing=timing(driver_before)
         stats={}
         for name in capture:
             with lock: rows=[(ts,b) for ts,b in capture[name] if begin-.12<=ts<=ended+.20]
@@ -200,7 +221,7 @@ while time.monotonic()<end:
                              late_intervals=int(np.count_nonzero(gaps>1.75*1000*frames/fs)),
                              silence_at_ms=silence_at_ms,delay_at_ms=delay_at_ms,phase_discontinuities=phase_gaps)
         print('SRB-UI-PCM',a.case,dict(gesture_ms=round((ended-begin)*1000,3),phases=phases,outputs=stats,
-              pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,cpu_pressure=pressure,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case=='bandeja'),flush=True)
+              pump_continuous=bus._npumped_driver is not None,procesor=a.procesor,cpu_pressure=pressure,idle_timing=idle_timing,event_timing=event_timing,queue_drops={n:v-before.get(n,0) for n,v in bus._physical_queue_drops.items() if v>before.get(n,0)},ui_real=a.case=='bandeja'),flush=True)
     finally:
         for worker in workers:
             if worker.poll() is None:worker.terminate()

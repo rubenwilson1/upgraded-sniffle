@@ -23,6 +23,9 @@
 #include <thread>
 
 #if defined(_WIN32)
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #define SRB_EXPORT __declspec(dllexport)
 #else
 #define SRB_EXPORT __attribute__((visibility("default")))
@@ -214,6 +217,11 @@ struct CycleDriver {
     std::thread pump_thread;
     std::atomic<int> pump_stop{0};
     std::atomic<int> pump_running{0};
+    // Opt-in laboratory observations. Written by the pump, read without its lock.
+    std::atomic<int> lab_timing_mode{0};  // 0 disabled, 1 current, 2 MMCSS Audio (Windows)
+    std::atomic<int> lab_mmcss_status{0};
+    std::atomic<uint64_t> lab_cycles{0}, lab_late_wake{0}, lab_late_cycle{0};
+    std::atomic<uint64_t> lab_wake_max_us{0}, lab_work_max_us{0};
     CycParamsStore pump_cfg;
     bool pump_cfg_set = false;
 
@@ -933,12 +941,58 @@ extern "C" SRB_EXPORT void srb_cyc_set_params(
     d->pump_cfg_set = true;
 }
 
+extern "C" SRB_EXPORT int srb_cyc_lab_timing_enable(void* h, int mode) {
+    auto* d = drv(h);
+    if (!d || mode < 1 || mode > 2 || d->pump_running.load()) return 0;
+    d->lab_timing_mode.store(mode);
+    return 1;
+}
+
+extern "C" SRB_EXPORT int srb_cyc_lab_timing_take(void* h, uint64_t* out, std::size_t n) {
+    auto* d = drv(h);
+    if (!d || !out || n != 6) return 0;
+    out[0] = d->lab_cycles.exchange(0, std::memory_order_relaxed);
+    out[1] = d->lab_late_wake.exchange(0, std::memory_order_relaxed);
+    out[2] = d->lab_late_cycle.exchange(0, std::memory_order_relaxed);
+    out[3] = d->lab_wake_max_us.exchange(0, std::memory_order_relaxed);
+    out[4] = d->lab_work_max_us.exchange(0, std::memory_order_relaxed);
+    out[5] = uint64_t(d->lab_mmcss_status.load(std::memory_order_relaxed));
+    return 1;
+}
+
+static void lab_max(std::atomic<uint64_t>& value, uint64_t sample) {
+    auto previous = value.load(std::memory_order_relaxed);
+    while (sample > previous && !value.compare_exchange_weak(previous, sample, std::memory_order_relaxed)) {}
+}
+
 static void pump_main(CycleDriver* d) {
+    using mono = std::chrono::steady_clock;
+    using us = std::chrono::microseconds;
+    const auto mode = d->lab_timing_mode.load();
+#if defined(_WIN32)
+    using Enter = HANDLE (WINAPI*)(LPCWSTR, LPDWORD);
+    using Leave = BOOL (WINAPI*)(HANDLE);
+    HMODULE avrt = mode == 2 ? LoadLibraryExW(L"avrt.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32) : nullptr;
+    HANDLE mmcss = nullptr;
+    Leave leave = nullptr;
+    if (avrt) {
+        const auto enter = reinterpret_cast<Enter>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW"));
+        leave = reinterpret_cast<Leave>(GetProcAddress(avrt, "AvRevertMmThreadCharacteristics"));
+        DWORD task = 0;
+        if (enter && leave) mmcss = enter(L"Audio", &task);
+    }
+    d->lab_mmcss_status.store(mode == 2 ? (mmcss ? 1 : 2) : 0);
+#else
+    d->lab_mmcss_status.store(mode == 2 ? 2 : 0);
+#endif
     const std::chrono::duration<double> tick(double(d->frames) / d->rate);
-    auto next = std::chrono::steady_clock::now() + tick;
+    const auto period = std::chrono::duration_cast<mono::duration>(tick);
+    auto next = mono::now() + period;
     while (!d->pump_stop.load(std::memory_order_relaxed)) {
-        std::this_thread::sleep_until(next);
-        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(tick);
+        const auto deadline = next;
+        std::this_thread::sleep_until(deadline);
+        const auto woke = mode ? mono::now() : deadline;
+        next += period;
         CycParamsStore c;
         {
             std::lock_guard<std::mutex> lock(d->m);
@@ -963,7 +1017,19 @@ static void pump_main(CycleDriver* d) {
         prm.slot_order = c.nslots > 0 ? c.slot_order : nullptr;
         prm.nslots = c.nslots;
         cycle_exec(d, prm, nullptr, 0, nullptr);
+        if (mode) {
+            const auto done = mono::now();
+            d->lab_cycles.fetch_add(1, std::memory_order_relaxed);
+            if (woke >= next) d->lab_late_wake.fetch_add(1, std::memory_order_relaxed);
+            if (done >= next) d->lab_late_cycle.fetch_add(1, std::memory_order_relaxed);
+            lab_max(d->lab_wake_max_us, uint64_t(std::max<int64_t>(0, std::chrono::duration_cast<us>(woke-deadline).count())));
+            lab_max(d->lab_work_max_us, uint64_t(std::chrono::duration_cast<us>(done-woke).count()));
+        }
     }
+#if defined(_WIN32)
+    if (mmcss) leave(mmcss);
+    if (avrt) FreeLibrary(avrt);
+#endif
     d->pump_running.store(0, std::memory_order_relaxed);
 }
 
