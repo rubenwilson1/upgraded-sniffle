@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication
 
 case=sys.argv[1]
 legacy="--legacy" in sys.argv[2:]
-assert case in ('overlay','effect','excluded','volume-edit','normal','rebuild','hourly-voice','source-dsp','normal-to-overlay','agc','procesor')
+assert case in ('overlay','effect','excluded','volume-edit','normal','rebuild','hourly-voice','source-dsp','normal-to-overlay','agc','procesor','source-dsp-to-native')
 with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_errors=True) as tmp:
     os.environ.update(LOCALAPPDATA=tmp,APPDATA=tmp,SRB_MAIN_DATA_DIR=tmp,SRB_LAB_NATIVE_HOURLY_OVERLAY='1')
     sys.argv[:]=[sys.argv[0],'--profile','NativeToksAppLab']
@@ -50,9 +50,17 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
         effect_input.append(float(np.max(np.abs(pcm))))
         return pcm*np.float32(.8)
     if case=='effect':bus.vst_chain.process=effect
-    if case=='source-dsp':
+    source_calls=[]
+    if case in {'source-dsp','source-dsp-to-native'}:
+        assert not m.audio_config.emision_use_dsp and not hasattr(e.dsp,'process_master')
+        # Source DSP has no active production setting in this revision. A
+        # diagnostic implementation tests that the worker keeps the old call.
         m.audio_config.emision_use_dsp=True
         e.dsp.enabled=True
+        def synthetic_source_dsp(pcm,*,sample_rate):
+            source_calls.append((threading.current_thread().name,sample_rate))
+            return pcm*np.float32(.65)
+        e.dsp.process_master=synthetic_source_dsp
     fs=bus.sample_rate; frames=bus.block_size
     e.system_settings['publicidad_enabled']=False;e.informativo_events=[];e.scheduled_events=[]
     e.time_announcement_enabled=case=='hourly-voice';e.automatic_time_minutes=[0]
@@ -66,9 +74,9 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
     e.toks_settings=dict(enabled=True,half=True,hour=True,fade_stop=case=='normal-to-overlay',volume=20,
                          exclusions=[] if case in {'normal','normal-to-overlay'} else [rule])
     original=e.player_toks.legacy.play_track
-    gui_calls=[]; gui_when=[]
+    gui_calls=[]; gui_when=[]; call_threads=[]
     def trace(*args,**kw):
-        gui_calls.append(str(args[0]));gui_when.append(m.native_clock.now().isoformat());return original(*args,**kw)
+        gui_calls.append(str(args[0]));gui_when.append(m.native_clock.now().isoformat());call_threads.append(threading.current_thread().name);return original(*args,**kw)
     e.player_toks.legacy.play_track=trace
     lock=threading.Lock(); clips=[]; halt=threading.Event()
     class Sink:
@@ -105,10 +113,12 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
     try:
         pump(target-890_000)
         assert bus._npumped_driver is not None and bus._npumped_driver.pump_running(), (bus._npump, bus._npump_broken)
-        if not legacy and case in {'overlay','effect','excluded','volume-edit','rebuild','hourly-voice','agc','procesor'}:
+        if not legacy and case in {'overlay','effect','excluded','volume-edit','rebuild','hourly-voice','agc','procesor','source-dsp','source-dsp-to-native'}:
             assert owner.state(target)[0]==1,(case,owner.state(target))
         if case=='excluded':
             e.toks_settings=dict(e.toks_settings,exclusions=[rule,disabled])
+        if case=='source-dsp-to-native':
+            m.audio_config.emision_use_dsp=False
         if case=='volume-edit':
             e.toks_settings=dict(e.toks_settings,volume=40)
         if case=='normal-to-overlay':
@@ -128,7 +138,7 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
                 pump(target+1_850_000)
                 assert bus._ndriver is not before
             pump(target+7_200_000)
-            if case not in {'excluded','source-dsp'}:
+            if case!='excluded':
                 assert snap[0] in (2,3) and snap[1]>fs//2,(case,snap)
         with lock: local=list(clips)
         pcm=np.concatenate([a for _,a in local]); n=round(fs*.01);t=np.arange(n)/fs
@@ -138,7 +148,7 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
         runs=np.flatnonzero(np.diff(np.r_[False,pips>.06,False])).reshape(-1,2)
         token_finished=owner.state(target)[0]
         print('PIPS-APP',case,dict(legacy=legacy,runs=runs.tolist(),native_state=token_finished,gui_calls=gui_calls,
-                                   gui_when=gui_when,effect_calls=len(effect_input),voice_peak=round(float(max(voice)),4)),flush=True)
+                                   gui_when=gui_when,call_threads=call_threads,source_dsp_calls=len(source_calls),effect_calls=len(effect_input),voice_peak=round(float(max(voice)),4)),flush=True)
         if case=='excluded':
             assert len(runs)==0 and not gui_calls and token_finished==0
         else:
@@ -156,7 +166,10 @@ with tempfile.TemporaryDirectory(prefix='srb-native-toks-app-',ignore_cleanup_er
                 if case=='procesor':assert 'encoder:fixture' in bus._procesor_engines
                 if case=='agc':assert bus._agc_engines['encoder:fixture']['enabled']
             elif case=='source-dsp':
-                assert token_finished==0 and len(gui_calls)==1 and delta>500, (gui_calls,delta)
+                assert token_finished==3 and len(gui_calls)==1 and call_threads==['SRB hourly source DSP lab']
+                assert source_calls and .118<np.max(pips[heard])<.141
+                assert -10<=delta<120,(case,delta)
+                assert abs(levels[0]-levels[1])<.012
             else:
                 assert not gui_calls and token_finished==3
                 if case not in {'agc','procesor'}: assert abs(levels[0]-levels[1])<.012

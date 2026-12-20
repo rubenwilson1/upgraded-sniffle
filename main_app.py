@@ -3950,7 +3950,14 @@ class MultiDeckAudioEngine:
             from native_toks_overlay import ProgrammeToks, DeckProxy
             overlay = ProgrammeToks(self.master_bus._ndriver._l,self.master_bus.sample_rate)
             self.master_bus._native_toks_overlay = overlay
-            self.player_toks = DeckProxy(self.player_toks,overlay)
+            legacy_toks = self.player_toks
+            def source_dsp_toks(plan):
+                _, volume, fade_in, fade_out, _ = plan
+                legacy_toks.play_track(RadioAutomationMainWindow._toks_virtual_path({}),-2,volume,
+                    engine=self,use_dsp=True,send_to_broadcast=True,config=audio_config,
+                    fade_in=fade_in,fade_out=fade_out,overlap=0)
+            overlay.configure_source_dsp(legacy_toks,source_dsp_toks)
+            self.player_toks = DeckProxy(legacy_toks,overlay)
             self.master_bus._native_toks_engine = self
 
         self.mic_streams = {i: RealtimeHardwarePassThrough(f"Micrófono {i}", "mic", i, self) for i in range(1, INPUT_COUNT + 1)}
@@ -4179,6 +4186,9 @@ class MultiDeckAudioEngine:
         self.master_bus.clear_source(self.player_intro.source_id)
 
     def shutdown(self):
+        native_toks = getattr(self.master_bus,'_native_toks_overlay',None)
+        if native_toks is not None:
+            native_toks.close_source_worker()
         self.remote_controller.close()
         self.stop_principal()
         self.player_sintonias.stop()
