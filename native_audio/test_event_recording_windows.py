@@ -79,3 +79,13 @@ class EventRecording(unittest.TestCase):
                 output=proc.stdout+'\n'+proc.stderr
                 self.assertIn(marker,output)
                 print(output.strip(),flush=True)
+
+    def test_presenter_jingle_promo_exclusions_in_actual_mix(self):
+        root = Path(__file__).resolve().parents[1]
+        script = root / 'packaging' / 'diagnostics' / 'presentador-exclusiones-pcm.py'
+        proof = subprocess.run([sys.executable, '-u', str(script)], cwd=root,
+                               env=dict(os.environ, QT_QPA_PLATFORM='offscreen'), capture_output=True,
+                               text=True, errors='replace', timeout=35)
+        self.assertEqual(proof.returncode, 0, proof.stdout + '\n' + proof.stderr)
+        self.assertIn('PRESENTER-MEDIA-PASS', proof.stdout)
+        print(proof.stdout.strip(), flush=True)

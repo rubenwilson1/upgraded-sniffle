@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 import presentador
+from programme_exclusions import ExclusionsDialog
 
 DAY_NAMES = ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo")
 
@@ -594,6 +595,27 @@ class PresenterRuleDialog(QDialog):
         r["enabled"] = self.enabled.isChecked()
         r["schedules"] = copy.deepcopy(self.schedules)
         return r
+
+
+class PresenterExclusionsDialog(ExclusionsDialog):
+    """Two independent programme exclusions, saved with the existing date rules."""
+
+    def __init__(self, parent, dates, media):
+        super().__init__(parent, "Presentador automático", dates, legacy_consumer=False)
+        self.media = {}
+        for idx, (kind, label) in enumerate(presentador.MEDIA_EXCLUSIONS):
+            check = QCheckBox(label, self)
+            check.setAccessibleName(label)
+            check.setChecked(media[kind])
+            self.layout().insertWidget(idx, check)
+            self.media[kind] = check
+        self.setTabOrder(self.media['Indicativo'], self.media['Promo'])
+        self.setTabOrder(self.media['Promo'], self.items)
+        self.media['Indicativo'].setFocus()
+        self.resize(650, 440)
+
+    def media_value(self):
+        return {kind: box.isChecked() for kind, box in self.media.items()}
 
 
 class PresenterManagerPanel(QWidget):

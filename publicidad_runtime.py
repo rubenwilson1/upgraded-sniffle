@@ -9,11 +9,12 @@ from publicidad import closing_seconds, closing_timer, detector_ad_request, fill
 
 
 class AdvertisingRuntime:
-    def __init__(self, play, interrupt, clock, *, play_window=None, hourly_active=None, completed=None):
+    def __init__(self, play, interrupt, clock, *, play_window=None, hourly_active=None, completed=None, play_typed=None):
         self.play = play
         self.interrupt = interrupt
         self.clock = clock
         self.play_window = play_window
+        self.play_typed = play_typed
         self.hourly_active = hourly_active or (lambda: False)
         self.completed = completed
         self.pending = deque()
@@ -114,9 +115,14 @@ class AdvertisingRuntime:
             if room is not None:
                 if room <= 0:
                     return
-                self.current = (self.play_window(filepath, room), kind)
-                return
-        self.current = (self.play(filepath), kind)
+        if self.play_typed is not None:
+            media_kind = 'jingle' if kind == 'cierre' and filepath in self.block.get('closing_jingles', ()) else kind
+            token = self.play_typed(filepath, room, kind=media_kind)
+        elif room is not None:
+            token = self.play_window(filepath, room)
+        else:
+            token = self.play(filepath)
+        self.current = (token, kind)
 
     def _close(self, now):
         self.state['closed'] = True

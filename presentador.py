@@ -15,6 +15,16 @@ import tempfile
 
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".alac", ".aiff", ".aif")
 
+MEDIA_EXCLUSIONS = (('Indicativo', 'No hablar sobre jingles o indicativos'),
+                    ('Promo', 'No hablar sobre promos'))
+
+
+def media_exclusions(raw=None):
+    """Protege ambos contenidos por defecto. Un falso guardado se conserva."""
+    raw = raw if isinstance(raw, dict) else {}
+    return {kind: raw.get(kind, True) is not False for kind, _ in MEDIA_EXCLUSIONS}
+
+
 DEFAULT_RULE = {
     "name": "",
     "enabled": True,

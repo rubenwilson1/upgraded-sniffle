@@ -9,6 +9,22 @@ import publicidad as p
 from publicidad_runtime import AdvertisingRuntime
 
 class Publicidad(unittest.TestCase):
+    def test_ad_playout_tags_both_jingles_and_closing_tones_without_changing_slots(self):
+        played = []
+        def typed(path, duration, *, kind):
+            played.append((path, duration, kind))
+            return len(played)
+        runtime = AdvertisingRuntime(None, None, lambda: 2.0, play_window=lambda path, seconds: None,
+                                     play_typed=typed)
+        runtime.state = {'actual_start': 1.0, 'close_at': '00:05'}
+        runtime.block = {'closing_jingles': {'closing.wav'}}
+        for kind, path in [('apertura', 'opening.wav'), ('cuña', 'spot.wav'),
+                           ('cierre', 'closing.wav'), ('cierre', 'tone.wav')]:
+            runtime._play(kind, path)
+            self.assertEqual(runtime.current, (len(played), kind))
+        self.assertEqual(played, [('opening.wav', 4.0, 'apertura'), ('spot.wav', 4.0, 'cuña'),
+                                  ('closing.wav', None, 'jingle'), ('tone.wav', None, 'cierre')])
+
     def test_immediate_ad_expires_after_its_second_unless_own_fade_started_on_time(self):
         at = dt.datetime(2026, 12, 19, 19, 0)
         event = dict(_publicidad=True, _publicidad_scheduled_at=at, immediate=True)

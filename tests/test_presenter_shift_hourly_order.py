@@ -16,7 +16,8 @@ TREE = ast.parse((Path(__file__).resolve().parents[1] / 'main_app.py').read_text
 METHODS = {'_presenter_tick', '_dispatch_presenter_shift_intro', '_on_clock_tick',
            '_protected_hourly_in_progress', '_automatic_time_is_playing', '_hidden_event_active',
            '_start_presenter_voice', '_presenter_intro', '_publicidad_play', '_hold_m3u_for_pause_return',
-           '_resume_music_after_pause_return', '_presenter_m3u_music', '_hold_pause_return_for_previous_pcm'}
+           '_resume_music_after_pause_return', '_presenter_m3u_music', '_hold_pause_return_for_previous_pcm',
+           '_presenter_broadcast_track', '_presenter_media_excluded'}
 
 
 class GreetingOrder(unittest.TestCase):
@@ -41,7 +42,7 @@ class GreetingOrder(unittest.TestCase):
                       _presenter_shift_intro_due=None, _overlay_decks=[], _event_lock=False,
                       _dtmf_active=False, _automatic_time_playback=None,
                       _pending_scheduled_events=[], _dtmf_events=[], _blocked_events=[],
-                      _presenter_state={}, _m3u_prefetch_at=float('inf'))
+                      _presenter_state={}, _m3u_prefetch_at=float('inf'), _presenter_protected_decks={})
         for name in ('_finish_deferred_hourly_announcement', '_check_vst_peak_warnings',
                      '_check_event_recording', '_update_record_button', '_check_pending_expiry',
                      '_check_event_lock', '_automatic_remote_busy', '_auto_pisadores_tick'):
@@ -54,7 +55,8 @@ class GreetingOrder(unittest.TestCase):
         self.timers = []
         ns = dict(logging=logging, math=math, os=os, time=NS(monotonic=lambda: self.mono), _REMOTE_RECEPTION_ACTIONS=(),
                   native_clock=NS(now=lambda: self.now), presentador=NS(clock_events=self.due_once,
-                    exclude_advertising=presentador.exclude_advertising, pause_call_schedule=presentador.pause_call_schedule,
+                    exclude_advertising=presentador.exclude_advertising, media_exclusions=presentador.media_exclusions,
+                    pause_call_schedule=presentador.pause_call_schedule,
                     pause_uses_advertising=presentador.pause_uses_advertising), QTimer=NS(singleShot=lambda *x: self.timers.append(x)),
                   DATA_DIR="fixture",
                   audio_config=NS(emision_use_dsp=False, principal_volume=100))
@@ -156,6 +158,69 @@ class GreetingOrder(unittest.TestCase):
             self.presented.clear()
             self.assertEqual(self.app._publicidad_play('cuña.wav'), 123)
             self.assertEqual(self.presented, expected)
+
+    def test_new_media_exclusions_are_independent_and_do_not_consume_a_song(self):
+        with patch.object(presentador, 'song_interactive_due') as due:
+            self.app._presenter_intro.func.__globals__['presentador'] = presentador
+            self.app._presenter_protected_decks = {self.fixture_deck(): (1, 'Indicativo', None)}
+            self.assertFalse(self.app._presenter_intro('jingle.wav', self.intro, 1))
+            due.assert_not_called()
+        self.engine.presenter_settings['media_exclusions'] = {'Indicativo': False, 'Promo': True}
+        self.assertFalse(self.app._presenter_media_excluded())
+        self.app._presenter_protected_decks[self.fixture_deck()] = (1, 'Promo', None)
+        self.assertTrue(self.app._presenter_media_excluded())
+
+    @staticmethod
+    def fixture_deck(**attrs):
+        class Deck:
+            _play_token = 1
+            is_playing = True
+            source_id = 'fixture'
+        deck = Deck()
+        for k, v in attrs.items():
+            setattr(deck, k, v)
+        return deck
+
+    def test_delayed_and_clock_voices_do_not_speak_through_outgoing_pcm(self):
+        tail = self.fixture_deck(is_playing=False)
+        self.app._presenter_protected_decks = {tail: (1, 'Promo', None)}
+        self.app._presenter_pending = {'path': 'delayed.wav', 'turn': self.owner[2], 'level': 30}
+        self.app._start_presenter_voice()
+        self.assertIsNone(self.app._presenter_pending)
+        self.presenter_events = [(self.rule, 'pause_call')]
+        self.app._presenter_tick()
+        self.assertFalse(self.clips)
+        self.assertFalse(self.presented)
+        self.engine.master_bus.source_buffer_frames = lambda _: 0
+        self.assertTrue(self.app._presenter_media_excluded())
+        self.mono = .03
+        self.assertFalse(self.app._presenter_media_excluded())
+        self.presenter_events = [(self.rule, 'pause_call')]
+        self.app._presenter_tick()
+        self.assertEqual(self.presented, ['pause_call.wav'])
+
+    def test_starting_protected_media_stops_only_presenter_with_matching_token(self):
+        jingle = self.fixture_deck()
+        self.engine.principal_decks = [jingle]
+        self.engine.player_sintonias = self.fixture_deck()
+        self.engine.player_auxiliar = self.fixture_deck()
+        self.engine.track_type = lambda _: 'Música'
+        self.engine.folder_rule = lambda _: None
+        self.intro.stop = lambda: self.presented.append('stop')
+        self.engine.master_bus.clear_source = lambda sid: self.presented.append('clear:' + sid)
+        self.app._presenter_voice_for_advertising = (99, True)
+        self.app._presenter_broadcast_track(jingle, 1, 'jingle.wav', 'Indicativo')
+        self.assertEqual(self.presented, [])
+        self.app._presenter_voice_for_advertising = (1, False)
+        self.app._presenter_pending = {'path': 'later'}
+        self.app._presenter_broadcast_track(self.engine.player_sintonias, 1, 'generic.wav', None)
+        self.assertEqual(self.presented, ['stop', 'clear:intro'])
+        self.assertIsNone(self.app._presenter_pending)
+        self.presented.clear()
+        self.app._presenter_voice_for_advertising = (1, False)
+        self.engine.presenter_settings['media_exclusions'] = {'Promo': False}
+        self.app._presenter_broadcast_track(jingle, 1, 'generic.wav', 'Promo')
+        self.assertEqual(self.presented, [])
 
     def test_turn_intro_is_allowed_on_current_musical_principal_m3u_with_own_lock(self):
         self.app._presenter_tick()

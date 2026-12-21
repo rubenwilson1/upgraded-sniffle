@@ -1894,8 +1894,9 @@ class BroadcastMasterBus:
             self._remote_last_sample.pop(source_id, None)
             for store in (self._sources, self._dry):
                 queue = store.pop(source_id, None)
-                if source_id.startswith(EFFECT_RETURN_PREFIX) and isinstance(queue, NativeAudioQueue):
-                    # The running driver can still hold this queue after it leaves the store.
+                if (source_id == 'deck_6_AutoIntro' or source_id.startswith(EFFECT_RETURN_PREFIX)) and isinstance(queue, NativeAudioQueue):
+                    # The driver can still hold this queue after removal. A cleared
+                    # voice or effect return must not spill into the next programme clip.
                     while len(queue):
                         queue.drop()
             for store in self._variants.values():
@@ -4546,6 +4547,8 @@ class ConfigManager:
         raw_presenters = data.get("presenters", {})
         audio_engine.presenter_settings = {"rules": [presentador.normalize_rule(r) for r in (raw_presenters.get("rules", []) if isinstance(raw_presenters, dict) else []) if isinstance(r, dict)],
                                            "pisadores": [presentador.normalize_auto_pisador(r) for r in (raw_presenters.get("pisadores", []) if isinstance(raw_presenters, dict) else []) if isinstance(r, dict)]}
+        if isinstance(raw_presenters, dict) and 'media_exclusions' in raw_presenters:
+            audio_engine.presenter_settings['media_exclusions'] = presentador.media_exclusions(raw_presenters['media_exclusions'])
         raw_presenter_exclusions = raw_presenters.get("exclusions") if isinstance(raw_presenters,dict) else None
         if isinstance(raw_presenter_exclusions,dict) and raw_presenter_exclusions:
             audio_engine.presenter_settings["exclusions"] = raw_presenter_exclusions
@@ -8967,6 +8970,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._settings_audio_devices = []
         self._settings_selectable_devices = _selectable_audio_devices(self._settings_audio_devices) if self._settings_audio_devices else []
         self.audio_engine = MultiDeckAudioEngine()
+        self._presenter_protected_decks = {}
+        self.audio_engine.note_broadcast_track = self._presenter_broadcast_track
         self.remote_receiver_state.connect(self._announce_remote_state, Qt.QueuedConnection)
         self.remote_sender_trust.connect(self._confirm_sender_trust, Qt.QueuedConnection)
         self.audio_engine.master_bus.remote_silence_callback = self.remote_receiver_state.emit
@@ -10349,16 +10354,72 @@ class RadioAutomationMainWindow(QMainWindow):
     def _edit_presenter_exclusions(self, parent):
         settings = self.audio_engine.presenter_settings
         current = settings.get("exclusions", {})
-        dialog = ExclusionsDialog(parent,"Presentador automático",current,legacy_consumer=False)
-        if dialog.exec() != QDialog.Accepted or dialog.result_config == current:
+        from presentador_ui import PresenterExclusionsDialog
+        media = presentador.media_exclusions(settings.get('media_exclusions'))
+        dialog = PresenterExclusionsDialog(parent, current, media)
+        if dialog.exec() != QDialog.Accepted:
             return
-        settings["exclusions"] = dialog.result_config
+        if dialog.result_config == current and dialog.media_value() == media:
+            return
+        before = {key: settings[key] for key in ('exclusions', 'media_exclusions') if key in settings}
+        settings.update(exclusions=dialog.result_config, media_exclusions=dialog.media_value())
         if not ConfigManager.save(self.audio_engine,playlist_items=self._get_playlist_items()):
-            if current:
-                settings["exclusions"] = current
-            else:
-                settings.pop("exclusions",None)
+            for key in ('exclusions', 'media_exclusions'):
+                if key in before:
+                    settings[key] = before[key]
+                else:
+                    settings.pop(key, None)
             QMessageBox.warning(parent,"Presentador automático","No se pudieron guardar las exclusiones.")
+
+    def _presenter_broadcast_track(self, deck, token, path, hint):
+        """Track the whole audible playback, including outgoing overlap and buffered PCM."""
+        e = self.audio_engine
+        if deck not in (*e.principal_decks, e.player_sintonias, e.player_auxiliar) and deck not in self._overlay_decks:
+            return
+        self._presenter_media_excluded()  # Retire finished overlays even when no locutor is configured.
+        protected = self._presenter_protected_decks
+        protected.pop(deck, None)  # play_track has already cleared this source for the new token.
+        kind = hint or e.track_type(path)
+        if hint is None and deck is e.player_sintonias and kind == 'Música' and e.folder_rule(path) is None:
+            kind = 'Indicativo'  # Sintonías is the built-in jingle deck; an explicit Música rule wins.
+        enabled = presentador.media_exclusions(e.presenter_settings.get('media_exclusions'))
+        if kind not in enabled:
+            return
+        protected[deck] = (token, kind, None)
+        if not enabled[kind]:
+            return
+        # Do not start a pending voice on this clip. Stop only an actual
+        # Presenter voice, not AutoIntro, hourly announcements or a manual cart.
+        self._presenter_pending = None
+        voice = e.player_intro
+        spoken = getattr(self, '_presenter_voice_for_advertising', None)
+        if spoken and voice._play_token == spoken[0]:
+            voice.stop()
+            e.master_bus.clear_source(voice.source_id)
+            self._presenter_voice_for_advertising = None
+            if getattr(self, '_pause_return_token', None) == spoken[0]:
+                self._pause_return_token = None
+                self._pause_return_waiting = False
+            logging.getLogger('programme').info('Presentador: locución interrumpida antes de %s', kind)
+
+    def _presenter_media_excluded(self):
+        engine = self.audio_engine
+        flags = presentador.media_exclusions(engine.presenter_settings.get('media_exclusions'))
+        active = False
+        bus = engine.master_bus
+        now = time.monotonic()
+        for deck, (token, kind, drained) in tuple(self._presenter_protected_decks.items()):
+            if (token == deck._play_token and deck.is_playing) or bus.source_buffer_frames(deck.source_id):
+                self._presenter_protected_decks[deck] = (token, kind, None)
+            elif drained is None:
+                # A mixer block can already be in flight after the source queue empties.
+                drained = now + 2 * bus.block_size / max(1, bus.sample_rate)
+                self._presenter_protected_decks[deck] = (token, kind, drained)
+            elif now >= drained:
+                self._presenter_protected_decks.pop(deck, None)
+                continue
+            active = active or flags[kind]
+        return active
 
     def _presenter_date_excluded(self, now):
         rules = self.audio_engine.presenter_settings.get("exclusions", {})
@@ -10398,6 +10459,8 @@ class RadioAutomationMainWindow(QMainWindow):
         advertising = getattr(self, "_publicidad_runtime", None)
         if getattr(advertising, "state", None) is not None and presentador.exclude_advertising(owner[0], owner[1]):
             log.info("Presentador: no actúa durante el bloque de publicidad")
+            return False
+        if self._presenter_media_excluded():
             return False
         active = [owner[0]]
         due = [r for r in active if presentador.song_interactive_due(
@@ -10533,6 +10596,9 @@ class RadioAutomationMainWindow(QMainWindow):
                         and presentador.exclude_advertising(rule, owner[1])):
                     log.warning("Presentador %s: %s omitida durante publicidad", rule["name"], label)
                     continue
+                if self._presenter_media_excluded():
+                    log.info("Presentador %s: %s omitida durante jingle o promo", rule["name"], label)
+                    continue
                 if self.relay_live or self.audio_engine.player_intro.is_playing:
                     log.warning("Presentador %s: %s descartada, hay retransmisión en directo o ya habla otra locución", rule["name"], label)
                     continue
@@ -10577,7 +10643,8 @@ class RadioAutomationMainWindow(QMainWindow):
                 or self._dtmf_active or getattr(self, "_immediate_fade_active", False)
                 or self.relay_live or self._automatic_remote_busy()
                 or (advertising is not None and advertising.state is not None)
-                or engine.player_intro.is_playing or self._presenter_pending is not None):
+                or engine.player_intro.is_playing or self._presenter_pending is not None
+                or self._presenter_media_excluded()):
             return
         self._presenter_shift_intro_due = None
         rule = owner[0]
@@ -10606,7 +10673,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 or self._hidden_event_active() or self._automatic_time_is_playing()
                 or getattr(self, "_remote_event_active", lambda: False)()
                 or any(d.is_playing for d in self._overlay_decks)
-                or e.player_intro.is_playing or (len(due) > 2 and (
+                or e.player_intro.is_playing or self._presenter_media_excluded() or (len(due) > 2 and (
                     self._protected_hourly_in_progress() or e.player_hora.is_playing or e.player_toks.is_playing
                     or self._dtmf_active or getattr(getattr(self, "_publicidad_runtime", None), "state", None) is not None))):
             self._pause_return_waiting = True
@@ -10753,6 +10820,10 @@ class RadioAutomationMainWindow(QMainWindow):
         if getattr(advertising, "state", None) is not None and presentador.exclude_advertising(turn[0], turn[1]):
             self._presenter_pending = None
             log.info("Presentador: locución pendiente omitida durante publicidad")
+            return
+        if self._presenter_media_excluded():
+            self._presenter_pending = None
+            log.info('Presentador: locución pendiente omitida durante jingle o promo')
             return
         if self.relay_live or (owner is not None and not (owner == (e.player_principal, e.player_principal._play_token) and e.player_principal.is_playing)):
             log.warning("Presentador: descartada, la canción ya no es la actual o hay retransmisión en directo")
@@ -11356,6 +11427,7 @@ class RadioAutomationMainWindow(QMainWindow):
             overlap=fades["overlap"] if fades["enabled"] else 0,
             trim_silence=e.should_trim_silence(track_text),
             silence_db=e.fade_settings.get("silence_db", -50),
+            broadcast_kind=origin_rule.get('type') if origin_rule is not None and e.folder_rule(track_text) is None else None,
             **handoff_audio,
         )
         self._playing_resolved_path = track_text
@@ -12052,6 +12124,8 @@ class RadioAutomationMainWindow(QMainWindow):
         def _start_sintonias_track():
             sintonias_fades = self.audio_engine.playback_fade_options(resolved)
             sintonias_fades['overlap'] = self._sintonias_return_overlap(resolved)
+            origin = ((self.audio_engine.folder_rule(raw) or {}).get('type')
+                      if raw != resolved and self.audio_engine.folder_rule(resolved) is None else None)
             self.audio_engine.player_sintonias.play_track(
                 resolved,
                 -2,
@@ -12061,6 +12135,7 @@ class RadioAutomationMainWindow(QMainWindow):
                 send_to_broadcast=True,
                 config=audio_config,
                 earliest_pcm_at=handoff_pcm_at,
+                broadcast_kind=origin,
                 **sintonias_fades,
                 **({'prepared_audio': self._playlist_audio_prep.take} if getattr(self, '_playlist_audio_prep', None) is not None else {}),
             )
@@ -14402,6 +14477,7 @@ class RadioAutomationMainWindow(QMainWindow):
             deck = self.audio_engine.player_principal
             deck.play_track(path, -2, audio_config.principal_volume, engine=self.audio_engine, use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                             on_started=lambda deck=deck, path=path: self.intro_music_started.emit(deck, path, deck._play_token),
+                            **({'broadcast_kind': 'Promo'} if source or promo else {}),
                             **self._event_track_fades(path))
             self._mark_hidden_event()
             if planner:
@@ -14685,6 +14761,7 @@ class RadioAutomationMainWindow(QMainWindow):
                     send_to_broadcast=True, config=audio_config,
                     on_opened=marks["opened"], on_started=marks["started"],
                     earliest_pcm_at=ev.get('_earliest_event_pcm_at'),
+                    **({'broadcast_kind': 'Promo'} if promo_tracks else {}),
                     **({'drain_on_natural_end': True} if enlatado else {}),
                     **prepared_audio,
                     # Los eventos suenan con los fundidos globales (+ la regla de su
@@ -17212,7 +17289,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             runtime = AdvertisingRuntime(self._publicidad_play, self._publicidad_interrupt, time.monotonic,
                                          play_window=self._publicidad_play,
                                          hourly_active=self._protected_hourly_in_progress,
-                                         completed=self._presenter_publicidad_complete)
+                                         completed=self._presenter_publicidad_complete,
+                                         play_typed=self._publicidad_play)
             self._publicidad_runtime = runtime
         return runtime
 
@@ -17286,7 +17364,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         log.warning("Presentador: terminó el bloque %s a las %s; vuelta pendiente antes de la música",
                     block.get("name", ""), now.strftime("%H:%M:%S"))
 
-    def _publicidad_play(self, path, duration_cap=None):
+    def _publicidad_play(self, path, duration_cap=None, *, kind=None):
         e = self.audio_engine
         voice = getattr(self, "_presenter_voice_for_advertising", None)
         at_ad_limit = e.player_intro._play_token == getattr(self, "_presenter_ad_notice_token", None)
@@ -17296,7 +17374,8 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             self._presenter_voice_for_advertising = None
             self._presenter_ad_notice_token = None
             e.player_intro.stop()
-            if at_ad_limit:
+            if at_ad_limit or (kind in ('jingle', 'apertura') and presentador.media_exclusions(
+                    e.presenter_settings.get('media_exclusions'))['Indicativo']):
                 e.master_bus.clear_source(e.player_intro.source_id)
         deck = e.player_principal
         self._publicidad_playing_deck = deck
@@ -17309,6 +17388,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
         deck.play_track(path, -2, audio_config.principal_volume, engine=e,
                         use_dsp=audio_config.emision_use_dsp, send_to_broadcast=True, config=audio_config,
                         duration_cap=duration_cap, cut_fade=not generated_tone,
+                        **({'broadcast_kind': 'Indicativo'} if kind in ('jingle', 'apertura') else {}),
                         on_first_pcm=lambda token, at, deck=deck: self.publicidad_first_pcm.emit(deck, token, at),
                         **fades)
         self._mark_hidden_event()
@@ -17426,6 +17506,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
             append_position("cuña", spot["path"])
         add_jingles("after-last-spot")
         closing = []
+        closing_jingles = set()
         for action in actions:
             if action.get("after") != "closing":
                 continue
@@ -17434,6 +17515,7 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                     path = jingle_path(entry)
                     if path:
                         closing.append(path)
+                        closing_jingles.add(path)
             path = tone_path(action)
             if path:
                 closing.append(path)
@@ -17442,9 +17524,10 @@ Consulta el historial de cambios, busca actualizaciones o contacta con radio@ser
                     path = jingle_path(entry)
                     if path:
                         closing.append(path)
+                        closing_jingles.add(path)
         close_at = publicidad.block_closing_time(block_cfg)
         return {"name": schedule.get("name"), "sequence": sequence, "close_at": close_at,
-                "closing": closing, "fillers": config.get("fillers", ()),
+                "closing": closing, "closing_jingles": closing_jingles, "fillers": config.get("fillers", ()),
                 "general": config.get("general", ()), "exclusions": block_cfg.get("exclusions", {})}
 
     def _take_explicit_publicidad(self):
