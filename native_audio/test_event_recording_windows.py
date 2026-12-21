@@ -56,3 +56,12 @@ class EventRecording(unittest.TestCase):
                     capture_output=True,text=True,errors='replace',timeout=30)
                 self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
                 print('HOURLY-NEXT',case,proc.stdout.splitlines()[-1],flush=True)
+    def test_manual_enlatado_alt_p_foreground_and_playback(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'enlatado-alt-p.py'
+        proc=subprocess.run([sys.executable,'-u',str(script)],cwd=root,
+            env=dict(os.environ,QT_QPA_PLATFORM='offscreen'),capture_output=True,text=True,errors='replace',timeout=30)
+        self.assertEqual(proc.returncode,0,proc.stdout+'\n'+proc.stderr)
+        self.assertIn('ALT-P-PASS',proc.stdout)
+        self.assertIn('ALT-P-PCM',proc.stdout)
+        print(proc.stdout.strip(),flush=True)

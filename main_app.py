@@ -9884,11 +9884,11 @@ class RadioAutomationMainWindow(QMainWindow):
                         on_error=lambda _error: accessibility.speak_player("No se pudo reproducir el archivo en preescucha", interrupt=True), **options)
         accessibility.speak_player("Preescucha: " + format_track_display(path), interrupt=True)
 
-    def _run_first_pending(self, require_focus=True, *, only_publicidad=False, before_dispatch=None):
+    def _run_first_pending(self, require_focus=True, *, only_publicidad=False, only_enlatados=False, before_dispatch=None):
         self._check_pending_expiry()
         if require_focus and not (self.list_tracks.hasFocus() or self.deck_principal_list.hasFocus()):
             return
-        if self._automatic_time_is_playing() or (only_publicidad and self._protected_hourly_in_progress()):
+        if self._automatic_time_is_playing() or ((only_publicidad or only_enlatados) and self._protected_hourly_in_progress()):
             accessibility.speak_player("Espere a que finalice la locución horaria", interrupt=True)
             return
         if only_publicidad:
@@ -9899,11 +9899,19 @@ class RadioAutomationMainWindow(QMainWindow):
                 before_dispatch()
         else:
             queues = (self._pending_scheduled_events, self._dtmf_events)
-            candidates = [(ev.get("_queued_at", float("inf")), i, ev) for i, q in enumerate(queues) for ev in q if not ev.get("disabled", False)]
+            candidates = [(ev.get("_queued_at", float("inf")), i, ev) for i, q in enumerate(queues) for ev in q
+                          if not ev.get("disabled", False) and (not only_enlatados or ev.get('_enlatado_show'))]
             if not candidates:
-                accessibility.speak_player("No hay eventos pendientes", interrupt=True)
+                accessibility.speak_player("No hay programas enlatados en cola" if only_enlatados else "No hay eventos pendientes", interrupt=True)
                 return
             _, index, ev = min(candidates, key=lambda item: (item[0], item[1]))
+            if only_enlatados and ev.get('_podcast_wait'):
+                accessibility.speak_player("Aún se está preparando el programa: " + ev.get('name', ''), interrupt=True)
+                return
+            if only_enlatados and not self._enlatado_still_eligible(ev):
+                queues[index].remove(ev)
+                accessibility.speak_player("Ya no está disponible el programa: " + ev.get('name', ''), interrupt=True)
+                return
             queues[index].remove(ev)
         self._event_lock = None
         if self.relay_live and ("Reproducir Archivo" in ev.get("action", "") or ev.get("action") in ("Reproducir rotación (.rot)", "Emitir secuencia DTMF", "Insertar / Reproducir Locución Horaria")):
@@ -9919,7 +9927,8 @@ class RadioAutomationMainWindow(QMainWindow):
             self._execute_immediate_event(ev)
         else:
             self._execute_scheduled_event(ev)
-        label = "Reproduciendo publicidad pendiente: " if only_publicidad else "Ejecutando evento pendiente: "
+        label = ("Reproduciendo publicidad pendiente: " if only_publicidad else
+                 "Lanzando programa enlatado: " if only_enlatados else "Ejecutando evento pendiente: ")
         accessibility.speak_player(label + ev.get("name", ""), interrupt=True)
 
     def _toggle_manual_ducking(self):
@@ -11496,14 +11505,14 @@ class RadioAutomationMainWindow(QMainWindow):
                 self._offer_playlist_audio(listing.item((current+1) % listing.count()).data(Qt.UserRole), allow_mp3=True)
             return
         count = self.list_tracks.count()
-        if count:
-            current = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
-            next_row = (current+1) % count if current >= 0 else 0
-            item = self.list_tracks.item(next_row)
+        if not count:
+            return
+        current = self._playing_row if self._playing_row >= 0 else self.list_tracks.currentRow()
+        next_row = (current+1) % count if current >= 0 else 0
+        item = self.list_tracks.item(next_row)
         raw = self.list_tracks.get_item_path(item)
         if stream_playlist:
             raw = self._preload_playlist_item(item, raw) or raw
-        if stream_playlist:
             self._offer_playlist_audio(raw, allow_mp3=True, streaming=True, formats=VALID_AUDIO_EXTENSIONS - {'.rot'})
         else:
             self._offer_playlist_audio(raw, allow_mp3=True)
@@ -16222,6 +16231,13 @@ class RadioAutomationMainWindow(QMainWindow):
         menu_config.addAction(QAction(ui_text('Ajustes de Audio, Dispositivos y Encoders...'), self, shortcut=QKeySequence("Ctrl+O"), triggered=self._open_settings))
 
         menu_tools = menu_bar.addMenu("&Herramientas")
+        play_enlatado = QAction("Lanzar programa enlatado en cola", self)
+        play_enlatado.setShortcut(QKeySequence("Alt+P"))
+        play_enlatado.setShortcutContext(Qt.WindowShortcut)
+        play_enlatado.setAutoRepeat(False)
+        play_enlatado.triggered.connect(lambda: self._run_if_main_active_and_not_typing(
+            lambda: self._run_first_pending(require_focus=False, only_enlatados=True)))
+        menu_tools.addAction(play_enlatado)
         menu_tools.addAction(QAction("Recepciones de audio remoto...", self, triggered=self._manage_remote_receptions))
         menu_tools.addAction(QAction("Fuentes del servidor de audio remoto...", self, triggered=self._manage_remote_sources))
         menu_tools.addAction(QAction("Datos del servidor de audio remoto...", self, triggered=self._show_remote_server_identity))
