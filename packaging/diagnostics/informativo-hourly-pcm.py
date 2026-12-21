@@ -50,6 +50,43 @@ trace_clock = VoiceHandoffTrace(arguments[1:])
 trace_clock.install(m)
 app=QApplication([]); w=m.RadioAutomationMainWindow(); e=w.audio_engine
 w._presenter_timer.stop(); w.clock_timer.stop(); w._tone_timer.stop()
+if os.getenv('SRB_TRACE_COLD_GATE') == '1':
+    bus=e.master_bus
+    original_arm=bus.arm_local_ingress
+    original_submit=bus.submit_audio
+    original_release=w._hourly_pcm_release
+    release_participants=set()
+    first_at={}
+    notes=[]
+    def state(source):
+        q=bus._sources.get(source)
+        if q is None: return None
+        return {'frames':q.frames,'write':q.write_cursor() if hasattr(q,'write_cursor') else None}
+    def arm_gate(outgoing,incoming,offset):
+        before=[state(outgoing),state(incoming)]
+        result=original_arm(outgoing,incoming,offset)
+        print('COLD-ARM',trace_clock.now(),outgoing,incoming,round(offset*bus.sample_rate),before,result,flush=True)
+        return result
+    def mark_submit(source,block,*args,**kw):
+        if source in release_participants and source not in first_at and block is not None and len(block):
+            first_at[source]=trace_clock.now()
+            print('COLD-FIRST-SUBMIT',first_at[source],source,len(block),state(source),flush=True)
+        return original_submit(source,block,*args,**kw)
+    def mark_release(voice,token,spare,overlap):
+        release_participants.add(spare.source_id)
+        print('COLD-RELEASE-PREP',trace_clock.now(),voice.source_id,spare.source_id,token,overlap,flush=True)
+        release=original_release(voice,token,spare,overlap)
+        if release is None:return None
+        def wait():
+            start=trace_clock.now()
+            result=release()
+            print('COLD-RELEASE-RETURN',start,trace_clock.now(),result,flush=True)
+            return result
+        return wait
+    bus.arm_local_ingress=arm_gate
+    bus.submit_audio=mark_submit
+    w._hourly_pcm_release=mark_release
+
 m.accessibility.speak_player=lambda *a,**kw:None
 stamp=[dt.datetime(2026,12,14,13,59,59)]
 m.native_clock.now=lambda:stamp[0]

@@ -84,3 +84,18 @@ class EventRecording(unittest.TestCase):
                 output=proc.stdout+'\n'+proc.stderr
                 self.assertIn(marker,output)
                 print(output.strip(),flush=True)
+
+    def test_cold_bulletin_gate_exact_windows_repeated(self):
+        root=Path(__file__).resolve().parents[1]
+        script=root/'packaging'/'diagnostics'/'informativo-hourly-pcm.py'
+        failures=[]
+        for attempt in range(1,6):
+            print(f'COLD-TRIAL {attempt}',flush=True)
+            proc=subprocess.run([sys.executable,'-u',str(script),'--hour-format','12','--directo',
+                     '--retardado','--boletin-frio','--tocks'],cwd=root,
+                     env=dict(os.environ,QT_QPA_PLATFORM='offscreen',SRB_TRACE_COLD_GATE='1'),
+                     capture_output=True,text=True,errors='replace',timeout=25)
+            print(proc.stdout+proc.stderr,flush=True)
+            if proc.returncode: failures.append(attempt)
+        print(f'COLD-TRIALS failures={failures} total=5',flush=True)
+        self.assertEqual(failures, [], 'A cold bulletin lost the exact PCM boundary')
