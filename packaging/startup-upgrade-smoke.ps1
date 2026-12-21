@@ -8,7 +8,8 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows runner only' }
 # Keep the timezone/PCM proof independent of installation and rollback.
 $baselines = @(
-    @{ Version = '1.70.600-dev'; Sha256 = '9cb383dfb48e4b4cf0c175a65f163732c2ad1248e24d39f4e4e43efeb275e6aa' }
+    @{ Version = '1.70.600-dev'; Sha256 = '9cb383dfb48e4b4cf0c175a65f163732c2ad1248e24d39f4e4e43efeb275e6aa' },
+    @{ Version = '1.70.610-dev'; Sha256 = '981e702db35ee77eb8c11922fd732e76d185a756f4ada9ccd09cb6d27375d1e7' }
 )
 $nextFile = (Resolve-Path -LiteralPath $Candidate).Path
 & (Join-Path $PSScriptRoot 'diagnostics/startup-packaged-ab.ps1') -Candidate $nextFile -CandidateVersion $CandidateVersion
@@ -91,6 +92,10 @@ $state = @{
             pause_call_minute = 25; pause_call_minutes = @(25,55)
         } }); content_defaults = @{ sections = @{ songs = @{ own_folders = @($backupPath) } } } }); pisadores = @() };
     playlist = @('[SILENCIO: 7]');
+    folder_fades = @(
+        @{ folder = "$root/fixtures/jingles"; type = 'Indicativo'; recursive = $false; enabled = $true; in = 0.11; out = 0.22; overlap = 0.26; curve = 'linear' },
+        @{ folder = "$root/fixtures/cunas"; type = 'Publicidad'; recursive = $false; enabled = $true; in = 0.19; out = 0.33; overlap = 0; curve = 'linear' }
+    );
     remote_audio = @{ receivers = @(@{ name = 'Receptor MP3 de prueba'; bitrate = 2001282 }, @{ name = 'Receptor PCM anterior de prueba'; bitrate = 1536000 }) };
     system = @{ playlist_autoplay = $false; development_updates = $false; seek_seconds = 17; promos = @{ enabled = $false; items = @(); schedules = @(); exclusions = $scopedExclusions } };
     audio = @{
@@ -171,7 +176,7 @@ try {
             }
         }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $baseFile).Hash -ine $entry.Sha256) { throw "Wrong installer bytes: $baselineVersion" }
-        if ($baselineVersion -eq '1.70.600-dev') {
+        if ($baselineVersion -in @('1.70.600-dev','1.70.610-dev')) {
             $encoderProfile = Join-Path $data 'encoders_config.json'
             $serverProfile = Join-Path $data 'server_config.json'
             [System.IO.File]::WriteAllText($encoderProfile, '[{"id":"synthetic-encoder-1","name":"Disposable encoder","server_type":"Icecast Externo","host":"127.0.0.1","port":61999,"mount":"/proof","sc_listen_port":true,"auto_connect":false,"processed":false,"procesor":true,"agc":true}]')
@@ -181,7 +186,7 @@ try {
         }
         Install-Srb $baseFile $baselineVersion
         Start-VerifySrb "$baselineVersion with disposable existing presenter profile"
-        if ($baselineVersion -eq '1.70.600-dev') { Verify-AudioProfiles "before $baselineVersion upgrade" }
+        if ($baselineVersion -in @('1.70.600-dev','1.70.610-dev')) { Verify-AudioProfiles "before $baselineVersion upgrade" }
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw "$baselineVersion changed synthetic profile before upgrade" }
         Install-Srb $nextFile $CandidateVersion
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Candidate installer changed synthetic profile' }
@@ -208,7 +213,7 @@ try {
         Start-VerifySrb "$baselineVersion after rollback"
         if ((Get-FileHash -Algorithm SHA256 -LiteralPath $cfg).Hash -ne $cfgHash) { throw 'Rollback changed synthetic profile' }
         Verify-AudioProfiles "after rollback to $baselineVersion"
-        if ($baselineVersion -eq '1.70.600-dev') {
+        if ($baselineVersion -in @('1.70.600-dev','1.70.610-dev')) {
             Write-Host "PASS ENCODER PROFILE: $baselineVersion upgrade and rollback kept both encoder and server configuration files byte-for-byte; autoconnect stayed disabled."
         }
         Write-Host "PASS UPGRADE/ROLLBACK $baselineVersion -> $CandidateVersion -> $baselineVersion`: synthetic profile preserved byte-for-byte."

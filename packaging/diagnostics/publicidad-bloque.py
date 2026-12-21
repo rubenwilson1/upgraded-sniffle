@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 p = ArgumentParser()
-p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'inmediato-vencido','fundidos-jingle-cuna','fundidos-cuna-jingle'))
+p.add_argument('scenario', choices=('bloque', 'desactivada', 'atajo', 'tono', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'inmediato-vencido','fundidos-jingle-cuna','fundidos-cuna-jingle','fundidos-carpetas-rotacion'))
 p.add_argument('--observe-missing-cross',action='store_true')
 a = p.parse_args()
 with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
@@ -110,12 +110,21 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                                         wait_minutes=2, immediate=False))
             config['spots'][0]['scheduled_slots']['minutes'] = [0,1]
             fake_now = fake_now.replace(hour=11, minute=59, second=59)
-        if a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle'):
+        if a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle','fundidos-carpetas-rotacion'):
             jfolder=root/'jingles';jfolder.mkdir()
             sf.write(spot,tone(317,.85),fs)
             jingle=jfolder/'jingle.wav';sf.write(jingle,tone(683,.85),fs)
-            config['block'].update(jingles=[dict(name='Jingle',file=str(jingle),anchor='opening' if a.scenario=='fundidos-jingle-cuna' else 'after-last-spot')],actions=[])
+            config['block'].update(jingles=[dict(name='Jingle',file=str(jingle),anchor='opening' if a.scenario!='fundidos-cuna-jingle' else 'after-last-spot')],actions=[])
             config['fillers']=[]
+            spot_folder=root
+            if a.scenario=='fundidos-carpetas-rotacion':
+                # The December copy confirms the folder source type, not these
+                # files or settings. These paths and all PCM are disposable.
+                spot_folder=root/'cunas';spot_folder.mkdir()
+                spot.rename(spot_folder/spot.name)
+                config['spots'][0].update(kind='folder',path=str(spot_folder))
+                config['block']['jingles'][0].pop('file')
+                config['block']['jingles'][0]['folders']=[str(jfolder)]
         data = Path(m.DATA_DIR); data.mkdir(parents=True, exist_ok=True)
         (data / 'publicidad-borrador.json').write_text(json.dumps(config), encoding='utf-8')
         e.system_settings['publicidad_enabled'] = a.scenario != 'desactivada'
@@ -126,11 +135,11 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                               dict(folder=str(folder),recursive=False,enabled=True,type='Publicidad',curve='linear',
                                    overlap=0, **{'in':.08,'out':.22})]
         calls=[]
-        if a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle'):
-            first_jingle = a.scenario=='fundidos-jingle-cuna'
+        if a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle','fundidos-carpetas-rotacion'):
+            first_jingle = a.scenario!='fundidos-cuna-jingle'
             e.fade_settings.update(enabled=True,overlap=.50,**{'in':.25,'out':.31})
             e.folder_fades=[dict(folder=str(jfolder),recursive=False,enabled=True,type='Indicativo',curve='linear',overlap=.26 if first_jingle else 0.,**{'in':.11,'out':.22}),
-                dict(folder=str(root),recursive=False,enabled=True,type='Publicidad',curve='linear',overlap=0. if first_jingle else .18,**{'in':.19,'out':.33})]
+                dict(folder=str(spot_folder),recursive=False,enabled=True,type='Publicidad',curve='linear',overlap=0. if first_jingle else .18,**{'in':.19,'out':.33})]
             proof=root/'perfil-fundidos-propios.json'
             assert m.ConfigManager.save(e,playlist_items=[],path=str(proof))
             e.folder_fades=[];m.ConfigManager.load(e,path=str(proof))
@@ -264,7 +273,7 @@ with tempfile.TemporaryDirectory(prefix='srb-publicidad-') as tmp:
                 assert all(b > a for a, b in zip(onsets, onsets[1:])), onsets
                 assert len(closes) == 1 and closes[0] >= 1., closes
                 print('PASS Publicidad: orden ascendente, jingles y tonos en posiciones y cierre natural', onsets, flush=True)
-            elif a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle'):
+            elif a.scenario in ('fundidos-jingle-cuna','fundidos-cuna-jingle','fundidos-carpetas-rotacion'):
                 jh=np.flatnonzero(filler_a>.018); ch=np.flatnonzero(spot_a>.018)
                 both=np.flatnonzero((filler_a>.035)&(spot_a>.035));
                 print('FUNDIDOS-DISTINTOS',dict(calls=calls,both_ms=len(both)*20,

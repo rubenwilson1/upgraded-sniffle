@@ -12,7 +12,7 @@ import unittest
 class PublicidadWindows(unittest.TestCase):
     def test_bloque_funcional_en_windows(self):
         root = Path(__file__).resolve().parents[1]
-        for scenario in ('bloque', 'desactivada', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'fundidos-jingle-cuna', 'fundidos-cuna-jingle', 'inmediato-vencido'):
+        for scenario in ('bloque', 'desactivada', 'duracion-sin-tono', 'duracion-primera-cuna', 'fundidos-archivo', 'jingles-tonos-prioridad', 'fundidos-jingle-cuna', 'fundidos-cuna-jingle', 'fundidos-carpetas-rotacion', 'inmediato-vencido'):
             with self.subTest(scenario=scenario):
                 result = subprocess.run(
                     [sys.executable, str(root / 'packaging' / 'diagnostics' / 'publicidad-bloque.py'), scenario],
